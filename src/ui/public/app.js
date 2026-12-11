@@ -35,7 +35,9 @@ import {
   TOAST_EXIT_ANIM_MS,
 } from "/assets/toast-queue.js";
 import {
+  formatAskReplyText,
   renderInboundCollabMarkup,
+  renderPendingAskCardMarkup,
   renderProcessGroupMarkup as renderProcessGroupTurnMarkup,
   renderSessionCollabBadge,
   renderTimelineRunningBarMarkup,
@@ -338,6 +340,7 @@ const state = {
   skillsLoaded: false,
   selectedSkillsBySession: new Map(),
   selectedCapabilitiesBySession: new Map(),
+  selectedAskOptionsBySession: new Map(),
   attachmentsBySession: new Map(),
   pastedSnippetsBySession: new Map(),
   ringPopoverOpen: false,
@@ -2962,10 +2965,12 @@ function applyOptimisticSendState(sid, promptText = "", sendData = null) {
     ...cur,
     status: "running",
     canStop,
+    pendingQuestion: null,
     ...(sendData?.taskId ? { activeTaskId: sendData.taskId } : {}),
     timeline: nextTimeline,
     totalTurns: Math.max(Number(cur.totalTurns || 0), nextTimeline.length),
   };
+  state.selectedAskOptionsBySession.delete(sid);
   state.activeDetail = updated;
   state.stopping = false;
   putDetailCache(sid, { session: updated });
@@ -3020,11 +3025,20 @@ function applySessionDelta(delta) {
   const nextCanStop =
     delta.canStop !== undefined
       ? Boolean(delta.canStop)
-      : nextStatus === "running"
+      : nextStatus === "running" || (nextStatus === "waiting" && cur.engine === "antigravity")
       ? Boolean(cur.canStop)
       : false;
-  if (nextStatus !== "running") {
+  if (nextStatus !== "running" && nextStatus !== "waiting") {
     state.stopping = false;
+  }
+  const nextPendingQuestion =
+    nextStatus === "waiting"
+      ? delta.pendingQuestion !== undefined
+        ? delta.pendingQuestion
+        : cur.pendingQuestion ?? null
+      : null;
+  if (!nextPendingQuestion || (cur.pendingQuestion?.stepId || "") !== (nextPendingQuestion?.stepId || "")) {
+    state.selectedAskOptionsBySession.delete(delta.sessionId);
   }
   const updated = {
     ...cur,
@@ -3033,6 +3047,7 @@ function applySessionDelta(delta) {
     canReply: delta.canReply !== undefined ? Boolean(delta.canReply) : cur.canReply,
     canStop: nextCanStop,
     pendingPermission: delta.pendingPermission ?? null,
+    pendingQuestion: nextPendingQuestion,
     queuedCount: Number(delta.queuedCount ?? cur.queuedCount ?? 0),
     queuedItems: Array.isArray(delta.queuedItems) ? delta.queuedItems : cur.queuedItems || [],
     totalTurns: Number(delta.totalTurns ?? nextTimeline.length),
@@ -4037,11 +4052,31 @@ function computeTurnsSignature(detail) {
 
 function computeTimelineSignature(detail) {
   if (!detail) return "";
-  return `${computeTurnsSignature(detail)}|${detail.version || ""}|${detail.status || ""}`;
+  const pq = detail.pendingQuestion;
+  const askSig =
+    detail.status === "waiting" && pq
+      ? `${pq.stepId || ""}:${(pq.questions || []).length}:${(pq.questions?.[0]?.question || "").slice(0, 32)}`
+      : "";
+  return `${computeTurnsSignature(detail)}|${detail.version || ""}|${detail.status || ""}|${detail.canStop ? 1 : 0}|${askSig}`;
+}
+
+function buildAskCardMarkupForDetail(detail) {
+  if (!detail || detail.status !== "waiting" || !detail.pendingQuestion?.questions?.length) return "";
+  const agentsAllowed = Boolean(state.capabilities?.agents);
+  return renderPendingAskCardMarkup(detail, {
+    UI_COPY,
+    ICONS,
+    selectedAskOptions: state.selectedAskOptionsBySession.get(detail.id) || null,
+    canReply: Boolean(detail.canReply && agentsAllowed),
+    canStop: Boolean(detail.canStop && agentsAllowed),
+    sending: state.sending,
+    stopping: state.stopping,
+  });
 }
 
 function renderTimelineMarkup(detail) {
   const items = Array.isArray(detail.timeline) ? detail.timeline : [];
+  const askCardHtml = buildAskCardMarkupForDetail(detail);
   if (state.showDetailSkeleton === detail.id && items.length === 0) {
     return renderTimelineSkeletonMarkup();
   }
@@ -4049,21 +4084,20 @@ function renderTimelineMarkup(detail) {
     if (state.loadingDetailFor === detail.id) {
       return "";
     }
+    if (askCardHtml || detail.status === "running") {
+      const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY });
+      return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${askCardHtml}${runningBarHtml}</div>`;
+    }
     const emptyHint = resolveTimelineEmptyHint(detail, {
       copy: UI_COPY,
       engineLabel: engineLabel(detail.engine),
       statusLabel,
     });
-    const emptyBlock = `
+    return `
       <div class="empty-state">
         <div class="empty-hint">${esc(emptyHint)}</div>
       </div>
     `;
-    if (detail.status === "running") {
-      const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY });
-      return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${emptyBlock}${runningBarHtml}</div>`;
-    }
-    return emptyBlock;
   }
 
   const barInner = renderTimelineHistoryBarContent(detail);
@@ -4071,7 +4105,7 @@ function renderTimelineMarkup(detail) {
   const rowsHtml = items.map((item, idx) => renderSingleTimelineItemMarkup(detail.id, item, idx)).join("");
   const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY });
 
-  return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${barHtml}${rowsHtml}${runningBarHtml}</div>`;
+  return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${barHtml}${rowsHtml}${askCardHtml}${runningBarHtml}</div>`;
 }
 
 function renderPermissionBannerMarkup(detail) {
@@ -4598,8 +4632,8 @@ function openEnvSecretModal() {
 }
 
 function renderComposerStopButtonMarkup(detail) {
-  const isRunning = detail?.status === "running";
-  if (!isRunning || !detail?.canStop) return "";
+  const isStoppable = detail?.status === "running" || detail?.status === "waiting";
+  if (!isStoppable || !detail?.canStop) return "";
   const label = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopShort;
   const title = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stop;
   return `<button type="button" class="btn btn-danger composer-stop-btn" data-action="stop-session" ${state.stopping ? "disabled" : ""} title="${esc(title)}" aria-label="${esc(title)}">${ICONS.stop}<span>${esc(label)}</span></button>`;
@@ -4607,13 +4641,14 @@ function renderComposerStopButtonMarkup(detail) {
 
 function renderComposerSendButtonMarkup(detail) {
   const isRunning = detail?.status === "running";
+  const isStoppable = isRunning || detail?.status === "waiting";
   const willQueue = isRunning && detail?.engine !== "antigravity";
   const hasPayload = typeof hasComposerPayload === "function" ? hasComposerPayload(detail?.id) : false;
 
   if (state.sending) {
     return `<button type="submit" class="btn btn-gold btn-icon composer-send-btn" disabled title="${esc(UI_COPY.session.sending)}" aria-label="${esc(UI_COPY.session.sending)}"><span class="spin-glyph" style="display:inline-flex;">${ICONS.loader}</span></button>`;
   }
-  if (isRunning && detail?.canStop && !hasPayload) {
+  if (isStoppable && detail?.canStop && !hasPayload) {
     const stopTitle = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopShort || UI_COPY.session.stop;
     return `<button type="button" class="btn btn-icon composer-send-btn is-stop" data-action="stop-session" ${state.stopping ? "disabled" : ""} title="${esc(stopTitle)}" aria-label="${esc(stopTitle)}">${ICONS.stop}</button>`;
   }
@@ -4832,6 +4867,7 @@ function renderDetailPaneMarkup() {
 
   const stClass = `status-${esc(detail.status || "ready")}`;
   const isRunning = detail.status === "running";
+  const isStoppable = isRunning || detail.status === "waiting";
   const willQueue = isRunning && detail.engine !== "antigravity";
   const draft = state.draftBySession.get(detail.id) || "";
   const agentsAllowed = Boolean(state.capabilities?.agents);
@@ -4849,7 +4885,7 @@ function renderDetailPaneMarkup() {
   if (!agentsAllowed) {
     composerHtml = `<div class="readonly-bar">${esc(UI_COPY.session.agentsDisabledHint)}</div>`;
   } else if (!detail.canReply) {
-    composerHtml = `<div class="readonly-bar"><span>${esc(UI_COPY.session.readOnlyHint)}</span>${isRunning && detail.canStop ? renderComposerStopButtonMarkup(detail) : ""}</div>`;
+    composerHtml = `<div class="readonly-bar"><span>${esc(UI_COPY.session.readOnlyHint)}</span>${isStoppable && detail.canStop ? renderComposerStopButtonMarkup(detail) : ""}</div>`;
   } else {
     const placeholder = resolveComposerPlaceholder(detail);
     const chipsHtml = renderComposerChipsMarkup(detail);
@@ -5785,6 +5821,29 @@ function patchProcessGroupInPlace(existingEl, detailId, item, idx) {
   }
 }
 
+function syncTimelineAskCard(inner, detail) {
+  if (!inner) return;
+  const curCard = inner.querySelector(":scope > .ask-question-card");
+  const nextHtml = buildAskCardMarkupForDetail(detail);
+  if (!nextHtml) {
+    if (curCard) curCard.remove();
+    return;
+  }
+  const nextCard = htmlToElement(nextHtml);
+  if (!nextCard) {
+    if (curCard) curCard.remove();
+    return;
+  }
+  if (curCard) {
+    if (curCard.outerHTML !== nextCard.outerHTML) {
+      curCard.replaceWith(nextCard);
+    }
+    return;
+  }
+  const runningBar = inner.querySelector(":scope > .timeline-running-bar");
+  inner.insertBefore(nextCard, runningBar || null);
+}
+
 function syncTimelineRunningBar(inner, detail) {
   if (!inner) return;
   const curBar = inner.querySelector(":scope > .timeline-running-bar");
@@ -5857,7 +5916,14 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
   const existingBySeq = new Map();
   const validSeqs = new Set(items.map((it) => String(it?.seq ?? "")).filter(Boolean));
   for (const child of Array.from(inner.children)) {
-    if (!child.dataset || child.id === "timeline-history-bar" || child.classList.contains("timeline-running-bar")) continue;
+    if (
+      !child.dataset ||
+      child.id === "timeline-history-bar" ||
+      child.classList.contains("timeline-running-bar") ||
+      child.classList.contains("ask-question-card")
+    ) {
+      continue;
+    }
     const seq = child.dataset.turnSeq || "";
     if (!seq || !validSeqs.has(seq)) {
       child.remove();
@@ -5871,12 +5937,12 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
     if (!item) continue;
     const seqStr = String(item.seq ?? "");
     const existingEl = seqStr ? existingBySeq.get(seqStr) : null;
-    const runningBar = inner.querySelector(":scope > .timeline-running-bar");
+    const anchorEl = inner.querySelector(":scope > .ask-question-card") || inner.querySelector(":scope > .timeline-running-bar");
 
     if (!existingEl) {
       const created = htmlToElement(renderSingleTimelineItemMarkup(detail.id, item, idx));
       if (created) {
-        inner.insertBefore(created, runningBar || null);
+        inner.insertBefore(created, anchorEl || null);
       }
       continue;
     }
@@ -5921,6 +5987,7 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
     }
   }
 
+  syncTimelineAskCard(inner, detail);
   syncTimelineRunningBar(inner, detail);
 
   timelineEl.dataset.renderedSig = computeTimelineSignature(detail);
@@ -5975,8 +6042,9 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false } = {
       timelineEl.dataset.renderedSig = nextSig;
       const inner = timelineEl.querySelector(".timeline-inner");
       if (inner) {
+        syncTimelineAskCard(inner, state.activeDetail);
         syncTimelineRunningBar(inner, state.activeDetail);
-      } else if (state.activeDetail.status === "running" || prevRenderedSig !== nextSig) {
+      } else if (state.activeDetail.status === "running" || state.activeDetail.status === "waiting" || prevRenderedSig !== nextSig) {
         patchTimelineIncremental(timelineEl, state.activeDetail, { forceTimeline: true });
       }
     } else if (forceTimeline || timelineChanged || prevRenderedSig !== nextSig) {
@@ -6019,8 +6087,8 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false } = {
   } else if (state.activeDetail && !state.activeDetail.canReply) {
     const roEl = document.querySelector("#composer-region .readonly-bar");
     if (roEl && state.capabilities?.agents) {
-      const isRun = state.activeDetail.status === "running";
-      roEl.innerHTML = `<span>${esc(UI_COPY.session.readOnlyHint)}</span>${isRun && state.activeDetail.canStop ? renderComposerStopButtonMarkup(state.activeDetail) : ""}`;
+      const isStoppable = state.activeDetail.status === "running" || state.activeDetail.status === "waiting";
+      roEl.innerHTML = `<span>${esc(UI_COPY.session.readOnlyHint)}</span>${isStoppable && state.activeDetail.canStop ? renderComposerStopButtonMarkup(state.activeDetail) : ""}`;
     }
   }
   if (headerEl && state.activeDetail) {
@@ -7987,6 +8055,60 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "toggle-ask-option" && state.activeDetail) {
+    const sid = actionEl.dataset.sessionId || state.activeDetail.id;
+    const qIdx = Number(actionEl.dataset.qIdx);
+    const optIdx = Number(actionEl.dataset.optIdx);
+    const questions = state.activeDetail.pendingQuestion?.questions;
+    if (!sid || !Number.isInteger(qIdx) || !Number.isInteger(optIdx) || !Array.isArray(questions) || !questions[qIdx]) {
+      return;
+    }
+    let sessionSel = state.selectedAskOptionsBySession.get(sid);
+    if (!sessionSel) {
+      sessionSel = new Map();
+      state.selectedAskOptionsBySession.set(sid, sessionSel);
+    }
+    const q = questions[qIdx];
+    const prevSet = sessionSel.get(qIdx) || new Set();
+    const nextSet = new Set(prevSet);
+    if (q.multiSelect) {
+      if (nextSet.has(optIdx)) nextSet.delete(optIdx);
+      else nextSet.add(optIdx);
+    } else if (nextSet.has(optIdx) && nextSet.size === 1) {
+      nextSet.clear();
+    } else {
+      nextSet.clear();
+      nextSet.add(optIdx);
+    }
+    if (nextSet.size > 0) sessionSel.set(qIdx, nextSet);
+    else sessionSel.delete(qIdx);
+    const inner = document.querySelector("#timeline-region .timeline-inner");
+    if (inner) {
+      syncTimelineAskCard(inner, state.activeDetail);
+    }
+    return;
+  }
+
+  if (action === "fill-ask-reply" && state.activeDetail) {
+    const sid = actionEl.dataset.sessionId || state.activeDetail.id;
+    const questions = state.activeDetail.pendingQuestion?.questions || [];
+    const replyText = formatAskReplyText(questions, state.selectedAskOptionsBySession.get(sid));
+    if (replyText) {
+      appendToComposerDraft(replyText);
+    }
+    return;
+  }
+
+  if (action === "send-ask-reply" && state.activeDetail) {
+    const sid = actionEl.dataset.sessionId || state.activeDetail.id;
+    const questions = state.activeDetail.pendingQuestion?.questions || [];
+    const replyText = formatAskReplyText(questions, state.selectedAskOptionsBySession.get(sid));
+    if (replyText) {
+      await sendSessionPrompt(sid, replyText, { includeComposerExtras: false });
+    }
+    return;
+  }
+
   if (action === "stop-session" && state.activeDetail) {
     state.stopping = true;
     render();
@@ -8294,6 +8416,77 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true } = {}) {
+  const detail = state.activeDetail;
+  if (!detail || detail.id !== sid || state.sending) return false;
+  const prompt = String(promptText || "").trim();
+  const atts = includeComposerExtras ? getSessionAttachments(sid) : [];
+  const snips = includeComposerExtras ? getSessionSnippets(sid) : [];
+  if (includeComposerExtras && atts.some((a) => a.uploading)) {
+    pushToast(wbCopy().uploadingFile || "Uploading...", false);
+    return false;
+  }
+  if (!prompt && atts.length === 0 && snips.length === 0) return false;
+
+  const skills = includeComposerExtras ? state.selectedSkillsBySession.get(sid) || [] : [];
+  const capabilities = includeComposerExtras ? state.selectedCapabilitiesBySession.get(sid) || [] : [];
+  const eng = detail.engine || "";
+  const model = getSavedModelPref(eng);
+  const effOpts = resolveEffortOptionsForEngine(eng, model);
+  const rawEffort = getSavedEffortPref(eng);
+  const effort = rawEffort && effOpts.includes(rawEffort) ? rawEffort : "";
+
+  state.sending = true;
+  state.stickyBottom = true;
+  state.openCombo = "";
+  state.openComboFromPlus = false;
+  state.ringPopoverOpen = false;
+  state.ringPopoverPinned = false;
+  render();
+  const res = await apiFetch("/api/ui/sessions/send", {
+    method: "POST",
+    body: JSON.stringify({
+      id: sid,
+      prompt,
+      skills,
+      capabilities,
+      model,
+      effort,
+      attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id })),
+      snippets: snips.map((s) => ({ title: s.title, content: s.content })),
+    }),
+  });
+  state.sending = false;
+  if (res.ok) {
+    if (includeComposerExtras) {
+      state.draftBySession.set(sid, "");
+      state.selectedSkillsBySession.set(sid, []);
+      state.selectedCapabilitiesBySession.set(sid, []);
+      clearSessionComposerExtras(sid);
+    }
+    if (res.data?.queued) {
+      if (state.activeDetail?.id === sid) {
+        state.activeDetail = {
+          ...state.activeDetail,
+          queuedCount: Number(res.data.queuedCount || (state.activeDetail.queuedCount || 0) + 1),
+        };
+      }
+    } else {
+      applyOptimisticSendState(sid, prompt || (atts.length > 0 || snips.length > 0 ? "[附件]" : ""), res.data);
+    }
+    render();
+    void loadCockpitData({ targetId: sid }).then((ok) => {
+      if (ok && state.selectedId === sid) {
+        patchLiveRegions({ timelineChanged: true });
+      }
+    });
+    return true;
+  }
+  pushToast(res.data?.error || UI_COPY.session.sendFailed, true);
+  render();
+  return false;
+}
+
 document.addEventListener("submit", async (e) => {
   if (e.target.id === "shell-input-form" && state.activeShellId) {
     e.preventDefault();
@@ -8319,67 +8512,7 @@ document.addEventListener("submit", async (e) => {
   if (e.target.id === "composer-form" && state.activeDetail) {
     e.preventDefault();
     const sid = state.activeDetail.id;
-    const prompt = String(state.draftBySession.get(sid) || "").trim();
-    const atts = getSessionAttachments(sid);
-    const snips = getSessionSnippets(sid);
-    if (atts.some((a) => a.uploading)) {
-      pushToast(wbCopy().uploadingFile || "Uploading...", false);
-      return;
-    }
-    if ((!prompt && atts.length === 0 && snips.length === 0) || state.sending) return;
-    const skills = state.selectedSkillsBySession.get(sid) || [];
-    const capabilities = state.selectedCapabilitiesBySession.get(sid) || [];
-    const eng = state.activeDetail.engine || "";
-    const model = getSavedModelPref(eng);
-    const effOpts = resolveEffortOptionsForEngine(eng, model);
-    const rawEffort = getSavedEffortPref(eng);
-    const effort = rawEffort && effOpts.includes(rawEffort) ? rawEffort : "";
-    state.sending = true;
-    state.stickyBottom = true;
-    state.openCombo = "";
-    state.openComboFromPlus = false;
-    state.ringPopoverOpen = false;
-    state.ringPopoverPinned = false;
-    render();
-    const res = await apiFetch("/api/ui/sessions/send", {
-      method: "POST",
-      body: JSON.stringify({
-        id: sid,
-        prompt,
-        skills,
-        capabilities,
-        model,
-        effort,
-        attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id })),
-        snippets: snips.map((s) => ({ title: s.title, content: s.content })),
-      }),
-    });
-    state.sending = false;
-    if (res.ok) {
-      state.draftBySession.set(sid, "");
-      state.selectedSkillsBySession.set(sid, []);
-      state.selectedCapabilitiesBySession.set(sid, []);
-      clearSessionComposerExtras(sid);
-      if (res.data?.queued) {
-        if (state.activeDetail?.id === sid) {
-          state.activeDetail = {
-            ...state.activeDetail,
-            queuedCount: Number(res.data.queuedCount || (state.activeDetail.queuedCount || 0) + 1),
-          };
-        }
-      } else {
-        applyOptimisticSendState(sid, prompt || (atts.length > 0 || snips.length > 0 ? "[附件]" : ""), res.data);
-      }
-      render();
-      void loadCockpitData({ targetId: sid }).then((ok) => {
-        if (ok && state.selectedId === sid) {
-          patchLiveRegions({ timelineChanged: true });
-        }
-      });
-    } else {
-      pushToast(res.data?.error || UI_COPY.session.sendFailed, true);
-      render();
-    }
+    await sendSessionPrompt(sid, state.draftBySession.get(sid) || "", { includeComposerExtras: true });
     return;
   }
 

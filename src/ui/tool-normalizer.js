@@ -602,48 +602,136 @@ function summarizeInlineExecScript(code) {
   return (firstMeaningful || text).replace(/\s+/g, " ").slice(0, 120);
 }
 
+function parseJsonValueSafe(rawVal, maxDepth = 2) {
+  let cur = rawVal;
+  for (let depth = 0; depth < maxDepth; depth += 1) {
+    if (typeof cur !== "string") return cur;
+    const trimmed = cur.trim();
+    if (!trimmed) return null;
+    try {
+      cur = JSON.parse(trimmed);
+    } catch {
+      return depth === 0 ? null : cur;
+    }
+  }
+  return cur;
+}
+
+function normalizeAskOptionsList(rawOptions, sanitize = defaultSanitize) {
+  const parsed = typeof rawOptions === "string" ? parseJsonValueSafe(rawOptions, 2) : rawOptions;
+  if (!Array.isArray(parsed)) return [];
+  const options = [];
+  for (const opt of parsed) {
+    if (typeof opt === "string") {
+      const label = sanitize(opt.trim());
+      if (label) options.push({ label, description: "" });
+    } else if (opt && typeof opt === "object") {
+      const label = sanitize(String(opt.label || opt.title || opt.name || opt.value || opt.text || "").trim());
+      const description = sanitize(String(opt.description || opt.desc || opt.detail || "").trim());
+      if (label || description) {
+        options.push({
+          label: label || description,
+          description: label ? description : "",
+        });
+      }
+    }
+  }
+  return options;
+}
+
+export function extractAskQuestionsPayload(rawArgs, { sanitize = defaultSanitize, fallbackPrompt = "" } = {}) {
+  const { obj } = typeof rawArgs === "object" && rawArgs !== null && !Array.isArray(rawArgs)
+    ? { obj: rawArgs }
+    : parseArgsSafe(rawArgs);
+
+  const srcObj =
+    obj && typeof obj === "object" && !Array.isArray(obj)
+      ? obj
+      : Array.isArray(obj)
+      ? { questions: obj }
+      : null;
+
+  const questions = [];
+  const rawQuestions =
+    typeof srcObj?.questions === "string"
+      ? parseJsonValueSafe(srcObj.questions, 2)
+      : srcObj?.questions;
+
+  if (Array.isArray(rawQuestions) && rawQuestions.length > 0) {
+    for (const q of rawQuestions) {
+      if (!q || typeof q !== "object") continue;
+      const header = sanitize(String(q.header || q.title || "").trim());
+      const question = sanitize(String(q.question || q.prompt || q.text || "").trim());
+      const options = normalizeAskOptionsList(q.options, sanitize);
+      const multiSelect = Boolean(q.is_multi_select ?? q.multiSelect ?? q.multi_select);
+      const allowFreeform = q.allow_freeform !== false;
+      if (question || options.length > 0) {
+        questions.push({
+          header,
+          question: question || header,
+          multiSelect,
+          allowFreeform,
+          options,
+        });
+      }
+    }
+  } else if (srcObj && (srcObj.question || srcObj.prompt || srcObj.reason || srcObj.options)) {
+    const header = sanitize(String(srcObj.header || "").trim());
+    const question = sanitize(String(srcObj.question || srcObj.prompt || srcObj.reason || fallbackPrompt || "").trim());
+    const options = normalizeAskOptionsList(srcObj.options, sanitize);
+    const multiSelect = Boolean(srcObj.is_multi_select ?? srcObj.multiSelect ?? srcObj.multi_select);
+    const allowFreeform = srcObj.allow_freeform !== false;
+    if (question || options.length > 0) {
+      questions.push({
+        header,
+        question: question || header,
+        multiSelect,
+        allowFreeform,
+        options,
+      });
+    }
+  } else if (fallbackPrompt) {
+    const cleanPrompt = sanitize(String(fallbackPrompt).trim());
+    if (cleanPrompt) {
+      questions.push({
+        header: "",
+        question: cleanPrompt,
+        multiSelect: false,
+        allowFreeform: true,
+        options: [],
+      });
+    }
+  }
+
+  if (questions.length === 0) return null;
+  return { questions };
+}
+
 function formatAskStep(obj, rawText) {
   let summary = "";
   let suffix = "";
   let optionCount = 0;
   const lines = [];
+  const parsed = extractAskQuestionsPayload(obj || rawText);
 
-  if (Array.isArray(obj?.questions) && obj.questions.length > 0) {
-    const first = obj.questions[0];
-    const header = first?.header ? `[${first.header}] ` : "";
-    summary = `${header}${String(first?.question || first?.prompt || "").trim()}`.slice(0, 130);
-    if (obj.questions.length > 1) suffix = `${obj.questions.length} Q`;
-    else if (Array.isArray(first?.options) && first.options.length > 0) {
+  if (parsed && parsed.questions.length > 0) {
+    const first = parsed.questions[0];
+    const header = first.header ? `[${first.header}] ` : "";
+    const toolLabel = obj?.toolName && !first.header ? `${obj.toolName}: ` : "";
+    summary = `${toolLabel}${header}${first.question}`.trim().slice(0, 130);
+    if (parsed.questions.length > 1) {
+      suffix = `${parsed.questions.length} Q`;
+    } else if (first.options.length > 0) {
       optionCount = first.options.length;
       suffix = `${optionCount} opts`;
     }
-    for (let i = 0; i < obj.questions.length; i += 1) {
-      const q = obj.questions[i];
-      if (!q) continue;
-      const prefix = obj.questions.length > 1 ? `${i + 1}. ` : "";
+    for (let i = 0; i < parsed.questions.length; i += 1) {
+      const q = parsed.questions[i];
+      const prefix = parsed.questions.length > 1 ? `${i + 1}. ` : "";
       const hdr = q.header ? `[${q.header}] ` : "";
-      lines.push(`${prefix}${hdr}${q.question || q.prompt || ""}`.trim());
-      if (Array.isArray(q.options)) {
-        for (const opt of q.options) {
-          if (typeof opt === "string") {
-            lines.push(`  - ${opt}`);
-          } else if (opt?.label) {
-            lines.push(`  - ${opt.label}${opt.description ? `: ${opt.description}` : ""}`);
-          }
-        }
-      }
-    }
-  } else if (obj?.question || obj?.prompt || obj?.reason) {
-    const label = obj.toolName ? `${obj.toolName}: ` : "";
-    const main = String(obj.question || obj.prompt || obj.reason).trim();
-    summary = `${label}${main}`.slice(0, 130);
-    lines.push(`${label}${main}`);
-    if (Array.isArray(obj.options)) {
-      optionCount = obj.options.length;
-      if (optionCount > 0) suffix = `${optionCount} opts`;
-      for (const opt of obj.options) {
-        if (typeof opt === "string") lines.push(`  - ${opt}`);
-        else if (opt?.label) lines.push(`  - ${opt.label}${opt.description ? `: ${opt.description}` : ""}`);
+      lines.push(`${prefix}${hdr}${q.question}`.trim());
+      for (const opt of q.options) {
+        lines.push(`  - ${opt.label}${opt.description ? `: ${opt.description}` : ""}`);
       }
     }
   } else if (rawText) {

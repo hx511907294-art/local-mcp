@@ -707,6 +707,191 @@ export function resolveRunningPhaseInfo(detail, { UI_COPY } = {}) {
   };
 }
 
+export function parseAskOptionDisplay(rawLabel) {
+  const text = String(rawLabel || "").trim();
+  const prefixMatch = text.match(/^(?:\((?:Recommended|recommended|推奨)\)|（推荐）)\s*(.+)$/);
+  if (prefixMatch && prefixMatch[1]) {
+    return { label: prefixMatch[1].trim(), recommended: true, raw: text };
+  }
+  const suffixMatch = text.match(/^(.+?)\s*(?:\((?:Recommended|recommended|推奨)\)|（推荐）)$/);
+  if (suffixMatch && suffixMatch[1]) {
+    return { label: suffixMatch[1].trim(), recommended: true, raw: text };
+  }
+  return { label: text, recommended: false, raw: text };
+}
+
+export function formatAskReplyText(questions, selectedMap) {
+  const list = Array.isArray(questions) ? questions : [];
+  if (!list.length || !selectedMap || typeof selectedMap.get !== "function") return "";
+  const answered = [];
+  for (let qIdx = 0; qIdx < list.length; qIdx += 1) {
+    const q = list[qIdx];
+    const picked = selectedMap.get(qIdx);
+    if (!q || !picked || picked.size === 0) continue;
+    const opts = Array.isArray(q.options) ? q.options : [];
+    const labels = Array.from(picked)
+      .sort((a, b) => a - b)
+      .map((oIdx) => {
+        const opt = opts[oIdx];
+        const raw = typeof opt === "string" ? opt : opt?.label || opt?.description || "";
+        return parseAskOptionDisplay(raw).label;
+      })
+      .filter(Boolean);
+    if (labels.length > 0) {
+      answered.push({ qIdx, q, labels });
+    }
+  }
+  if (answered.length === 0) return "";
+  if (list.length === 1) {
+    const first = answered[0].labels;
+    return first.length === 1 ? first[0] : first.map((l) => `- ${l}`).join("\n");
+  }
+  return answered
+    .map((entry, idx) => {
+      const label = entry.q.header || String(entry.q.question || "").slice(0, 48) || `#${entry.qIdx + 1}`;
+      return `${idx + 1}. ${label}: ${entry.labels.join(", ")}`;
+    })
+    .join("\n");
+}
+
+export function renderPendingAskCardMarkup(
+  detail,
+  {
+    UI_COPY,
+    ICONS,
+    selectedAskOptions = null,
+    canReply = Boolean(detail?.canReply),
+    canStop = Boolean(detail?.canStop),
+    sending = false,
+    stopping = false,
+  } = {}
+) {
+  if (!detail || detail.status !== "waiting") return "";
+  const questions = Array.isArray(detail.pendingQuestion?.questions) ? detail.pendingQuestion.questions : [];
+  if (questions.length === 0) return "";
+
+  const sessCopy = UI_COPY?.session || {};
+  const title = sessCopy.askCardTitle || "Awaiting Your Input";
+  const singleHint = sessCopy.askSingleHint || "Single choice";
+  const multiHint = sessCopy.askMultiHint || "Multi-select";
+  const recBadge = sessCopy.askRecommended || "Recommended";
+  const sendLabel = sessCopy.askSendReply || "Send Selected";
+  const fillLabel = sessCopy.askFillInput || "Edit in Input";
+  const hintText = sessCopy.askReplyHint || "Pick an option, type a custom reply below, or stop this session";
+  const stopLabel = stopping ? sessCopy.stopping || "Stopping..." : sessCopy.stopShort || sessCopy.stop || "Stop";
+  const stopIcon = ICONS?.stop || "";
+
+  let hasOptions = false;
+  let hasSelection = false;
+
+  const questionsHtml = questions
+    .map((q, qIdx) => {
+      const opts = Array.isArray(q?.options) ? q.options : [];
+      if (opts.length > 0) hasOptions = true;
+      const pickedSet = selectedAskOptions && typeof selectedAskOptions.get === "function" ? selectedAskOptions.get(qIdx) : null;
+      if (pickedSet && pickedSet.size > 0) hasSelection = true;
+
+      const modeTag = opts.length > 0 ? (q.multiSelect ? multiHint : singleHint) : "";
+      const qHeader = String(q?.header || "").trim();
+      const qPrompt = String(q?.question || "").trim();
+
+      const optsHtml = opts.length
+        ? `<div class="ask-options-list" role="${q.multiSelect ? "group" : "radiogroup"}" aria-label="${esc(qPrompt || title)}">
+            ${opts
+              .map((opt, oIdx) => {
+                const rawLabel = typeof opt === "string" ? opt : opt?.label || "";
+                const optDesc = typeof opt === "object" && opt ? String(opt.description || "").trim() : "";
+                const parsed = parseAskOptionDisplay(rawLabel);
+                const isSelected = Boolean(pickedSet && pickedSet.has(oIdx));
+                const checkGlyph = isSelected ? (q.multiSelect ? "✓" : "●") : "";
+                const innerHtml = `
+                  <span class="ask-opt-indicator${q.multiSelect ? " is-multi" : ""}" aria-hidden="true">${checkGlyph}</span>
+                  <span class="ask-opt-content">
+                    <span class="ask-opt-main">
+                      <span class="ask-opt-index">${oIdx + 1}.</span>
+                      <span class="ask-opt-label">${esc(parsed.label)}</span>
+                      ${parsed.recommended ? `<span class="ask-opt-badge">${esc(recBadge)}</span>` : ""}
+                    </span>
+                    ${optDesc ? `<span class="ask-opt-desc">${esc(optDesc)}</span>` : ""}
+                  </span>
+                `;
+                if (!canReply) {
+                  return `<div class="ask-option-btn is-readonly">${innerHtml}</div>`;
+                }
+                return `
+                  <button
+                    type="button"
+                    class="ask-option-btn${isSelected ? " is-selected" : ""}"
+                    data-action="toggle-ask-option"
+                    data-session-id="${esc(detail.id || "")}"
+                    data-q-idx="${qIdx}"
+                    data-opt-idx="${oIdx}"
+                    aria-pressed="${isSelected ? "true" : "false"}"
+                  >${innerHtml}</button>
+                `;
+              })
+              .join("")}
+          </div>`
+        : "";
+
+      return `
+        <div class="ask-question-item">
+          ${
+            qHeader || modeTag
+              ? `<div class="ask-q-meta">
+                  ${qHeader ? `<span class="ask-q-header">${esc(qHeader)}</span>` : ""}
+                  ${modeTag ? `<span class="ask-q-mode">${esc(modeTag)}</span>` : ""}
+                </div>`
+              : ""
+          }
+          ${qPrompt ? `<div class="ask-q-prompt">${esc(qPrompt)}</div>` : ""}
+          ${optsHtml}
+        </div>
+      `;
+    })
+    .join("");
+
+  const showSendActions = canReply && hasOptions;
+  const showStopBtn = Boolean(canStop);
+  const actionsHtml =
+    showSendActions || showStopBtn
+      ? `<div class="ask-card-actions">
+          ${
+            showSendActions
+              ? `<button type="button" class="btn btn-gold btn-compact" data-action="send-ask-reply" data-session-id="${esc(detail.id || "")}" ${
+                  hasSelection && !sending ? "" : "disabled"
+                }>${esc(sendLabel)}</button>
+                <button type="button" class="btn btn-ghost btn-compact" data-action="fill-ask-reply" data-session-id="${esc(detail.id || "")}" ${
+                  hasSelection && !sending ? "" : "disabled"
+                }>${esc(fillLabel)}</button>`
+              : ""
+          }
+          ${
+            showStopBtn
+              ? `<button type="button" class="btn btn-danger btn-compact" data-action="stop-session" ${stopping ? "disabled" : ""}>${stopIcon}<span>${esc(
+                  stopLabel
+                )}</span></button>`
+              : ""
+          }
+        </div>`
+      : "";
+
+  return `
+    <section class="ask-question-card" data-ask-session="${esc(detail.id || "")}" role="region" aria-label="${esc(title)}">
+      <div class="ask-card-head">
+        <span class="ask-card-dot" aria-hidden="true"></span>
+        <span class="ask-card-tag">${esc(title)}</span>
+        ${questions.length > 1 ? `<span class="ask-card-count">${questions.length}</span>` : ""}
+      </div>
+      <div class="ask-card-questions">${questionsHtml}</div>
+      <div class="ask-card-foot">
+        <span class="ask-card-hint">${esc(hintText)}</span>
+        ${actionsHtml}
+      </div>
+    </section>
+  `;
+}
+
 export function renderTimelineRunningBarMarkup(detail, { UI_COPY } = {}) {
   const info = resolveRunningPhaseInfo(detail, { UI_COPY });
   if (!info) return "";

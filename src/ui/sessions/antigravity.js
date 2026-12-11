@@ -4,7 +4,7 @@ import path from "node:path";
 import { readAntigravityWorkspaceMap } from "../../agents/projects.js";
 import { isUuid } from "../../agents/providers/bin-resolve.js";
 import { sanitizeSensitiveText } from "../../agents/store.js";
-import { enrichToolStepWithOutput, parseInboundCollabHeader } from "../tool-normalizer.js";
+import { enrichToolStepWithOutput, extractAskQuestionsPayload, parseInboundCollabHeader } from "../tool-normalizer.js";
 import {
   ACTIVE_MTIME_WINDOW_MS,
   MAX_SESSIONS_PER_ENGINE,
@@ -18,6 +18,21 @@ import {
   summarizeTitle,
   withSummaryCache,
 } from "./io-cache.js";
+
+function isAskQuestionToolCall(tc) {
+  if (!tc || typeof tc !== "object") return false;
+  const name = String(tc.name || "").trim().toLowerCase();
+  const type = String(tc.type || "").trim().toLowerCase();
+  return (
+    name === "ask_question" ||
+    name === "cortex_step_type_ask_question" ||
+    type === "cortex_step_type_ask_question"
+  );
+}
+
+function isClosedAskStatus(val) {
+  return /^(?:cancel(?:led|ed)?|error|failed)$/i.test(String(val || "").trim());
+}
 
 export function extractAntigravitySystemUserMessage(e) {
   if (!e || e.source !== "SYSTEM" || e.type !== "SYSTEM_MESSAGE") return "";
@@ -45,6 +60,7 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
   const toolMap = new Map();
 
   const pendingToolIds = new Set();
+  let pendingAskCall = null;
   const isRunningToken = (val) => /^(?:running|pending|in_progress)$/i.test(String(val || "").trim());
 
   const processLine = (line) => {
@@ -52,7 +68,7 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
     let e;
     try { e = JSON.parse(line); } catch { return; }
     last = e;
-    const time = e.created_at || "";
+    const time = e.created_at || e.timestamp || "";
     const isDirectUser = e.source === "USER" || e.source === "USER_EXPLICIT" || e.type === "USER_INPUT";
     const systemUserContent = isDirectUser ? "" : extractAntigravitySystemUserMessage(e);
     const userContent = isDirectUser ? String(e.content || "") : systemUserContent;
@@ -69,34 +85,82 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
       outputTokens = outTok;
       totalOutputTokens += outTok;
     }
-    if (userContent || e.type === "PLANNER_RESPONSE") {
+    if (userContent || e.type === "PLANNER_RESPONSE" || e.type === "CORTEX_STEP_TYPE_ASK_QUESTION") {
       const c = stripInjectedXml(userContent || e.content || "")
         .replace(/\*\*|__|`/g, "")
         .replace(/^#+\s*/gm, "");
       if (c) preview = c.replace(/\s+/g, " ").trim().slice(0, 140);
     }
 
-    if (e.type === "PLANNER_RESPONSE") {
-      const lineTools = Array.isArray(e.tool_calls) ? e.tool_calls : [];
-      for (const tc of lineTools) {
+    const isAskStepEntry = e.type === "CORTEX_STEP_TYPE_ASK_QUESTION";
+    const entryTools =
+      e.type === "PLANNER_RESPONSE"
+        ? Array.isArray(e.tool_calls)
+          ? e.tool_calls
+          : []
+        : isAskStepEntry
+        ? Array.isArray(e.tool_calls) && e.tool_calls.length > 0
+          ? e.tool_calls
+          : [
+              {
+                id: e.id || e.step_id || `ask_${e.step_index ?? ""}`,
+                name: "ask_question",
+                status: e.status || "",
+                args: e.args ?? e.arguments ?? e.ask_question ?? e.payload ?? e,
+              },
+            ]
+        : [];
+
+    if (isDirectUser || systemUserContent) {
+      if (pendingAskCall?.id) {
+        pendingToolIds.delete(pendingAskCall.id);
+      }
+      pendingAskCall = null;
+    } else if (e.type === "TASK_COMPLETE") {
+      pendingToolIds.clear();
+      pendingAskCall = null;
+    } else if (e.type === "PLANNER_RESPONSE" || isAskStepEntry) {
+      for (const tc of entryTools) {
         const tcId = String(tc?.id || "").trim();
         if (tcId) {
           const tcStat = String(tc?.status || "").trim().toUpperCase();
-          if (tcStat === "DONE" || tcStat === "COMPLETED" || tcStat === "ERROR") {
+          if (tcStat === "DONE" || tcStat === "COMPLETED" || tcStat === "ERROR" || tcStat === "CANCELLED" || tcStat === "CANCELED") {
             pendingToolIds.delete(tcId);
           } else {
             pendingToolIds.add(tcId);
           }
         }
       }
-    } else if ((e.type === "TOOL_RESPONSE" || e.source === "TOOL") && e.tool_call_id) {
-      const tcId = String(e.tool_call_id).trim();
+      const askTc = [...entryTools]
+        .reverse()
+        .find((tc) => isAskQuestionToolCall(tc) && !isClosedAskStatus(tc?.status));
+      if (askTc && !(isAskStepEntry && isClosedAskStatus(e.status))) {
+        pendingAskCall = {
+          id: String(askTc?.id || "").trim(),
+          name: String(askTc?.name || "ask_question").trim() || "ask_question",
+          args: askTc?.args ?? askTc?.arguments ?? e.args ?? e.arguments ?? "",
+          promptFallback: String(e.content || ""),
+          time,
+        };
+      } else {
+        if (pendingAskCall?.id) {
+          pendingToolIds.delete(pendingAskCall.id);
+        }
+        pendingAskCall = null;
+      }
+    } else if (e.type === "TOOL_RESPONSE" || e.source === "TOOL") {
+      const tcId = String(e.tool_call_id || "").trim();
       if (tcId) {
         if (isRunningToken(e.status)) {
           pendingToolIds.add(tcId);
         } else {
           pendingToolIds.delete(tcId);
+          if (pendingAskCall && pendingAskCall.id && tcId === pendingAskCall.id) {
+            pendingAskCall = null;
+          }
         }
+      } else if (pendingAskCall && !pendingAskCall.id && (!e.name || isAskQuestionToolCall({ name: e.name }))) {
+        pendingAskCall = null;
       }
     }
 
@@ -105,20 +169,19 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
       if (userContent) {
         rawItems.push({ kind: "user", text: userContent, time });
       }
-    } else if (e.type === "PLANNER_RESPONSE") {
+    } else if (e.type === "PLANNER_RESPONSE" || isAskStepEntry) {
       if (e.thought || e.thinking) {
         rawItems.push({ kind: "thinking", text: e.thought || e.thinking, time });
       }
-      const tcs = Array.isArray(e.tool_calls) ? e.tool_calls : [];
       if (e.content) {
         rawItems.push({
           kind: "assistant",
           text: e.content,
-          isStageReply: tcs.length > 0,
+          isStageReply: entryTools.length > 0,
           time,
         });
       }
-      for (const tc of tcs) {
+      for (const tc of entryTools) {
         const step = normalizeToolStep(
           {
             id: tc?.id || "",
@@ -184,10 +247,26 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
           !hasRunningToolStep))
   );
   let status = "ready";
+  let pendingQuestion = null;
   if (last) {
-    const hasAsk = lastToolCalls.some((tc) => tc?.name === "ask_question");
-    if (hasAsk && ageMs < 86_400_000) {
+    if (pendingAskCall && ageMs < 86_400_000) {
       status = "waiting";
+      const parsedAsk = extractAskQuestionsPayload(pendingAskCall.args, {
+        sanitize: sanitizeSensitiveText,
+        fallbackPrompt: stripInjectedXml(pendingAskCall.promptFallback || ""),
+      });
+      if (parsedAsk && parsedAsk.questions.length > 0) {
+        pendingQuestion = {
+          toolName: pendingAskCall.name || "ask_question",
+          stepId: pendingAskCall.id || "",
+          time: pendingAskCall.time || "",
+          questions: parsedAsk.questions,
+        };
+        if (!preview || last.type === "CORTEX_STEP_TYPE_ASK_QUESTION" || !String(last.content || "").trim()) {
+          const firstQ = parsedAsk.questions[0]?.question || "";
+          if (firstQ) preview = firstQ.replace(/\s+/g, " ").trim().slice(0, 140);
+        }
+      }
     } else if (ageMs < ACTIVE_MTIME_WINDOW_MS && (!agTerminalDone || hasRunningToolStep)) {
       status = "running";
     }
@@ -219,7 +298,7 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
     preview,
     usage,
     canReply: true,
-    canStop: status === "running",
+    canStop: status === "running" || status === "waiting",
     timeline: needFull
       ? foldTimelineItems(rawItems, {
           maxItems: 0,
@@ -230,6 +309,7 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
         })
       : undefined,
     extra: {
+      ...(pendingQuestion ? { pendingQuestion } : {}),
       ...(agTerminalDone ? { _logTerminalDone: true } : {}),
       ...(inboundCollabHint?.fromRef ? { inboundCollabHint } : {}),
     },

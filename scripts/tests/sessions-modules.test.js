@@ -659,3 +659,193 @@ test("resolveSessionTaskCalibration ignores stale _logTerminalDone until disk mt
   assert.equal(doneCalibration.canStop, false);
   assert.equal(reconcileCalls.some((c) => c.opts?.markDone === true), true);
 });
+
+test("Antigravity waiting ask_question parses stringified questions JSON, sets canStop=true, and preserves state through SQLite controller", async (t) => {
+  clearSummaryCache();
+  const home = await makeTempDir(t);
+  const agId = "bbbbbbbb-1111-4222-8333-cccccccccccc";
+  const repoDir = path.join(home, "workspace", "demo");
+  const agLogs = path.join(home, ".gemini", "antigravity", "brain", agId, ".system_generated", "logs");
+  await mkdir(repoDir, { recursive: true });
+  await mkdir(agLogs, { recursive: true });
+
+  const questionsPayload = [
+    {
+      header: "架构选型",
+      is_multi_select: false,
+      question: "桌面端 UI 与执行引擎采用哪种方案？",
+      options: [
+        "(Recommended) 自绘同构 React UI + 轻量 Host",
+        { label: "复用官方界面", description: "受限于原生 DOM 结构" },
+      ],
+    },
+  ];
+
+  const transcriptPath = path.join(agLogs, "transcript.jsonl");
+  await writeFile(
+    transcriptPath,
+    [
+      JSON.stringify({ source: "USER_EXPLICIT", type: "USER_INPUT", content: "对齐技术方案", created_at: "2026-12-11T12:00:00Z" }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "",
+        tool_calls: [
+          {
+            id: "tc_ask_1",
+            name: "ask_question",
+            args: { questions: JSON.stringify(questionsPayload) },
+          },
+        ],
+        created_at: "2026-12-11T12:00:02Z",
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  // 1. Direct parser verification (both tail summary and full detail)
+  const scanned = scanAntigravitySessions(home);
+  assert.equal(scanned.length, 1);
+  assert.equal(scanned[0].status, "waiting");
+  assert.equal(scanned[0].canStop, true);
+  assert.equal(scanned[0].canReply, true);
+  assert.equal(scanned[0].pendingQuestion?.questions?.length, 1);
+  assert.equal(scanned[0].pendingQuestion.questions[0].question, "桌面端 UI 与执行引擎采用哪种方案？");
+  assert.equal(scanned[0].pendingQuestion.questions[0].options.length, 2);
+
+  const detail = loadAntigravitySessionDetail(home, agId);
+  assert.equal(detail.status, "waiting");
+  assert.equal(detail.canStop, true);
+  assert.equal(detail.pendingQuestion?.questions?.[0]?.header, "架构选型");
+  const pg = detail.timeline.find((it) => it.kind === "process_group");
+  assert.ok(pg);
+  const askStep = pg.steps.find((s) => s.variant === "ask");
+  assert.ok(askStep);
+  assert.equal(askStep.summary.includes("[架构选型] 桌面端 UI 与执行引擎采用哪种方案？"), true);
+  assert.equal(askStep.summary.includes('\\"question\\"'), false, "process_group ask summary must not show raw escaped JSON");
+
+  // 2. CORTEX_STEP_TYPE_ASK_QUESTION entry format also parses cleanly
+  const directStepParsed = parseAntigravityEntries(
+    {
+      headLines: [JSON.stringify({ type: "USER_INPUT", source: "USER", content: "Confirm" })],
+      tailLines: [
+        JSON.stringify({
+          type: "CORTEX_STEP_TYPE_ASK_QUESTION",
+          id: "step_ask_9",
+          args: { questions: JSON.stringify([{ question: "继续部署吗？", is_multi_select: true, options: ["A", "B"] }]) },
+        }),
+      ],
+    },
+    { id: agId, logFile: transcriptPath, mtimeMs: Date.now(), needFull: true }
+  );
+  assert.equal(directStepParsed.status, "waiting");
+  assert.equal(directStepParsed.canStop, true);
+  assert.equal(directStepParsed.pendingQuestion?.questions?.[0]?.multiSelect, true);
+  assert.deepEqual(
+    directStepParsed.pendingQuestion?.questions?.[0]?.options.map((o) => o.label),
+    ["A", "B"]
+  );
+
+  // 3. resolveSessionTaskCalibration keeps canStop=true for waiting Antigravity task
+  const cal = resolveSessionTaskCalibration(
+    { acpManager: null },
+    () => {},
+    [
+      {
+        taskId: "t-wait-1",
+        engine: "antigravity",
+        sessionId: agId,
+        status: "input_required",
+        createdAt: new Date().toISOString(),
+        lastUpdatedAt: new Date().toISOString(),
+        remoteStopSupported: true,
+      },
+    ],
+    { engine: "antigravity", available: true, desktopRunning: true },
+    { status: "waiting", canStop: true },
+    Date.now()
+  );
+  assert.equal(cal.effStatus, "waiting");
+  assert.equal(cal.canStop, true);
+
+  // 4. Full sessionController + SQLite ui-cache preserves pendingQuestion & canStop=true across cold and cached reads, and clears after reply
+  const cancelCalls = [];
+  const agentHub = {
+    events: new EventEmitter(),
+    providers: new Map([
+      [
+        "antigravity",
+        {
+          probe: () => ({ engine: "antigravity", installed: true, available: true, running: true, supportsPush: true, foregroundPush: true }),
+          cancel: async (task, reason) => {
+            cancelCalls.push({ task, reason });
+            return { processKilled: true, remoteStopSupported: true, transport: "connect_rpc" };
+          },
+        },
+      ],
+    ]),
+    probeEngines: () => [{ engine: "antigravity", installed: true, available: true, running: true, supportsPush: true, foregroundPush: true }],
+    store: {
+      baseDir: path.join(home, ".local-mcp"),
+      listTasks: () => [],
+      listRegistered: () => [],
+      getTask: () => null,
+      readTaskOutput: () => ({ text: "" }),
+    },
+  };
+  const config = {
+    state: { allowAgents: true, allowedRoots: [repoDir], cwd: repoDir, disabledSessionEngines: [] },
+    resolveAllowedPath: async (p) => p,
+  };
+  const controller = sessionsEntry.createSessionController({
+    config,
+    agentHub,
+    homeDir: home,
+    dbPath: path.join(home, ".local-mcp", "ui-cache.sqlite"),
+  });
+  t.after(() => controller.close());
+
+  const listed = controller.listSessions({ force: true });
+  assert.equal(listed.sessions[0].status, "waiting");
+  assert.equal(listed.sessions[0].canStop, true);
+  assert.equal(listed.sessions[0].pendingQuestion?.questions?.length, 1);
+
+  const firstDetail = controller.getSessionDetail(`antigravity:${agId}`);
+  assert.equal(firstDetail.session.status, "waiting");
+  assert.equal(firstDetail.session.canStop, true);
+  assert.equal(firstDetail.session.pendingQuestion?.questions?.[0]?.question, "桌面端 UI 与执行引擎采用哪种方案？");
+
+  // Second read hits SQLite turn cache -> must keep canStop=true and pendingQuestion
+  const cachedDetail = controller.getSessionDetail(`antigravity:${agId}`);
+  assert.equal(cachedDetail.session.status, "waiting");
+  assert.equal(cachedDetail.session.canStop, true);
+  assert.equal(cachedDetail.session.pendingQuestion?.questions?.[0]?.question, "桌面端 UI 与执行引擎采用哪种方案？");
+
+  // Stop while waiting calls provider.cancel cleanly
+  const stopRes = await controller.stopSession({ id: `antigravity:${agId}` });
+  assert.equal(stopRes.ok, true);
+  assert.equal(stopRes.stopped, true);
+  assert.equal(cancelCalls.length, 1);
+
+  // Answered transcript clears pendingQuestion and sets canStop=false
+  await writeFile(
+    transcriptPath,
+    [
+      JSON.stringify({ source: "USER_EXPLICIT", type: "USER_INPUT", content: "对齐技术方案" }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "",
+        tool_calls: [{ id: "tc_ask_1", name: "ask_question", args: { questions: JSON.stringify(questionsPayload) } }],
+      }),
+      JSON.stringify({ source: "USER", type: "USER_INPUT", content: "选第一个方案" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "好的，已确认方案。", tool_calls: [] }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  clearSummaryCache();
+  const answeredList = controller.listSessions({ force: true });
+  assert.equal(answeredList.sessions[0].status, "ready");
+  assert.equal(answeredList.sessions[0].canStop, false);
+  assert.equal(answeredList.sessions[0].pendingQuestion, null);
+});

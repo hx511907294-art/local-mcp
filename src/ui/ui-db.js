@@ -294,6 +294,7 @@ export function openUiDb(dbPath) {
     const clean = {
       canReply: Boolean(s.canReply),
       canStop: Boolean(s.canStop),
+      ...(s.pendingQuestion ? { pendingQuestion: s.pendingQuestion } : {}),
       ...(s.acpSupported ? { acpSupported: true } : {}),
       ...(s.foregroundPush ? { foregroundPush: true } : {}),
       ...(s.queueSupported ? { queueSupported: true } : {}),

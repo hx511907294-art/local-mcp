@@ -361,7 +361,9 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
     isLiveAcp,
     pendingPermission,
     canStop: Boolean(
-      effStatus === "running" && (hasAlivePid || isLiveAcp || authTask.remoteStopSupported || supportsSessionRemoteStop)
+      (effStatus === "running" ||
+        (effStatus === "waiting" && (authTask.engine === "antigravity" || existing?.canStop || isLiveAcp || hasAlivePid))) &&
+        (hasAlivePid || isLiveAcp || authTask.remoteStopSupported || supportsSessionRemoteStop)
     ),
     taskUpdatedMs,
   };

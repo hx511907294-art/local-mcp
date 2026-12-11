@@ -55,6 +55,7 @@ export function createDetailLoader({
                 activeTaskId: task.taskId,
                 canStop: cal.canStop,
                 pendingPermission: cal.pendingPermission,
+                pendingQuestion: cal.effStatus === "waiting" ? existing.pendingQuestion ?? null : null,
               }
             : {}),
           queuedCount: q.length,
@@ -127,13 +128,18 @@ export function createDetailLoader({
       uiDb.hasValidTurns(cleanId, fp.mtimeMs, fp.size, TURNS_PARSER_VERSION)
     ) {
       const dbRow = uiDb.getSession(cleanId) || existing;
+      const mergedStatus = existing.status || dbRow.status;
       const merged = {
         ...existing,
         ...dbRow,
-        status: existing.status || dbRow.status,
+        status: mergedStatus,
         activeTaskId: existing.activeTaskId || dbRow.activeTaskId,
         pendingPermission: existing.pendingPermission ?? dbRow.pendingPermission ?? null,
-        canStop: Boolean((existing.status || dbRow.status) === "running" && (existing.canStop || dbRow.canStop)),
+        pendingQuestion: mergedStatus === "waiting" ? existing.pendingQuestion ?? dbRow.pendingQuestion ?? null : null,
+        canStop: Boolean(
+          (mergedStatus === "running" || (mergedStatus === "waiting" && engine === "antigravity")) &&
+            (existing.canStop || dbRow.canStop || (mergedStatus === "waiting" && engine === "antigravity"))
+        ),
         queuedCount: q.length,
         queuedItems: q,
       };
@@ -166,7 +172,8 @@ export function createDetailLoader({
           activeTaskId: existing.activeTaskId || detailed.activeTaskId,
           transport: existing.transport || detailed.transport,
           pendingPermission: existing.pendingPermission ?? detailed.pendingPermission ?? null,
-          canStop: Boolean(detailed.status === "running" && (existing.canStop || detailed.canStop)),
+          pendingQuestion: detailed.status === "waiting" ? detailed.pendingQuestion ?? existing.pendingQuestion ?? null : null,
+          canStop: Boolean(detailed.canStop || (detailed.status === "running" && existing.canStop)),
         }
       : detailed || (existing ? { ...existing } : null);
 
@@ -179,6 +186,9 @@ export function createDetailLoader({
         merged.activeTaskId = cal.authTask.taskId;
         merged.canStop = cal.canStop;
         merged.pendingPermission = cal.pendingPermission;
+        if (cal.effStatus !== "waiting") {
+          merged.pendingQuestion = null;
+        }
       }
     }
     attachReplyCapabilities([merged], snap.probeMap, snap.registered);

@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 export const ACTIVE_MTIME_WINDOW_MS = 85_000;
 export const MAX_SESSIONS_PER_ENGINE = 500;
 export const DAY_MS = 86_400_000;
-export const TURNS_PARSER_VERSION = 4;
+export const TURNS_PARSER_VERSION = 5;
 
 export function cleanToolOutput(rawOutput) {
   return cleanToolOutputBase(rawOutput, sanitizeSensitiveText);

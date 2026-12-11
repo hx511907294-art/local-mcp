@@ -79,6 +79,9 @@ export function createSnapshotStore({
         if (authTask.transport) existing.transport = authTask.transport;
         existing.status = effStatus;
         existing.pendingPermission = pendingPermission;
+        if (effStatus !== "waiting") {
+          existing.pendingQuestion = null;
+        }
         existing.canStop = canStop;
         if (
           (effStatus === "running" || effStatus === "waiting" || (authTask.status === "completed" && taskUpdatedMs > (existing.mtimeMs || 0))) &&
@@ -132,8 +135,12 @@ export function createSnapshotStore({
             session.status = "ready";
             session.canStop = false;
             session.pendingPermission = null;
+            session.pendingQuestion = null;
             touched.push(session);
-          } else if (session.status === "running" && (session.engine === "antigravity" || session.engine === "dsh")) {
+          } else if (
+            (session.status === "running" && (session.engine === "antigravity" || session.engine === "dsh")) ||
+            (session.status === "waiting" && session.engine === "antigravity")
+          ) {
             session.canStop = true;
           }
         } else if (session.canStop) {

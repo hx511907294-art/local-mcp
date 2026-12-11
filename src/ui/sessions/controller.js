@@ -182,6 +182,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
             canStop: live.canStop,
             activeTaskId: live.activeTaskId || s.activeTaskId,
             pendingPermission: live.pendingPermission ?? s.pendingPermission ?? null,
+            pendingQuestion: (live.status || s.status) === "waiting" ? live.pendingQuestion ?? s.pendingQuestion ?? null : null,
           }
         : {
             ...s,

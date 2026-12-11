@@ -41,9 +41,13 @@ import {
   resolveToastDuration,
 } from "../src/ui/public/toast-queue.js";
 
-const { isProcessGroupOpen, resolveRunningPhaseInfo, renderTimelineRunningBarMarkup } = await import(
-  "../src/ui/public/turn-timeline.js"
-);
+const {
+  formatAskReplyText,
+  isProcessGroupOpen,
+  renderPendingAskCardMarkup,
+  renderTimelineRunningBarMarkup,
+  resolveRunningPhaseInfo,
+} = await import("../src/ui/public/turn-timeline.js");
 
 test("turn-folding and isProcessGroupOpen stay open while running or before final reply settles, and preserve manual toggles", () => {
   const runningItems = [
@@ -650,9 +654,9 @@ test("UI contract: single-slot mutually-exclusive stop/send button switches on d
   const cssSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "styles.css"), "utf8");
 
   assert.equal(
-    appSrc.includes("if (isRunning && detail?.canStop && !hasPayload)"),
+    appSrc.includes("if (isStoppable && detail?.canStop && !hasPayload)"),
     true,
-    "Single-slot stop button must activate when running, stoppable, and composer has no payload"
+    "Single-slot stop button must activate when running/waiting, stoppable, and composer has no payload"
   );
   assert.match(cssSrc, /\.timeline-running-bar\s*\{/);
   assert.match(cssSrc, /\.composer-send-btn\.is-stop\s*\{/);
@@ -744,6 +748,13 @@ test("UI contract: single-slot mutually-exclusive stop/send button switches on d
 
   // 4. Ready session hides emergency stop button and mode hint, shows send button
   const readyDetail = { id: "codex:1", engine: "codex", status: "ready", canStop: false, canReply: true };
+  assert.match(h.renderComposerActionButtonsMarkup(readyDetail), /type="submit"/);
+
+  // 5. Waiting Antigravity session with canStop=true shows stop when empty and send when drafted
+  const waitingDetail = { id: "antigravity:wait1", engine: "antigravity", status: "waiting", canStop: true, canReply: true };
+  assert.match(h.renderComposerActionButtonsMarkup(waitingDetail), /data-action="stop-session"/);
+  state.draftBySession.set("antigravity:wait1", "Confirmed option A");
+  assert.match(h.renderComposerActionButtonsMarkup(waitingDetail), /type="submit"[^>]*composer-send-btn/);
   assert.equal(h.renderComposerStopButtonMarkup(readyDetail), "");
   assert.equal(h.renderComposerModeHintMarkup(readyDetail), "");
   assert.match(h.renderComposerActionButtonsMarkup(readyDetail), /type="submit"[^>]*composer-send-btn/);
@@ -1321,4 +1332,166 @@ test("POST /api/ui/sessions/send immediately pushes running session_delta to SSE
 
   sseAbort.abort();
   await pump;
+});
+
+test("renderPendingAskCardMarkup, formatAskReplyText, tri-lingual copy, and waiting stop API work end-to-end", async (t) => {
+  const sampleQuestions = [
+    {
+      header: "架构方案",
+      question: "请选择桌面端架构：",
+      multiSelect: false,
+      options: [
+        { label: "(Recommended) 自绘同构 UI", description: "100% 样式一致" },
+        { label: "复用官方界面", description: "受限于原生 DOM" },
+      ],
+    },
+    {
+      header: "附加能力",
+      question: "需要启用的插件？",
+      multiSelect: true,
+      options: [
+        { label: "日志分析", description: "" },
+        { label: "文件对比", description: "" },
+      ],
+    },
+  ];
+
+  // 1. Tri-lingual copy & card rendering (only when status === waiting)
+  for (const locale of ["zh", "en", "ja"]) {
+    const copy = getUiCopy(locale);
+    assert.ok(copy.session.askCardTitle);
+    assert.ok(copy.session.askSendReply);
+    assert.ok(copy.session.askFillInput);
+
+    const idleHtml = renderPendingAskCardMarkup(
+      { id: "antigravity:ag1", status: "ready", pendingQuestion: { questions: sampleQuestions } },
+      { UI_COPY: copy, ICONS: { stop: "<svg/>" }, canReply: true, canStop: false }
+    );
+    assert.equal(idleHtml, "");
+
+    const sel = new Map([
+      [0, new Set([0])],
+      [1, new Set([0, 1])],
+    ]);
+    const waitHtml = renderPendingAskCardMarkup(
+      { id: "antigravity:ag1", status: "waiting", canReply: true, canStop: true, pendingQuestion: { questions: sampleQuestions } },
+      { UI_COPY: copy, ICONS: { stop: "<svg/>" }, selectedAskOptions: sel, canReply: true, canStop: true }
+    );
+    assert.match(waitHtml, /class="ask-question-card"/);
+    assert.ok(waitHtml.includes(copy.session.askCardTitle));
+    assert.ok(waitHtml.includes("请选择桌面端架构："));
+    assert.ok(waitHtml.includes("自绘同构 UI"));
+    assert.ok(waitHtml.includes(copy.session.askRecommended));
+    assert.ok(waitHtml.includes('data-action="stop-session"'));
+    assert.ok(waitHtml.includes('data-action="send-ask-reply"'));
+    assert.ok(waitHtml.includes('data-action="fill-ask-reply"'));
+    assert.equal(waitHtml.includes('disabled'), false, "Selected option must enable Send/Fill buttons");
+  }
+
+  // 2. Reply text formatting for single-select, multi-select, and multi-question
+  assert.equal(
+    formatAskReplyText([sampleQuestions[0]], new Map([[0, new Set([0])]])),
+    "自绘同构 UI"
+  );
+  assert.equal(
+    formatAskReplyText([sampleQuestions[1]], new Map([[1 - 1, new Set([0, 1])]])),
+    "- 日志分析\n- 文件对比"
+  );
+  assert.equal(
+    formatAskReplyText(sampleQuestions, new Map([[0, new Set([1])], [1, new Set([0, 1])]])),
+    "1. 架构方案: 复用官方界面\n2. 附加能力: 日志分析, 文件对比"
+  );
+
+  // 3. computeSessionDeltaSignature changes when pendingQuestion changes
+  const sigA = computeSessionDeltaSignature({ id: "antigravity:1", status: "waiting", canStop: true, pendingQuestion: { stepId: "s1", questions: [sampleQuestions[0]] } });
+  const sigB = computeSessionDeltaSignature({ id: "antigravity:1", status: "waiting", canStop: true, pendingQuestion: { stepId: "s2", questions: sampleQuestions } });
+  assert.notEqual(sigA, sigB);
+
+  // 4. Live HTTP /api/ui/sessions/:id + /api/ui/sessions/stop on a waiting Antigravity session
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-ag-ask-http-"));
+  const home = path.join(tmpRoot, "home");
+  const repo = path.join(tmpRoot, "repo");
+  const agSid = "cccccccc-1111-4222-8333-dddddddddddd";
+  const agLogs = path.join(home, ".gemini", "antigravity", "brain", agSid, ".system_generated", "logs");
+  mkdirSync(agLogs, { recursive: true });
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(
+    path.join(agLogs, "transcript.jsonl"),
+    [
+      JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Ask user" }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "",
+        tool_calls: [
+          {
+            id: "tc_wait_1",
+            name: "ask_question",
+            args: { questions: JSON.stringify([{ question: "是否继续发布？", is_multi_select: false, options: ["继续", "暂停"] }]) },
+          },
+        ],
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  let cancelCount = 0;
+  const agProvider = {
+    probe: () => ({ engine: "antigravity", installed: true, available: true, running: true, supportsPush: true, foregroundPush: true }),
+    cancel: async () => {
+      cancelCount += 1;
+      return { processKilled: true, remoteStopSupported: true, transport: "connect_rpc" };
+    },
+  };
+  const config = createRuntimeConfig({
+    cwd: repo,
+    env: { SECRET_KEY: "ask-http-secret", CONNECTION_MODE: "local", LOCAL_CONTROL_ROOTS: repo },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: repo,
+    getAllowedRoots: () => [repo],
+    resolveAllowedCwd: async (p) => p || repo,
+    audit: async () => {},
+    providers: new Map([["antigravity", agProvider]]),
+  });
+  const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath: "" });
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    void router.handle(req, res, u);
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(async () => {
+    router.close();
+    await hub.close();
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(r));
+    rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  const sessionKey = `antigravity:${agSid}`;
+  const detailRes = await fetch(`${origin}/api/ui/sessions?detail=${encodeURIComponent(sessionKey)}`);
+  assert.equal(detailRes.status, 200);
+  const detailJson = await detailRes.json();
+  assert.equal(detailJson.session.status, "waiting");
+  assert.equal(detailJson.session.canStop, true);
+  assert.equal(detailJson.session.pendingQuestion?.questions?.[0]?.question, "是否继续发布？");
+  assert.deepEqual(
+    detailJson.session.pendingQuestion?.questions?.[0]?.options?.map((o) => o.label),
+    ["继续", "暂停"]
+  );
+
+  const stopRes = await fetch(`${origin}/api/ui/sessions/stop`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: sessionKey }),
+  });
+  assert.equal(stopRes.status, 200);
+  const stopJson = await stopRes.json();
+  assert.equal(stopJson.stopped, true);
+  assert.equal(cancelCount, 1);
 });

@@ -25,7 +25,10 @@ export function computeSessionDeltaSignature(session) {
     })
     .join("|");
   const permId = session.pendingPermission?.requestId || "";
-  return `${session.version || ""}|${session.status || ""}|${session.canStop ? 1 : 0}|${permId}|${session.queuedCount || 0}|${session.totalTurns || 0}|${session.oldestSeq || 0}-${session.newestSeq || 0}|${tailSig}`;
+  const askSig = session.pendingQuestion
+    ? `${session.pendingQuestion.stepId || ""}:${(session.pendingQuestion.questions || []).length}:${(session.pendingQuestion.questions?.[0]?.question || "").slice(0, 24)}`
+    : "";
+  return `${session.version || ""}|${session.status || ""}|${session.canStop ? 1 : 0}|${permId}|${askSig}|${session.queuedCount || 0}|${session.totalTurns || 0}|${session.oldestSeq || 0}-${session.newestSeq || 0}|${tailSig}`;
 }
 
 export function buildSessionDeltaEvent(session, reason = "delta") {
@@ -39,6 +42,7 @@ export function buildSessionDeltaEvent(session, reason = "delta") {
     canReply: Boolean(session.canReply),
     canStop: Boolean(session.canStop),
     pendingPermission: session.pendingPermission || null,
+    pendingQuestion: session.pendingQuestion || null,
     queuedCount: Number(session.queuedCount || 0),
     queuedItems: Array.isArray(session.queuedItems) ? session.queuedItems : [],
     totalTurns: Number(session.totalTurns || timeline.length),

@@ -162,6 +162,22 @@ function buildCleanTunnelEnv(baseEnv = process.env) {
   return env;
 }
 
+function isCloudflareAuthInvalidCacheError(text) {
+  const msg = String(text || "");
+  return /(?:tunnel\s+(?:[0-9a-f-]+\s+)?(?:not\s+found|deleted|does\s+not\s+exist|was\s+not\s+found)|failed\s+to\s+(?:get|find|load)\s+tunnel|invalid\s+tunnel(?:\s+(?:id|secret|token|credentials))?|provided\s+tunnel\s+(?:token|secret)\s+is\s+not\s+valid|failed\s+to\s+parse\s+credentials|credentials\s+(?:file\s+)?(?:not\s+found|invalid|mismatch|missing)|tunnel\s+secret|unauthorized|authentication\s+failed|error\s*(?:code\s*[=:]\s*)?1003\b)/i.test(
+    msg
+  );
+}
+
+function isCloudflareControlPlaneOrNonProtocolError(err, msg) {
+  if (err?.cfControlPlaneError) return true;
+  if (err?.cfEnteredTunnelRun === false) return true;
+  if (err?.cfTunnelRegistered) return true;
+  return /429|限流|cert|凭证|绑定域名|未填写|授权登录|取消授权|already exists|no such host|tunnel list|tunnel create|tunnel route|tunnel not found|tunnel.*deleted|does not exist|unauthorized|invalid tunnel|provided tunnel token|failed to parse credentials|cloudflare api|api error|rate limit/i.test(
+    String(msg || "")
+  );
+}
+
 function isTunnelTransportError(err) {
   if (!err) return false;
   let cur = err;
@@ -4652,8 +4668,9 @@ class RuntimeManager extends EventEmitter {
 
   async authorizeCloudflareLogin({ reset = false } = {}) {
     const cfBin = this.resolveCloudflaredBinary();
-    const certPath = path.join(os.homedir(), ".cloudflared", "cert.pem");
+    const certPath = path.join(this.cfConfigDir || path.join(os.homedir(), ".cloudflared"), "cert.pem");
     if (reset && fs.existsSync(certPath)) {
+      this.clearCloudflareAuthTunnelState();
       try {
         fs.unlinkSync(certPath);
       } catch {}
@@ -4820,6 +4837,154 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
+  writeTunnelRuntimeState(payload) {
+    if (!this.tunnelStatePath) return false;
+    const clean =
+      payload && typeof payload === "object" && !Array.isArray(payload) ? { ...payload } : {};
+    if (Object.keys(clean).length === 0) {
+      try {
+        fs.rmSync(this.tunnelStatePath, { force: true });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    try {
+      fs.mkdirSync(path.dirname(this.tunnelStatePath), { recursive: true });
+      const tmp = `${this.tunnelStatePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(clean, null, 2) + "\n", "utf8");
+      fs.renameSync(tmp, this.tunnelStatePath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  isValidCloudflareCredentialsFile(credFile, expectedTunnelId = "") {
+    const cleanPath = String(credFile || "").trim();
+    if (!cleanPath || !fs.existsSync(cleanPath)) return false;
+    try {
+      const raw = fs.readFileSync(cleanPath, "utf8").replace(/^\uFEFF/, "");
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+      const fileTunnelId = String(parsed.TunnelID || parsed.tunnel_id || "").trim();
+      const expected = String(expectedTunnelId || "").trim();
+      if (expected && fileTunnelId && fileTunnelId.toLowerCase() !== expected.toLowerCase()) {
+        return false;
+      }
+      const hasSecretOrAccount = Boolean(
+        String(parsed.TunnelSecret || parsed.tunnel_secret || "").trim() ||
+          String(parsed.AccountTag || parsed.account_tag || "").trim()
+      );
+      return Boolean(fileTunnelId || hasSecretOrAccount);
+    } catch {
+      return false;
+    }
+  }
+
+  getCloudflareAuthTunnelState() {
+    const state = this.readTunnelRuntimeState();
+    const entry = state?.cloudflareAuth;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+    return entry;
+  }
+
+  getReusableCloudflareAuthTunnelState(tunnelName, hostname) {
+    const entry = this.getCloudflareAuthTunnelState();
+    if (!entry) return null;
+    const cleanName = String(tunnelName || "").trim();
+    const cleanHost = String(hostname || "").trim().toLowerCase();
+    const entryName = String(entry.tunnelName || "").trim();
+    const entryHost = String(entry.hostname || "").trim().toLowerCase();
+    const tunnelId = String(entry.tunnelId || "").trim();
+    const credentialsFile = String(entry.credentialsFile || "").trim();
+    if (!cleanName || !cleanHost || !tunnelId || !credentialsFile) return null;
+    if (entryName !== cleanName || entryHost !== cleanHost) return null;
+    if (!this.isValidCloudflareCredentialsFile(credentialsFile, tunnelId)) return null;
+    return {
+      tunnelName: entryName,
+      tunnelId,
+      credentialsFile,
+      hostname: String(entry.hostname || "").trim(),
+      verifiedAt: Number(entry.verifiedAt) || 0,
+    };
+  }
+
+  saveCloudflareAuthTunnelState({ tunnelName, tunnelId, credentialsFile, hostname, now = Date.now() } = {}) {
+    const cleanName = String(tunnelName || "").trim();
+    const cleanId = String(tunnelId || "").trim();
+    const cleanCred = String(credentialsFile || "").trim();
+    const cleanHost = String(hostname || "").trim();
+    if (!cleanName || !cleanId || !cleanCred || !cleanHost) return false;
+    const existing = this.readTunnelRuntimeState() || {};
+    return this.writeTunnelRuntimeState({
+      ...existing,
+      cloudflareAuth: {
+        tunnelName: cleanName,
+        tunnelId: cleanId,
+        credentialsFile: cleanCred,
+        hostname: cleanHost,
+        verifiedAt: now,
+      },
+    });
+  }
+
+  clearCloudflareAuthTunnelState() {
+    const existing = this.readTunnelRuntimeState();
+    if (!existing || !("cloudflareAuth" in existing)) return false;
+    const next = { ...existing };
+    delete next.cloudflareAuth;
+    return this.writeTunnelRuntimeState(next);
+  }
+
+  findLocalCloudflareAuthFallback(tunnelName, cfDir, { bypassTunnelCache = false } = {}) {
+    if (bypassTunnelCache) return null;
+    const cleanName = String(tunnelName || "").trim();
+    if (!cleanName) return null;
+    const cached = this.getCloudflareAuthTunnelState();
+    if (
+      cached &&
+      String(cached.tunnelName || "").trim() === cleanName &&
+      String(cached.tunnelId || "").trim() &&
+      this.isValidCloudflareCredentialsFile(cached.credentialsFile, cached.tunnelId)
+    ) {
+      return {
+        tunnelId: String(cached.tunnelId).trim(),
+        credentialsFile: String(cached.credentialsFile).trim(),
+        source: "tunnel-state",
+      };
+    }
+
+    const cfgPath = this.artifactDir ? path.join(this.artifactDir, "cf-auth-session.yml") : "";
+    if (cfgPath && fs.existsSync(cfgPath)) {
+      try {
+        const ymlText = fs.readFileSync(cfgPath, "utf8");
+        const nameMatch = ymlText.match(/^#\s*tunnel-name:\s*([^\r\n]+)$/m);
+        const recordedName = nameMatch ? String(nameMatch[1] || "").trim() : "";
+        if (!recordedName || recordedName === cleanName) {
+          const idMatch = ymlText.match(/^tunnel:\s*([^\r\n#]+)$/m);
+          const cfgTunnelId = idMatch ? String(idMatch[1] || "").trim() : "";
+          if (cfgTunnelId) {
+            const credMatch = ymlText.match(/^credentials-file:\s*([^\r\n#]+)$/m);
+            const candidateCred = credMatch
+              ? String(credMatch[1] || "").trim()
+              : path.join(cfDir, `${cfgTunnelId}.json`);
+            if (this.isValidCloudflareCredentialsFile(candidateCred, cfgTunnelId)) {
+              return {
+                tunnelId: cfgTunnelId,
+                credentialsFile: candidateCred,
+                source: "cf-auth-session.yml",
+              };
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed legacy session yaml.
+      }
+    }
+    return null;
+  }
+
   getPreferredCloudflareProtocol(now = Date.now()) {
     const state = this.readTunnelRuntimeState();
     if (!state) return CLOUDFLARE_TUNNEL_PROTOCOL;
@@ -4847,31 +5012,34 @@ class RuntimeManager extends EventEmitter {
       Number.isFinite(Number(ttlMs)) && Number(ttlMs) > 0
         ? Number(ttlMs)
         : CLOUDFLARE_PROTOCOL_PREF_TTL_MS;
+    const existing = this.readTunnelRuntimeState() || {};
     const payload = {
+      ...existing,
       preferredCloudflareProtocol: "http2",
       updatedAt: now,
       expiresAt: now + safeTtlMs,
       reason: String(reason || ""),
     };
-    try {
-      fs.mkdirSync(path.dirname(this.tunnelStatePath), { recursive: true });
-      const tmp = `${this.tunnelStatePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + "\n", "utf8");
-      fs.renameSync(tmp, this.tunnelStatePath);
-      return true;
-    } catch {
-      return false;
-    }
+    return this.writeTunnelRuntimeState(payload);
   }
 
   clearCloudflareProtocolPreference() {
     if (!this.tunnelStatePath) return false;
-    try {
-      fs.rmSync(this.tunnelStatePath, { force: true });
-      return true;
-    } catch {
-      return false;
+    const existing = this.readTunnelRuntimeState();
+    if (!existing) {
+      try {
+        fs.rmSync(this.tunnelStatePath, { force: true });
+        return true;
+      } catch {
+        return false;
+      }
     }
+    const next = { ...existing };
+    delete next.preferredCloudflareProtocol;
+    delete next.updatedAt;
+    delete next.expiresAt;
+    delete next.reason;
+    return this.writeTunnelRuntimeState(next);
   }
 
   async _connectSingleTunnelProvider(candidate, gen, port, secret, verifyDetail = "正在验证公网端到端握手") {
@@ -4922,10 +5090,16 @@ class RuntimeManager extends EventEmitter {
           await this.killTunnelOnly();
           return "";
         }
+        if (candidate === "cloudflare_auth" && spawnedChild?._cfAuthTunnelInfo) {
+          this.saveCloudflareAuthTunnelState(spawnedChild._cfAuthTunnelInfo);
+        }
         return origin;
       } catch (err) {
         err.cfTunnelRegistered = Boolean(err.cfTunnelRegistered || spawnedChild?._tunnelRegistered);
         err.cfQuicFailure = Boolean(err.cfQuicFailure || spawnedChild?._cfQuicFailure);
+        if (spawnedChild?._cfEnteredTunnelRun && !err.cfControlPlaneError) {
+          err.cfEnteredTunnelRun = true;
+        }
         await this.killTunnelOnly();
         throw err;
       }
@@ -4945,13 +5119,16 @@ class RuntimeManager extends EventEmitter {
       const origin = await attemptWithProtocol(initialProtocol, {
         fastAutoProbe: initialProtocol === "auto",
       });
-      if (initialProtocol === "auto" && origin && this.tunnelStatePath && fs.existsSync(this.tunnelStatePath)) {
-        this.clearCloudflareProtocolPreference();
+      if (initialProtocol === "auto" && origin) {
+        const curState = this.readTunnelRuntimeState();
+        if (curState?.preferredCloudflareProtocol) {
+          this.clearCloudflareProtocolPreference();
+        }
       }
       return origin;
     } catch (err) {
       const msg = String(err instanceof Error ? err.message : err || "");
-      const isNonProtocolError = /429|限流|cert|凭证|绑定域名|未填写|授权登录|取消授权/i.test(msg);
+      const isNonProtocolError = isCloudflareControlPlaneOrNonProtocolError(err, msg);
 
       if (initialProtocol === "http2") {
         if (this.generation !== gen || isNonProtocolError) {
@@ -5304,131 +5481,196 @@ class RuntimeManager extends EventEmitter {
 
   async spawnCloudflareAuthTunnel(gen, port, options = {}) {
     const protocol = options.protocol === "http2" ? "http2" : CLOUDFLARE_TUNNEL_PROTOCOL;
+    const markControlPlaneError = (err) => {
+      const wrapped = err instanceof Error ? err : new Error(String(err || "Cloudflare 控制面准备失败"));
+      wrapped.cfControlPlaneError = true;
+      wrapped.cfEnteredTunnelRun = false;
+      return wrapped;
+    };
+
     if (!this.hasCloudflareCert()) {
       this.phaseDetail = "请在浏览器中点击授权 (仅此一次)";
       this.emitState();
-      await this.authorizeCloudflareLogin();
+      try {
+        await this.authorizeCloudflareLogin();
+      } catch (err) {
+        throw markControlPlaneError(err);
+      }
       if (this.generation !== gen) return "";
     }
     const hostname = String(this.settings.cfAuthHostname || "").trim();
     if (!hostname) {
-      throw new Error("请在设置中填写一次绑定域名");
+      throw markControlPlaneError(new Error("请在设置中填写一次绑定域名"));
     }
 
     const cfBin = this.resolveCloudflaredBinary();
     const cfDir = this.cfConfigDir || path.join(os.homedir(), ".cloudflared");
     const isActiveTunnel = (t) => Boolean(t?.id) && (!t.deleted_at || String(t.deleted_at).startsWith("0001-01-01"));
-    const hasLocalCred = (id) => Boolean(id) && fs.existsSync(path.join(cfDir, `${id}.json`));
+    const hasLocalCred = (id) => Boolean(id) && this.isValidCloudflareCredentialsFile(path.join(cfDir, `${id}.json`), id);
     let tunnelName = String(this.settings.cfAuthTunnelName || "mcp-local-control").trim() || "mcp-local-control";
-
-    this.phaseDetail = "正在准备 Cloudflare 命名隧道";
-    this.emitState();
-
-    let activeTunnels = [];
     const cfEnv = buildCleanTunnelEnv();
-    try {
-      const { stdout } = await execFileAsync(cfBin, ["tunnel", "list", "--output", "json"], {
-        env: cfEnv,
-        timeout: 12000,
-        windowsHide: true,
-      });
-      const rawOut = String(stdout || "");
-      const arrIdx = rawOut.indexOf("[");
-      const parsed = arrIdx >= 0 ? JSON.parse(rawOut.slice(arrIdx)) : [];
-      if (Array.isArray(parsed)) {
-        activeTunnels = parsed.filter(isActiveTunnel);
-      }
-    } catch {}
 
     let tunnelId = "";
-    const exactMatch = activeTunnels.find((t) => t.name === tunnelName && hasLocalCred(t.id));
-    if (exactMatch) {
-      tunnelId = exactMatch.id;
-    } else {
-      const hostSlug = String(os.hostname() || "")
-        .toLowerCase()
-        .replace(/\.local$/i, "")
-        .replace(/[^a-z0-9-]+/g, "-")
-        .replace(/^-+|-+$/g, "")
-        .slice(0, 20);
-      const hostTunnelName = hostSlug ? `mcp-local-control-${hostSlug}` : "";
-      const hostMatch = hostTunnelName
-        ? activeTunnels.find((t) => t.name === hostTunnelName && hasLocalCred(t.id))
-        : null;
-      if (hostMatch) {
-        tunnelName = hostTunnelName;
-        tunnelId = hostMatch.id;
-        this.saveSettings({ cfAuthTunnelName: tunnelName });
+    let credFile = "";
+    let usedFastCache = false;
+    if (!options.bypassTunnelCache) {
+      const cachedAuth = this.getReusableCloudflareAuthTunnelState(tunnelName, hostname);
+      if (cachedAuth) {
+        tunnelId = cachedAuth.tunnelId;
+        credFile = cachedAuth.credentialsFile;
+        usedFastCache = true;
+        this.writeAppLog(
+          "info",
+          `Cloudflare auth fast-reconnect reusing cached tunnel ${tunnelName} (${tunnelId}) for ${hostname}`
+        );
       }
     }
 
-    if (!tunnelId) {
-      const remoteNames = new Set(activeTunnels.map((t) => t.name));
-      if (remoteNames.has(tunnelName)) {
-        const hostSlug = String(os.hostname() || "host")
-          .toLowerCase()
-          .replace(/\.local$/i, "")
-          .replace(/[^a-z0-9-]+/g, "-")
-          .replace(/^-+|-+$/g, "")
-          .slice(0, 18) || "host";
-        let candidate = `mcp-local-control-${hostSlug}`;
-        if (remoteNames.has(candidate)) {
-          candidate = `mcp-local-control-${hostSlug}-${crypto.randomBytes(2).toString("hex")}`;
+    if (!usedFastCache) {
+      this.phaseDetail = "正在准备 Cloudflare 命名隧道";
+      this.emitState();
+
+      let activeTunnels = [];
+      let listFailedErr = null;
+      try {
+        const { stdout } = await execFileAsync(cfBin, ["tunnel", "list", "--output", "json"], {
+          env: cfEnv,
+          timeout: 12000,
+          windowsHide: true,
+        });
+        const rawOut = String(stdout || "");
+        const arrIdx = rawOut.indexOf("[");
+        const parsed = arrIdx >= 0 ? JSON.parse(rawOut.slice(arrIdx)) : null;
+        if (!Array.isArray(parsed)) {
+          throw new Error("Cloudflare tunnel list 返回格式无效");
         }
-        tunnelName = candidate;
+        activeTunnels = parsed.filter(isActiveTunnel);
+      } catch (err) {
+        listFailedErr = err instanceof Error ? err : new Error(String(err || "tunnel list failed"));
       }
 
-      const { stdout, stderr } = await execFileAsync(cfBin, ["tunnel", "create", tunnelName], {
-        env: cfEnv,
-        timeout: 15000,
-        windowsHide: true,
-      });
-      const m = `${stdout}\n${stderr}`.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
-      if (!m) throw new Error("创建 Cloudflare 命名隧道失败");
-      tunnelId = m[1];
-      if (tunnelName !== this.settings.cfAuthTunnelName) {
-        this.saveSettings({ cfAuthTunnelName: tunnelName });
+      if (listFailedErr) {
+        const localFallback = this.findLocalCloudflareAuthFallback(tunnelName, cfDir, {
+          bypassTunnelCache: Boolean(options.bypassTunnelCache),
+        });
+        if (localFallback) {
+          tunnelId = localFallback.tunnelId;
+          credFile = localFallback.credentialsFile;
+          this.writeAppLog(
+            "warn",
+            `Cloudflare tunnel list failed (${listFailedErr.message}); reusing local cached tunnel ${tunnelName} (${tunnelId}) without calling tunnel create`
+          );
+        } else {
+          const detail = String(listFailedErr.stderr || listFailedErr.message || "网络超时").trim().slice(0, 120);
+          const netErr = markControlPlaneError(
+            new Error(`查询 Cloudflare 命名隧道列表失败，请检查网络后重试: ${detail}`)
+          );
+          netErr.cfRetryable = true;
+          netErr.cause = listFailedErr;
+          throw netErr;
+        }
+      } else {
+        const exactMatch = activeTunnels.find((t) => t.name === tunnelName && hasLocalCred(t.id));
+        if (exactMatch) {
+          tunnelId = exactMatch.id;
+        } else {
+          const hostSlug = String(os.hostname() || "")
+            .toLowerCase()
+            .replace(/\.local$/i, "")
+            .replace(/[^a-z0-9-]+/g, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 20);
+          const hostTunnelName = hostSlug ? `mcp-local-control-${hostSlug}` : "";
+          const hostMatch = hostTunnelName
+            ? activeTunnels.find((t) => t.name === hostTunnelName && hasLocalCred(t.id))
+            : null;
+          if (hostMatch) {
+            tunnelName = hostTunnelName;
+            tunnelId = hostMatch.id;
+            this.saveSettings({ cfAuthTunnelName: tunnelName });
+          }
+        }
+
+        if (!tunnelId) {
+          const remoteNames = new Set(activeTunnels.map((t) => t.name));
+          if (remoteNames.has(tunnelName)) {
+            const hostSlug =
+              String(os.hostname() || "host")
+                .toLowerCase()
+                .replace(/\.local$/i, "")
+                .replace(/[^a-z0-9-]+/g, "-")
+                .replace(/^-+|-+$/g, "")
+                .slice(0, 18) || "host";
+            let candidate = `mcp-local-control-${hostSlug}`;
+            if (remoteNames.has(candidate)) {
+              candidate = `mcp-local-control-${hostSlug}-${crypto.randomBytes(2).toString("hex")}`;
+            }
+            tunnelName = candidate;
+          }
+
+          try {
+            const { stdout, stderr } = await execFileAsync(cfBin, ["tunnel", "create", tunnelName], {
+              env: cfEnv,
+              timeout: 15000,
+              windowsHide: true,
+            });
+            const m = `${stdout}\n${stderr}`.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+            if (!m) throw new Error("创建 Cloudflare 命名隧道失败");
+            tunnelId = m[1];
+            if (tunnelName !== this.settings.cfAuthTunnelName) {
+              this.saveSettings({ cfAuthTunnelName: tunnelName });
+            }
+          } catch (err) {
+            throw markControlPlaneError(err);
+          }
+        }
       }
-    }
 
-    this.phaseDetail = "正在绑定 DNS 域名";
-    this.emitState();
+      this.phaseDetail = "正在绑定 DNS 域名";
+      this.emitState();
 
-    try {
-      await execFileAsync(cfBin, ["tunnel", "route", "dns", "--overwrite-dns", tunnelId, hostname], {
-        env: cfEnv,
-        timeout: 15000,
-        windowsHide: true,
-      });
-    } catch {
-      // Ignore if DNS record already points to this tunnel.
+      try {
+        await execFileAsync(cfBin, ["tunnel", "route", "dns", "--overwrite-dns", tunnelId, hostname], {
+          env: cfEnv,
+          timeout: 15000,
+          windowsHide: true,
+        });
+      } catch {
+        // Ignore if DNS record already points to this tunnel.
+      }
     }
 
     this.phaseDetail = "正在启动 Cloudflare 授权隧道";
     this.emitState();
 
-    const credFile = path.join(cfDir, `${tunnelId}.json`);
-    if (!fs.existsSync(credFile)) {
-      throw new Error(`缺少隧道凭证文件: ${path.basename(credFile)}`);
+    credFile = credFile || path.join(cfDir, `${tunnelId}.json`);
+    if (!this.isValidCloudflareCredentialsFile(credFile, tunnelId)) {
+      throw markControlPlaneError(new Error(`缺少或无效的隧道凭证文件: ${path.basename(credFile)}`));
     }
     const cfgPath = path.join(this.artifactDir, "cf-auth-session.yml");
-    const yml = [
-      `tunnel: ${tunnelId}`,
-      `credentials-file: ${credFile.replace(/\\/g, "/")}`,
-      `protocol: ${protocol}`,
-      "no-autoupdate: true",
-      "ingress:",
-      `  - hostname: ${hostname}`,
-      `    service: http://127.0.0.1:${port}`,
-      "  - service: http_status:404",
-      "",
-    ].join(os.EOL);
-    fs.writeFileSync(cfgPath, yml, "utf8");
-    await this.reapStaleConfigProcesses(cfgPath);
-    if (this.generation !== gen) return "";
+    let metricsPort = 0;
+    try {
+      const yml = [
+        `# tunnel-name: ${tunnelName}`,
+        `tunnel: ${tunnelId}`,
+        `credentials-file: ${credFile.replace(/\\/g, "/")}`,
+        `protocol: ${protocol}`,
+        "no-autoupdate: true",
+        "ingress:",
+        `  - hostname: ${hostname}`,
+        `    service: http://127.0.0.1:${port}`,
+        "  - service: http_status:404",
+        "",
+      ].join(os.EOL);
+      fs.writeFileSync(cfgPath, yml, "utf8");
+      await this.reapStaleConfigProcesses(cfgPath);
+      if (this.generation !== gen) return "";
 
-    const metricsPort = await this.pickFreeMetricsPort();
-    if (this.generation !== gen) return "";
+      metricsPort = await this.pickFreeMetricsPort();
+      if (this.generation !== gen) return "";
+    } catch (err) {
+      throw markControlPlaneError(err);
+    }
 
     const defaultRegisterTimeoutMs =
       protocol === "auto"
@@ -5440,85 +5682,139 @@ class RuntimeManager extends EventEmitter {
     const registerTimeoutMs =
       Number(options.registerTimeoutMs) > 0 ? Number(options.registerTimeoutMs) : defaultRegisterTimeoutMs;
 
-    return await new Promise((resolve, reject) => {
-      let settled = false;
-      let child = null;
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          void this._terminateChildInstance(child);
-          const timeoutErr = new Error("Cloudflare 授权隧道注册超时");
-          timeoutErr.cfTimeout = true;
-          timeoutErr.cfQuicFailure = Boolean(child?._cfQuicFailure);
-          timeoutErr.cfTunnelRegistered = Boolean(child?._tunnelRegistered);
-          reject(timeoutErr);
-        }
-      }, registerTimeoutMs);
+    const runTunnelProcess = () =>
+      new Promise((resolve, reject) => {
+        let settled = false;
+        let child = null;
+        let lastErrLine = "";
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            void this._terminateChildInstance(child);
+            const timeoutErr = new Error("Cloudflare 授权隧道注册超时");
+            timeoutErr.cfTimeout = true;
+            timeoutErr.cfEnteredTunnelRun = true;
+            timeoutErr.cfQuicFailure = Boolean(child?._cfQuicFailure);
+            timeoutErr.cfTunnelRegistered = Boolean(child?._tunnelRegistered);
+            timeoutErr.cfLastErrLine = lastErrLine;
+            reject(timeoutErr);
+          }
+        }, registerTimeoutMs);
 
-      child = spawn(
-        cfBin,
-        ["tunnel", "--config", cfgPath, "--protocol", protocol, "--no-autoupdate", "--metrics", `127.0.0.1:${metricsPort}`, "run"],
-        {
-          cwd: this.dataDir,
-          env: cfEnv,
-          stdio: ["ignore", "pipe", "pipe"],
-          windowsHide: true,
-        }
-      );
-      child._cfProtocol = protocol;
-      child._cfQuicFailure = false;
-      child._cfMetricsCandidateOrigin = `http://127.0.0.1:${metricsPort}`;
-      this._registerTunnelChild(child);
-      options.onChild?.(child);
+        child = spawn(
+          cfBin,
+          ["tunnel", "--config", cfgPath, "--protocol", protocol, "--no-autoupdate", "--metrics", `127.0.0.1:${metricsPort}`, "run"],
+          {
+            cwd: this.dataDir,
+            env: cfEnv,
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
+          }
+        );
+        child._cfProtocol = protocol;
+        child._cfQuicFailure = false;
+        child._cfEnteredTunnelRun = true;
+        child._cfMetricsCandidateOrigin = `http://127.0.0.1:${metricsPort}`;
+        this._registerTunnelChild(child);
+        options.onChild?.(child);
 
-      let lastErrLine = "";
-      this.pipeChildLogs("tunnel", gen, child, this.tunnelLogPath, (line) => {
-        const metricsOrigin = parseCloudflaredMetricsOrigin(line);
-        if (metricsOrigin) {
-          child._cfMetricsOrigin = metricsOrigin;
-        }
-        if (/failed to dial (?:a )?quic|quic:\s*timeout|no recent network activity|udp.*blocked/i.test(line)) {
-          child._cfQuicFailure = true;
-        }
-        if (/failed|error|ERR|FTL|unauthorized|invalid|timeout/i.test(line)) {
-          lastErrLine = line.trim();
-        }
-        if (line.includes("Registered tunnel connection") && !settled) {
-          child._tunnelRegistered = true;
-          settled = true;
-          clearTimeout(timer);
-          resolve(`https://${hostname}`);
-        }
+        this.pipeChildLogs("tunnel", gen, child, this.tunnelLogPath, (line) => {
+          const metricsOrigin = parseCloudflaredMetricsOrigin(line);
+          if (metricsOrigin) {
+            child._cfMetricsOrigin = metricsOrigin;
+          }
+          if (/failed to dial (?:a )?quic|quic:\s*timeout|no recent network activity|udp.*blocked/i.test(line)) {
+            child._cfQuicFailure = true;
+          }
+          if (/failed|error|ERR|FTL|unauthorized|invalid|timeout|not found|deleted|does not exist/i.test(line)) {
+            lastErrLine = line.trim();
+          }
+          if (usedFastCache && !settled && !child._tunnelRegistered && isCloudflareAuthInvalidCacheError(line)) {
+            settled = true;
+            clearTimeout(timer);
+            void this._terminateChildInstance(child);
+            const staleErr = new Error(`Cloudflare 缓存隧道或凭证已失效: ${line.trim().slice(0, 100)}`);
+            staleErr.cfEnteredTunnelRun = true;
+            staleErr.cfTunnelRegistered = false;
+            staleErr.cfQuicFailure = false;
+            staleErr.cfLastErrLine = line.trim();
+            staleErr.cfStaleAuthCache = true;
+            reject(staleErr);
+            return;
+          }
+          if (line.includes("Registered tunnel connection") && !settled) {
+            child._tunnelRegistered = true;
+            child._cfAuthTunnelInfo = {
+              tunnelName,
+              tunnelId,
+              credentialsFile: credFile,
+              hostname,
+            };
+            settled = true;
+            clearTimeout(timer);
+            resolve(`https://${hostname}`);
+          }
+        });
+
+        child.once("error", (err) => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            const spawnErr = new Error(`启动 cloudflared 失败: ${err.message}`);
+            spawnErr.cfEnteredTunnelRun = true;
+            spawnErr.cfLastErrLine = lastErrLine;
+            reject(spawnErr);
+          }
+        });
+
+        child.once("exit", (code) => {
+          const wasCurrent = this.tunnelChild === child;
+          this.trackedTunnelChildren?.delete(child);
+          if (wasCurrent) {
+            this.tunnelChild = null;
+          }
+          if (this.generation !== gen) return;
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            const detail = lastErrLine ? `: ${lastErrLine.slice(0, 90)}` : "";
+            const exitErr = new Error(`Cloudflare 授权隧道退出 (code=${code ?? 1})${detail}`);
+            exitErr.cfEnteredTunnelRun = true;
+            exitErr.cfQuicFailure = Boolean(child?._cfQuicFailure);
+            exitErr.cfTunnelRegistered = Boolean(child?._tunnelRegistered);
+            exitErr.cfLastErrLine = lastErrLine;
+            reject(exitErr);
+          } else if (wasCurrent && this.phase === "connected") {
+            this.scheduleTunnelReconnect(gen, "cloudflare_auth", "Cloudflare 授权隧道已断开");
+          }
+        });
       });
 
-      child.once("error", (err) => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          reject(new Error(`启动 cloudflared 失败: ${err.message}`));
-        }
-      });
-
-      child.once("exit", (code) => {
-        const wasCurrent = this.tunnelChild === child;
-        this.trackedTunnelChildren?.delete(child);
-        if (wasCurrent) {
-          this.tunnelChild = null;
-        }
-        if (this.generation !== gen) return;
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          const detail = lastErrLine ? `: ${lastErrLine.slice(0, 90)}` : "";
-          const exitErr = new Error(`Cloudflare 授权隧道退出 (code=${code ?? 1})${detail}`);
-          exitErr.cfQuicFailure = Boolean(child?._cfQuicFailure);
-          exitErr.cfTunnelRegistered = Boolean(child?._tunnelRegistered);
-          reject(exitErr);
-        } else if (wasCurrent && this.phase === "connected") {
-          this.scheduleTunnelReconnect(gen, "cloudflare_auth", "Cloudflare 授权隧道已断开");
-        }
-      });
-    });
+    try {
+      return await runTunnelProcess();
+    } catch (runErr) {
+      const runMsg = `${runErr?.message || ""}\n${runErr?.cfLastErrLine || ""}`;
+      if (
+        usedFastCache &&
+        !options.bypassTunnelCache &&
+        this.generation === gen &&
+        !runErr?.cfTunnelRegistered &&
+        (runErr?.cfStaleAuthCache || isCloudflareAuthInvalidCacheError(runMsg))
+      ) {
+        this.writeAppLog(
+          "warn",
+          `Cloudflare auth fast-reconnect failed (${runErr?.message || runMsg}); clearing cached tunnel state and falling back to full setup`
+        );
+        this.clearCloudflareAuthTunnelState();
+        await this.killTunnelOnly();
+        if (this.generation !== gen) return "";
+        return await this.spawnCloudflareAuthTunnel(gen, port, {
+          ...options,
+          bypassTunnelCache: true,
+        });
+      }
+      throw runErr;
+    }
   }
 
   async spawnLocalhostRunTunnel(gen, port) {
@@ -5604,7 +5900,15 @@ class RuntimeManager extends EventEmitter {
     const protocol = options.protocol === "http2" ? "http2" : CLOUDFLARE_TUNNEL_PROTOCOL;
     const cfBin = this.resolveCloudflaredBinary();
     const localUrl = `http://127.0.0.1:${port}`;
-    const metricsPort = await this.pickFreeMetricsPort();
+    let metricsPort = 0;
+    try {
+      metricsPort = await this.pickFreeMetricsPort();
+    } catch (err) {
+      const wrapped = err instanceof Error ? err : new Error(String(err || "获取本地端口失败"));
+      wrapped.cfControlPlaneError = true;
+      wrapped.cfEnteredTunnelRun = false;
+      throw wrapped;
+    }
     if (this.generation !== gen) return "";
 
     const defaultRegisterTimeoutMs =
@@ -5644,6 +5948,7 @@ class RuntimeManager extends EventEmitter {
       );
       child._cfProtocol = protocol;
       child._cfQuicFailure = false;
+      child._cfEnteredTunnelRun = true;
       child._cfMetricsCandidateOrigin = `http://127.0.0.1:${metricsPort}`;
       this._registerTunnelChild(child);
       options.onChild?.(child);
