@@ -138,7 +138,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify Windows artifacts, Detached Updater & N-1 -> N MSI Upgrade
+      - name: Verify Windows artifacts, detached updater, and portable and MSI upgrades
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -196,6 +196,7 @@ jobs:
             --platform win32 `
             --app-dir (Join-Path $unpackedDir "resources\app") `
             --exe (Join-Path $unpackedDir "LocalMCP.exe") `
+            --portable-zip $zipPath `
             --msi $setupPath `
             --test-msi-upgrade
 

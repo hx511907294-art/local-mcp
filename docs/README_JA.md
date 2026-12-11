@@ -47,6 +47,8 @@
 
 > 過去版 / `SHA256SUMS.txt`：[GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) · macOS 未署名：`システム設定 > プライバシーとセキュリティ > このまま開く`
 
+**旧バージョンの Windows ポータブル版を更新する場合。** 更新ボタンを押すと ZIP が開いたり、解凍アプリの選択画面が表示されたりする場合は、システムトレイから LocalMCP を終了してください。上の表から最新版の ZIP をダウンロードして新しいフォルダーに展開し、旧フォルダーの `data/` を新しい `LocalMCP.exe` と同じ階層にコピーしてから起動してください。設定を確認するまで旧フォルダーを残しておいてください。v0.2.5 以降は上書き更新に対応しています。
+
 - **Agent 自動導入**：[AGENT_SETUP.md](AGENT_SETUP.md)（導入 > 起動 > FRP 設定）
 
 ```text

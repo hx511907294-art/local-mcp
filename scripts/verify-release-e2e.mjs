@@ -19,6 +19,7 @@ function parseArgs(argv) {
     appDir: "",
     exe: "",
     msi: "",
+    portableZip: "",
     testMsiUpgrade: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -27,6 +28,7 @@ function parseArgs(argv) {
     else if (a === "--app-dir") opts.appDir = path.resolve(argv[++i]);
     else if (a === "--exe") opts.exe = path.resolve(argv[++i]);
     else if (a === "--msi") opts.msi = path.resolve(argv[++i]);
+    else if (a === "--portable-zip") opts.portableZip = path.resolve(argv[++i]);
     else if (a === "--test-msi-upgrade") opts.testMsiUpgrade = true;
   }
   return opts;
@@ -281,6 +283,60 @@ export async function verifyWindowsDetachedSurvival() {
   }
 }
 
+export function verifyWindowsPortableUpdate(zipPath, expectedVersion) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-e2e-portable-"));
+  const installDir = path.join(tmpDir, "LocalMCP Portable");
+  const appDir = path.join(installDir, "resources", "app");
+  const dataDir = path.join(installDir, "data");
+  const sentinel = path.join(dataDir, "user-settings.txt");
+  const staleFile = path.join(installDir, "old-app-file.txt");
+  const flag = path.join(installDir, "portable.flag");
+  const scriptPath = path.join(tmpDir, "portable-updater.ps1");
+  const workingZip = path.join(dataDir, path.basename(zipPath));
+
+  try {
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.mkdirSync(dataDir);
+    fs.writeFileSync(path.join(appDir, "package.json"), '{"version":"0.0.0"}');
+    fs.writeFileSync(path.join(installDir, "LocalMCP.exe"), "old executable");
+    fs.writeFileSync(flag, "portable=1\n");
+    fs.writeFileSync(sentinel, "keep portable user data");
+    fs.writeFileSync(staleFile, "remove old app files");
+    // The updater removes its input archive after applying it.
+    fs.copyFileSync(zipPath, workingZip);
+    fs.writeFileSync(scriptPath, "\uFEFF" + hotUpdater.buildWindowsPortableUpdateScript() + "\r\n", "utf8");
+
+    const env = {
+      ...process.env,
+      __MCP_UPD_PID: "0",
+      __MCP_UPD_ZIP: workingZip,
+      __MCP_UPD_INSTALL_DIR: installDir,
+      __MCP_UPD_VERSION: expectedVersion,
+      __MCP_UPD_ARGS_JSON: "[]",
+      __MCP_UPD_SKIP_RELAUNCH: "1",
+    };
+    delete env.__MCP_UPD_VBS;
+    delete env.ELECTRON_RUN_AS_NODE;
+    delete env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
+    delete env.LOCAL_MCP_BUNDLED_APP_DIR;
+    execFileSync(
+      "powershell.exe",
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
+      { env, timeout: 120000, windowsHide: true }
+    );
+
+    const log = fs.readFileSync(path.join(dataDir, ".mcp-logs", "win-updater.log"), "utf8");
+    const version = JSON.parse(fs.readFileSync(path.join(appDir, "package.json"), "utf8")).version;
+    assert.equal(version, expectedVersion, log);
+    assert.equal(fs.readFileSync(sentinel, "utf8"), "keep portable user data");
+    assert.ok(fs.existsSync(flag), "Portable flag missing after upgrade");
+    assert.equal(fs.existsSync(staleFile), false, "Old app file still exists after upgrade");
+    console.log(`[verify-e2e] OK Windows portable ZIP in-place upgrade to v${version} (user data preserved)`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
 export function verifyMsiDatabaseTables(msiPath, expectedVersion) {
   assert.ok(fs.existsSync(msiPath), `Missing MSI: ${msiPath}`);
   const tmpCopy = path.join(os.tmpdir(), `verify-msi-${Date.now()}.msi`);
@@ -453,6 +509,9 @@ async function main() {
   if (opts.platform === "win32") {
     await verifyWindowsDetachedSurvival();
     verifyLegacyHotUpdateCleanupSafety(opts.appDir);
+    if (opts.portableZip) {
+      verifyWindowsPortableUpdate(opts.portableZip, expectedVersion);
+    }
     if (opts.msi) {
       verifyMsiDatabaseTables(opts.msi, expectedVersion);
       if (opts.testMsiUpgrade) {

@@ -47,6 +47,8 @@
 
 > 历史版本 / `SHA256SUMS.txt`：[GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) · macOS 未签名：`系统设置 > 隐私与安全性 > 仍要打开`
 
+**升级旧版 Windows 便携版。** 如果点击「立即更新」后打开压缩包或弹出压缩工具选择框，请先从系统托盘退出 LocalMCP。将上表中的最新版便携 ZIP 解压到新目录，再把旧目录的 `data/` 复制到新 `LocalMCP.exe` 同级后启动。请保留旧目录，直到确认设置正常。便携版从 v0.2.5 起支持原地更新。
+
 - **Agent 自动安装**：[AGENT_SETUP.md](AGENT_SETUP.md)（自动安装 > 启动 > FRP 配置）
 
 ```text

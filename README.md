@@ -47,6 +47,8 @@
 
 > Releases & `SHA256SUMS.txt`: [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) · macOS unsigned: `System Settings > Privacy & Security > Open Anyway`
 
+**Updating an older Windows portable copy.** If **Update now** opens a ZIP or asks you to choose an archive app, exit LocalMCP from the system tray. Extract the latest Portable ZIP from the table into a new folder, then copy the old `data/` folder next to the new `LocalMCP.exe` before launching it. Keep the old folder until you have verified your settings. In-place portable updates are supported starting with v0.2.5.
+
 - **Agent Auto-Setup**: [docs/AGENT_SETUP.md](docs/AGENT_SETUP.md) (`Install > Launch > FRP`)
 
 ```text
