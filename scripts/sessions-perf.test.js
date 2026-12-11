@@ -2015,3 +2015,189 @@ test("large JSONL (>2.5MB) cold tail fast-path beats full parse by >= 5x and sta
   assert.ok(tailMs < 30, `Expected tail fast-path < 30ms, got ${tailMs.toFixed(2)}ms`);
   assert.ok(fullMs / Math.max(0.1, tailMs) >= 5, `Expected >=5x speedup vs full parse (tail=${tailMs.toFixed(2)}ms full=${fullMs.toFixed(2)}ms)`);
 });
+
+test("mesh.mjs multi-target collab parsing, antigravity outboundCollabHints, turn-folding collab preservation, and TURNS_PARSER_VERSION=6", async (t) => {
+  const {
+    extractMeshCliCollabCalls,
+    extractCollabHintsFromCall,
+    extractCollabHintFromCall,
+    normalizeToolStep,
+  } = await import("../src/ui/tool-normalizer.js");
+  const { buildSessionCollaborationContext, mergeCollabStepsInTurn } = await import("../src/ui/collab-nodes.js");
+  const { foldTimelineItems } = await import("../src/ui/turn-folding.js");
+  const { TURNS_PARSER_VERSION } = await import("../src/ui/sessions/io-cache.js");
+  const { parseAntigravityEntries } = await import("../src/ui/sessions/antigravity.js");
+  const { createRuntimeConfig } = await import("../src/core/config.js");
+  const { createSessionController } = await import("../src/ui/sessions.js");
+
+  assert.equal(TURNS_PARSER_VERSION, 6);
+
+  // 1. Chained PowerShell / Antigravity JSON-encoded mesh.mjs send commands + list ignore
+  const chainedRaw = JSON.stringify(
+    'node "C:\\Users\\quietphoenix\\.codex\\skills\\localmcp-mesh\\mesh.mjs" send "antigravity:cc312a09-c129-4608-9a95-7f6c0e55a42c" "通知A；不要推main" --title "锁通知A" --from "release-coordinator"; ' +
+      'node "C:\\Users\\quietphoenix\\.codex\\skills\\localmcp-mesh\\mesh.mjs" send "antigravity:17c2cecb-1f9d-4fc7-b132-c5f00f499160" "通知B" --title "锁通知B" --from "release-coordinator"; ' +
+      'node "C:\\Users\\quietphoenix\\.codex\\skills\\localmcp-mesh\\mesh.mjs" send "antigravity:24d35344-e19b-4814-a446-63b16d9301fe" "通知C" --title "锁通知C" --from "release-coordinator"'
+  );
+  const calls1 = extractMeshCliCollabCalls({ CommandLine: chainedRaw });
+  assert.equal(calls1.length, 3);
+  assert.deepEqual(
+    calls1.map((c) => c.targetRef),
+    [
+      "antigravity:cc312a09-c129-4608-9a95-7f6c0e55a42c",
+      "antigravity:17c2cecb-1f9d-4fc7-b132-c5f00f499160",
+      "antigravity:24d35344-e19b-4814-a446-63b16d9301fe",
+    ]
+  );
+  assert.equal(calls1[0].engine, "antigravity");
+  assert.equal(calls1[0].title, "锁通知A");
+  assert.equal(calls1[0].fromRef, "release-coordinator");
+  assert.equal(calls1[0].message, "通知A；不要推main");
+
+  // 2. Single/double quotes, PowerShell escaped \", named flags, dispatch/notify/result/inbox, list ignored
+  const mixedCmd = [
+    `node mesh.mjs list --limit 20`,
+    `powershell -Command "node \\"C:\\\\mesh.mjs\\" dispatch --target codex:019c1111 --prompt \\"Run tests\\" --engine codex --title \\"CI\\" --from \\"coord\\""`,
+    `bash -lc 'node /opt/localmcp-mesh/mesh.mjs notify --to claude:abc123 --message "Check diff" --from coord'`,
+    `node mesh.mjs result --task tsk_998`,
+    `node mesh.mjs inbox coord --all`,
+  ].join(" && ");
+  const calls2 = extractMeshCliCollabCalls(mixedCmd);
+  assert.equal(calls2.length, 4);
+  assert.equal(calls2[0].actionKind, "dispatch");
+  assert.equal(calls2[0].targetRef, "codex:019c1111");
+  assert.equal(calls2[0].engine, "codex");
+  assert.equal(calls2[0].promptPreview, "Run tests");
+  assert.equal(calls2[1].actionKind, "notify");
+  assert.equal(calls2[1].targetRef, "claude:abc123");
+  assert.equal(calls2[2].actionKind, "result");
+  assert.equal(calls2[2].taskId, "tsk_998");
+  assert.equal(calls2[3].actionKind, "inbox");
+  assert.equal(calls2[3].direction, "inbound");
+  assert.equal(calls2[3].fromRef, "coord");
+
+  // 3. extractCollabHintsFromCall + extractCollabHintFromCall backward compatibility
+  const hints = extractCollabHintsFromCall("run_command", { CommandLine: chainedRaw });
+  assert.equal(hints.length, 3);
+  assert.equal(hints[1].targetRef, "antigravity:17c2cecb-1f9d-4fc7-b132-c5f00f499160");
+  assert.deepEqual(extractCollabHintFromCall("run_command", { CommandLine: chainedRaw }), hints[0]);
+  assert.deepEqual(extractCollabHintsFromCall("run_command", { CommandLine: "node mesh.mjs inbox coord" }), []);
+
+  // 4. mergeCollabStepsInTurn splits extraCalls into independent per-peer collab nodes
+  const peerA = "antigravity:cc312a09-c129-4608-9a95-7f6c0e55a42c";
+  const peerB = "antigravity:17c2cecb-1f9d-4fc7-b132-c5f00f499160";
+  const peerC = "antigravity:24d35344-e19b-4814-a446-63b16d9301fe";
+  const ctx = buildSessionCollaborationContext({
+    sessions: [
+      { id: peerA, sessionId: "cc312a09-c129-4608-9a95-7f6c0e55a42c", engine: "antigravity", title: "Skill Tags Billing", status: "ready" },
+      { id: peerB, sessionId: "17c2cecb-1f9d-4fc7-b132-c5f00f499160", engine: "antigravity", title: "Canvas Live SSE", status: "ready" },
+      { id: peerC, sessionId: "24d35344-e19b-4814-a446-63b16d9301fe", engine: "antigravity", title: "Spreadsheet Import", status: "ready" },
+    ],
+  });
+  const step22 = normalizeToolStep({ id: "call_22", name: "run_command", arguments: { CommandLine: chainedRaw }, output: "OK" });
+  assert.ok(step22.collab);
+  assert.equal(step22.collab.extraCalls?.length, 2);
+  const merged = mergeCollabStepsInTurn([{ kind: "tool", ...step22 }], ctx, { currentSessionId: "antigravity:d4d75673-2ad4-43f3-b515-cc0c8bf6432f" });
+  assert.equal(merged.length, 3);
+  assert.deepEqual(
+    merged.map((m) => m.collab.peerTitle),
+    ["Skill Tags Billing", "Canvas Live SSE", "Spreadsheet Import"]
+  );
+  assert.ok(merged[0].collab.events[0].inputPreview.includes("通知A"));
+  assert.ok(!merged[0].collab.events[0].inputPreview.includes("通知B"), "Per-peer card detail must stay isolated");
+  assert.ok(merged[1].collab.events[0].inputPreview.includes("通知B"));
+  assert.ok(merged[2].collab.events[0].inputPreview.includes("通知C"));
+
+  // 5. foldTimelineItems preserves early & late collab nodes past -48 truncation without duplicates
+  const longRaw = [{ kind: "user", text: "Coordinate release" }];
+  for (let i = 0; i < 115; i += 1) {
+    if (i === 22) {
+      longRaw.push({ kind: "tool", id: "early_multi", name: "run_command", arguments: { CommandLine: chainedRaw }, output: "OK" });
+    } else if (i === 105) {
+      longRaw.push({ kind: "tool", id: "late_single", name: "run_shell", arguments: { command: 'node mesh.mjs send "codex:019c1111" "Followup"' }, output: "OK" });
+    } else {
+      longRaw.push({ kind: "tool", id: `r_${i}`, name: "read_file", arguments: { path: `/repo/f${i}.js` }, output: "ok" });
+    }
+  }
+  longRaw.push({ kind: "assistant", text: "Done coordinating.", isStageReply: false });
+  const foldedLong = foldTimelineItems(longRaw, { sessionStatus: "ready", collabCtx: ctx });
+  const pgLong = foldedLong.find((x) => x.kind === "process_group");
+  assert.equal(pgLong.collabCount, 4);
+  const keptCollabs = pgLong.steps.filter((s) => s.stepKind === "collab");
+  assert.equal(keptCollabs.length, 4);
+  assert.deepEqual(
+    keptCollabs.slice(0, 3).map((c) => c.collab.peerId),
+    [peerA, peerB, peerC]
+  );
+
+  // 6. Antigravity head/tail summary scan & sidebar badge + full detail controller integration
+  const home = await realpath(await temporary(t));
+  const agCoordSid = "d4d75673-2ad4-43f3-b515-cc0c8bf6432f";
+  const makeAgLog = async (sid, lines) => {
+    const p = path.join(home, ".gemini", "antigravity", "brain", sid, ".system_generated", "logs", "transcript.jsonl");
+    await mkdir(path.dirname(p), { recursive: true });
+    await writeFile(p, lines.map((x) => JSON.stringify(x)).join("\n") + "\n", "utf8");
+    return p;
+  };
+  await makeAgLog("cc312a09-c129-4608-9a95-7f6c0e55a42c", [{ type: "USER_INPUT", source: "USER", content: "Skill Tags Billing" }]);
+  await makeAgLog("17c2cecb-1f9d-4fc7-b132-c5f00f499160", [{ type: "USER_INPUT", source: "USER", content: "Canvas Live SSE" }]);
+  await makeAgLog("24d35344-e19b-4814-a446-63b16d9301fe", [{ type: "USER_INPUT", source: "USER", content: "Spreadsheet Import" }]);
+
+  const coordLines = [{ step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: "Release Coordinator" }];
+  // Push step 22 past 32KB (around ~48KB) so head window >32KB coverage is exercised
+  for (let i = 1; i <= 20; i += 1) {
+    coordLines.push({
+      step_index: i,
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      content: `Step ${i} ${"x".repeat(2200)}`,
+      tool_calls: [{ id: `t_${i}`, name: "read_file", args: { Path: "/repo/a.js" }, status: "DONE" }],
+    });
+  }
+  coordLines.push({
+    step_index: 22,
+    type: "PLANNER_RESPONSE",
+    source: "MODEL",
+    content: "Sending notices",
+    tool_calls: [{ id: "tc_mesh", name: "run_command", args: { CommandLine: chainedRaw }, status: "DONE" }],
+  });
+  for (let i = 23; i <= 85; i += 1) {
+    coordLines.push({
+      step_index: i,
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      content: `Step ${i} ${"y".repeat(600)}`,
+      tool_calls: [{ id: `t_${i}`, name: "read_file", args: { Path: "/repo/b.js" }, status: "DONE" }],
+    });
+  }
+  coordLines.push({ step_index: 86, type: "PLANNER_RESPONSE", source: "MODEL", status: "DONE", content: "All coordinated." });
+  const coordLogPath = await makeAgLog(agCoordSid, coordLines);
+
+  const summaryRes = parseAntigravityEntries(
+    (await import("../src/ui/sessions/io-cache.js")).readJsonLinesWindow(coordLogPath, { headBytes: 131072, tailBytes: 65536 }),
+    { id: agCoordSid, logFile: coordLogPath, mtimeMs: Date.now() - 120_000, size: 120000, needFull: false }
+  );
+  assert.equal(summaryRes.outboundCollabHints?.length, 3);
+
+  const config = createRuntimeConfig({ cwd: home, env: { ALLOW_AGENTS: "1", LOCAL_CONTROL_ROOTS: home } });
+  const fakeHub = {
+    events: { on() {}, off() {} },
+    probeEngines: () => [{ engine: "antigravity", installed: true, available: true }],
+    store: { baseDir: path.join(home, "hub"), listTasks: () => [], listRegistered: () => [], getTask: () => null },
+  };
+  const ctl = createSessionController({ config, agentHub: fakeHub, homeDir: home, dbPath: path.join(home, ".local-mcp", "ui-cache.sqlite") });
+  t.after(() => ctl.close());
+
+  const list = ctl.listSessions({ force: true });
+  const coordMeta = list.sessions.find((s) => s.id === `antigravity:${agCoordSid}`);
+  assert.equal(coordMeta?.collabSummary?.dispatchedCount, 3);
+  assert.equal(coordMeta?.collabSummary?.peers?.length, 3);
+
+  const detail = ctl.getSessionDetail(`antigravity:${agCoordSid}`, { limit: 15 });
+  const detailPg = detail.session.timeline.find((x) => x.kind === "process_group");
+  assert.equal(detailPg.settled, true);
+  assert.equal(detailPg.collabCount, 3);
+  const detailCollabs = detailPg.steps.filter((s) => s.stepKind === "collab");
+  assert.equal(detailCollabs.length, 3);
+  const stepDetail = ctl.getSessionStepDetail(`antigravity:${agCoordSid}`, detailCollabs[1].stepId);
+  assert.ok(stepDetail?.step?.events?.[0]?.inputPreview?.includes("通知B"));
+});

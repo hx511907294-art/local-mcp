@@ -5,7 +5,7 @@ import { sanitizeSensitiveText } from "../../agents/store.js";
 import { listArmedEngineSessions, readArmedEngineSession } from "../../agents/zcode-inbox.js";
 import {
   enrichToolStepWithOutput,
-  extractCollabHintFromCall,
+  extractCollabHintsFromCall,
   parseInboundCollabHeader,
 } from "../tool-normalizer.js";
 import {
@@ -108,11 +108,13 @@ function processClaudeLine(line, state, isTailOrFull = true) {
           state.rawItems.push({ kind: "thinking", text: block.thinking, time });
         } else if (block?.type === "tool_use") {
           state.lastTurnRole = "tool_use";
-          if (state.outboundCollabHints.length < 6) {
-            const cHint = extractCollabHintFromCall(block.name, block.input);
-            if (cHint && !state.seenOutRefs.has(cHint.targetRef)) {
-              state.seenOutRefs.add(cHint.targetRef);
-              state.outboundCollabHints.push(cHint);
+          if (state.outboundCollabHints.length < 12) {
+            for (const cHint of extractCollabHintsFromCall(block.name, block.input)) {
+              if (state.outboundCollabHints.length >= 12) break;
+              if (cHint?.targetRef && !state.seenOutRefs.has(cHint.targetRef)) {
+                state.seenOutRefs.add(cHint.targetRef);
+                state.outboundCollabHints.push(cHint);
+              }
             }
           }
           if (state.needFull) {

@@ -277,161 +277,175 @@ export function mergeCollabStepsInTurn(steps, collabCtx = null, { currentSession
       continue;
     }
 
-    const c = step.collab;
-    const taskRecord = c.taskId && collabCtx?.tasksById ? collabCtx.tasksById.get(c.taskId) : null;
-    const effectiveEngine = c.engine || taskRecord?.engine || "";
-    const effectiveSid = c.sessionId || taskRecord?.sessionId || "";
-    const effectiveTarget =
-      (effectiveSid && effectiveEngine ? `${effectiveEngine}:${effectiveSid}` : "") ||
-      c.targetRef ||
-      taskRecord?.targetAgent ||
-      "";
-    const effectiveFrom = c.fromRef || "";
-    const primaryRef = c.direction === "inbound" ? effectiveFrom || effectiveTarget : effectiveTarget || effectiveFrom;
+    const baseCollab = step.collab;
+    const calls =
+      Array.isArray(baseCollab.extraCalls) && baseCollab.extraCalls.length > 0
+        ? [baseCollab, ...baseCollab.extraCalls]
+        : [baseCollab];
+    const baseStepId = step.stepId || step.id || "";
+    const baseId = step.id || step.stepId || "";
 
-    let resolved = collabCtx?.resolveSessionRef ? collabCtx.resolveSessionRef(primaryRef, effectiveEngine) : null;
-    if (!resolved && effectiveSid && collabCtx?.resolveSessionRef) {
-      resolved = collabCtx.resolveSessionRef(effectiveSid, effectiveEngine);
-    }
+    for (let callIdx = 0; callIdx < calls.length; callIdx += 1) {
+      const c = calls[callIdx];
+      if (!c) continue;
+      const effId = calls.length > 1 && baseId ? `${baseId}__p${callIdx + 1}` : baseId;
+      const effStepId = calls.length > 1 && baseStepId ? `${baseStepId}__p${callIdx + 1}` : baseStepId;
 
-    let peerKey = "";
-    if (c.taskId && taskToPeer.has(c.taskId)) {
-      peerKey = taskToPeer.get(c.taskId);
-    } else if (resolved?.id) {
-      peerKey = `sess:${resolved.id}`;
-    } else if (effectiveSid) {
-      peerKey = `sess:${effectiveEngine || "agent"}:${effectiveSid}`;
-    } else if (primaryRef) {
-      peerKey = `ref:${primaryRef.toLowerCase()}`;
-    } else if (c.taskId) {
-      peerKey = `task:${c.taskId}`;
-    } else {
-      peerKey = `role:${(c.title || step.name || "agent").toLowerCase()}`;
-    }
+      const taskRecord = c.taskId && collabCtx?.tasksById ? collabCtx.tasksById.get(c.taskId) : null;
+      const effectiveEngine = c.engine || taskRecord?.engine || "";
+      const effectiveSid = c.sessionId || taskRecord?.sessionId || "";
+      const effectiveTarget =
+        (effectiveSid && effectiveEngine ? `${effectiveEngine}:${effectiveSid}` : "") ||
+        c.targetRef ||
+        taskRecord?.targetAgent ||
+        "";
+      const effectiveFrom = c.fromRef || "";
+      const primaryRef = c.direction === "inbound" ? effectiveFrom || effectiveTarget : effectiveTarget || effectiveFrom;
 
-    if (c.taskId) {
-      taskToPeer.set(c.taskId, peerKey);
-    }
+      let resolved = collabCtx?.resolveSessionRef ? collabCtx.resolveSessionRef(primaryRef, effectiveEngine) : null;
+      if (!resolved && effectiveSid && collabCtx?.resolveSessionRef) {
+        resolved = collabCtx.resolveSessionRef(effectiveSid, effectiveEngine);
+      }
 
-    let bucket = groupByPeer.get(peerKey);
-    if (!bucket) {
-      const peerId = resolved?.canNavigate && resolved.id !== currentSessionId ? resolved.id : "";
-      const peerSessionId = resolved?.sessionId || effectiveSid || "";
-      const peerEngine = resolved?.engine || effectiveEngine || (c.actionKind === "subagent" ? "subagent" : "");
-      const peerTitle =
-        (resolved?.title && resolved.title !== resolved.sessionId ? resolved.title : "") ||
-        c.title ||
-        (taskRecord?.title && !String(taskRecord.title).startsWith("Task ") ? taskRecord.title : "") ||
-        resolved?.title ||
-        shortSessionLabel(peerEngine, peerSessionId) ||
-        primaryRef ||
-        step.name;
+      let peerKey = "";
+      if (c.taskId && taskToPeer.has(c.taskId)) {
+        peerKey = taskToPeer.get(c.taskId);
+      } else if (resolved?.id) {
+        peerKey = `sess:${resolved.id}`;
+      } else if (effectiveSid) {
+        peerKey = `sess:${effectiveEngine || "agent"}:${effectiveSid}`;
+      } else if (primaryRef) {
+        peerKey = `ref:${primaryRef.toLowerCase()}`;
+      } else if (c.taskId) {
+        peerKey = `task:${c.taskId}`;
+      } else {
+        peerKey = `role:${(c.title || step.name || "agent").toLowerCase()}`;
+      }
 
-      bucket = {
-        stepKind: "collab",
-        id: step.id || step.stepId || "",
-        stepId: step.stepId || step.id || "",
-        name: "agent_collab",
-        canonicalName: "agent_collab",
-        category: "agent",
-        variant: "agent",
-        title: peerTitle,
-        target: peerTitle,
-        summary: peerTitle,
-        suffix: "",
-        stats: {},
-        diffAdded: 0,
-        diffRemoved: 0,
-        exitCode: null,
-        durationMs: 0,
-        status: step.status === "error" ? "error" : step.status === "running" ? "running" : "ok",
-        isDiff: false,
+      if (c.taskId) {
+        taskToPeer.set(c.taskId, peerKey);
+      }
+
+      let bucket = groupByPeer.get(peerKey);
+      if (!bucket) {
+        const peerId = resolved?.canNavigate && resolved.id !== currentSessionId ? resolved.id : "";
+        const peerSessionId = resolved?.sessionId || effectiveSid || "";
+        const peerEngine = resolved?.engine || effectiveEngine || (c.actionKind === "subagent" ? "subagent" : "");
+        const peerTitle =
+          (resolved?.title && resolved.title !== resolved.sessionId ? resolved.title : "") ||
+          c.title ||
+          (taskRecord?.title && !String(taskRecord.title).startsWith("Task ") ? taskRecord.title : "") ||
+          resolved?.title ||
+          shortSessionLabel(peerEngine, peerSessionId) ||
+          primaryRef ||
+          step.name;
+
+        bucket = {
+          stepKind: "collab",
+          id: effId,
+          stepId: effStepId,
+          name: "agent_collab",
+          canonicalName: "agent_collab",
+          category: "agent",
+          variant: "agent",
+          title: peerTitle,
+          target: peerTitle,
+          summary: peerTitle,
+          suffix: "",
+          stats: {},
+          diffAdded: 0,
+          diffRemoved: 0,
+          exitCode: null,
+          durationMs: 0,
+          status: step.status === "error" ? "error" : step.status === "running" ? "running" : "ok",
+          isDiff: false,
+          time: step.time || "",
+          _events: [],
+          _actions: new Set(),
+          _directions: new Set(),
+          _collab: {
+            peerKey,
+            direction: c.direction || "outbound",
+            peerId,
+            peerSessionId,
+            peerEngine,
+            peerTitle,
+            peerAgentLabel: primaryRef || shortSessionLabel(peerEngine, peerSessionId),
+            taskId: c.taskId || "",
+            status: "ok",
+            canNavigate: Boolean(peerId),
+            callCount: 0,
+            dispatchCount: 0,
+            notifyCount: 0,
+            pollCount: 0,
+            promptPreview: c.promptPreview || "",
+            resultPreview: "",
+          },
+        };
+        groupByPeer.set(peerKey, bucket);
+        out.push(bucket);
+      }
+
+      const meta = bucket._collab;
+      meta.callCount += 1;
+      if (c.actionKind === "dispatch" || c.actionKind === "subagent") meta.dispatchCount += 1;
+      else if (c.actionKind === "notify") meta.notifyCount += 1;
+      else if (c.actionKind === "result") meta.pollCount += 1;
+      if (c.actionKind) bucket._actions.add(c.actionKind);
+      if (c.direction) bucket._directions.add(c.direction);
+
+      if (!meta.taskId && c.taskId) meta.taskId = c.taskId;
+      if (!meta.peerId && resolved?.canNavigate && resolved.id !== currentSessionId) {
+        meta.peerId = resolved.id;
+        meta.canNavigate = true;
+      }
+      if (!meta.peerEngine && (resolved?.engine || effectiveEngine)) {
+        meta.peerEngine = resolved?.engine || effectiveEngine;
+      }
+      if (resolved?.title && (!meta.peerTitle || meta.peerTitle === meta.peerAgentLabel || meta.peerTitle === c.title)) {
+        meta.peerTitle = resolved.title;
+        bucket.title = resolved.title;
+        bucket.target = resolved.title;
+        bucket.summary = resolved.title;
+      }
+      if (!meta.promptPreview && c.promptPreview) meta.promptPreview = c.promptPreview;
+      if (step.durationMs > 0) bucket.durationMs += step.durationMs;
+      if (step.time) bucket.time = step.time;
+
+      if (step.outputPreview && (c.actionKind === "result" || c.actionKind === "subagent" || c.actionKind === "inbox")) {
+        meta.resultPreview = summarizeText(step.outputPreview, 140);
+      }
+
+      bucket._events.push({
+        stepId: effStepId,
+        name: step.name || "agent_collab",
+        actionKind: c.actionKind || "collab",
+        summary: c.title || c.targetRef || step.summary || step.name || "",
+        status: step.status || "ok",
+        durationMs: step.durationMs || 0,
         time: step.time || "",
-        _events: [],
-        _actions: new Set(),
-        _directions: new Set(),
-        _collab: {
-          peerKey,
-          direction: c.direction || "outbound",
-          peerId,
-          peerSessionId,
-          peerEngine,
-          peerTitle,
-          peerAgentLabel: primaryRef || shortSessionLabel(peerEngine, peerSessionId),
-          taskId: c.taskId || "",
-          status: "ok",
-          canNavigate: Boolean(peerId),
-          callCount: 0,
-          dispatchCount: 0,
-          notifyCount: 0,
-          pollCount: 0,
-          promptPreview: c.promptPreview || "",
-          resultPreview: "",
-        },
-      };
-      groupByPeer.set(peerKey, bucket);
-      out.push(bucket);
-    }
+        inputPreview: c.callInputPreview || step.inputPreview || "",
+        outputPreview: step.outputPreview || "",
+      });
 
-    const meta = bucket._collab;
-    meta.callCount += 1;
-    if (c.actionKind === "dispatch" || c.actionKind === "subagent") meta.dispatchCount += 1;
-    else if (c.actionKind === "notify") meta.notifyCount += 1;
-    else if (c.actionKind === "result") meta.pollCount += 1;
-    if (c.actionKind) bucket._actions.add(c.actionKind);
-    if (c.direction) bucket._directions.add(c.direction);
-
-    if (!meta.taskId && c.taskId) meta.taskId = c.taskId;
-    if (!meta.peerId && resolved?.canNavigate && resolved.id !== currentSessionId) {
-      meta.peerId = resolved.id;
-      meta.canNavigate = true;
+      // Update live remote status
+      const liveTaskStatus = taskRecord ? mapRemoteTaskStatus(taskRecord.status) : "";
+      const outStatus = mapRemoteTaskStatus(c.remoteTaskStatus);
+      if (liveTaskStatus) {
+        meta.status = liveTaskStatus;
+      } else if (outStatus) {
+        meta.status = outStatus;
+      } else if (step.status === "running") {
+        meta.status = "running";
+      } else if (step.status === "error") {
+        meta.status = "error";
+      } else if (resolved?.status === "running" && meta.dispatchCount > 0 && meta.pollCount === 0) {
+        meta.status = "running";
+      } else {
+        meta.status = "ok";
+      }
+      bucket.status = meta.status === "waiting" ? "running" : meta.status;
     }
-    if (!meta.peerEngine && (resolved?.engine || effectiveEngine)) {
-      meta.peerEngine = resolved?.engine || effectiveEngine;
-    }
-    if (resolved?.title && (!meta.peerTitle || meta.peerTitle === meta.peerAgentLabel)) {
-      meta.peerTitle = resolved.title;
-      bucket.title = resolved.title;
-      bucket.target = resolved.title;
-      bucket.summary = resolved.title;
-    }
-    if (!meta.promptPreview && c.promptPreview) meta.promptPreview = c.promptPreview;
-    if (step.durationMs > 0) bucket.durationMs += step.durationMs;
-    if (step.time) bucket.time = step.time;
-
-    if (step.outputPreview && (c.actionKind === "result" || c.actionKind === "subagent" || c.actionKind === "inbox")) {
-      meta.resultPreview = summarizeText(step.outputPreview, 140);
-    }
-
-    bucket._events.push({
-      stepId: step.stepId || step.id || "",
-      name: step.name || "agent_collab",
-      actionKind: c.actionKind || "collab",
-      summary: step.summary || step.name || "",
-      status: step.status || "ok",
-      durationMs: step.durationMs || 0,
-      time: step.time || "",
-      inputPreview: step.inputPreview || "",
-      outputPreview: step.outputPreview || "",
-    });
-
-    // Update live remote status
-    const liveTaskStatus = taskRecord ? mapRemoteTaskStatus(taskRecord.status) : "";
-    const outStatus = mapRemoteTaskStatus(c.remoteTaskStatus);
-    if (liveTaskStatus) {
-      meta.status = liveTaskStatus;
-    } else if (outStatus) {
-      meta.status = outStatus;
-    } else if (step.status === "running") {
-      meta.status = "running";
-    } else if (step.status === "error") {
-      meta.status = "error";
-    } else if (resolved?.status === "running" && meta.dispatchCount > 0 && meta.pollCount === 0) {
-      meta.status = "running";
-    } else {
-      meta.status = "ok";
-    }
-    bucket.status = meta.status === "waiting" ? "running" : meta.status;
   }
 
   for (const node of out) {

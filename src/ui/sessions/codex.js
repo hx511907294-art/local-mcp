@@ -10,7 +10,7 @@ import {
 } from "../session-index.js";
 import {
   enrichToolStepWithOutput,
-  extractCollabHintFromCall,
+  extractCollabHintsFromCall,
   parseInboundCollabHeader,
 } from "../tool-normalizer.js";
 import {
@@ -130,11 +130,13 @@ function processCodexLine(line, state) {
         p.arguments ??
         p.input ??
         (p.action?.command ? { command: p.action.command, workdir: p.action.working_directory } : p.action || "");
-      if (state.outboundCollabHints.length < 6) {
-        const cHint = extractCollabHintFromCall(p.name, argsVal);
-        if (cHint && !state.seenOutRefs.has(cHint.targetRef)) {
-          state.seenOutRefs.add(cHint.targetRef);
-          state.outboundCollabHints.push(cHint);
+      if (state.outboundCollabHints.length < 12) {
+        for (const cHint of extractCollabHintsFromCall(p.name, argsVal)) {
+          if (state.outboundCollabHints.length >= 12) break;
+          if (cHint?.targetRef && !state.seenOutRefs.has(cHint.targetRef)) {
+            state.seenOutRefs.add(cHint.targetRef);
+            state.outboundCollabHints.push(cHint);
+          }
         }
       }
       if (state.needFull) {

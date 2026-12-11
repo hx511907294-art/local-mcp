@@ -45,6 +45,7 @@ const {
   formatAskReplyText,
   isProcessGroupOpen,
   renderPendingAskCardMarkup,
+  renderProcessGroupMarkup,
   renderTimelineRunningBarMarkup,
   resolveRunningPhaseInfo,
 } = await import("../src/ui/public/turn-timeline.js");
@@ -1494,4 +1495,96 @@ test("renderPendingAskCardMarkup, formatAskReplyText, tri-lingual copy, and wait
   const stopJson = await stopRes.json();
   assert.equal(stopJson.stopped, true);
   assert.equal(cancelCount, 1);
+});
+
+test("renderProcessGroupMarkup permanently shows .process-collab-strip when settled and avoids duplicating collab nodes when expanded", () => {
+  const copy = getUiCopy("zh");
+  const baseState = {
+    UI_COPY: copy,
+    ICONS: { layers: "<svg/>", chevronRight: "<svg/>", agent: "<svg/>", think: "<svg/>", tool: "<svg/>" },
+    toolVariantIcon: () => "<svg/>",
+    toolVerbLabel: (v) => v || "tool",
+    formatDurationMs: (ms) => (ms ? `${Math.round(ms / 1000)}s` : ""),
+    engineLabel: (e) => e,
+    userToggledGroups: new Map(),
+    expandedStepDetails: new Set(),
+    stepDetailCache: new Map(),
+    expandedCodeBlocks: new Set(),
+    renderAnsiHtml: (s) => s,
+  };
+
+  const collabStep = {
+    stepKind: "collab",
+    stepId: "g0_collab_1",
+    name: "agent_collab",
+    variant: "agent",
+    status: "ok",
+    hasDetail: true,
+    durationMs: 1000,
+    collab: {
+      direction: "outbound",
+      peerId: "antigravity:cc312a09-c129-4608-9a95-7f6c0e55a42c",
+      peerEngine: "antigravity",
+      peerTitle: "Skill Tags Billing",
+      promptPreview: "仅执行本地中文 commit，不要推 main",
+      status: "ok",
+      canNavigate: true,
+      callCount: 1,
+    },
+  };
+  const toolStep = {
+    stepKind: "tool",
+    stepId: "g0_step_2",
+    name: "read_file",
+    variant: "read",
+    target: "AGENTS.md",
+    summary: "AGENTS.md",
+    status: "ok",
+  };
+  const group = {
+    seq: 2,
+    count: 2,
+    collabCount: 1,
+    categories: [{ category: "agent", count: 1 }, { category: "read", count: 1 }],
+    durationMs: 1000,
+    active: false,
+    settled: true,
+    hasFinalOutput: true,
+    steps: [collabStep, toolStep],
+  };
+
+  // 1. Settled (collapsed): .process-collab-strip renders under .process-header, .process-steps is omitted
+  const collapsedHtml = renderProcessGroupMarkup("antigravity:d4d7", group, 0, baseState);
+  assert.match(collapsedHtml, /class="process-collab-strip"/);
+  assert.ok(collapsedHtml.includes("Skill Tags Billing"));
+  assert.ok(collapsedHtml.includes("仅执行本地中文 commit，不要推 main"));
+  assert.ok(collapsedHtml.includes('data-action="jump-session"'));
+  assert.ok(!collapsedHtml.includes('class="process-steps"'));
+
+  // 2. Expanded group: .process-collab-strip remains, .process-steps only renders non-collab steps (no duplicate collab card)
+  const toggled = new Map([["antigravity:d4d7:pg:s2", { open: true, updatedAt: Date.now() }]]);
+  const expandedHtml = renderProcessGroupMarkup("antigravity:d4d7", group, 0, { ...baseState, userToggledGroups: toggled });
+  assert.equal((expandedHtml.match(/class="collab-node-wrap/g) || []).length, 1);
+  assert.match(expandedHtml, /class="process-steps"/);
+  assert.ok(expandedHtml.includes("AGENTS.md"));
+
+  // 3. Expanding a collab card inside .process-collab-strip renders detail drawer
+  const expandedSteps = new Set(["antigravity:d4d7:pg:s2:s:g0_collab_1"]);
+  const detailCache = new Map([
+    [
+      "antigravity:d4d7::g0_collab_1",
+      {
+        data: {
+          events: [{ name: "run_command", summary: "锁通知", status: "ok", inputPreview: "[锁通知]\n完整协作消息内容", outputPreview: "OK" }],
+        },
+      },
+    ],
+  ]);
+  const openCollabHtml = renderProcessGroupMarkup("antigravity:d4d7", group, 0, {
+    ...baseState,
+    expandedStepDetails: expandedSteps,
+    stepDetailCache: detailCache,
+  });
+  assert.ok(openCollabHtml.includes("完整协作消息内容"));
+  assert.match(openCollabHtml, /class="collab-node-wrap is-open"/);
 });

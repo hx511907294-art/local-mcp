@@ -64,6 +64,25 @@ function resolveInboundCollab(parsedHeader, collabCtx) {
   };
 }
 
+function sliceStepsPreservingCollab(items, limit = 48) {
+  if (!Array.isArray(items) || items.length <= limit) return items;
+  const tailStart = Math.max(0, items.length - limit);
+  const tail = items.slice(tailStart);
+  const seen = new Set(tail);
+  const seenIds = new Set(tail.map((s) => s?.stepId || s?.id).filter(Boolean));
+  const earlyCollabs = [];
+  for (let i = 0; i < tailStart; i += 1) {
+    const st = items[i];
+    if (st?.stepKind !== "collab") continue;
+    const sid = st.stepId || st.id;
+    if (seen.has(st) || (sid && seenIds.has(sid))) continue;
+    seen.add(st);
+    if (sid) seenIds.add(sid);
+    earlyCollabs.push(st);
+  }
+  return earlyCollabs.length > 0 ? [...earlyCollabs, ...tail] : tail;
+}
+
 /**
  * Fold raw chronological timeline items into DSH / Codex turn-level process groups
  * with unified stage replies, merged cross-session collaboration nodes, and stable stepIds.
@@ -256,6 +275,7 @@ export function foldTimelineItems(rawItems, opts = {}) {
       }
 
       const opSteps = mergedSteps.filter((s) => s.stepKind === "tool" || s.stepKind === "collab");
+      const collabSteps = mergedSteps.filter((s) => s.stepKind === "collab");
       const thinkingSteps = mergedSteps.filter((s) => s.stepKind === "thinking");
       const commentarySteps = mergedSteps.filter((s) => s.stepKind === "commentary");
 
@@ -305,12 +325,13 @@ export function foldTimelineItems(rawItems, opts = {}) {
         lastStep.status = "running";
       }
 
-      const slicedSteps = mergedSteps.slice(-48);
-      const slicedOps = opSteps.slice(-48);
+      const slicedSteps = sliceStepsPreservingCollab(mergedSteps, 48);
+      const slicedOps = sliceStepsPreservingCollab(opSteps, 48);
 
       folded.push({
         kind: "process_group",
         count: opSteps.length,
+        collabCount: collabSteps.length,
         stepCount: mergedSteps.length,
         thinkingCount: thinkingSteps.length,
         commentaryCount: commentarySteps.length,

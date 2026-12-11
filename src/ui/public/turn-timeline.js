@@ -130,7 +130,11 @@ function renderStepDetailDrawer({
   const data = detailEntry?.data || step;
   const inputText = String(data?.inputPreview || "");
   const outputText = String(data?.outputPreview || "");
-  const events = Array.isArray(data?.events) ? data.events : [];
+  const events = Array.isArray(data?.events)
+    ? data.events
+    : Array.isArray(data?.collab?.events)
+    ? data.collab.events
+    : [];
 
   if (step.stepKind === "collab" && events.length > 0) {
     const itemsHtml = events
@@ -215,7 +219,8 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
   const stepId = step.stepId || step.id || "";
   const cacheKey = `${detailId}::${stepId}`;
   const detailEntry = stepId ? stepDetailCache?.get(cacheKey) : null;
-  const hasDetail = Boolean(step.hasDetail || detailEntry?.data);
+  const hasInlineEvents = Array.isArray(c.events) && c.events.length > 0;
+  const hasDetail = Boolean(step.hasDetail || detailEntry?.data || hasInlineEvents);
   const open = hasDetail && expandedStepDetails.has(stepKey);
 
   const dirLabel =
@@ -247,7 +252,7 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
       ? `<button type="button" class="collab-jump-btn" data-action="jump-session" data-session-id="${esc(c.peerId)}" title="${esc(cCopy.openSession || "Open session")}"><span>${esc(cCopy.openSession || "Open")}</span><span aria-hidden="true">↗</span></button>`
       : "";
 
-  const needsFetch = Boolean(hasDetail && !detailEntry?.data);
+  const needsFetch = Boolean(hasDetail && !detailEntry?.data && !hasInlineEvents);
   const detailsHtml = open
     ? renderStepDetailDrawer({
         detailId,
@@ -435,6 +440,26 @@ export function renderProcessGroupMarkup(detailId, group, idx, stateCtx) {
   const dur = !group.active ? formatDurationMs(group.durationMs) : "";
   const toggleWord = open ? sessCopy.capsuleCollapse || "Collapse" : sessCopy.capsuleExpand || "Expand";
 
+  const collabEntries = [];
+  const bodyEntries = [];
+  for (let sIdx = 0; sIdx < steps.length; sIdx += 1) {
+    const st = steps[sIdx];
+    if (!st) continue;
+    const stepKey = `${gKey}:s:${st.stepId || sIdx}`;
+    if (st.stepKind === "collab") {
+      collabEntries.push({ st, stepKey });
+    } else {
+      bodyEntries.push({ st, stepKey });
+    }
+  }
+
+  const collabStripHtml =
+    collabEntries.length > 0
+      ? `<div class="process-collab-strip">${collabEntries
+          .map(({ st, stepKey }) => renderCollabNodeMarkup(detailId, st, stepKey, stateCtx))
+          .join("")}</div>`
+      : "";
+
   return `
     <section class="process-group${open ? " is-open" : ""}${group.active ? " is-active" : ""}${group.unrecoveredError && !group.hasFinalOutput ? " has-error" : ""}" data-turn-seq="${esc(group.seq ?? "")}" data-group-key="${esc(gKey)}" data-settled="${group.settled ? "1" : "0"}">
       <button type="button" class="process-header" data-action="toggle-process" data-key="${esc(gKey)}" data-active="${group.active ? "1" : "0"}">
@@ -448,12 +473,12 @@ export function renderProcessGroupMarkup(detailId, group, idx, stateCtx) {
           <span class="chevron-glyph">${ICONS.chevronRight}</span>
         </div>
       </button>
+      ${collabStripHtml}
       ${
-        open
+        open && bodyEntries.length > 0
           ? `<div class="process-steps">
-              ${steps
-                .map((st, sIdx) => {
-                  const stepKey = `${gKey}:s:${st.stepId || sIdx}`;
+              ${bodyEntries
+                .map(({ st, stepKey }) => {
                   const stepId = st.stepId || st.id || "";
                   if (st.stepKind === "thinking") {
                     const cacheKey = `${detailId}::${stepId}`;

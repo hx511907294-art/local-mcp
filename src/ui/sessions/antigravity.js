@@ -4,7 +4,12 @@ import path from "node:path";
 import { readAntigravityWorkspaceMap } from "../../agents/projects.js";
 import { isUuid } from "../../agents/providers/bin-resolve.js";
 import { sanitizeSensitiveText } from "../../agents/store.js";
-import { enrichToolStepWithOutput, extractAskQuestionsPayload, parseInboundCollabHeader } from "../tool-normalizer.js";
+import {
+  enrichToolStepWithOutput,
+  extractAskQuestionsPayload,
+  extractCollabHintsFromCall,
+  parseInboundCollabHeader,
+} from "../tool-normalizer.js";
 import {
   ACTIVE_MTIME_WINDOW_MS,
   DEFAULT_DETAIL_PAGE_LIMIT,
@@ -51,7 +56,48 @@ export function extractAntigravitySystemUserMessage(e) {
 
 const isRunningToken = (val) => /^(?:running|pending|in_progress)$/i.test(String(val || "").trim());
 
+const MAX_OUTBOUND_COLLAB_HINTS = 12;
+const ANTIGRAVITY_COLLAB_LINE_RE = /mesh\.mjs|agent_dispatch|agent_notify|agent_result|send_message|invoke_subagent|spawn_agent|send_input|wait_agent|"task"/i;
+
+function extractAntigravityEntryTools(e) {
+  if (!e || typeof e !== "object") return [];
+  if (e.type === "PLANNER_RESPONSE") {
+    return Array.isArray(e.tool_calls) ? e.tool_calls : [];
+  }
+  if (e.type === "CORTEX_STEP_TYPE_ASK_QUESTION") {
+    return Array.isArray(e.tool_calls) && e.tool_calls.length > 0
+      ? e.tool_calls
+      : [
+          {
+            id: e.id || e.step_id || `ask_${e.step_index ?? ""}`,
+            name: "ask_question",
+            status: e.status || "",
+            args: e.args ?? e.arguments ?? e.ask_question ?? e.payload ?? e,
+          },
+        ];
+  }
+  return [];
+}
+
+function collectAntigravityOutboundHints(entryTools, target) {
+  if (!Array.isArray(entryTools) || entryTools.length === 0) return;
+  if (!Array.isArray(target?.outboundCollabHints)) return;
+  const seen = target.seenOutRefs || (target.seenOutRefs = new Set());
+  for (const tc of entryTools) {
+    if (target.outboundCollabHints.length >= MAX_OUTBOUND_COLLAB_HINTS) break;
+    const hints = extractCollabHintsFromCall(tc?.name || "tool", tc?.args ?? tc?.arguments ?? "");
+    for (const cHint of hints) {
+      if (target.outboundCollabHints.length >= MAX_OUTBOUND_COLLAB_HINTS) break;
+      if (cHint?.targetRef && !seen.has(cHint.targetRef)) {
+        seen.add(cHint.targetRef);
+        target.outboundCollabHints.push(cHint);
+      }
+    }
+  }
+}
+
 function createAntigravityState({ wsInfo, id, logFile, needFull = false, collabCtx = null, headMeta = null, existingMeta = null } = {}) {
+  const initialOutHints = Array.isArray(headMeta?.outboundCollabHints) ? [...headMeta.outboundCollabHints] : [];
   return {
     wsInfo,
     id,
@@ -71,6 +117,8 @@ function createAntigravityState({ wsInfo, id, logFile, needFull = false, collabC
     toolMap: new Map(),
     pendingToolIds: new Set(),
     pendingAskCall: null,
+    outboundCollabHints: initialOutHints,
+    seenOutRefs: new Set(initialOutHints.map((h) => h?.targetRef).filter(Boolean)),
   };
 }
 
@@ -104,23 +152,8 @@ function processAntigravityLine(line, state) {
   }
 
   const isAskStepEntry = e.type === "CORTEX_STEP_TYPE_ASK_QUESTION";
-  const entryTools =
-    e.type === "PLANNER_RESPONSE"
-      ? Array.isArray(e.tool_calls)
-        ? e.tool_calls
-        : []
-      : isAskStepEntry
-      ? Array.isArray(e.tool_calls) && e.tool_calls.length > 0
-        ? e.tool_calls
-        : [
-            {
-              id: e.id || e.step_id || `ask_${e.step_index ?? ""}`,
-              name: "ask_question",
-              status: e.status || "",
-              args: e.args ?? e.arguments ?? e.ask_question ?? e.payload ?? e,
-            },
-          ]
-      : [];
+  const entryTools = extractAntigravityEntryTools(e);
+  collectAntigravityOutboundHints(entryTools, state);
 
   if (isDirectUser || systemUserContent) {
     if (state.pendingAskCall?.id) {
@@ -312,6 +345,7 @@ function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline } =
       ...(pendingQuestion ? { pendingQuestion } : {}),
       ...(agTerminalDone ? { _logTerminalDone: true } : {}),
       ...(state.inboundCollabHint?.fromRef ? { inboundCollabHint: state.inboundCollabHint } : {}),
+      ...(state.outboundCollabHints.length > 0 ? { outboundCollabHints: state.outboundCollabHints } : {}),
     },
   });
 }
@@ -327,6 +361,7 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
     if (st?.size >= 0) resolvedSize = st.size;
   } else {
     for (const line of linesOrStream.headLines || []) {
+      if (state.title && !ANTIGRAVITY_COLLAB_LINE_RE.test(line)) continue;
       try {
         const obj = JSON.parse(line);
         const isDirectUser = obj.source === "USER" || obj.source === "USER_EXPLICIT" || obj.type === "USER_INPUT";
@@ -335,8 +370,8 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
           const srcTxt = sysUser || obj.content || "";
           if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(srcTxt);
           state.title = summarizeTitle(srcTxt);
-          if (state.title) break;
         }
+        collectAntigravityOutboundHints(extractAntigravityEntryTools(obj), state);
       } catch {}
     }
     for (const line of linesOrStream.tailLines || []) {
@@ -361,8 +396,8 @@ function parseSingleAntigravityDir(d, wsInfo, needFull = false, { collabCtx = nu
       });
     }
     const win = readJsonLinesWindow(d.logFile, {
-      headBytes: 32768,
-      tailBytes: 32768,
+      headBytes: 131072,
+      tailBytes: 65536,
     });
     return parseAntigravityEntries(win, {
       wsInfo,

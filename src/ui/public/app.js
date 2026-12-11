@@ -6053,6 +6053,33 @@ function patchProseChildrenIncremental(curProse, nextProse) {
   }
 }
 
+function patchStepContainerChildren(curContainer, nextContainer) {
+  const curByKey = new Map();
+  for (const child of Array.from(curContainer.children)) {
+    const sk = child.dataset?.stepKey || "";
+    if (sk) curByKey.set(sk, child);
+  }
+  const nextChildren = Array.from(nextContainer.children);
+  const keepKeys = new Set(nextChildren.map((c) => c.dataset?.stepKey || "").filter(Boolean));
+  for (const child of Array.from(curContainer.children)) {
+    const sk = child.dataset?.stepKey || "";
+    if (!sk || !keepKeys.has(sk)) {
+      child.remove();
+    }
+  }
+  for (let i = 0; i < nextChildren.length; i += 1) {
+    const nextStepEl = nextChildren[i];
+    const sk = nextStepEl.dataset?.stepKey || "";
+    const curStepEl = sk ? curByKey.get(sk) : null;
+    if (!curStepEl) {
+      const refNode = curContainer.children[i] || null;
+      curContainer.insertBefore(nextStepEl, refNode);
+    } else if (curStepEl.outerHTML !== nextStepEl.outerHTML && !hasActiveSelectionInside(curStepEl)) {
+      curStepEl.replaceWith(nextStepEl);
+    }
+  }
+}
+
 function patchProcessGroupInPlace(existingEl, detailId, item, idx) {
   const nextEl = htmlToElement(renderProcessGroupMarkup(detailId, item, idx));
   if (!nextEl) return;
@@ -6066,6 +6093,18 @@ function patchProcessGroupInPlace(existingEl, detailId, item, idx) {
     curHead.replaceWith(nextHead);
   }
 
+  const nextStrip = nextEl.querySelector(":scope > .process-collab-strip");
+  const curStrip = existingEl.querySelector(":scope > .process-collab-strip");
+  if (!nextStrip) {
+    if (curStrip) curStrip.remove();
+  } else if (!curStrip) {
+    const headNow = existingEl.querySelector(":scope > .process-header");
+    if (headNow) headNow.insertAdjacentElement("afterend", nextStrip);
+    else existingEl.prepend(nextStrip);
+  } else {
+    patchStepContainerChildren(curStrip, nextStrip);
+  }
+
   const nextSteps = nextEl.querySelector(":scope > .process-steps");
   const curSteps = existingEl.querySelector(":scope > .process-steps");
   if (!nextSteps) {
@@ -6077,31 +6116,7 @@ function patchProcessGroupInPlace(existingEl, detailId, item, idx) {
     return;
   }
 
-  const curByKey = new Map();
-  for (const child of Array.from(curSteps.children)) {
-    const sk = child.dataset?.stepKey || "";
-    if (sk) curByKey.set(sk, child);
-  }
-  const nextChildren = Array.from(nextSteps.children);
-  const keepKeys = new Set(nextChildren.map((c) => c.dataset?.stepKey || "").filter(Boolean));
-  for (const child of Array.from(curSteps.children)) {
-    const sk = child.dataset?.stepKey || "";
-    if (!sk || !keepKeys.has(sk)) {
-      child.remove();
-    }
-  }
-
-  for (let i = 0; i < nextChildren.length; i += 1) {
-    const nextStepEl = nextChildren[i];
-    const sk = nextStepEl.dataset?.stepKey || "";
-    const curStepEl = sk ? curByKey.get(sk) : null;
-    if (!curStepEl) {
-      const refNode = curSteps.children[i] || null;
-      curSteps.insertBefore(nextStepEl, refNode);
-    } else if (curStepEl.outerHTML !== nextStepEl.outerHTML && !hasActiveSelectionInside(curStepEl)) {
-      curStepEl.replaceWith(nextStepEl);
-    }
-  }
+  patchStepContainerChildren(curSteps, nextSteps);
 }
 
 function syncTimelineAskCard(inner, detail) {

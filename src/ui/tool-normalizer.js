@@ -794,6 +794,393 @@ function extractSearchHitStats(variant, outputText, rawObj) {
   return null;
 }
 
+const MESH_CLI_BOOL_FLAGS = new Set([
+  "no-as-user",
+  "headless",
+  "all",
+  "no-mark-read",
+  "full",
+  "new-session",
+  "create-project",
+  "no-git",
+  "git-init",
+]);
+
+const KNOWN_COLLAB_ENGINES = new Set([
+  "antigravity",
+  "ag",
+  "codex",
+  "claude",
+  "dsh",
+  "opencode",
+  "gemini",
+  "zcode",
+  "cursor",
+  "windsurf",
+]);
+
+function normalizeEnginePrefix(raw) {
+  const e = String(raw || "").trim().toLowerCase();
+  return e === "ag" ? "antigravity" : e;
+}
+
+function inferEngineFromRef(ref) {
+  const s = String(ref || "").trim();
+  const idx = s.indexOf(":");
+  if (idx <= 0) return "";
+  const prefix = s.slice(0, idx).toLowerCase();
+  return KNOWN_COLLAB_ENGINES.has(prefix) ? normalizeEnginePrefix(prefix) : "";
+}
+
+function isShellToolKey(c) {
+  return (
+    c === "bash" ||
+    c === "pwsh" ||
+    c === "powershell" ||
+    c === "cmd" ||
+    c === "sh" ||
+    c === "zsh" ||
+    c === "shell" ||
+    c === "shellcommand" ||
+    c === "runshell" ||
+    c === "runpowershell" ||
+    c === "runcommand" ||
+    c === "executebash" ||
+    c === "exec" ||
+    c === "execcommand" ||
+    c === "executecommand" ||
+    c === "localshellcall" ||
+    c === "commandexecution" ||
+    c === "bashtool" ||
+    c === "runchecks" ||
+    c === "fastrunchecks"
+  );
+}
+
+function unwrapMatchedOuterQuotes(raw) {
+  const s = String(raw || "").trim();
+  if (s.length < 2) return s;
+  const q = s[0];
+  if ((q !== '"' && q !== "'") || s[s.length - 1] !== q) return s;
+  for (let i = 1; i < s.length - 1; i += 1) {
+    const ch = s[i];
+    if (q === '"' && ch === "\\" && i + 1 < s.length - 1 && (s[i + 1] === '"' || s[i + 1] === "\\")) {
+      i += 1;
+      continue;
+    }
+    if (q === '"' && ch === "`" && i + 1 < s.length - 1 && (s[i + 1] === '"' || s[i + 1] === "`")) {
+      i += 1;
+      continue;
+    }
+    if (ch === q) {
+      return s;
+    }
+  }
+  return s.slice(1, -1).trim();
+}
+
+function unwrapMeshCommandString(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  for (let i = 0; i < 2; i += 1) {
+    if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+      try {
+        const parsed = JSON.parse(s);
+        if (typeof parsed === "string") {
+          s = parsed.trim();
+          continue;
+        }
+      } catch {}
+    }
+    break;
+  }
+  const bashMatch = /^(?:\/(?:usr\/)?bin\/)?(?:zsh|bash|sh)\s+-(?:lc|c)\s+([\s\S]+)$/i.exec(s);
+  if (bashMatch) s = unwrapMatchedOuterQuotes(bashMatch[1]);
+  const psMatch = /^(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(?:-[^\s]+\s+)*-Command\s+([\s\S]+)$/i.exec(s);
+  if (psMatch) s = unwrapMatchedOuterQuotes(psMatch[1]);
+  const cmdMatch = /^cmd(?:\.exe)?\s+\/c\s+([\s\S]+)$/i.exec(s);
+  if (cmdMatch) s = unwrapMatchedOuterQuotes(cmdMatch[1]);
+
+  if (!/(?:^|[\s=;])"/.test(s) && /\\"/.test(s)) {
+    s = s.replace(/\\"/g, '"').replace(/`"/g, '"');
+  }
+  return s.trim();
+}
+
+function extractCommandStringForMesh(rawInput, rawFallback = "") {
+  if (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)) {
+    const rawCmd =
+      rawInput.command ??
+      rawInput.cmd ??
+      rawInput.script ??
+      rawInput.code ??
+      rawInput.CommandLine ??
+      rawInput.input ??
+      (Array.isArray(rawInput.commands) ? rawInput.commands.map((item) => item?.command || item).join("\n") : "");
+    if (Array.isArray(rawCmd)) {
+      if (rawCmd.length >= 3 && /^(?:\/.*\/)?(?:bash|sh|zsh|pwsh|powershell)$/i.test(String(rawCmd[0])) && /^-(?:l?c|Command)$/i.test(String(rawCmd[1]))) {
+        return rawCmd.slice(2).join(" ");
+      }
+      return rawCmd.join(" ");
+    }
+    if (rawCmd !== undefined && rawCmd !== null && String(rawCmd).trim()) {
+      return String(rawCmd);
+    }
+  } else if (Array.isArray(rawInput)) {
+    return rawInput.join(" ");
+  } else if (typeof rawInput === "string" && rawInput.trim()) {
+    return rawInput;
+  }
+  return String(rawFallback || "");
+}
+
+function splitShellSegments(cmdText) {
+  const segments = [];
+  let tokens = [];
+  let cur = "";
+  let hasToken = false;
+  let quote = "";
+  let segStart = 0;
+
+  const pushToken = () => {
+    if (hasToken) {
+      tokens.push(cur);
+      cur = "";
+      hasToken = false;
+    }
+  };
+  const pushSegment = (endIdx) => {
+    pushToken();
+    if (tokens.length > 0) {
+      segments.push({ tokens, raw: cmdText.slice(segStart, endIdx).trim() });
+      tokens = [];
+    }
+  };
+
+  for (let i = 0; i < cmdText.length; i += 1) {
+    const ch = cmdText[i];
+    const next = cmdText[i + 1] || "";
+
+    if (!quote) {
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        hasToken = true;
+        continue;
+      }
+      if (ch === "\\" && (next === '"' || next === "'")) {
+        cur += next;
+        hasToken = true;
+        i += 1;
+        continue;
+      }
+      if (/\s/.test(ch)) {
+        if (ch === "\n" || (ch === "\r" && next === "\n")) {
+          pushSegment(i);
+          if (ch === "\r" && next === "\n") i += 1;
+          segStart = i + 1;
+        } else {
+          pushToken();
+        }
+        continue;
+      }
+      if (ch === ";" || ch === "|") {
+        pushSegment(i);
+        if (ch === "|" && next === "|") i += 1;
+        segStart = i + 1;
+        continue;
+      }
+      if (ch === "&") {
+        pushSegment(i);
+        if (next === "&") i += 1;
+        segStart = i + 1;
+        continue;
+      }
+      cur += ch;
+      hasToken = true;
+      continue;
+    }
+
+    if (quote === '"') {
+      if (ch === "\\" && next === '"') {
+        cur += '"';
+        i += 1;
+        continue;
+      }
+      if (ch === "`" && (next === '"' || next === "`")) {
+        cur += next;
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
+        quote = "";
+        continue;
+      }
+      cur += ch;
+      continue;
+    }
+
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = "";
+        continue;
+      }
+      cur += ch;
+    }
+  }
+  pushSegment(cmdText.length);
+  return segments;
+}
+
+function parseMeshCliSubcommandTokens(tokens, rawSegment) {
+  const meshIdx = tokens.findIndex((t) => /(?:^|[\\/])mesh\.mjs$/i.test(String(t || "").trim()));
+  if (meshIdx < 0) return null;
+  const subcmd = String(tokens[meshIdx + 1] || "").trim().toLowerCase();
+  if (!subcmd || !["send", "notify", "dispatch", "result", "inbox"].includes(subcmd)) return null;
+
+  const rest = tokens.slice(meshIdx + 2);
+  const positionals = [];
+  const flags = {};
+  for (let i = 0; i < rest.length; i += 1) {
+    const tok = String(rest[i] ?? "");
+    if (tok === "--") {
+      positionals.push(...rest.slice(i + 1));
+      break;
+    }
+    if (tok.startsWith("--") && tok.length > 2) {
+      const eq = tok.indexOf("=");
+      if (eq > 2) {
+        flags[tok.slice(2, eq).toLowerCase()] = tok.slice(eq + 1);
+      } else {
+        const key = tok.slice(2).toLowerCase();
+        if (MESH_CLI_BOOL_FLAGS.has(key)) {
+          flags[key] = true;
+        } else if (i + 1 < rest.length) {
+          flags[key] = rest[++i];
+        } else {
+          flags[key] = true;
+        }
+      }
+    } else {
+      positionals.push(tok);
+    }
+  }
+
+  const [p1 = "", p2 = "", p3 = ""] = positionals;
+  const namedTarget = String(flags.to || flags.target || "").trim();
+  const namedMsg = String(flags.message || flags.prompt || flags.task || "").trim();
+  const title = String(flags.title || "").trim().slice(0, 80);
+  let actionKind = "notify";
+  let direction = "outbound";
+  let targetRef = "";
+  let fromRef = "";
+  let taskId = String(flags["task-id"] || flags.taskid || "").trim();
+  let engine = normalizeEnginePrefix(flags.engine || "");
+  let message = "";
+
+  if (subcmd === "send" || subcmd === "notify") {
+    actionKind = "notify";
+    targetRef = namedTarget || (!namedTarget ? String(p1).trim() : "");
+    message = namedMsg || String(namedTarget ? (p1 || p2) : p2 || "").trim();
+    fromRef = String(flags.from || (subcmd === "notify" ? p3 : "") || flags["reply-to"] || flags.session || "").trim();
+  } else if (subcmd === "dispatch") {
+    actionKind = "dispatch";
+    if (namedTarget) {
+      targetRef = namedTarget;
+      message = namedMsg || String(p1 || p2 || "").trim();
+    } else if (p1 && p2) {
+      targetRef = String(p1).trim();
+      message = namedMsg || String(p2).trim();
+    } else if (p1 && namedMsg) {
+      targetRef = String(p1).trim();
+      message = namedMsg;
+    } else if (p1 && (flags.engine || flags.project || flags.cwd)) {
+      targetRef = String(flags.engine || flags.project || "auto").trim();
+      message = String(p1).trim();
+    } else {
+      targetRef = String(p1).trim();
+      message = namedMsg;
+    }
+    fromRef = String(flags.from || flags["reply-to"] || flags.session || "").trim();
+  } else if (subcmd === "result") {
+    actionKind = "result";
+    taskId = taskId || String(flags.task || p1 || "").trim();
+    targetRef = namedTarget;
+    fromRef = String(flags.from || flags.session || "").trim();
+    message = namedMsg;
+  } else if (subcmd === "inbox") {
+    actionKind = "inbox";
+    direction = "inbound";
+    fromRef = String(flags.from || namedTarget || p1 || "").trim();
+    targetRef = "";
+    message = "";
+  }
+
+  if (!targetRef && !fromRef && !taskId && !message) return null;
+  if (!engine && targetRef) engine = inferEngineFromRef(targetRef);
+  if (!engine && direction === "inbound" && fromRef) engine = inferEngineFromRef(fromRef);
+
+  const promptPreview = message.replace(/\s+/g, " ").trim().slice(0, 140);
+  const cleanSeg = String(rawSegment || "").trim();
+  const callInputPreview = message
+    ? `${title ? `[${title}]\n` : ""}${message}${cleanSeg ? `\n\n$ ${cleanSeg}` : ""}`.slice(0, DETAIL_TRUNCATE_LIMIT)
+    : cleanSeg
+    ? `$ ${cleanSeg}`.slice(0, DETAIL_TRUNCATE_LIMIT)
+    : "";
+
+  return {
+    subAction: subcmd,
+    actionKind,
+    direction,
+    targetRef,
+    fromRef,
+    taskId,
+    engine,
+    title,
+    message,
+    promptPreview,
+    rawCommand: cleanSeg,
+    callInputPreview,
+  };
+}
+
+export function extractMeshCliCollabCalls(rawInput, rawFallback = "", _depth = 0) {
+  if (_depth > 2) return [];
+  const cmdRaw = extractCommandStringForMesh(rawInput, rawFallback);
+  const cmdText = unwrapMeshCommandString(cmdRaw);
+  if (!cmdText || !/mesh\.mjs/i.test(cmdText)) return [];
+
+  const out = [];
+  const segments = splitShellSegments(cmdText);
+  for (const seg of segments) {
+    const firstTok = String(seg.tokens[0] || "").trim().toLowerCase();
+    const baseTok = firstTok.split(/[\\/]/).pop();
+    if ((baseTok === "bash" || baseTok === "sh" || baseTok === "zsh") && seg.tokens.length >= 3 && /^-(?:lc|c)$/i.test(seg.tokens[1])) {
+      out.push(...extractMeshCliCollabCalls(seg.tokens.slice(2).join(" "), "", _depth + 1));
+      continue;
+    }
+    if ((baseTok === "powershell" || baseTok === "powershell.exe" || baseTok === "pwsh" || baseTok === "pwsh.exe")) {
+      const cmdIdx = seg.tokens.findIndex((t) => /^-command$/i.test(String(t || "")));
+      if (cmdIdx >= 0 && cmdIdx + 1 < seg.tokens.length) {
+        out.push(...extractMeshCliCollabCalls(seg.tokens.slice(cmdIdx + 1).join(" "), "", _depth + 1));
+        continue;
+      }
+    }
+    let segTokens = seg.tokens;
+    let segRaw = seg.raw;
+    if (!/(?:^|[\s=;])"/.test(segRaw) && /\\"/.test(segRaw)) {
+      const normalizedRaw = segRaw.replace(/\\"/g, '"').replace(/`"/g, '"');
+      const reSegs = splitShellSegments(normalizedRaw);
+      if (reSegs.length === 1) {
+        segTokens = reSegs[0].tokens;
+        segRaw = reSegs[0].raw;
+      }
+    }
+    const parsed = parseMeshCliSubcommandTokens(segTokens, segRaw);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
 function extractCollabToolMeta(shortName, obj, rawText) {
   const c = String(shortName || "").toLowerCase().replace(/[-_\s/]/g, "");
   let actionKind = "";
@@ -816,6 +1203,27 @@ function extractCollabToolMeta(shortName, obj, rawText) {
     actionKind = "subagent";
   } else if (key === "swarm" || key === "managesubagents") {
     actionKind = obj?.action === "add" ? "dispatch" : "subagent";
+  } else if (isShellToolKey(c)) {
+    const meshCalls = extractMeshCliCollabCalls(obj || rawText, rawText);
+    if (meshCalls.length === 0) return null;
+    const toMeta = (mc) => ({
+      actionKind: mc.actionKind,
+      direction: mc.direction,
+      targetRef: mc.targetRef,
+      fromRef: mc.fromRef,
+      taskId: mc.taskId,
+      sessionId: "",
+      engine: mc.engine,
+      title: mc.title,
+      promptPreview: mc.promptPreview,
+      subAction: mc.subAction,
+      ...(mc.callInputPreview ? { callInputPreview: mc.callInputPreview } : {}),
+    });
+    const primary = toMeta(meshCalls[0]);
+    if (meshCalls.length > 1) {
+      primary.extraCalls = meshCalls.slice(1).map(toMeta);
+    }
+    return primary;
   } else {
     return null;
   }
@@ -879,19 +1287,32 @@ function extractCollabToolMeta(shortName, obj, rawText) {
 
 const COLLAB_HINT_TOOL_RE = /\b(agent_dispatch|agent_notify|agent_result|send_message|invoke_subagent|spawn_agent|send_input|wait_agent|task)\b/i;
 
-export function extractCollabHintFromCall(toolName, rawArgs) {
+export function extractCollabHintsFromCall(toolName, rawArgs) {
   const shortName = extractShortToolName(toolName);
-  if (!shortName) return null;
+  if (!shortName) return [];
   const rawStr = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs || "");
-  const checkShell = shortName.toLowerCase() === "exec" || /^(run_shell|run_command|bash|shell)$/i.test(shortName);
-  if (!COLLAB_HINT_TOOL_RE.test(shortName) && !(checkShell && rawStr.includes("agent_"))) {
-    return null;
+  const isShell = isShellToolKey(shortName.toLowerCase().replace(/[-_\s/]/g, ""));
+  if (!COLLAB_HINT_TOOL_RE.test(shortName) && !(isShell && (rawStr.includes("agent_") || /mesh\.mjs/i.test(rawStr)))) {
+    return [];
   }
-  const obj = typeof rawArgs === "object" && rawArgs !== null ? rawArgs : parseArgsSafe(rawArgs);
-  const meta = extractCollabToolMeta(shortName, obj, rawStr);
-  const targetRef = meta?.targetRef || meta?.sessionId || "";
-  if (!targetRef) return null;
-  return { targetRef, peerEngine: meta?.engine || "" };
+  const parsed = typeof rawArgs === "object" && rawArgs !== null ? { obj: rawArgs, rawText: rawStr } : parseArgsSafe(rawArgs);
+  const meta = extractCollabToolMeta(shortName, parsed.obj, parsed.rawText || rawStr);
+  if (!meta) return [];
+  const calls = [meta, ...(Array.isArray(meta.extraCalls) ? meta.extraCalls : [])];
+  const hints = [];
+  const seen = new Set();
+  for (const item of calls) {
+    if (!item || item.direction === "inbound") continue;
+    const targetRef = item.targetRef || item.sessionId || "";
+    if (!targetRef || seen.has(targetRef)) continue;
+    seen.add(targetRef);
+    hints.push({ targetRef, peerEngine: item.engine || "" });
+  }
+  return hints;
+}
+
+export function extractCollabHintFromCall(toolName, rawArgs) {
+  return extractCollabHintsFromCall(toolName, rawArgs)[0] || null;
 }
 
 function mergeCollabFromOutput(collab, rawObj, outputText) {
