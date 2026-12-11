@@ -227,8 +227,8 @@ export function discoveryProvider(name, dataDir, candidates = []) {
         windowDetected: false,
         transport: "inbox",
         activationMode: installed ? "needs_desktop_open" : "not_installed",
-        foregroundHint: "Closed IDE without official external push IPC; use registered inbox or LocalMCP /ui",
-        detail: "Discovery only; use registered inbox or LocalMCP /ui",
+        foregroundHint: "Closed IDE without official external push IPC; use registered inbox or LocalMCP /remote/chat",
+        detail: "Discovery only; use registered inbox or LocalMCP /remote/chat",
         dataDir: existsSync(dataDir) ? dataDir : "",
         executable,
       };

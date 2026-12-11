@@ -81,10 +81,10 @@ async function startTempUiServer(t) {
   };
 }
 
-test("index.html and /ui/version.json return versioned asset URLs, revalidation headers, CDN no-store, and 304 ETag", async (t) => {
+test("index.html and /assets/version.json return versioned asset URLs, revalidation headers, CDN no-store, and 304 ETag", async (t) => {
   const { origin } = await startTempUiServer(t);
 
-  const verRes = await fetch(`${origin}/ui/version.json`);
+  const verRes = await fetch(`${origin}/assets/version.json`);
   assert.equal(verRes.status, 200);
   assert.equal(verRes.headers.get("cache-control"), "no-cache, must-revalidate");
   assert.equal(verRes.headers.get("cdn-cache-control"), "no-store");
@@ -94,13 +94,30 @@ test("index.html and /ui/version.json return versioned asset URLs, revalidation 
   const { version } = await verRes.json();
   assert.match(version, /^[0-9a-f]{10}$/);
 
-  const ver304 = await fetch(`${origin}/ui/version.json`, {
+  const ver304 = await fetch(`${origin}/assets/version.json`, {
     headers: { "If-None-Match": verEtag },
   });
   assert.equal(ver304.status, 304);
   assert.equal(ver304.headers.get("cdn-cache-control"), "no-store");
 
-  for (const entryPath of ["/ui", "/ui/", "/ui/codex/session/demo-id"]) {
+  for (const legacyPath of ["/ui", "/ui/", "/ui/index.html", "/ui/app.js", "/ui/version.json", "/ui/codex/session/demo-id"]) {
+    const legacyRes = await fetch(`${origin}${legacyPath}`);
+    assert.equal(legacyRes.status, 404, `Legacy route ${legacyPath} should not be served`);
+  }
+
+  const portalRes = await fetch(`${origin}/`, { headers: { Accept: "text/html" } });
+  assert.equal(portalRes.status, 200);
+  const portalHtml = await portalRes.text();
+  assert.ok(portalHtml.includes(`href="/assets/icon.svg?v=${version}"`));
+  assert.ok(portalHtml.includes(`href="/assets/fonts/chakra-petch-600.woff2?v=${version}"`));
+  assert.doesNotMatch(portalHtml, /["'(]\/ui\//);
+
+  for (const entryPath of [
+    "/remote/chat",
+    "/remote/chat/",
+    "/remote/chat/codex/session/demo-id",
+    "/remote/chat/win_demo/codex/session/demo-id",
+  ]) {
     const res = await fetch(`${origin}${entryPath}`);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("cache-control"), "no-cache, must-revalidate");
@@ -112,12 +129,12 @@ test("index.html and /ui/version.json return versioned asset URLs, revalidation 
 
     const html = await res.text();
     assert.ok(html.includes(`<meta name="lmcp-ui-version" content="${version}" />`));
-    assert.ok(html.includes(`src="/ui/theme-init.js?v=${version}"`));
-    assert.ok(html.includes(`href="/ui/styles.css?v=${version}"`));
-    assert.ok(html.includes(`src="/ui/app.js?v=${version}"`));
-    assert.ok(html.includes(`href="/ui/manifest.json?v=${version}"`));
-    assert.ok(html.includes(`href="/ui/icon.svg?v=${version}"`));
-    assert.ok(html.includes(`href="/ui/fonts/chakra-petch-600.woff2?v=${version}"`));
+    assert.ok(html.includes(`src="/assets/theme-init.js?v=${version}"`));
+    assert.ok(html.includes(`href="/assets/styles.css?v=${version}"`));
+    assert.ok(html.includes(`src="/assets/app.js?v=${version}"`));
+    assert.ok(html.includes(`href="/assets/manifest.json?v=${version}"`));
+    assert.ok(html.includes(`href="/assets/icon.svg?v=${version}"`));
+    assert.ok(html.includes(`href="/assets/fonts/chakra-petch-600.woff2?v=${version}"`));
 
     const html304 = await fetch(`${origin}${entryPath}`, {
       headers: { "If-None-Match": htmlEtag },
@@ -126,60 +143,63 @@ test("index.html and /ui/version.json return versioned asset URLs, revalidation 
   }
 });
 
-test("ES module submodule imports and CSS font URLs carry synchronized ?v=<hash>", async (t) => {
+test("ES module submodule imports, manifest, and CSS font URLs carry synchronized ?v=<hash>", async (t) => {
   const { origin } = await startTempUiServer(t);
-  const { version } = await (await fetch(`${origin}/ui/version.json`)).json();
+  const { version } = await (await fetch(`${origin}/assets/version.json`)).json();
 
-  const appRes = await fetch(`${origin}/ui/app.js?v=${version}`);
+  const appRes = await fetch(`${origin}/assets/app.js?v=${version}`);
   assert.equal(appRes.status, 200);
   const appJs = await appRes.text();
-  assert.ok(appJs.includes(`from "/ui/copy.js?v=${version}"`));
-  assert.ok(appJs.includes(`from "/ui/markdown.js?v=${version}"`));
-  assert.ok(appJs.includes(`from "/ui/media-preview.js?v=${version}"`));
-  assert.ok(appJs.includes(`from "/ui/preview-routing.js?v=${version}"`));
-  assert.ok(appJs.includes(`from "/ui/syntax-highlight.js?v=${version}"`));
-  assert.ok(appJs.includes(`from "/ui/code-editor-helpers.js?v=${version}"`));
-  assert.ok(appJs.includes(`from "/ui/secret-env-helpers.js?v=${version}"`));
-  assert.ok(appJs.includes(`from "/ui/turn-timeline.js?v=${version}"`));
+  assert.ok(appJs.includes(`from "/assets/copy.js?v=${version}"`));
+  assert.ok(appJs.includes(`from "/assets/markdown.js?v=${version}"`));
+  assert.ok(appJs.includes(`from "/assets/media-preview.js?v=${version}"`));
+  assert.ok(appJs.includes(`from "/assets/preview-routing.js?v=${version}"`));
+  assert.ok(appJs.includes(`from "/assets/syntax-highlight.js?v=${version}"`));
+  assert.ok(appJs.includes(`from "/assets/code-editor-helpers.js?v=${version}"`));
+  assert.ok(appJs.includes(`from "/assets/secret-env-helpers.js?v=${version}"`));
+  assert.ok(appJs.includes(`from "/assets/turn-timeline.js?v=${version}"`));
 
-  const editorHelpersJs = await (await fetch(`${origin}/ui/code-editor-helpers.js?v=${version}`)).text();
-  assert.ok(editorHelpersJs.includes(`from "/ui/syntax-highlight.js?v=${version}"`));
+  const editorHelpersJs = await (await fetch(`${origin}/assets/code-editor-helpers.js?v=${version}`)).text();
+  assert.ok(editorHelpersJs.includes(`from "/assets/syntax-highlight.js?v=${version}"`));
 
-  const mdJs = await (await fetch(`${origin}/ui/markdown.js?v=${version}`)).text();
+  const mdJs = await (await fetch(`${origin}/assets/markdown.js?v=${version}`)).text();
   assert.ok(mdJs.includes(`from "./markdown-parser.js?v=${version}"`));
   assert.ok(mdJs.includes(`from "./syntax-highlight.js?v=${version}"`));
 
-  const mediaJs = await (await fetch(`${origin}/ui/media-preview.js?v=${version}`)).text();
-  assert.ok(mediaJs.includes(`from "/ui/markdown.js?v=${version}"`));
+  const mediaJs = await (await fetch(`${origin}/assets/media-preview.js?v=${version}`)).text();
+  assert.ok(mediaJs.includes(`from "/assets/markdown.js?v=${version}"`));
 
-  const timelineJs = await (await fetch(`${origin}/ui/turn-timeline.js?v=${version}`)).text();
-  assert.ok(timelineJs.includes(`from "/ui/markdown.js?v=${version}"`));
+  const timelineJs = await (await fetch(`${origin}/assets/turn-timeline.js?v=${version}`)).text();
+  assert.ok(timelineJs.includes(`from "/assets/markdown.js?v=${version}"`));
 
-  const css = await (await fetch(`${origin}/ui/styles.css?v=${version}`)).text();
-  assert.ok(css.includes(`url("/ui/fonts/chakra-petch-500.woff2?v=${version}")`));
-  assert.ok(css.includes(`url("/ui/fonts/chakra-petch-600.woff2?v=${version}")`));
-  assert.ok(css.includes(`url("/ui/fonts/chakra-petch-700.woff2?v=${version}")`));
+  const manifestText = await (await fetch(`${origin}/assets/manifest.json?v=${version}`)).text();
+  assert.ok(manifestText.includes(`"/assets/icon.svg?v=${version}"`));
+
+  const css = await (await fetch(`${origin}/assets/styles.css?v=${version}`)).text();
+  assert.ok(css.includes(`url("/assets/fonts/chakra-petch-500.woff2?v=${version}")`));
+  assert.ok(css.includes(`url("/assets/fonts/chakra-petch-600.woff2?v=${version}")`));
+  assert.ok(css.includes(`url("/assets/fonts/chakra-petch-700.woff2?v=${version}")`));
 
   const rewrittenDynamic = rewriteJsImportsWithVersion(
-    `import "./side-effect.js";\nconst m = await import("./lazy.js");\nconst u = await import("/ui/other.js");`,
+    `import "./side-effect.js";\nconst m = await import("./lazy.js");\nconst u = await import("/assets/other.js");`,
     "deadbeef01"
   );
   assert.ok(rewrittenDynamic.includes('import "./side-effect.js?v=deadbeef01"'));
   assert.ok(rewrittenDynamic.includes('import("./lazy.js?v=deadbeef01")'));
-  assert.ok(rewrittenDynamic.includes('import("/ui/other.js?v=deadbeef01")'));
+  assert.ok(rewrittenDynamic.includes('import("/assets/other.js?v=deadbeef01")'));
 });
 
 test("matched ?v=<hash> returns browser + CDN immutable cache, while unversioned or stale ?v= returns revalidation headers", async (t) => {
   const { origin } = await startTempUiServer(t);
-  const { version } = await (await fetch(`${origin}/ui/version.json`)).json();
+  const { version } = await (await fetch(`${origin}/assets/version.json`)).json();
 
   for (const assetPath of [
-    "/ui/app.js",
-    "/ui/styles.css",
-    "/ui/markdown.js",
-    "/ui/secret-env-helpers.js",
-    "/ui/copy.js",
-    "/ui/fonts/chakra-petch-600.woff2",
+    "/assets/app.js",
+    "/assets/styles.css",
+    "/assets/markdown.js",
+    "/assets/secret-env-helpers.js",
+    "/assets/copy.js",
+    "/assets/fonts/chakra-petch-600.woff2",
   ]) {
     const immRes = await fetch(`${origin}${assetPath}?v=${version}`);
     assert.equal(immRes.status, 200);
@@ -216,27 +236,27 @@ test("matched ?v=<hash> returns browser + CDN immutable cache, while unversioned
 
 test("modifying static assets or copy.js on disk immediately updates version hash, HTML, JS imports, and served content", async (t) => {
   const { origin, publicDir, uiDir } = await startTempUiServer(t);
-  const v1 = (await (await fetch(`${origin}/ui/version.json`)).json()).version;
+  const v1 = (await (await fetch(`${origin}/assets/version.json`)).json()).version;
 
   // 1. Modify a submodule (markdown.js) on disk
   const mdPath = path.join(publicDir, "markdown.js");
   const mdOrig = await readFile(mdPath, "utf8");
   await writeFile(mdPath, `${mdOrig}\nexport const __CACHE_BUST_MARKER__ = "v2-md";\n`, "utf8");
 
-  const v2 = (await (await fetch(`${origin}/ui/version.json`)).json()).version;
+  const v2 = (await (await fetch(`${origin}/assets/version.json`)).json()).version;
   assert.notEqual(v2, v1);
 
-  const html2 = await (await fetch(`${origin}/ui`)).text();
-  assert.ok(html2.includes(`src="/ui/app.js?v=${v2}"`));
+  const html2 = await (await fetch(`${origin}/remote/chat`)).text();
+  assert.ok(html2.includes(`src="/assets/app.js?v=${v2}"`));
 
-  const app2 = await (await fetch(`${origin}/ui/app.js?v=${v2}`)).text();
-  assert.ok(app2.includes(`from "/ui/markdown.js?v=${v2}"`));
+  const app2 = await (await fetch(`${origin}/assets/app.js?v=${v2}`)).text();
+  assert.ok(app2.includes(`from "/assets/markdown.js?v=${v2}"`));
 
-  const md2 = await (await fetch(`${origin}/ui/markdown.js?v=${v2}`)).text();
+  const md2 = await (await fetch(`${origin}/assets/markdown.js?v=${v2}`)).text();
   assert.ok(md2.includes('__CACHE_BUST_MARKER__ = "v2-md"'));
 
   // Old ?v=v1 URL must no longer receive immutable header (downgraded to revalidation)
-  const oldV1Res = await fetch(`${origin}/ui/markdown.js?v=${v1}`);
+  const oldV1Res = await fetch(`${origin}/assets/markdown.js?v=${v1}`);
   assert.equal(oldV1Res.status, 200);
   assert.equal(oldV1Res.headers.get("cache-control"), "no-cache, must-revalidate");
   assert.equal(oldV1Res.headers.get("cdn-cache-control"), "no-store");
@@ -247,8 +267,8 @@ test("modifying static assets or copy.js on disk immediately updates version has
   const copyOrig = await readFile(copyPath, "utf8");
   await writeFile(copyPath, `${copyOrig}\nexport const __COPY_CACHE_MARKER__ = "v3-copy";\n`, "utf8");
 
-  const v3 = (await (await fetch(`${origin}/ui/version.json`)).json()).version;
+  const v3 = (await (await fetch(`${origin}/assets/version.json`)).json()).version;
   assert.notEqual(v3, v2);
-  const copy3 = await (await fetch(`${origin}/ui/copy.js?v=${v3}`)).text();
+  const copy3 = await (await fetch(`${origin}/assets/copy.js?v=${v3}`)).text();
   assert.ok(copy3.includes('__COPY_CACHE_MARKER__ = "v3-copy"'));
 });

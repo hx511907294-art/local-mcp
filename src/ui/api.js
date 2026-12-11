@@ -37,7 +37,7 @@ import { renderQrSvg } from "./qr.js";
 import { createSessionStreamManager } from "./session-stream.js";
 import { createSessionController } from "./sessions.js";
 import { createShellManager } from "./shell-manager.js";
-import { createUiStaticAssets } from "./static-assets.js";
+import { createUiStaticAssets, UI_STATIC_ASSET_DEFS } from "./static-assets.js";
 import { parseSessionFilterValues } from "./ui-db.js";
 
 const UI_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -505,29 +505,9 @@ export function createUiRouter({
   }, 1500);
   pulseTimer.unref?.();
 
-  const STATIC_ROUTE_FILES = new Map([
-    ["/ui", "index.html"],
-    ["/ui/", "index.html"],
-    ["/ui/styles.css", "styles.css"],
-    ["/ui/theme-init.js", "theme-init.js"],
-    ["/ui/app.js", "app.js"],
-    ["/ui/markdown.js", "markdown.js"],
-    ["/ui/media-preview.js", "media-preview.js"],
-    ["/ui/markdown-parser.js", "markdown-parser.js"],
-    ["/ui/preview-routing.js", "preview-routing.js"],
-    ["/ui/syntax-highlight.js", "syntax-highlight.js"],
-    ["/ui/code-editor-helpers.js", "code-editor-helpers.js"],
-    ["/ui/secret-env-helpers.js", "secret-env-helpers.js"],
-    ["/ui/turn-timeline.js", "turn-timeline.js"],
-    ["/ui/composer-attachments.js", "composer-attachments.js"],
-    ["/ui/toast-queue.js", "toast-queue.js"],
-    ["/ui/copy.js", "copy.js"],
-    ["/ui/manifest.json", "manifest.json"],
-    ["/ui/icon.svg", "icon.svg"],
-    ["/ui/fonts/chakra-petch-500.woff2", "fonts/chakra-petch-500.woff2"],
-    ["/ui/fonts/chakra-petch-600.woff2", "fonts/chakra-petch-600.woff2"],
-    ["/ui/fonts/chakra-petch-700.woff2", "fonts/chakra-petch-700.woff2"],
-  ]);
+  const STATIC_ROUTE_FILES = new Map(
+    UI_STATIC_ASSET_DEFS.filter((def) => def.kind !== "html").map((def) => [def.routePath, def.relFile])
+  );
 
   function sendSsrHtml(req, res, html) {
     const buf = Buffer.from(html, "utf8");
@@ -576,7 +556,7 @@ export function createUiRouter({
     syncSecretRotationState();
     const pathname = url.pathname;
 
-    // 1. Root portal (GET /) & Remote Chat / Web Workbench shell (/remote/chat & /ui)
+    // 1. Root portal (GET /), Remote Chat shell (/remote/chat), and static assets (/assets/*)
     if (req.method === "GET" || req.method === "HEAD") {
       if (pathname === "/") {
         const accept = String(req.headers.accept || "");
@@ -604,15 +584,16 @@ export function createUiRouter({
             platform: config.state.platform || process.platform,
             version: config.state.version || "",
             connectionMode: config.state.connectionMode || "tunnel",
+            assetVersion: staticAssets.getVersion(),
           })
         );
       }
-      if (pathname === "/ui/version.json") {
+      if (pathname === "/assets/version.json") {
         staticAssets.serveVersionManifest(req, res, { securityHeaders: SECURITY_HEADERS });
         return true;
       }
       const mappedRelFile = STATIC_ROUTE_FILES.get(pathname);
-      if (mappedRelFile && mappedRelFile !== "index.html") {
+      if (mappedRelFile) {
         staticAssets.serveAsset(req, res, url, mappedRelFile, { securityHeaders: SECURITY_HEADERS });
         return true;
       }
@@ -620,11 +601,7 @@ export function createUiRouter({
         pathname === "/remote/chat" ||
         pathname === "/remote/chat/" ||
         (pathname.startsWith("/remote/chat/") && !/\.(?:js|css|map|svg|png|ico|json|woff2)$/i.test(pathname));
-      const isUiHtmlRoute =
-        mappedRelFile === "index.html" ||
-        pathname === "/ui/index.html" ||
-        (pathname.startsWith("/ui/") && !/\.(?:js|css|map|svg|png|ico|json|woff2)$/i.test(pathname));
-      if (isRemoteChatHtmlRoute || isUiHtmlRoute) {
+      if (isRemoteChatHtmlRoute) {
         if (!isUiAuthenticated(req, url)) {
           return sendSsrHtml(req, res, renderUnauthPage(req, url));
         }
@@ -1617,5 +1594,5 @@ export function createUiRouter({
     sseClients.clear();
   }
 
-  return { handle, close, sessionCtl, shellMgr };
+  return { handle, close, sessionCtl, shellMgr, getAssetVersion: () => staticAssets.getVersion() };
 }

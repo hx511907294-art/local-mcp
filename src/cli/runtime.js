@@ -36,11 +36,13 @@ async function state() {
   try {
     const res = await fetch(url + "/__local_admin/state", { headers: { "x-secret-key": record.key },
       redirect: "error", signal: AbortSignal.timeout(1500) });
-    if (res.ok && (await res.json()).pid === record.pid) {
+    const data = res.ok ? await res.json() : null;
+    if (data && data.pid === record.pid) {
       return {
         pid: record.pid,
         port: record.port,
         key: record.key,
+        deviceId: data.deviceId || "",
         provider: record.provider || "local",
         url: record.url || (url + "/mcp"),
       };
@@ -69,7 +71,10 @@ export async function manage(command, t) {
   } else if (command === "ui") {
     const origin = new URL(instance.url).origin;
     const isLocal = instance.provider === "local" || !instance.url.includes("secret-key=");
-    const uiUrl = isLocal ? `${origin}/ui` : `${origin}/ui#k=${encodeURIComponent(instance.key)}`;
+    const chatBase = instance.deviceId
+      ? `${origin}/remote/chat/${encodeURIComponent(instance.deviceId)}`
+      : `${origin}/remote/chat`;
+    const uiUrl = isLocal ? chatBase : `${chatBase}#k=${encodeURIComponent(instance.key)}`;
     console.log(uiUrl + "\n\n" + renderQrTerminal(uiUrl));
   } else console.log(command === "url" ? instance.url : t("Running", "运行中", "稼働中") + " PID " + instance.pid + " " + instance.url);
 }

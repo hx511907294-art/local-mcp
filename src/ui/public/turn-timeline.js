@@ -1,4 +1,4 @@
-import { escHtml as esc, renderDiffLines, renderMarkdown } from "/ui/markdown.js";
+import { escHtml as esc, renderDiffLines, renderMarkdown } from "/assets/markdown.js";
 
 const FOLD_LINE_LIMIT = 14;
 

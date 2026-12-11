@@ -6,26 +6,26 @@ const DEFAULT_CSP =
   "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-src 'self'";
 
 export const UI_STATIC_ASSET_DEFS = Object.freeze([
-  { routePath: "/ui/index.html", relFile: "index.html", root: "public", contentType: "text/html; charset=utf-8", kind: "html" },
-  { routePath: "/ui/styles.css", relFile: "styles.css", root: "public", contentType: "text/css; charset=utf-8", kind: "css" },
-  { routePath: "/ui/theme-init.js", relFile: "theme-init.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
-  { routePath: "/ui/app.js", relFile: "app.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
-  { routePath: "/ui/markdown.js", relFile: "markdown.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
-  { routePath: "/ui/media-preview.js", relFile: "media-preview.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
-  { routePath: "/ui/markdown-parser.js", relFile: "markdown-parser.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
-  { routePath: "/ui/preview-routing.js", relFile: "preview-routing.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
-  { routePath: "/ui/syntax-highlight.js", relFile: "syntax-highlight.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
-  { routePath: "/ui/code-editor-helpers.js", relFile: "code-editor-helpers.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
-  { routePath: "/ui/secret-env-helpers.js", relFile: "secret-env-helpers.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
-  { routePath: "/ui/turn-timeline.js", relFile: "turn-timeline.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
-  { routePath: "/ui/composer-attachments.js", relFile: "composer-attachments.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
-  { routePath: "/ui/toast-queue.js", relFile: "toast-queue.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
-  { routePath: "/ui/copy.js", relFile: "copy.js", root: "ui", contentType: "application/javascript; charset=utf-8", kind: "js" },
-  { routePath: "/ui/manifest.json", relFile: "manifest.json", root: "public", contentType: "application/manifest+json; charset=utf-8", kind: "manifest" },
-  { routePath: "/ui/icon.svg", relFile: "icon.svg", root: "public", contentType: "image/svg+xml; charset=utf-8", kind: "binary" },
-  { routePath: "/ui/fonts/chakra-petch-500.woff2", relFile: "fonts/chakra-petch-500.woff2", root: "public", contentType: "font/woff2", kind: "binary" },
-  { routePath: "/ui/fonts/chakra-petch-600.woff2", relFile: "fonts/chakra-petch-600.woff2", root: "public", contentType: "font/woff2", kind: "binary" },
-  { routePath: "/ui/fonts/chakra-petch-700.woff2", relFile: "fonts/chakra-petch-700.woff2", root: "public", contentType: "font/woff2", kind: "binary" },
+  { routePath: "/remote/chat", relFile: "index.html", root: "public", contentType: "text/html; charset=utf-8", kind: "html" },
+  { routePath: "/assets/styles.css", relFile: "styles.css", root: "public", contentType: "text/css; charset=utf-8", kind: "css" },
+  { routePath: "/assets/theme-init.js", relFile: "theme-init.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/app.js", relFile: "app.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/markdown.js", relFile: "markdown.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/media-preview.js", relFile: "media-preview.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/markdown-parser.js", relFile: "markdown-parser.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/preview-routing.js", relFile: "preview-routing.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/syntax-highlight.js", relFile: "syntax-highlight.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/code-editor-helpers.js", relFile: "code-editor-helpers.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/secret-env-helpers.js", relFile: "secret-env-helpers.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/turn-timeline.js", relFile: "turn-timeline.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/composer-attachments.js", relFile: "composer-attachments.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/toast-queue.js", relFile: "toast-queue.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/copy.js", relFile: "copy.js", root: "ui", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/manifest.json", relFile: "manifest.json", root: "public", contentType: "application/manifest+json; charset=utf-8", kind: "manifest" },
+  { routePath: "/assets/icon.svg", relFile: "icon.svg", root: "public", contentType: "image/svg+xml; charset=utf-8", kind: "binary" },
+  { routePath: "/assets/fonts/chakra-petch-500.woff2", relFile: "fonts/chakra-petch-500.woff2", root: "public", contentType: "font/woff2", kind: "binary" },
+  { routePath: "/assets/fonts/chakra-petch-600.woff2", relFile: "fonts/chakra-petch-600.woff2", root: "public", contentType: "font/woff2", kind: "binary" },
+  { routePath: "/assets/fonts/chakra-petch-700.woff2", relFile: "fonts/chakra-petch-700.woff2", root: "public", contentType: "font/woff2", kind: "binary" },
 ]);
 
 function computeStrongEtag(buf) {
@@ -47,7 +47,7 @@ export function matchesIfNoneMatch(headerVal, etag) {
 
 export function rewriteHtmlWithVersion(html, version) {
   let out = String(html || "").replace(
-    /\b(src|href)=(["'])(\/ui\/[^"'?#]+)\2/g,
+    /\b(src|href)=(["'])(\/assets\/[^"'?#]+)\2/g,
     (_, attr, quote, assetPath) => `${attr}=${quote}${assetPath}?v=${version}${quote}`
   );
   const metaTag = `<meta name="lmcp-ui-version" content="${version}" />`;
@@ -62,15 +62,15 @@ export function rewriteHtmlWithVersion(html, version) {
 export function rewriteJsImportsWithVersion(source, version) {
   let out = String(source || "");
   out = out.replace(
-    /(\bfrom\s*["'])((?:\/ui\/|\.\/)[A-Za-z0-9_.-]+\.js)(["'])/g,
+    /(\bfrom\s*["'])((?:\/assets\/|\.\/)[A-Za-z0-9_.-]+\.js)(["'])/g,
     (_, prefix, spec, quote) => `${prefix}${spec}?v=${version}${quote}`
   );
   out = out.replace(
-    /((?:^|[;\r\n])\s*import\s*["'])((?:\/ui\/|\.\/)[A-Za-z0-9_.-]+\.js)(["'])/g,
+    /((?:^|[;\r\n])\s*import\s*["'])((?:\/assets\/|\.\/)[A-Za-z0-9_.-]+\.js)(["'])/g,
     (_, prefix, spec, quote) => `${prefix}${spec}?v=${version}${quote}`
   );
   out = out.replace(
-    /(\bimport\s*\(\s*["'])((?:\/ui\/|\.\/)[A-Za-z0-9_.-]+\.js)(["']\s*\))/g,
+    /(\bimport\s*\(\s*["'])((?:\/assets\/|\.\/)[A-Za-z0-9_.-]+\.js)(["']\s*\))/g,
     (_, prefix, spec, suffix) => `${prefix}${spec}?v=${version}${suffix}`
   );
   return out;
@@ -78,7 +78,7 @@ export function rewriteJsImportsWithVersion(source, version) {
 
 export function rewriteCssUrlsWithVersion(css, version) {
   return String(css || "").replace(
-    /\burl\(\s*(["']?)(\/ui\/[^"')?#]+)\1\s*\)/g,
+    /\burl\(\s*(["']?)(\/assets\/[^"')?#]+)\1\s*\)/g,
     (_, quote, assetPath) => {
       const q = quote || '"';
       return `url(${q}${assetPath}?v=${version}${q})`;
@@ -88,8 +88,8 @@ export function rewriteCssUrlsWithVersion(css, version) {
 
 export function rewriteManifestWithVersion(rawJson, version) {
   return String(rawJson || "").replace(
-    /"(\/ui\/icon\.svg)"/g,
-    `"/ui/icon.svg?v=${version}"`
+    /"(\/assets\/icon\.svg)"/g,
+    `"/assets/icon.svg?v=${version}"`
   );
 }
 

@@ -101,7 +101,7 @@ function rowToSession(row) {
 }
 
 /**
- * Open or initialize the persistent SQLite WAL index and turn cache for /ui.
+ * Open or initialize the persistent SQLite WAL index and turn cache for /remote/chat.
  * Falls back cleanly (returns null) if node:sqlite is unavailable or path is disabled.
  */
 export function openUiDb(dbPath) {

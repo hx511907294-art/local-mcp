@@ -206,7 +206,7 @@ ${MESH_MANAGED_MARKER}
      - \`not_installed\`：CLI 与桌面版均未安装。
    - \`cliInstalled\` / \`cliReady\` / \`desktopInstalled\` / \`desktopRunning\`：区分 CLI 与桌面程序安装/运行事实。
    - \`foregroundPush: true\` / \`queueSupported: true\`：支持前台直推或原生连续排队（\`send\`）。
-   - \`supportsPush: false\` 且 \`available: false\`：不要盲目派发；按 \`issue\` / \`nextStep\` 引导前置操作或改走已注册 \`inbox\` / LocalMCP \`/ui\`。
+   - \`supportsPush: false\` 且 \`available: false\`：不要盲目派发；按 \`issue\` / \`nextStep\` 引导前置操作或改走已注册 \`inbox\` / LocalMCP \`/remote/chat\`。
 
 ## 连接、身份识别与安全
 - 无需 \`cd\`，直接用下方绝对路径命令运行；\`mesh.mjs\` 会自动发现本机 LocalMCP 回环端点（也可通过 \`LOCALMCP_URL\` 显式覆盖），并自动通过 \`X-LocalMCP-Caller\` 与 \`initialize.clientInfo\` 上报当前宿主会话身份。
@@ -270,7 +270,7 @@ ${MESH_MANAGED_MARKER}
      - \`not_installed\`: neither CLI nor desktop app is installed.
    - \`cliInstalled\` / \`cliReady\` / \`desktopInstalled\` / \`desktopRunning\`: exact installation and runtime facts per channel.
    - \`foregroundPush: true\` / \`queueSupported: true\`: live foreground delivery or native thread queueing supported via \`send\`.
-   - \`supportsPush: false\` and \`available: false\`: follow \`issue\` / \`nextStep\` remediation or route through registered \`inbox\` / LocalMCP \`/ui\`.
+   - \`supportsPush: false\` and \`available: false\`: follow \`issue\` / \`nextStep\` remediation or route through registered \`inbox\` / LocalMCP \`/remote/chat\`.
 
 ## Endpoint Discovery, Caller Identity & Security
 - Run directly from any directory without \`cd\`; \`mesh.mjs\` auto-discovers the local loopback endpoint (or \`LOCALMCP_URL\` override) and automatically identifies the caller via \`X-LocalMCP-Caller\` and \`initialize.clientInfo\`.
@@ -334,7 +334,7 @@ ${MESH_MANAGED_MARKER}
      - \`not_installed\`：CLI・デスクトップ版ともに未導入。
    - \`cliInstalled\` / \`cliReady\` / \`desktopInstalled\` / \`desktopRunning\`：チャネル別の導入・稼働状態。
    - \`foregroundPush: true\` / \`queueSupported: true\`：フォアグラウンド送信または連続キュー投入（\`send\`）に対応。
-   - \`supportsPush: false\` かつ \`available: false\`：\`issue\` / \`nextStep\` に従って準備するか、登録済み \`inbox\` / LocalMCP \`/ui\` を使用します。
+   - \`supportsPush: false\` かつ \`available: false\`：\`issue\` / \`nextStep\` に従って準備するか、登録済み \`inbox\` / LocalMCP \`/remote/chat\` を使用します。
 
 ## 接続先・呼び出し元識別・セキュリティ
 - \`cd\` 不要で下の絶対パスコマンドをそのまま実行できます。\`mesh.mjs\` はローカルの \`session.env\`（または \`LOCALMCP_URL\`）から自動検出し、\`X-LocalMCP-Caller\` と \`initialize.clientInfo\` で呼び出し元を自動通知します。

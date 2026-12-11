@@ -578,7 +578,7 @@ function normalizeJustUpdatedReceipt(raw, currentVersion = "", consumedPostUpdat
 }
 
 /**
- * Build the unified update status snapshot shared across Desktop, /ui, and MCP tools.
+ * Build the unified update status snapshot shared across Desktop, /remote/chat, and MCP tools.
  */
 function buildUnifiedUpdateState({
   raw = {},

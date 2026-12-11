@@ -8,7 +8,7 @@ import path from "node:path";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === "/ui/markdown.js") {
+    if (specifier === "/assets/markdown.js") {
       return {
         shortCircuit: true,
         url: new URL("../src/ui/public/markdown.js", import.meta.url).href,
@@ -519,7 +519,8 @@ test("frontend Remote Chat URL helpers include deviceId, keep topbar clean, and 
     engine: "antigravity",
     sessionId: "2cc38b4a",
   });
-  assert.deepEqual(h.parseRouteFromPathname("/ui/codex/session/abc-1"), {
+  assert.equal(h.parseRouteFromPathname("/ui/codex/session/abc-1"), null);
+  assert.deepEqual(h.parseRouteFromPathname("/remote/chat/codex/sessionabc-1"), {
     engine: "codex",
     sessionId: "abc-1",
   });

@@ -1,4 +1,4 @@
-// Standard CommonMark + GFM + CJK-friendly + file:/// renderer for LocalMCP Web Workbench (/ui).
+// Standard CommonMark + GFM + CJK-friendly + file:/// renderer for LocalMCP Remote Chat (/remote/chat).
 import { isExplicitFilePath, normalizeUri, parseFileLink, parseMarkdown } from "./markdown-parser.js";
 import { highlightCode } from "./syntax-highlight.js";
 

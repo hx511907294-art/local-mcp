@@ -1,4 +1,4 @@
-// Shared UI localization dictionary for Web Cockpit (/ui) and Desktop client.
+// Shared UI localization dictionary for Remote Chat (/remote/chat) and Desktop client.
 // Unified Zenith (Light) / Eclipse (Dark) industrial design language, Warm Gold dark highlight, >= 13px text.
 
 export const SUPPORTED_UI_LOCALES = Object.freeze(["zh", "en", "ja"]);

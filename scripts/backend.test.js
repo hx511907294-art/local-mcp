@@ -11666,8 +11666,8 @@ test("Web Workbench upgrade: persistent URL login + IP unlock on secret rotation
   });
   const origin1 = `http://127.0.0.1:${srv1.address().port}`;
 
-  // 1. Unauthenticated /ui deep-link routes serve unified SSR auth page, while static assets still serve JS
-  for (const deepPath of ["/ui/codex/session/abc-123", "/ui/codex/sessionabc-123"]) {
+  // 1. Unauthenticated /remote/chat deep-link routes serve unified SSR auth page, while static assets still serve JS under /assets/*
+  for (const deepPath of ["/remote/chat/codex/session/abc-123", "/remote/chat/codex/sessionabc-123"]) {
     const deepRes = await fetch(`${origin1}${deepPath}`);
     assert.equal(deepRes.status, 200);
     const html = await deepRes.text();
@@ -11676,9 +11676,10 @@ test("Web Workbench upgrade: persistent URL login + IP unlock on secret rotation
     assert.ok(html.includes('id="js-paste-btn"'));
     assert.ok(html.includes('id="js-reveal-btn"'));
     assert.ok(html.includes('id="js-theme-btn"'));
+    assert.ok(!html.includes("/assets/app.js"));
     assert.ok(!html.includes("/ui/app.js"));
   }
-  const themeInitRes = await fetch(`${origin1}/ui/theme-init.js`);
+  const themeInitRes = await fetch(`${origin1}/assets/theme-init.js`);
   assert.equal(themeInitRes.status, 200);
   assert.match(themeInitRes.headers.get("content-type") || "", /javascript/);
   assert.match(themeInitRes.headers.get("content-security-policy") || "", /script-src 'self'/);
@@ -11693,19 +11694,19 @@ test("Web Workbench upgrade: persistent URL login + IP unlock on secret rotation
     }
   }
 
-  const appJsRes = await fetch(`${origin1}/ui/app.js`);
+  const appJsRes = await fetch(`${origin1}/assets/app.js`);
   assert.equal(appJsRes.status, 200);
   assert.match(appJsRes.headers.get("content-type") || "", /javascript/);
   assert.match(appJsRes.headers.get("content-security-policy") || "", /font-src 'self'/);
 
   for (const weight of [500, 600, 700]) {
-    const fontRes = await fetch(`${origin1}/ui/fonts/chakra-petch-${weight}.woff2`);
+    const fontRes = await fetch(`${origin1}/assets/fonts/chakra-petch-${weight}.woff2`);
     assert.equal(fontRes.status, 200);
     assert.equal(fontRes.headers.get("content-type"), "font/woff2");
     const fontBuf = Buffer.from(await fontRes.arrayBuffer());
     assert.equal(fontBuf.subarray(0, 4).toString("ascii"), "wOF2");
   }
-  const missingFontRes = await fetch(`${origin1}/ui/fonts/missing.woff2`);
+  const missingFontRes = await fetch(`${origin1}/assets/fonts/missing.woff2`);
   assert.equal(missingFontRes.status, 404);
 
   const uiCssSrc = await readFile(path.join(root, "src", "ui", "public", "styles.css"), "utf8");
@@ -11731,16 +11732,16 @@ test("Web Workbench upgrade: persistent URL login + IP unlock on secret rotation
   const cookieHeader = setCookie.split(";")[0];
 
   // Authenticated SPA deep-link routes serve index.html with theme-init.js before styles.css
-  for (const deepPath of ["/ui/codex/session/abc-123", "/ui/codex/sessionabc-123"]) {
+  for (const deepPath of ["/remote/chat/codex/session/abc-123", "/remote/chat/codex/sessionabc-123"]) {
     const deepAuthed = await fetch(`${origin1}${deepPath}`, { headers: { Cookie: cookieHeader } });
     assert.equal(deepAuthed.status, 200);
     const html = await deepAuthed.text();
     assert.match(html, /<!doctype html>/i);
     assert.ok(!/<html[^>]*\bclass="dark"/i.test(html), "index.html should not hardcode dark class");
-    const themeInitIdx = html.indexOf("/ui/theme-init.js");
-    const stylesIdx = html.indexOf("/ui/styles.css");
+    const themeInitIdx = html.indexOf("/assets/theme-init.js");
+    const stylesIdx = html.indexOf("/assets/styles.css");
     assert.ok(themeInitIdx > 0 && stylesIdx > themeInitIdx, "theme-init.js must load synchronously before styles.css");
-    assert.match(html, /\/ui\/app\.js/);
+    assert.match(html, /\/assets\/app\.js/);
   }
 
   // Cookie survives a fresh router restart with the same SECRET_KEY
@@ -11853,9 +11854,9 @@ test("Web Workbench upgrade: persistent URL login + IP unlock on secret rotation
   });
   assert.equal(outsideHtmlRes.status, 403);
 
-  const parserAssetRes = await fetch(`${origin1}/ui/markdown-parser.js`);
+  const parserAssetRes = await fetch(`${origin1}/assets/markdown-parser.js`);
   assert.equal(parserAssetRes.status, 200);
-  const routingAssetRes = await fetch(`${origin1}/ui/preview-routing.js`);
+  const routingAssetRes = await fetch(`${origin1}/assets/preview-routing.js`);
   assert.equal(routingAssetRes.status, 200);
 
   // 5. Persistent keep-alive Shell: open, execute, verify output, reconnect replay from since=0, close
@@ -11935,7 +11936,7 @@ test("Web Workbench upgrade: persistent URL login + IP unlock on secret rotation
   assert.match(appJsxSrc, /data-secret-scope="frp"/);
 
   // 8. Zero-dependency syntax highlighting module + Markdown fenced code + XSS safety + size guard
-  const syntaxRes = await fetch(`${origin1}/ui/syntax-highlight.js`);
+  const syntaxRes = await fetch(`${origin1}/assets/syntax-highlight.js`);
   assert.equal(syntaxRes.status, 200);
   assert.match(syntaxRes.headers.get("content-type") || "", /javascript/);
 
@@ -13322,7 +13323,7 @@ test("Windows multi-shell execution (auto/pwsh/powershell/cmd/gitbash), PS 5.1 U
   }
 });
 
-test("Unified auth-page renders paste, eye toggle, extractKey in oauth/ui modes and gates unauthenticated /ui deep-links", async (t) => {
+test("Unified auth-page renders paste, eye toggle, extractKey in oauth/ui modes, gates /remote/chat deep-links, and retires /ui routes", async (t) => {
   const http = await import("node:http");
   const { extractCredentialFromInput, renderAuthPageHtml } = await import("../src/core/auth-page.js");
   const { createUiRouter } = await import("../src/ui/api.js");
@@ -13334,7 +13335,7 @@ test("Unified auth-page renders paste, eye toggle, extractKey in oauth/ui modes 
     "url-key-456"
   );
   assert.equal(
-    extractCredentialFromInput("https://host.example/ui#k=hash-key-789"),
+    extractCredentialFromInput("https://host.example/remote/chat#k=hash-key-789"),
     "hash-key-789"
   );
 
@@ -13370,7 +13371,7 @@ test("Unified auth-page renders paste, eye toggle, extractKey in oauth/ui modes 
   assert.ok(uiHtml.includes("ZENITH"));
   assert.ok(uiHtml.includes("ECLIPSE"));
 
-  // 3. Unauthenticated /ui and /ui/antigravity/session/xxx return unified SSR auth page, and cookie/secret-key unlocks /ui
+  // 3. Unauthenticated /remote/chat and /remote/chat/antigravity/session/xxx return unified SSR auth page, and /ui* is retired
   const dir = await temporary(t);
   const home = path.join(dir, "home");
   const workspace = path.join(dir, "workspace");
@@ -13413,7 +13414,7 @@ test("Unified auth-page renders paste, eye toggle, extractKey in oauth/ui modes 
   });
   const origin = `http://127.0.0.1:${srv.address().port}`;
 
-  for (const p of ["/ui", "/ui/antigravity/session/xxx"]) {
+  for (const p of ["/remote/chat", "/remote/chat/antigravity/session/xxx"]) {
     const unauthRes = await fetch(`${origin}${p}`);
     assert.equal(unauthRes.status, 200);
     assert.equal(unauthRes.headers.get("cache-control"), "no-store");
@@ -13422,16 +13423,16 @@ test("Unified auth-page renders paste, eye toggle, extractKey in oauth/ui modes 
     assert.ok(body.includes('id="js-paste-btn"'));
     assert.ok(body.includes('id="js-reveal-btn"'));
     assert.ok(body.includes("UnitTest-Host"));
-    assert.ok(!body.includes("/ui/app.js"));
+    assert.ok(!body.includes("/assets/app.js"));
   }
 
-  // Direct ?secret-key= passes gate and enters /ui shell
-  const directRes = await fetch(`${origin}/ui/antigravity/session/xxx?secret-key=${encodeURIComponent(secret)}`);
+  // Direct ?secret-key= passes gate and enters /remote/chat shell
+  const directRes = await fetch(`${origin}/remote/chat/antigravity/session/xxx?secret-key=${encodeURIComponent(secret)}`);
   assert.equal(directRes.status, 200);
   const directHtml = await directRes.text();
-  assert.ok(directHtml.includes("/ui/app.js"));
+  assert.ok(directHtml.includes("/assets/app.js"));
 
-  // Cookie login via /api/ui/login enters /ui and deep-links cleanly
+  // Cookie login via /api/ui/login enters /remote/chat and deep-links cleanly
   const loginRes = await fetch(`${origin}/api/ui/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -13441,12 +13442,18 @@ test("Unified auth-page renders paste, eye toggle, extractKey in oauth/ui modes 
   const cookiePair = (loginRes.headers.get("set-cookie") || "").split(";")[0];
   assert.ok(cookiePair.startsWith("lmcp_ui_sess="));
 
-  for (const p of ["/ui", "/ui/antigravity/session/xxx"]) {
+  for (const p of ["/remote/chat", "/remote/chat/antigravity/session/xxx"]) {
     const authedRes = await fetch(`${origin}${p}`, { headers: { Cookie: cookiePair } });
     assert.equal(authedRes.status, 200);
     const authedHtml = await authedRes.text();
-    assert.ok(authedHtml.includes("/ui/app.js"));
+    assert.ok(authedHtml.includes("/assets/app.js"));
     assert.ok(!authedHtml.includes('id="js-auth-form"'));
+  }
+
+  // Legacy /ui routes are never handled by uiRouter even when authenticated
+  for (const retired of ["/ui", "/ui/", "/ui/index.html", "/ui/antigravity/session/xxx", "/ui/app.js"]) {
+    const retiredRes = await fetch(`${origin}${retired}`, { headers: { Cookie: cookiePair } });
+    assert.equal(retiredRes.status, 404, `Retired route ${retired} must return 404`);
   }
 
   // 4. styles.css unifies horizontal edge padding via --edge-x across all 5 tiers
@@ -13543,10 +13550,11 @@ test("root portal (/), /remote/chat zero-redirect routing, and full deviceId pas
     const html = await res.text();
     assert.ok(html.includes('id="js-auth-form"'));
     assert.ok(html.includes(health.deviceId));
+    assert.ok(!html.includes("/assets/app.js"));
     assert.ok(!html.includes("/ui/app.js"));
   }
 
-  // 5. Authenticate via /api/ui/login and verify session-check, /api/ui/qr, GET /, and /remote/chat/*
+  // 5. Authenticate via /api/ui/login and verify session-check, /api/ui/qr, GET /, /remote/chat/*, and /assets/*
   const loginRes = await fetch(`${origin}/api/ui/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -13575,6 +13583,9 @@ test("root portal (/), /remote/chat zero-redirect routing, and full deviceId pas
   assert.equal(portalRes.headers.get("location"), null);
   const portalHtml = await portalRes.text();
   assert.ok(portalHtml.includes(`href="/remote/chat/${encodedDevId}"`));
+  assert.ok(portalHtml.includes("/assets/icon.svg"));
+  assert.ok(portalHtml.includes("/assets/fonts/chakra-petch-600.woff2"));
+  assert.doesNotMatch(portalHtml, /["'(]\/ui\//);
   assert.ok(portalHtml.includes("Remote Chat"));
   assert.ok(portalHtml.includes(health.deviceId));
   assert.ok(portalHtml.includes("ZENITH"));
@@ -13594,8 +13605,22 @@ test("root portal (/), /remote/chat zero-redirect routing, and full deviceId pas
     assert.equal(chatRes.status, 200);
     assert.equal(chatRes.headers.get("location"), null);
     const chatHtml = await chatRes.text();
-    assert.ok(chatHtml.includes("/ui/app.js"));
+    assert.ok(chatHtml.includes("/assets/app.js"));
     assert.ok(!chatHtml.includes('id="js-auth-form"'));
+  }
+
+  for (const assetPath of [
+    "/assets/version.json",
+    "/assets/styles.css",
+    "/assets/theme-init.js",
+    "/assets/app.js",
+    "/assets/manifest.json",
+    "/assets/icon.svg",
+    "/assets/fonts/chakra-petch-600.woff2",
+  ]) {
+    const assetRes = await fetch(`${origin}${assetPath}`);
+    assert.equal(assetRes.status, 200, `Expected 200 for ${assetPath}`);
+    await assetRes.arrayBuffer();
   }
 
   // 6. Frontend app.js routes and brand portal link
@@ -13604,6 +13629,104 @@ test("root portal (/), /remote/chat zero-redirect routing, and full deviceId pas
   assert.ok(appSrc.includes('return `${base}/${encodeURIComponent(engine)}/session/${encodeURIComponent(rawId)}`;'));
   assert.ok(appSrc.includes("canonicalizeChatBaseUrl()"));
   assert.ok(appSrc.includes('class="brand-home-link" href="/"'));
+
+  // 7. Unified 404 HTML page for retired /ui* and unknown browser routes + JSON 404 for protocol/API/non-HTML routes
+  const { renderNotFoundPageHtml } = await import("../src/core/not-found-page.js");
+  for (const [nfLang, expectedHeading, expectedBtn] of [
+    ["zh", "页面不存在", "返回首页门户"],
+    ["en", "Page Not Found", "Back to Home Portal"],
+    ["ja", "ページが見つかりません", "ポータルホームへ戻る"],
+  ]) {
+    const nfHtml = renderNotFoundPageHtml({
+      lang: nfLang,
+      requestPath: '/bad/<script>alert(1)</script>?secret-key=leak',
+      assetVersion: "abc1234567",
+    });
+    assert.ok(nfHtml.includes(expectedHeading));
+    assert.ok(nfHtml.includes(expectedBtn));
+    assert.ok(nfHtml.includes('href="/"'));
+    assert.ok(nfHtml.includes("lmcp_ui_theme"));
+    assert.ok(nfHtml.includes("ZENITH"));
+    assert.ok(nfHtml.includes("ECLIPSE"));
+    assert.ok(nfHtml.includes("/assets/fonts/chakra-petch-600.woff2?v=abc1234567"));
+    assert.ok(!nfHtml.includes("<script>alert(1)</script>"));
+    assert.ok(!nfHtml.includes("secret-key=leak"));
+  }
+
+  for (const nfPath of ["/ui", "/ui/", "/ui/index.html", "/ui/codex/session/demo", "/foo/bar"]) {
+    const nfRes = await fetch(`${origin}${nfPath}?lang=en`, {
+      headers: { Accept: "text/html,application/xhtml+xml" },
+      redirect: "manual",
+    });
+    assert.equal(nfRes.status, 404, `Expected 404 HTML for ${nfPath}`);
+    assert.match(nfRes.headers.get("content-type") || "", /text\/html/);
+    assert.equal(nfRes.headers.get("cache-control"), "no-store");
+    const nfBody = await nfRes.text();
+    assert.ok(nfBody.includes('href="/"'));
+    assert.ok(nfBody.includes("Page Not Found"));
+    assert.ok(nfBody.includes("Back to Home Portal"));
+    assert.ok(nfBody.includes("lmcp_ui_theme"));
+    assert.ok(nfBody.includes("/assets/fonts/chakra-petch-600.woff2"));
+  }
+
+  const headNfRes = await fetch(`${origin}/ui`, {
+    method: "HEAD",
+    headers: { Accept: "text/html" },
+  });
+  assert.equal(headNfRes.status, 404);
+  assert.match(headNfRes.headers.get("content-type") || "", /text\/html/);
+  assert.equal(await headNfRes.text(), "");
+
+  // Excluded API / protocol / asset / non-HTML unmatched routes return JSON 404
+  for (const json404Target of [
+    { path: "/api/unknown", headers: { Accept: "text/html,application/xhtml+xml" } },
+    { path: "/api/ui/unknown", headers: { Cookie: cookiePair, Accept: "text/html,application/xhtml+xml" } },
+    { path: "/mcp/unknown", headers: { Accept: "text/html,application/xhtml+xml" } },
+    { path: "/oauth/unknown", headers: { Accept: "text/html,application/xhtml+xml" } },
+    { path: "/.well-known/unknown", headers: { Accept: "text/html,application/xhtml+xml" } },
+    { path: "/assets/missing.woff2", headers: { Accept: "*/*" } },
+    { path: "/remote/chat/missing.js", headers: { Accept: "*/*" } },
+    { path: "/ui", headers: { Accept: "application/json" } },
+    { path: "/foo/bar", headers: { Accept: "application/json" } },
+  ]) {
+    const api404Res = await fetch(`${origin}${json404Target.path}`, {
+      headers: json404Target.headers,
+      redirect: "manual",
+    });
+    assert.equal(api404Res.status, 404, `Expected 404 JSON for ${json404Target.path}`);
+    assert.match(api404Res.headers.get("content-type") || "", /application\/json/);
+    const api404Json = await api404Res.json();
+    assert.equal(api404Json.ok, false);
+  }
+
+  // Even in remote unauthenticated quickTunnel mode, browser HTML requests to /ui or /foo/bar return 404 HTML with / portal CTA (not 401)
+  manager.activeProvider = "cloudflare_quick";
+  manager.writeSessionEnvFile(port, manager.sessionSecret, {
+    tunnelMode: "cloudflare_quick",
+    publicMcpUrl: "https://quick-404.trycloudflare.com/mcp",
+  });
+  await manager.notifyBackendReload(port, manager.sessionSecret);
+
+  const qtUi404 = await fetch(`${origin}/ui`, {
+    headers: {
+      "x-forwarded-for": "203.0.113.42",
+      Accept: "text/html,application/xhtml+xml",
+    },
+    redirect: "manual",
+  });
+  assert.equal(qtUi404.status, 404);
+  assert.match(qtUi404.headers.get("content-type") || "", /text\/html/);
+  assert.ok((await qtUi404.text()).includes('href="/"'));
+
+  const qtMcpUnauth = await fetch(`${origin}/mcp`, {
+    method: "POST",
+    headers: {
+      "x-forwarded-for": "203.0.113.42",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+  });
+  assert.equal(qtMcpUnauth.status, 401);
 });
 
 test("downloadAndPrepareUpdate single-flight lock prevents dual-stream progress regression and mid-stream checkForUpdates clobbering", async t => {

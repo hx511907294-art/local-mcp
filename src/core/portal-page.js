@@ -133,6 +133,7 @@ export function renderPortalPageHtml({
   platform = process.platform,
   version = "",
   connectionMode = "tunnel",
+  assetVersion = "",
 } = {}) {
   const resolvedLang = PORTAL_I18N[lang] ? lang : "zh";
   const t = PORTAL_I18N[resolvedLang];
@@ -142,6 +143,8 @@ export function renderPortalPageHtml({
   const isLocal = connectionMode === "local";
   const platformText = formatPlatformDisplay(platform);
   const modeText = isLocal ? t.modeLocal : t.modeTunnel;
+  const ver = String(assetVersion || "").trim();
+  const assetUrl = (p) => (ver ? `${p}?v=${encodeURIComponent(ver)}` : p);
 
   const i18nPayload = JSON.stringify(PORTAL_I18N).replaceAll("</", "<\\/");
   const metaPayload = JSON.stringify({
@@ -164,8 +167,8 @@ export function renderPortalPageHtml({
   <meta name="referrer" content="no-referrer" />
   <meta name="theme-color" content="#151412" />
   <title>${htmlEscape(t.pageTitle)}</title>
-  <link rel="icon" href="/ui/icon.svg" type="image/svg+xml" />
-  <link rel="preload" as="font" type="font/woff2" href="/ui/fonts/chakra-petch-600.woff2" crossorigin />
+  <link rel="icon" href="${htmlEscape(assetUrl("/assets/icon.svg"))}" type="image/svg+xml" />
+  <link rel="preload" as="font" type="font/woff2" href="${htmlEscape(assetUrl("/assets/fonts/chakra-petch-600.woff2"))}" crossorigin />
   <script>
     (function () {
       try {
@@ -188,21 +191,21 @@ export function renderPortalPageHtml({
       font-style: normal;
       font-weight: 500;
       font-display: swap;
-      src: url("/ui/fonts/chakra-petch-500.woff2") format("woff2");
+      src: url("${htmlEscape(assetUrl("/assets/fonts/chakra-petch-500.woff2"))}") format("woff2");
     }
     @font-face {
       font-family: "Chakra Petch";
       font-style: normal;
       font-weight: 600;
       font-display: swap;
-      src: url("/ui/fonts/chakra-petch-600.woff2") format("woff2");
+      src: url("${htmlEscape(assetUrl("/assets/fonts/chakra-petch-600.woff2"))}") format("woff2");
     }
     @font-face {
       font-family: "Chakra Petch";
       font-style: normal;
       font-weight: 700;
       font-display: swap;
-      src: url("/ui/fonts/chakra-petch-700.woff2") format("woff2");
+      src: url("${htmlEscape(assetUrl("/assets/fonts/chakra-petch-700.woff2"))}") format("woff2");
     }
     :root {
       color-scheme: light;

@@ -3390,9 +3390,9 @@ class RuntimeManager extends EventEmitter {
     if (this.phase !== "connected" || !this.publicOrigin || !this.sessionSecret) {
       return "";
     }
-    if (this.settings.connectionMode === "local") return `${this.publicOrigin}/ui`;
+    if (this.settings.connectionMode === "local") return `${this.publicOrigin}/remote/chat`;
     const key = masked ? "••••••••" : encodeURIComponent(this.sessionSecret);
-    return `${this.publicOrigin}/ui#k=${key}`;
+    return `${this.publicOrigin}/remote/chat#k=${key}`;
   }
 
   computeTrayLevel() {

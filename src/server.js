@@ -5,9 +5,11 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createAgentHub } from "./agents/hub.js";
 import { createAuditLogger } from "./core/audit.js";
 import { createAuthService } from "./core/auth.js";
+import { detectAuthPageLanguage } from "./core/auth-page.js";
 import { createRuntimeConfig } from "./core/config.js";
 import { invalidateDiscoveryCache } from "./core/context-discovery.js";
 import { warmFastSearchIndex } from "./core/fast-search.js";
+import { renderNotFoundPageHtml } from "./core/not-found-page.js";
 import { createPortProxy } from "./core/port-proxy.js";
 import { corsHeaders, handleClassicStatelessRpc, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
 import { consumePendingReloadNotification } from "./core/updater-client.js";
@@ -77,9 +79,87 @@ const registry = createToolRegistry({
 });
 const uiRouter = createUiRouter({ config, auth, audit, agentHub });
 
+const SERVER_SECURITY_HEADERS = {
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+};
+
+function isBrowserHtmlRequest(req) {
+  return (
+    (req.method === "GET" || req.method === "HEAD") &&
+    /(?:text\/html|application\/xhtml\+xml)/i.test(String(req.headers.accept || ""))
+  );
+}
+
+function isExcludedProtocolOrApiPath(pathname, mcpPath) {
+  if (
+    pathname === "/" ||
+    pathname === "/health" ||
+    pathname === "/api" ||
+    pathname.startsWith("/api/") ||
+    pathname.startsWith("/assets/") ||
+    pathname === "/oauth" ||
+    pathname.startsWith("/oauth/") ||
+    pathname === "/.well-known" ||
+    pathname.startsWith("/.well-known/") ||
+    pathname === "/__local_admin" ||
+    pathname.startsWith("/__local_admin/") ||
+    pathname === "/p" ||
+    pathname.startsWith("/p/") ||
+    pathname === "/r" ||
+    pathname.startsWith("/r/") ||
+    pathname === "/mcp" ||
+    pathname.startsWith("/mcp/") ||
+    (mcpPath && (pathname === mcpPath || pathname.startsWith(`${mcpPath}/`)))
+  ) {
+    return true;
+  }
+  if (pathname.startsWith("/remote/chat/") && /\.(?:js|css|map|svg|png|ico|json|woff2)$/i.test(pathname)) {
+    return true;
+  }
+  return false;
+}
+
+function sendNotFoundJson(res) {
+  sendJson(res, 404, { ok: false, error: "Not Found" }, SERVER_SECURITY_HEADERS);
+}
+
+function sendNotFoundHtml(req, res, url) {
+  const explicitLang = url?.searchParams?.get("lang") || "";
+  const { lang, hasExplicit } = detectAuthPageLanguage(
+    req,
+    explicitLang,
+    config.state.uiLanguage || "auto"
+  );
+  const html = renderNotFoundPageHtml({
+    lang,
+    langPref: hasExplicit ? lang : config.state.uiLanguage || "auto",
+    hasExplicitLang: hasExplicit,
+    serverName: config.state.serverName || "LocalMCP",
+    requestPath: url?.pathname || "/",
+    assetVersion: uiRouter.getAssetVersion?.() || "",
+  });
+  const buf = Buffer.from(html, "utf8");
+  res.writeHead(404, {
+    ...SERVER_SECURITY_HEADERS,
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": String(buf.length),
+    "Cache-Control": "no-store",
+    Pragma: "no-cache",
+    "CDN-Cache-Control": "no-store",
+    "Cloudflare-CDN-Cache-Control": "no-store",
+  });
+  if (req.method === "HEAD") {
+    res.end();
+    return;
+  }
+  res.end(buf);
+}
+
 function handleLocalAdmin(req, res, url) {
   if (!auth.isDirectLoopback(req)) {
-    res.writeHead(404).end("Not Found");
+    sendNotFoundJson(res);
     return true;
   }
   if (!auth.hasValidSecretKey(req, url)) {
@@ -175,7 +255,7 @@ function handleLocalAdmin(req, res, url) {
     return true;
   }
 
-  res.writeHead(404).end("Not Found");
+  sendNotFoundJson(res);
   return true;
 }
 
@@ -192,7 +272,9 @@ async function route(req, res) {
     if (!auth.isDirectLoopback(req) || !auth.isLoopbackHostHeader(req) || auth.hasCrossSiteWebOrigin(req)) {
       return res.writeHead(403).end();
     }
-    if (url.pathname.startsWith("/oauth/") || url.pathname.startsWith("/.well-known/")) return res.writeHead(404).end();
+    if (url.pathname.startsWith("/oauth/") || url.pathname.startsWith("/.well-known/")) {
+      return sendNotFoundJson(res);
+    }
   } else {
     if (auth.isDirectLoopback(req) && String(req.headers["sec-fetch-site"] || "").trim().toLowerCase() === "cross-site") {
       return sendJson(res, 403, { error: "Invalid origin" });
@@ -202,8 +284,8 @@ async function route(req, res) {
         url.pathname === "/" ||
         url.pathname === "/remote/chat" ||
         url.pathname.startsWith("/remote/chat/") ||
-        url.pathname === "/ui" ||
-        url.pathname.startsWith("/ui/") ||
+        url.pathname === "/assets" ||
+        url.pathname.startsWith("/assets/") ||
         url.pathname.startsWith("/api/ui/");
       const isPreviewRoute = url.pathname.startsWith("/p/") || url.pathname.startsWith("/r/");
       const originVal = String(req.headers.origin).trim().toLowerCase();
@@ -234,11 +316,15 @@ async function route(req, res) {
     isRootPortalBrowserRequest ||
     url.pathname === "/remote/chat" ||
     url.pathname.startsWith("/remote/chat/") ||
-    url.pathname === "/ui" ||
-    url.pathname.startsWith("/ui/") ||
+    url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/api/ui/")
   ) {
     if (await uiRouter.handle(req, res, url)) return;
+  }
+
+  if ((req.method === "GET" || req.method === "HEAD") && url.pathname.startsWith("/assets/")) {
+    sendNotFoundJson(res);
+    return;
   }
 
   if (
@@ -246,6 +332,11 @@ async function route(req, res) {
     (url.pathname.startsWith(mcpPath) || url.pathname.startsWith("/oauth/") || url.pathname.startsWith("/.well-known/"))
   ) {
     res.writeHead(204, corsHeaders()).end();
+    return;
+  }
+
+  if (isBrowserHtmlRequest(req) && !isExcludedProtocolOrApiPath(url.pathname, mcpPath)) {
+    sendNotFoundHtml(req, res, url);
     return;
   }
 
@@ -432,7 +523,12 @@ async function route(req, res) {
     return;
   }
 
-  res.writeHead(404).end("Not Found");
+  if (isBrowserHtmlRequest(req) && !isExcludedProtocolOrApiPath(url.pathname, mcpPath)) {
+    sendNotFoundHtml(req, res, url);
+    return;
+  }
+
+  sendNotFoundJson(res);
 }
 
 const httpServer = createServer((req, res) => {

@@ -1,5 +1,5 @@
 // Shared standard authentication page template for both OAuth (/oauth/authorize)
-// and Remote Web Workbench (/ui & /ui/* unauthenticated gate).
+// and Remote Web Workbench (/ & /remote/chat/* unauthenticated gate).
 
 export function htmlEscape(value) {
   return String(value ?? "")

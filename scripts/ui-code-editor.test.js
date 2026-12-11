@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === "/ui/syntax-highlight.js") {
+    if (specifier === "/assets/syntax-highlight.js") {
       return {
         shortCircuit: true,
         url: new URL("../src/ui/public/syntax-highlight.js", import.meta.url).href,
@@ -254,8 +254,8 @@ test("UI & CSS contracts: gutter user-select: none, transparent overlay with car
   const cssSrc = readFileSync(path.join(REPO_ROOT, "src", "ui", "public", "styles.css"), "utf8");
   const assetsSrc = readFileSync(path.join(REPO_ROOT, "src", "ui", "static-assets.js"), "utf8");
 
-  assert.ok(assetsSrc.includes('routePath: "/ui/code-editor-helpers.js"'));
-  assert.ok(appSrc.includes('from "/ui/code-editor-helpers.js"'));
+  assert.ok(assetsSrc.includes('routePath: "/assets/code-editor-helpers.js"'));
+  assert.ok(appSrc.includes('from "/assets/code-editor-helpers.js"'));
   assert.ok(appSrc.includes("renderCodePreviewMarkup("));
   assert.ok(appSrc.includes("renderCodeEditorMarkup("));
   assert.ok(appSrc.includes("compositionstart"));

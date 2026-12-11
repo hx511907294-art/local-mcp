@@ -1,4 +1,4 @@
-import { escHtml, highlightCode, resolveLanguageFromPath } from "/ui/syntax-highlight.js";
+import { escHtml, highlightCode, resolveLanguageFromPath } from "/assets/syntax-highlight.js";
 
 export const EDITOR_HIGHLIGHT_MAX_LINES = 10000;
 export const EDITOR_HIGHLIGHT_MAX_BYTES = 500 * 1024;

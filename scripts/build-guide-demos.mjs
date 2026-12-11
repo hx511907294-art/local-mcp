@@ -193,8 +193,8 @@ MOCK_INIT = """
         state.publicOrigin = 'https://7f9a.trycloudflare.com';
         state.connectorUrl = 'https://7f9a.trycloudflare.com/mcp?secret-key=demo-secret';
         state.connectorUrlMasked = 'https://7f9a.trycloudflare.com/mcp?secret-key=••••••••';
-        state.webUiUrl = 'https://7f9a.trycloudflare.com/ui';
-        state.webUiUrlMasked = 'https://7f9a.trycloudflare.com/ui';
+        state.webUiUrl = 'https://7f9a.trycloudflare.com/remote/chat';
+        state.webUiUrlMasked = 'https://7f9a.trycloudflare.com/remote/chat';
         emit();
         return JSON.parse(JSON.stringify(state));
       }

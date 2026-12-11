@@ -1,4 +1,4 @@
-// Zero-dependency synchronous syntax highlighter for LocalMCP Web Workbench (/ui).
+// Zero-dependency synchronous syntax highlighter for LocalMCP Remote Chat (/remote/chat).
 // Produces XSS-safe HTML spans mapped to Light/Dark CSS variables (--sh-*).
 
 export const MAX_HIGHLIGHT_BYTES = 200 * 1024;

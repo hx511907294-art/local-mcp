@@ -291,8 +291,8 @@ test("UI & i18n contracts for secret sniffing banner, plus menu, and 2-field mod
   const appSrc = await readFile(path.join(REPO_ROOT, "src", "ui", "public", "app.js"), "utf8");
   const assetsSrc = await readFile(path.join(REPO_ROOT, "src", "ui", "static-assets.js"), "utf8");
 
-  assert.ok(assetsSrc.includes('routePath: "/ui/secret-env-helpers.js"'));
-  assert.ok(appSrc.includes('from "/ui/secret-env-helpers.js"'));
+  assert.ok(assetsSrc.includes('routePath: "/assets/secret-env-helpers.js"'));
+  assert.ok(appSrc.includes('from "/assets/secret-env-helpers.js"'));
   assert.ok(appSrc.includes("composer-secret-region"));
   assert.ok(appSrc.includes("plus-open-env-secret"));
   assert.ok(appSrc.includes("env-secret-form"));

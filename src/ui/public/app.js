@@ -6,26 +6,26 @@ import {
   runWithConcurrency,
   shouldCollapsePastedText,
   UPLOAD_CONCURRENCY,
-} from "/ui/composer-attachments.js";
-import { getUiCopy, localizeRuntimeStatusText, resolveTimelineEmptyHint, resolveUiLocale } from "/ui/copy.js";
-import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown } from "/ui/markdown.js";
+} from "/assets/composer-attachments.js";
+import { getUiCopy, localizeRuntimeStatusText, resolveTimelineEmptyHint, resolveUiLocale } from "/assets/copy.js";
+import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown } from "/assets/markdown.js";
 import {
   disposeWorkspaceMediaState,
   initWorkspaceMediaPreview,
   renderWorkspaceEntryIcon,
   renderWorkspaceMediaBody,
   toggleImagePreviewChannel,
-} from "/ui/media-preview.js";
+} from "/assets/media-preview.js";
 import {
   isVisualPreviewRouteKind,
   parseDelimitedTable,
   resolveCsvDelimiter,
   resolvePreviewRouteKind,
   supportsSourceEditingToggle,
-} from "/ui/preview-routing.js";
-import { applyEditorEnterIndent, applyEditorShiftTabOutdent, applyEditorTabIndent, buildLineNumbersText, countCodeLines, getGutterDigitWidth, renderCodeEditorMarkup, renderCodePreviewMarkup, renderEditorHighlightHtml, EDITOR_HIGHLIGHT_DEBOUNCE_LINES, EDITOR_HIGHLIGHT_DEBOUNCE_MS } from "/ui/code-editor-helpers.js";
-import { buildEnvSafeReplacement, detectPotentialSecret } from "/ui/secret-env-helpers.js";
-import { highlightCode, resolveLanguageFromPath } from "/ui/syntax-highlight.js";
+} from "/assets/preview-routing.js";
+import { applyEditorEnterIndent, applyEditorShiftTabOutdent, applyEditorTabIndent, buildLineNumbersText, countCodeLines, getGutterDigitWidth, renderCodeEditorMarkup, renderCodePreviewMarkup, renderEditorHighlightHtml, EDITOR_HIGHLIGHT_DEBOUNCE_LINES, EDITOR_HIGHLIGHT_DEBOUNCE_MS } from "/assets/code-editor-helpers.js";
+import { buildEnvSafeReplacement, detectPotentialSecret } from "/assets/secret-env-helpers.js";
+import { highlightCode, resolveLanguageFromPath } from "/assets/syntax-highlight.js";
 import {
   enqueueToastItem,
   markToastLeaving,
@@ -33,14 +33,14 @@ import {
   removeToastItem,
   resolveToastDuration,
   TOAST_EXIT_ANIM_MS,
-} from "/ui/toast-queue.js";
+} from "/assets/toast-queue.js";
 import {
   renderInboundCollabMarkup,
   renderProcessGroupMarkup as renderProcessGroupTurnMarkup,
   renderSessionCollabBadge,
   renderTimelineRunningBarMarkup,
   resolveRunningPhaseInfo,
-} from "/ui/turn-timeline.js";
+} from "/assets/turn-timeline.js";
 
 let UI_COPY = getUiCopy(localStorage.getItem("lmcp_ui_lang") || "auto");
 
@@ -1295,9 +1295,9 @@ function parseRouteFromPathname(pathname) {
       return { deviceId: m[1], engine: m[2].toLowerCase(), sessionId: m[3] };
     }
   }
-  m = clean.match(/^\/(?:remote\/chat|ui)\/([^/]+)\/session\/([^/]+)$/i);
+  m = clean.match(/^\/remote\/chat\/([^/]+)\/session\/([^/]+)$/i);
   if (!m) {
-    m = clean.match(/^\/(?:remote\/chat|ui)\/([^/]+)\/session([^/]+)$/i);
+    m = clean.match(/^\/remote\/chat\/([^/]+)\/session([^/]+)$/i);
   }
   if (!m) return null;
   try {
@@ -2819,7 +2819,7 @@ function isUiBusyForReload() {
 }
 
 async function fetchLatestUiVersion() {
-  const res = await fetch("/ui/version.json", {
+  const res = await fetch("/assets/version.json", {
     cache: "no-cache",
     credentials: "same-origin",
     signal: AbortSignal.timeout(5000),

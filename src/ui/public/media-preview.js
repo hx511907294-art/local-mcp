@@ -1,4 +1,4 @@
-import { escHtml as esc } from "/ui/markdown.js";
+import { escHtml as esc } from "/assets/markdown.js";
 
 const ICON_ATTR =
   'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"';
