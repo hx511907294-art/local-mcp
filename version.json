@@ -1,38 +1,38 @@
 {
-  "version": "0.2.6",
-  "releasedAt": "2026-12-10",
+  "version": "0.2.7",
+  "releasedAt": "2026-12-11",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "桌面端信息架构与栅格精修：拆分独立「更新 / 关于」页并迁入维护与卸载面板，「通用设置」精简为 5 组纯配置，全页右侧控件统一 262px 零误差栅格对齐，更新 Workflow / Radar 机能侧栏图标、Cloudflare 配置指引通知及 mailto 邮件拉起",
-    "隧道与多智能体稳定性加固：新增公网隧道活性 Watchdog 与休眠唤醒自愈、Windows MSI 静默升级 REINSTALLMODE=amus 覆盖保护，以及跨会话短 ID 全源解析与 Fail-Fast 护栏",
-    "CLI 交互与多语言升级：已有运行实例时交互菜单新增第 3 项一键断开连接，全面补齐日语（ja）三语界面与三语 CLI 使用指南（docs/CLI*.md）",
-    "发布链路升级：npm 发版切换至 OIDC Trusted Publishing（免短期令牌过期）并启用 GitHub 到 Gitee 自动镜像同步"
+    "远程工作台与代码编辑全面升级：新增 5 档响应式架构、SQLite 持久索引与回合自动折叠、文件头魔数嗅探与行号/实时语法高亮/自动缩进编辑器、聊天框疑似密钥本地安全写入 .env，以及设备门户与 /remote/chat 零重定向路由",
+    "多智能体与实时操控增强：接入标准 ACP Client 适配层与共享分钟级额度分层圆环，新增仿 DSH 底部运行态状态条、单槽急停按钮与远程取消，修复 Antigravity 运行态误判与模型思考档位双向同步，并支持 Codex 自定义 Provider 凭证",
+    "Windows 体验与稳定性修复：新增 Windows 五档默认终端配置与 pwsh 7 探测修复，消除桌面端 GPU 黑闪并优化技能目录快捷打开与社区弹窗；修复 install.ps1 字节流解析（#12），升级 cross-spawn 至 7.1.2（#11），补强 Cloudflare QUIC 极速回退（#8）与便携版原地更新 CI 验证（#13）",
+    "安全与更新链路加固：统一 OAuth 与 /ui 标准认证页与静态资源内容指纹缓存破坏，加固更新状态机、Zip Slip 防护与失败安全校验，并补充旧版 Windows 便携版升级指引"
   ],
   "notesI18n": {
     "zh": [
-      "桌面端信息架构与栅格精修：拆分独立「更新 / 关于」页并迁入维护与卸载面板，「通用设置」精简为 5 组纯配置，全页右侧控件统一 262px 零误差栅格对齐，更新 Workflow / Radar 机能侧栏图标、Cloudflare 配置指引通知及 mailto 邮件拉起",
-      "隧道与多智能体稳定性加固：新增公网隧道活性 Watchdog 与休眠唤醒自愈、Windows MSI 静默升级 REINSTALLMODE=amus 覆盖保护，以及跨会话短 ID 全源解析与 Fail-Fast 护栏",
-      "CLI 交互与多语言升级：已有运行实例时交互菜单新增第 3 项一键断开连接，全面补齐日语（ja）三语界面与三语 CLI 使用指南（docs/CLI*.md）",
-      "发布链路升级：npm 发版切换至 OIDC Trusted Publishing（免短期令牌过期）并启用 GitHub 到 Gitee 自动镜像同步"
+      "远程工作台与代码编辑全面升级：新增 5 档响应式架构、SQLite 持久索引与回合自动折叠、文件头魔数嗅探与行号/实时语法高亮/自动缩进编辑器、聊天框疑似密钥本地安全写入 .env，以及设备门户与 /remote/chat 零重定向路由",
+      "多智能体与实时操控增强：接入标准 ACP Client 适配层与共享分钟级额度分层圆环，新增仿 DSH 底部运行态状态条、单槽急停按钮与远程取消，修复 Antigravity 运行态误判与模型思考档位双向同步，并支持 Codex 自定义 Provider 凭证",
+      "Windows 体验与稳定性修复：新增 Windows 五档默认终端配置与 pwsh 7 探测修复，消除桌面端 GPU 黑闪并优化技能目录快捷打开与社区弹窗；修复 install.ps1 字节流解析（#12），升级 cross-spawn 至 7.1.2（#11），补强 Cloudflare QUIC 极速回退（#8）与便携版原地更新 CI 验证（#13）",
+      "安全与更新链路加固：统一 OAuth 与 /ui 标准认证页与静态资源内容指纹缓存破坏，加固更新状态机、Zip Slip 防护与失败安全校验，并补充旧版 Windows 便携版升级指引"
     ],
     "en": [
-      "Desktop IA & precision grid polish: split out a dedicated Update / About page housing Hero updates, Community links, and Maintenance & Uninstall; streamlined General settings to 5 pure config sections with zero-drift 262px right-column alignment, Workflow/Radar sidebar icons, Cloudflare inline toast guidance, and strict mailto support",
-      "Tunnel & agent reliability: added tiered public-tunnel liveness Watchdog with sleep/wake self-healing, Windows MSI REINSTALLMODE=amus overwrite safeguard, and full-source short session ID resolution with fail-fast guardrails",
-      "CLI UX & localization: added option 3 to disconnect an active instance directly from the interactive menu, full Japanese (ja) CLI localization, and trilingual CLI guides (docs/CLI*.md)",
-      "Release pipeline: migrated npm publishing to OIDC Trusted Publishing (--provenance) and added automated GitHub-to-Gitee mirroring"
+      "Web Workbench & code editor upgrade: 5-tier responsive layout, SQLite persistent session index with turn folding, magic-byte file sniffing, line-numbered live syntax-highlighted auto-indent editor, local secret-to-.env modal, and root portal with zero-redirect /remote/chat routing",
+      "Multi-agent & live control enhancements: added standard ACP Client adapter and shared per-minute layered quota rings, bottom live phase bar, single-slot stop button with remote cancel, Antigravity running-state & bidirectional model/effort sync fixes, and Codex custom Provider credential support",
+      "Windows UX & reliability fixes: added 5-mode Windows default shell selector with pwsh 7 detection hardening, fixed desktop GPU hover flicker and refined skill folder & community dialog buttons; fixed install.ps1 byte-stream parsing (#12), upgraded cross-spawn to 7.1.2 (#11), strengthened Cloudflare QUIC fallback (#8), and added portable in-place upgrade CI verification (#13)",
+      "Security & updater hardening: unified OAuth and /ui auth pages with content-hash cache busting, hardened update state machine with Zip Slip & fail-closed SHA-256 guards, and documented legacy Windows portable upgrades"
     ],
     "ja": [
-      "デスクトップ UI 情報設計と高精度グリッド統一：独立した「更新 / 概要」ページを新設してメンテナンス・アンインストールを統合、「一般設定」を純粋な 5 セクションへ整理し、右側コントロールを 262px 基準で厳密整列。Workflow / Radar アイコン、Cloudflare 設定ガイド通知、mailto 起動に対応",
-      "トンネル・エージェント安定性強化：公開トンネル活性 Watchdog とスリープ復帰自動修復、Windows MSI 上書き保護（REINSTALLMODE=amus）、短縮セッション ID 全ソース解決と Fail-Fast ガードを追加",
-      "CLI 操作性と多言語強化：稼働中インスタンスがある場合にメニュー番号 3 で即切断できる機能を追加し、CLI の日本語（ja）対応と 3 言語 CLI ガイド（docs/CLI*.md）を整備",
-      "リリース基盤強化：npm 公開を OIDC Trusted Publishing（--provenance）へ移行し、GitHub から Gitee への自動ミラー同期を導入"
+      "Web ワークベンチとコードエディタを大幅強化：5 段階レスポンシブ設計、SQLite 永続インデックスとターン自動折りたたみ、マジックバイト判定、行番号・リアルタイム構文ハイライト・自動インデント対応エディタ、チャット内の機密情報 .env 安全保存、ルートポータルと /remote/chat ゼロリダイレクト導線を追加",
+      "マルチエージェントとリアルタイム制御強化：標準 ACP Client アダプターと共有クォータ多層リングを導入、下部ステータスバー・単一スロット停止ボタンとリモート中断を追加し、Antigravity 実行状態誤判定とモデル/思考レベル双方向同期、Codex カスタム Provider 認証を修正",
+      "Windows 体験と安定性修正：Windows 既定シェル 5 モード選択と pwsh 7 検出を強化、デスクトップ GPU ちらつき修正とスキルフォルダ・コミュニティ UI を改善。install.ps1 のバイト配列解析修正（#12）、cross-spawn 7.1.2 更新（#11）、Cloudflare QUIC フォールバック強化（#8）、ポータブル版上書き更新 CI 検証（#13）を反映",
+      "セキュリティと更新基盤の強化：OAuth と /ui 認証ページ統一およびコンテンツハッシュによるキャッシュ無効化、更新ステートマシンと Zip Slip / SHA-256 保護を強化し、旧 Windows ポータブル版の移行手順を追記"
     ]
   },
   "downloads": {
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.6/LocalMCP-0.2.6-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.6/LocalMCP-0.2.6-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.6/LocalMCP-0.2.6-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.6/LocalMCP-0.2.6-mac-arm64.dmg",
-    "checksums": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.6/SHA256SUMS.txt"
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.7/LocalMCP-0.2.7-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.7/LocalMCP-0.2.7-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.7/LocalMCP-0.2.7-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.7/LocalMCP-0.2.7-mac-arm64.dmg",
+    "checksums": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.7/SHA256SUMS.txt"
   }
 }
