@@ -938,6 +938,275 @@ test("Antigravity M535 default model mapping, tier ordering, and dropdown defaul
   assert.match(comboHtml, /<span class="combo-item-badge">默认<\/span>/);
 });
 
+test("Antigravity per-family effort filtering excludes unsupported none/max across cold sync, full catalog, tiered transcript IDs, and orchestrator", async (t) => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-ag-efforts-test-"));
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+  const agDir = path.join(tmpRoot, ".gemini", "antigravity");
+  mkdirSync(agDir, { recursive: true });
+  writeFileSync(path.join(agDir, "antigravity_state.pbtxt"), "last_selected_agent_model: MODEL_PLACEHOLDER_M535\n", "utf8");
+
+  // 1. Cold sync fallback for M535 attaches real family efforts and omits none/max
+  const coldNeon = getEngineModelCatalogSync({
+    homeDir: tmpRoot,
+    probes: [{ engine: "antigravity", hasAgyCli: true, acpSupported: true }],
+  });
+  assert.equal(coldNeon.antigravity.modelsIncomplete, true);
+  assert.deepEqual(coldNeon.antigravity.models[0]?.efforts, ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(coldNeon.antigravity.efforts, ["low", "medium", "high", "xhigh"]);
+
+  // Cold sync for Carbon (M427) -> 3 tiers only; Orchestrator (M537) -> 0 tiers
+  writeFileSync(path.join(agDir, "antigravity_state.pbtxt"), "last_selected_agent_model: MODEL_PLACEHOLDER_M427\n", "utf8");
+  const coldCarbon = getEngineModelCatalogSync({
+    homeDir: tmpRoot,
+    probes: [{ engine: "antigravity", hasAgyCli: true, acpSupported: true }],
+  });
+  assert.deepEqual(coldCarbon.antigravity.models[0]?.efforts, ["low", "medium", "high"]);
+  assert.deepEqual(coldCarbon.antigravity.efforts, ["low", "medium", "high"]);
+
+  writeFileSync(path.join(agDir, "antigravity_state.pbtxt"), "last_selected_agent_model: MODEL_PLACEHOLDER_M537\n", "utf8");
+  const coldOrch = getEngineModelCatalogSync({
+    homeDir: tmpRoot,
+    probes: [{ engine: "antigravity", hasAgyCli: true, acpSupported: true }],
+  });
+  assert.deepEqual(coldOrch.antigravity.models[0]?.efforts, []);
+  assert.deepEqual(coldOrch.antigravity.efforts, []);
+
+  // 2. Full agy models catalog populates per-family efforts and excludes none/max at engine level
+  writeFileSync(path.join(agDir, "antigravity_state.pbtxt"), "last_selected_agent_model: MODEL_PLACEHOLDER_M535\n", "utf8");
+  const fakeAgy = path.join(tmpRoot, "agy-fake-full");
+  const fullCat = await getEngineModelCatalog({
+    homeDir: tmpRoot,
+    probes: [{ engine: "antigravity", hasAgyCli: true, acpSupported: true }],
+    findAgyBin: () => fakeAgy,
+    execFileFn: async () => ({
+      stdout: [
+        "gemini-4-neon-high\tGemini 4 Neon (High)",
+        "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
+        "gemini-4-neon-medium\tGemini 4 Neon (Medium)",
+        "gemini-4-neon-low\tGemini 4 Neon (Low)",
+        "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)",
+        "gemini-4-carbon-high\tGemini 4 Carbon (High)",
+        "gemini-4-carbon-low\tGemini 4 Carbon (Low)",
+        "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)",
+        "gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)",
+        "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)",
+        "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)",
+        "gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+        "claude-opus-5-5-low\tClaude Opus 5.5 (Low)",
+        "claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)",
+        "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
+      ].join("\n"),
+      stderr: "",
+    }),
+    force: true,
+  });
+
+  const agFull = fullCat.antigravity;
+  assert.equal(agFull.modelsIncomplete, false);
+  assert.deepEqual(agFull.efforts, ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(agFull.models.find((m) => m.id === "gemini-4-neon-xhigh")?.efforts, ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(agFull.models.find((m) => m.id === "gemini-4-carbon-high")?.efforts, ["low", "medium", "high"]);
+  assert.deepEqual(agFull.models.find((m) => m.id === "claude-opus-5-5-high")?.efforts, ["low", "medium", "high"]);
+  assert.deepEqual(agFull.models.find((m) => m.id === "gemini-pro-orchestrator-neon")?.efforts, []);
+
+  // 3. Frontend effort resolver + segmented renderer
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
+  assert.match(appSrc, /Boolean\(agCat\.modelsIncomplete\)/, "Bootstrap auto-refresh must detect incomplete cold sync catalog");
+
+  const modelMatch = appSrc.match(/function resolveEngineCatalog\([\s\S]*?function getEngineQuickCapabilities/);
+  const segMatch = appSrc.match(/function renderComposerEffortSegmentedMarkup\(detail\)[\s\S]*?function renderComposerModelPopoverMarkup/);
+  assert.ok(modelMatch && segMatch, "Expected model catalog and effort segmented helpers in app.js");
+
+  const zhCopy = getUiCopy("zh");
+  const esc = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  const state = {
+    modelByEngine: {},
+    effortByEngine: {},
+    modelsByEngine: { antigravity: agFull },
+  };
+  const code = `
+    ${modelMatch[0].replace(/function getEngineQuickCapabilities$/, "")}
+    ${segMatch[0].replace(/function renderComposerModelPopoverMarkup$/, "")}
+  `;
+  const loadHelpers = new Function(
+    "state",
+    "UI_COPY",
+    "esc",
+    "getSavedModelPref",
+    "getSavedEffortPref",
+    `${code}; return { resolveEffortOptionsForEngine, resolveComposerModelState, renderComposerEffortSegmentedMarkup };`
+  );
+  const h = loadHelpers(
+    state,
+    zhCopy,
+    esc,
+    (eng) => state.modelByEngine[eng] || "",
+    (eng) => state.effortByEngine[eng] || ""
+  );
+
+  // Neon XHigh -> 4 efforts + Default button = 5 buttons (never none/max)
+  assert.deepEqual(h.resolveEffortOptionsForEngine("antigravity", "gemini-4-neon-xhigh"), ["low", "medium", "high", "xhigh"]);
+  const neonHtml = h.renderComposerEffortSegmentedMarkup({ id: "antigravity:1", engine: "antigravity" });
+  const neonBtns = [...neonHtml.matchAll(/data-effort="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(neonBtns, ["", "low", "medium", "high", "xhigh"]);
+  assert.doesNotMatch(neonHtml, />无<\/button>/);
+  assert.doesNotMatch(neonHtml, />极高<\/button>/);
+
+  // Observed session transcript model with -tiered- suffix -> matches hydrogen family (4 tiers)
+  const tieredDetail = { id: "antigravity:2", engine: "antigravity", usage: { model: "gemini-4-hydrogen-tiered-xhigh" } };
+  assert.deepEqual(h.resolveEffortOptionsForEngine("antigravity", "gemini-4-hydrogen-tiered-xhigh"), [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+  ]);
+  const tieredHtml = h.renderComposerEffortSegmentedMarkup(tieredDetail);
+  const tieredBtns = [...tieredHtml.matchAll(/data-effort="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(tieredBtns, ["", "low", "medium", "high", "xhigh"]);
+
+  // Carbon model -> 3 efforts + Default = 4 buttons
+  state.modelByEngine.antigravity = "gemini-4-carbon-high";
+  const carbonBtns = [
+    ...h.renderComposerEffortSegmentedMarkup({ id: "antigravity:1", engine: "antigravity" }).matchAll(/data-effort="([^"]*)"/g),
+  ].map((m) => m[1]);
+  assert.deepEqual(carbonBtns, ["", "low", "medium", "high"]);
+
+  // Orchestrator -> 0 efforts, section omitted
+  state.modelByEngine.antigravity = "gemini-pro-orchestrator-neon";
+  assert.deepEqual(h.resolveEffortOptionsForEngine("antigravity", "gemini-pro-orchestrator-neon"), []);
+  assert.equal(h.renderComposerEffortSegmentedMarkup({ id: "antigravity:1", engine: "antigravity" }), "");
+
+  // Placeholder ID fallback even if models list has no efforts metadata
+  state.modelsByEngine.antigravity = { ...agFull, models: [{ id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)" }] };
+  assert.deepEqual(h.resolveEffortOptionsForEngine("antigravity", "MODEL_PLACEHOLDER_M535"), ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(h.resolveEffortOptionsForEngine("antigravity", "MODEL_PLACEHOLDER_M427"), ["low", "medium", "high"]);
+});
+
+test("UI contract: composer-model popover right-aligns and clamps within detail-pane across 3/2/1-pane, narrow, and mobile layouts; sync-gitee forces tag updates", () => {
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
+  const layoutMatch = appSrc.match(/function resolveComposerPopoverLayout\([\s\S]*?function positionComposerPopovers/);
+  assert.ok(layoutMatch, "Expected resolveComposerPopoverLayout helper in app.js");
+  const helperCode = layoutMatch[0].replace(/function positionComposerPopovers$/, "");
+  const loadLayout = new Function(`${helperCode}; return { resolveComposerPopoverLayout };`);
+  const { resolveComposerPopoverLayout } = loadLayout();
+
+  // 1. Desktop 3-pane (1440x900, left + center + right workspace open): right-aligns to trigger, never enters right pane
+  const threePane = resolveComposerPopoverLayout({
+    vw: 1440,
+    paneRect: { left: 313, right: 1015, top: 48, width: 702 },
+    cardRect: { left: 333, right: 995, top: 760 },
+    triggerRect: { left: 730, right: 945 },
+    kind: "composer-model",
+    alignRight: true,
+  });
+  assert.equal(threePane.mode, "desktop");
+  assert.equal(threePane.width, 368);
+  assert.equal(threePane.viewportRight, 945);
+  assert.equal(threePane.viewportLeft, 577);
+  assert.ok(threePane.viewportLeft >= threePane.boundLeft && threePane.viewportRight <= threePane.boundRight);
+
+  // 2. Desktop 3-pane with trigger close to detail-pane right edge -> clamped inside detail-pane right bound
+  const narrowThreePane = resolveComposerPopoverLayout({
+    vw: 1280,
+    paneRect: { left: 305, right: 785, top: 48, width: 480 },
+    cardRect: { left: 325, right: 765, top: 680 },
+    triggerRect: { left: 560, right: 780 },
+    kind: "composer-model",
+    alignRight: true,
+  });
+  assert.equal(narrowThreePane.viewportRight, 777);
+  assert.ok(narrowThreePane.viewportLeft >= 313);
+
+  // 3. Extreme narrow detail-pane (320px wide) -> shrinks width to availW=304 and clamps to [308, 612]
+  const ultraNarrow = resolveComposerPopoverLayout({
+    vw: 1280,
+    paneRect: { left: 300, right: 620, top: 48, width: 320 },
+    cardRect: { left: 320, right: 600, top: 680 },
+    triggerRect: { left: 450, right: 590 },
+    kind: "composer-model",
+    alignRight: true,
+  });
+  assert.equal(ultraNarrow.width, 304);
+  assert.equal(ultraNarrow.maxWidth, 304);
+  assert.equal(ultraNarrow.viewportLeft, 308);
+  assert.equal(ultraNarrow.viewportRight, 612);
+
+  // 4. Desktop 2-pane (left-only and right-only) & 1-pane ultrawide (2560x1080)
+  const leftOnly = resolveComposerPopoverLayout({
+    vw: 1440,
+    paneRect: { left: 313, right: 1440, top: 48, width: 1127 },
+    cardRect: { left: 466, right: 1286, top: 760 },
+    triggerRect: { left: 1020, right: 1236 },
+    kind: "composer-model",
+    alignRight: true,
+  });
+  assert.equal(leftOnly.viewportRight, 1236);
+  assert.ok(leftOnly.viewportLeft >= 321 && leftOnly.viewportRight <= 1432);
+
+  const rightOnly = resolveComposerPopoverLayout({
+    vw: 1440,
+    paneRect: { left: 0, right: 1015, top: 48, width: 1015 },
+    cardRect: { left: 97, right: 917, top: 760 },
+    triggerRect: { left: 660, right: 868 },
+    kind: "composer-model",
+    alignRight: true,
+  });
+  assert.equal(rightOnly.viewportRight, 868);
+  assert.ok(rightOnly.viewportLeft >= 8 && rightOnly.viewportRight <= 1007);
+
+  const singleUltrawide = resolveComposerPopoverLayout({
+    vw: 2560,
+    paneRect: { left: 0, right: 2560, top: 48, width: 2560 },
+    cardRect: { left: 820, right: 1740, top: 920 },
+    triggerRect: { left: 1480, right: 1690 },
+    kind: "composer-model",
+    alignRight: true,
+  });
+  assert.equal(singleUltrawide.viewportRight, 1690);
+  assert.equal(singleUltrawide.viewportLeft, 1322);
+
+  // Left-aligned skills popover in narrow pane shrinks cleanly instead of overflowing right edge
+  const leftSkills = resolveComposerPopoverLayout({
+    vw: 1280,
+    paneRect: { left: 313, right: 690, top: 48, width: 377 },
+    cardRect: { left: 333, right: 670, top: 680 },
+    triggerRect: { left: 343, right: 375 },
+    kind: "skills",
+    alignRight: false,
+  });
+  assert.equal(leftSkills.width, 361);
+  assert.equal(leftSkills.viewportLeft, 321);
+  assert.equal(leftSkills.viewportRight, 682);
+
+  // 5. Mobile (<= 639px) uses full card width bounded inside safe viewport margins
+  const mobile = resolveComposerPopoverLayout({
+    vw: 375,
+    paneRect: { left: 0, right: 375, top: 48, width: 375 },
+    cardRect: { left: 10, right: 365, top: 690 },
+    triggerRect: { left: 140, right: 310 },
+    kind: "composer-model",
+    alignRight: true,
+  });
+  assert.equal(mobile.mode, "mobile");
+  assert.equal(mobile.left, 0);
+  assert.equal(mobile.right, 0);
+  assert.equal(mobile.maxWidth, 359);
+
+  // 6. Gitee workflow force-updates tags while keeping main push non-force
+  const giteeWf = readFileSync(path.join(repoRoot, ".github", "workflows", "sync-gitee.yml"), "utf8");
+  assert.match(giteeWf, /git fetch origin --tags --force/);
+  assert.match(giteeWf, /push --force "\$GITEE_URL" --tags/);
+  assert.match(giteeWf, /push --force "\$GITEE_URL" "refs\/tags\/\$\{GITHUB_REF_NAME\}:refs\/tags\/\$\{GITHUB_REF_NAME\}"/);
+  assert.match(giteeWf, /push "\$GITEE_URL" refs\/remotes\/origin\/main:refs\/heads\/main/);
+});
+
 test("POST /api/ui/sessions/send immediately pushes running session_delta to SSE subscriber", async (t) => {
   const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-send-sse-test-"));
   const home = path.join(tmpRoot, "home");

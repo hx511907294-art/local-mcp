@@ -43,14 +43,14 @@ jobs:
 
           git fetch origin +refs/heads/main:refs/remotes/origin/main || true
           git fetch origin +refs/heads/assets:refs/remotes/origin/assets || true
-          git fetch origin --tags || true
+          git fetch origin --tags --force || true
 
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push "$GITEE_URL" refs/remotes/origin/main:refs/heads/main
             git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push --force "$GITEE_URL" refs/remotes/origin/assets:refs/heads/assets
-            git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push "$GITEE_URL" --tags
+            git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push --force "$GITEE_URL" --tags
           elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push "$GITEE_URL" "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+            git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push --force "$GITEE_URL" "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
           elif [ "$GITHUB_REF_NAME" = "assets" ]; then
             git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push --force "$GITEE_URL" "HEAD:refs/heads/assets"
           else

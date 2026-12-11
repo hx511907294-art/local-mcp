@@ -534,14 +534,72 @@ function resolveModelOptionsForEngine(engine) {
   return Array.isArray(cat?.models) ? cat.models : [];
 }
 
+const ANTIGRAVITY_PLACEHOLDER_META = {
+  MODEL_PLACEHOLDER_M532: { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)", efforts: ["low", "medium", "high", "xhigh"] },
+  MODEL_PLACEHOLDER_M535: { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)", efforts: ["low", "medium", "high", "xhigh"] },
+  MODEL_PLACEHOLDER_M533: { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)", efforts: ["low", "medium", "high", "xhigh"] },
+  MODEL_PLACEHOLDER_M534: { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)", efforts: ["low", "medium", "high", "xhigh"] },
+  MODEL_PLACEHOLDER_M427: { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)", efforts: ["low", "medium", "high"] },
+  MODEL_PLACEHOLDER_M437: { id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)", efforts: ["low", "medium", "high"] },
+  MODEL_PLACEHOLDER_M438: { id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)", efforts: ["low", "medium", "high"] },
+  MODEL_PLACEHOLDER_M525: { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)", efforts: ["low", "medium", "high", "xhigh"] },
+  MODEL_PLACEHOLDER_M528: { id: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)", efforts: ["low", "medium", "high", "xhigh"] },
+  MODEL_PLACEHOLDER_M526: { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)", efforts: ["low", "medium", "high", "xhigh"] },
+  MODEL_PLACEHOLDER_M527: { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)", efforts: ["low", "medium", "high", "xhigh"] },
+  MODEL_PLACEHOLDER_M537: { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)", efforts: [] },
+  MODEL_PLACEHOLDER_M667: { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)", efforts: [] },
+  MODEL_PLACEHOLDER_M681: { id: "gemini-pro-orchestrator-argon", label: "Orchestrator (Argon)", efforts: [] },
+  MODEL_PLACEHOLDER_M400: { id: "claude-opus-5-5-low", label: "Claude Opus 5.5 (Low)", efforts: ["low", "medium", "high"] },
+  MODEL_PLACEHOLDER_M401: { id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)", efforts: ["low", "medium", "high"] },
+  MODEL_PLACEHOLDER_M402: { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)", efforts: ["low", "medium", "high"] },
+  MODEL_PLACEHOLDER_M403: { id: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5 (Low)", efforts: ["low", "medium", "high"] },
+  MODEL_PLACEHOLDER_M404: { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)", efforts: ["low", "medium", "high"] },
+  MODEL_PLACEHOLDER_M405: { id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)", efforts: ["low", "medium", "high"] },
+};
+
+function normalizeModelIdForCatalog(engine, modelId) {
+  const clean = String(modelId || "").trim();
+  if (!clean) return "";
+  if (engine === "antigravity") {
+    const ph = ANTIGRAVITY_PLACEHOLDER_META[clean.toUpperCase()];
+    if (ph?.id) return ph.id;
+    return clean.replace(/-tiered-/gi, "-");
+  }
+  return clean;
+}
+
+function splitModelFamilyForCatalog(modelId) {
+  const clean = String(modelId || "").trim().toLowerCase().replace(/-tiered-/gi, "-");
+  const m = clean.match(/^(.*?)-(max|xhigh|high|medium|low|none)$/);
+  return m ? { family: m[1], tier: m[2] } : { family: clean, tier: "" };
+}
+
 function resolveEffortOptionsForEngine(engine, modelId) {
   const cat = resolveEngineCatalog(engine);
   if (!cat || !cat.supportsEffort) return [];
   const models = resolveModelOptionsForEngine(engine);
-  if (modelId) {
-    const matched = models.find((m) => m.id === modelId);
-    if (Array.isArray(matched?.efforts) && matched.efforts.length > 0) {
+  const rawId = String(modelId || "").trim();
+  const normId = normalizeModelIdForCatalog(engine, rawId);
+  if (normId) {
+    const normLow = normId.toLowerCase();
+    const matched = models.find((m) => {
+      const mNorm = normalizeModelIdForCatalog(engine, m?.id).toLowerCase();
+      return m?.id === rawId || m?.id === normId || mNorm === normLow;
+    });
+    if (matched && Array.isArray(matched.efforts)) {
       return matched.efforts;
+    }
+    if (engine === "antigravity") {
+      const { family } = splitModelFamilyForCatalog(normId);
+      const famSibling = models.find(
+        (m) => splitModelFamilyForCatalog(normalizeModelIdForCatalog(engine, m?.id)).family === family && Array.isArray(m?.efforts)
+      );
+      if (famSibling) return famSibling.efforts;
+      for (const meta of Object.values(ANTIGRAVITY_PLACEHOLDER_META)) {
+        if (splitModelFamilyForCatalog(meta.id).family === family) {
+          return meta.efforts;
+        }
+      }
     }
   }
   return Array.isArray(cat.efforts) ? cat.efforts : [];
@@ -556,33 +614,10 @@ function effortDisplayLabel(eff, { short = false } = {}) {
   return UI_COPY.session.effortLabels?.[clean] || clean;
 }
 
-const ANTIGRAVITY_PLACEHOLDER_LABELS = {
-  MODEL_PLACEHOLDER_M532: "Gemini 4 Neon (High)",
-  MODEL_PLACEHOLDER_M535: "Gemini 4 Neon (XHigh)",
-  MODEL_PLACEHOLDER_M533: "Gemini 4 Neon (Medium)",
-  MODEL_PLACEHOLDER_M534: "Gemini 4 Neon (Low)",
-  MODEL_PLACEHOLDER_M427: "Gemini 4 Carbon (High)",
-  MODEL_PLACEHOLDER_M437: "Gemini 4 Carbon (Medium)",
-  MODEL_PLACEHOLDER_M438: "Gemini 4 Carbon (Low)",
-  MODEL_PLACEHOLDER_M525: "Gemini 4 Hydrogen (High)",
-  MODEL_PLACEHOLDER_M528: "Gemini 4 Hydrogen (XHigh)",
-  MODEL_PLACEHOLDER_M526: "Gemini 4 Hydrogen (Medium)",
-  MODEL_PLACEHOLDER_M527: "Gemini 4 Hydrogen (Low)",
-  MODEL_PLACEHOLDER_M537: "Orchestrator (Neon)",
-  MODEL_PLACEHOLDER_M667: "Orchestrator (Carbon)",
-  MODEL_PLACEHOLDER_M681: "Orchestrator (Argon)",
-  MODEL_PLACEHOLDER_M400: "Claude Opus 5.5 (Low)",
-  MODEL_PLACEHOLDER_M401: "Claude Opus 5.5 (Medium)",
-  MODEL_PLACEHOLDER_M402: "Claude Opus 5.5 (High)",
-  MODEL_PLACEHOLDER_M403: "Claude Sonnet 5.5 (Low)",
-  MODEL_PLACEHOLDER_M404: "Claude Sonnet 5.5 (Medium)",
-  MODEL_PLACEHOLDER_M405: "Claude Sonnet 5.5 (High)",
-};
-
 function extractEffortFromModelId(rawId) {
   const clean = String(rawId || "").trim();
   if (!clean) return "";
-  const phLabel = ANTIGRAVITY_PLACEHOLDER_LABELS[clean.toUpperCase()];
+  const phLabel = ANTIGRAVITY_PLACEHOLDER_META[clean.toUpperCase()]?.label || "";
   if (phLabel) {
     const lm = phLabel.match(/\((max|xhigh|high|medium|low|none)\)$/i);
     return lm ? lm[1].toLowerCase() : "";
@@ -594,7 +629,7 @@ function extractEffortFromModelId(rawId) {
 function prettifyModelId(rawId) {
   const clean = String(rawId || "").trim();
   if (!clean) return "";
-  const phMapped = ANTIGRAVITY_PLACEHOLDER_LABELS[clean.toUpperCase()];
+  const phMapped = ANTIGRAVITY_PLACEHOLDER_META[clean.toUpperCase()]?.label || "";
   if (phMapped) return phMapped;
   const placeholderMatch = clean.match(/^MODEL_PLACEHOLDER_([A-Z0-9_]+)$/i);
   if (placeholderMatch) {
@@ -725,6 +760,78 @@ function getEngineQuickCapabilities(engine) {
   return keys.map((k) => catalog[k]).filter(Boolean);
 }
 
+function resolveComposerPopoverLayout({
+  vw,
+  cardRect,
+  paneRect = null,
+  triggerRect = null,
+  kind = "",
+  alignRight = false,
+  safe = 8,
+}) {
+  const safeVw = Math.max(200, Number(vw) || 390);
+  const cardLeft = Number(cardRect?.left) || 0;
+  const cardRight = Number.isFinite(Number(cardRect?.right))
+    ? Number(cardRect.right)
+    : cardLeft + (Number(cardRect?.width) || safeVw);
+  const cardTop = Number(cardRect?.top) || 0;
+
+  const hasPane = Boolean(paneRect && Number(paneRect.width) > 40);
+  const paneTop = hasPane ? Number(paneRect.top) || 0 : 0;
+  const minTop = Math.max(safe, Math.ceil(paneTop) + 6);
+  const maxHeight = Math.max(88, Math.min(460, Math.floor(cardTop - 6 - minTop)));
+
+  const vpLeft = safe;
+  const vpRight = Math.max(safe, safeVw - safe);
+  const rawLeft = hasPane ? Math.max(vpLeft, Math.ceil(paneRect.left) + safe) : vpLeft;
+  const rawRight = hasPane ? Math.min(vpRight, Math.floor(paneRect.right) - safe) : vpRight;
+  const boundLeft = Math.min(rawLeft, vpRight);
+  const boundRight = Math.max(boundLeft, rawRight);
+  const availW = Math.max(160, boundRight - boundLeft);
+
+  if (safeVw <= 639) {
+    const leftPad = Math.max(0, Math.ceil(boundLeft - cardLeft));
+    const rightPad = Math.max(0, Math.ceil(cardRight - boundRight));
+    return {
+      mode: "mobile",
+      maxWidth: availW,
+      maxHeight,
+      left: leftPad,
+      right: rightPad,
+      width: null,
+      viewportLeft: Math.max(boundLeft, cardLeft + leftPad),
+      viewportRight: Math.min(boundRight, cardRight - rightPad),
+      boundLeft,
+      boundRight,
+    };
+  }
+
+  const idealW = kind === "plus" ? 248 : kind === "skills" || kind === "mention" ? 392 : 368;
+  const targetW = Math.min(idealW, availW);
+  const desiredViewportLeft = triggerRect
+    ? alignRight
+      ? Number(triggerRect.right) - targetW
+      : Number(triggerRect.left)
+    : alignRight
+    ? cardRight - targetW
+    : cardLeft;
+  const maxViewportLeft = Math.max(boundLeft, boundRight - targetW);
+  const clampedViewportLeft = Math.max(boundLeft, Math.min(desiredViewportLeft, maxViewportLeft));
+
+  return {
+    mode: "desktop",
+    maxWidth: availW,
+    maxHeight,
+    left: Math.round(clampedViewportLeft - cardLeft),
+    right: null,
+    width: targetW,
+    viewportLeft: clampedViewportLeft,
+    viewportRight: clampedViewportLeft + targetW,
+    boundLeft,
+    boundRight,
+  };
+}
+
 function positionComposerPopovers() {
   const card = document.getElementById("composer-form");
   const pop = card?.querySelector(
@@ -736,36 +843,36 @@ function positionComposerPopovers() {
     pop.style.left = "";
     pop.style.right = "";
     pop.style.width = "";
-    pop.style.maxWidth = `${Math.max(200, vw - SAFE * 2)}px`;
     const cardRect = card.getBoundingClientRect();
     const detailPane = card.closest(".detail-pane");
-    const paneTop = detailPane ? detailPane.getBoundingClientRect().top : 0;
-    const minTop = Math.max(SAFE, Math.ceil(paneTop) + 6);
-    const availTop = Math.max(88, Math.min(460, Math.floor(cardRect.top - 6 - minTop)));
-    pop.style.maxHeight = `${availTop}px`;
-
-    if (vw <= 639) {
-      const leftPad = Math.max(0, Math.ceil(SAFE - cardRect.left));
-      const rightPad = Math.max(0, Math.ceil(cardRect.right - (vw - SAFE)));
-      pop.style.left = `${leftPad}px`;
-      pop.style.right = `${rightPad}px`;
+    const paneRect = detailPane ? detailPane.getBoundingClientRect() : null;
+    const kind = pop.getAttribute("data-combo-popover") || "";
+    const triggerSel =
+      kind === "skills" || kind === "mention" || kind === "plus"
+        ? '[data-action="toggle-combo"][data-combo="plus"]'
+        : `[data-action="toggle-combo"][data-combo="${kind}"]`;
+    const trigger = card.querySelector(triggerSel);
+    const triggerRect = trigger ? trigger.getBoundingClientRect() : null;
+    const alignRight = kind === "composer-model" || Boolean(trigger?.closest(".composer-bar-right"));
+    const layout = resolveComposerPopoverLayout({
+      vw,
+      cardRect,
+      paneRect,
+      triggerRect,
+      kind,
+      alignRight,
+      safe: SAFE,
+    });
+    pop.style.maxWidth = `${layout.maxWidth}px`;
+    pop.style.maxHeight = `${layout.maxHeight}px`;
+    if (layout.mode === "mobile") {
+      pop.style.left = `${layout.left}px`;
+      pop.style.right = `${layout.right}px`;
       pop.style.width = "auto";
     } else {
-      const kind = pop.getAttribute("data-combo-popover") || "";
-      const triggerSel =
-        kind === "skills" || kind === "mention" || kind === "plus"
-          ? '[data-action="toggle-combo"][data-combo="plus"]'
-          : `[data-action="toggle-combo"][data-combo="${kind}"]`;
-      const trigger = card.querySelector(triggerSel);
-      const idealW = kind === "plus" ? 248 : kind === "skills" || kind === "mention" ? 392 : 368;
-      const targetW = Math.min(idealW, Math.max(220, vw - SAFE * 2));
-      pop.style.width = `${targetW}px`;
+      pop.style.width = `${layout.width}px`;
       pop.style.right = "auto";
-      const desiredLeft = trigger ? trigger.getBoundingClientRect().left - cardRect.left : 0;
-      const minLeft = SAFE - cardRect.left;
-      const maxLeft = vw - SAFE - targetW - cardRect.left;
-      const clampedLeft = Math.max(minLeft, Math.min(desiredLeft, maxLeft));
-      pop.style.left = `${Math.round(clampedLeft)}px`;
+      pop.style.left = `${layout.left}px`;
     }
   }
   positionRingPopover();
@@ -779,15 +886,26 @@ function positionRingPopover() {
   const SAFE = 8;
   const wrapRect = wrap.getBoundingClientRect();
   const detailPane = wrap.closest(".detail-pane");
-  const paneTop = detailPane ? detailPane.getBoundingClientRect().top : 0;
+  const paneRect = detailPane ? detailPane.getBoundingClientRect() : null;
+  const hasPane = Boolean(paneRect && paneRect.width > 40);
+  const paneTop = hasPane ? paneRect.top : 0;
   const minTop = Math.max(SAFE, Math.ceil(paneTop) + 6);
   const availTop = Math.max(96, Math.min(340, Math.floor(wrapRect.top - 8 - minTop)));
   pop.style.maxHeight = `${availTop}px`;
-  const targetW = Math.min(288, Math.max(210, vw - SAFE * 2));
+  const vpLeft = SAFE;
+  const vpRight = Math.max(SAFE, vw - SAFE);
+  const rawLeft = hasPane ? Math.max(vpLeft, Math.ceil(paneRect.left) + SAFE) : vpLeft;
+  const rawRight = hasPane ? Math.min(vpRight, Math.floor(paneRect.right) - SAFE) : vpRight;
+  const boundLeft = Math.min(rawLeft, vpRight);
+  const boundRight = Math.max(boundLeft, rawRight);
+  const availW = Math.max(160, boundRight - boundLeft);
+  const targetW = Math.min(288, availW);
+  pop.style.maxWidth = `${availW}px`;
   pop.style.width = `${targetW}px`;
   pop.style.right = "auto";
   const desiredLeft = wrapRect.right - targetW;
-  const clampedLeft = Math.max(SAFE, Math.min(desiredLeft, vw - SAFE - targetW));
+  const maxLeft = Math.max(boundLeft, boundRight - targetW);
+  const clampedLeft = Math.max(boundLeft, Math.min(desiredLeft, maxLeft));
   pop.style.left = `${Math.round(clampedLeft - wrapRect.left)}px`;
 }
 
@@ -1540,7 +1658,7 @@ async function refreshModelsCatalog({ refresh = false } = {}) {
       render();
     } else if (state.activeDetail) {
       patchLiveRegions();
-      const wrap = document.querySelector(".composer-bar-left");
+      const wrap = document.getElementById("composer-form");
       const mBtn = wrap?.querySelector('[data-combo="composer-model"]');
       if (mBtn) {
         const tmp = document.createElement("div");
@@ -1657,10 +1775,11 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   if (boot.data.modelsByEngine && typeof boot.data.modelsByEngine === "object") {
     state.modelsByEngine = boot.data.modelsByEngine;
   }
+  const agCat = state.modelsByEngine?.antigravity;
   if (
     !state.modelsAutoRefreshed &&
-    state.modelsByEngine?.antigravity &&
-    (!Array.isArray(state.modelsByEngine.antigravity.models) || state.modelsByEngine.antigravity.models.length === 0)
+    agCat &&
+    (!Array.isArray(agCat.models) || agCat.models.length === 0 || Boolean(agCat.modelsIncomplete))
   ) {
     state.modelsAutoRefreshed = true;
     void refreshModelsCatalog({ refresh: false });
@@ -3254,7 +3373,7 @@ function renderComboListMarkup(kind) {
     const defaultRaw = isCreate
       ? cat?.defaultModel || ""
       : state.activeDetail?.usage?.model || cat?.defaultModel || "";
-    const normalizedDefaultId = defaultRaw ? defaultRaw.replace(/-tiered-/gi, "-") : "";
+    const normalizedDefaultId = defaultRaw ? normalizeModelIdForCatalog(engine, defaultRaw) : "";
     const defaultSub = defaultRaw ? modelDisplayLabel(engine, defaultRaw) : "";
     const baseDefaultLabel = UI_COPY.session.modelDefault || "Default";
     const defaultLabel =
@@ -5415,6 +5534,7 @@ function bindPaneResizers() {
         localStorage.removeItem(RIGHT_W_STORAGE_KEY);
       }
       applyEffectivePaneWidths();
+      if (state.openCombo || state.ringPopoverOpen) positionComposerPopovers();
     });
 
     handle.addEventListener("pointerdown", (e) => {
@@ -5445,6 +5565,7 @@ function bindPaneResizers() {
           state.rightWidth = Math.max(bounds.rightMin, Math.min(maxRight, Math.round(startW - delta)));
           bodyEl.style.setProperty("--right-w", `${state.rightWidth}px`);
         }
+        if (state.openCombo || state.ringPopoverOpen) positionComposerPopovers();
       };
 
       const cleanup = (ev) => {
@@ -6843,8 +6964,8 @@ function render() {
   const composerEl = document.getElementById("composer-input");
   if (composerEl) autoResizeComposer(composerEl);
   bindRightPanePostRender();
-  if (state.openCombo) {
-    if (!isPhoneViewport()) {
+  if (state.openCombo || state.ringPopoverOpen) {
+    if (state.openCombo && !isPhoneViewport()) {
       document.getElementById("combo-search-input")?.focus();
     }
     positionComposerPopovers();
@@ -7043,7 +7164,12 @@ document.addEventListener("click", async (e) => {
     }
     if (combo === "composer-model" && state.activeDetail?.engine) {
       const cat = resolveEngineCatalog(state.activeDetail.engine);
-      if (state.activeDetail.engine === "antigravity" && (!cat?.models || cat.models.length === 0)) {
+      if (
+        state.activeDetail.engine === "antigravity" &&
+        !state.modelsAutoRefreshed &&
+        (!cat?.models || cat.models.length === 0 || Boolean(cat.modelsIncomplete))
+      ) {
+        state.modelsAutoRefreshed = true;
         void refreshModelsCatalog({ refresh: false });
       }
     }
@@ -7443,8 +7569,9 @@ document.addEventListener("click", async (e) => {
     const nextEff = actionEl.dataset.effort || "";
     if (eng === "antigravity" && nextEff) {
       const ms = resolveComposerModelState(state.activeDetail);
-      const baseId = String(ms.activeModelId || "").replace(/-(max|xhigh|high|medium|low|none)$/i, "");
-      const sibling = ms.models.find((m) => m.id === `${baseId}-${nextEff}`);
+      const normId = normalizeModelIdForCatalog(eng, ms.activeModelId);
+      const baseId = normId.replace(/-(max|xhigh|high|medium|low|none)$/i, "");
+      const sibling = ms.models.find((m) => normalizeModelIdForCatalog(eng, m?.id) === `${baseId}-${nextEff}`);
       if (sibling) {
         setSavedModelPref(eng, sibling.id);
         setSavedEffortPref(eng, "");
@@ -7456,6 +7583,12 @@ document.addEventListener("click", async (e) => {
     }
     const pop = document.querySelector('[data-combo-popover="composer-model"]');
     if (pop) {
+      const listEl = pop.querySelector("#combo-list-region");
+      if (listEl && eng === "antigravity") {
+        const prevTop = listEl.scrollTop;
+        listEl.innerHTML = renderComboListMarkup("composer-model");
+        listEl.scrollTop = prevTop;
+      }
       const effWrap = pop.querySelector(".composer-effort-section");
       if (effWrap) effWrap.outerHTML = renderComposerEffortSegmentedMarkup(state.activeDetail);
       const modelBtn = document.querySelector('#composer-form [data-combo="composer-model"]');

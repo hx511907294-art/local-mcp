@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { isPidAlive } from "./process-utils.js";
+import { findExecutable } from "./providers/bin-resolve.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -55,7 +56,7 @@ function addUniqueModel(list, seen, entry) {
   list.push({
     id,
     label: String(entry?.label || id).trim() || id,
-    ...(Array.isArray(entry?.efforts) && entry.efforts.length > 0 ? { efforts: [...entry.efforts] } : {}),
+    ...(Array.isArray(entry?.efforts) ? { efforts: [...entry.efforts] } : {}),
     ...(entry?.defaultEffort ? { defaultEffort: String(entry.defaultEffort) } : {}),
   });
 }
@@ -233,6 +234,9 @@ export const ANTIGRAVITY_PLACEHOLDER_MODEL_MAP = Object.freeze({
   MODEL_PLACEHOLDER_M405: { id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)", effort: "high" },
 });
 
+const ANTIGRAVITY_TIER_ORDER_ASC = ["none", "low", "medium", "high", "xhigh", "max"];
+const ANTIGRAVITY_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"];
+
 const TIER_RANK_DESC = new Map([
   ["max", 0],
   ["xhigh", 1],
@@ -258,6 +262,44 @@ function splitAntigravityModelFamily(modelId) {
   return { family: m[1], tier: m[2] };
 }
 
+const ANTIGRAVITY_PLACEHOLDER_FAMILY_EFFORTS = (() => {
+  const byFamily = new Map();
+  for (const entry of Object.values(ANTIGRAVITY_PLACEHOLDER_MODEL_MAP)) {
+    const { family, tier } = splitAntigravityModelFamily(entry.id);
+    if (!family) continue;
+    if (!byFamily.has(family)) byFamily.set(family, new Set());
+    if (tier) byFamily.get(family).add(tier);
+  }
+  const out = new Map();
+  for (const [family, tiers] of byFamily.entries()) {
+    out.set(
+      family,
+      ANTIGRAVITY_TIER_ORDER_ASC.filter((t) => tiers.has(t))
+    );
+  }
+  return out;
+})();
+
+export function resolveAntigravityModelEfforts(modelId, models = []) {
+  const clean = String(modelId || "").trim();
+  if (!clean) return null;
+  const mapped = ANTIGRAVITY_PLACEHOLDER_MODEL_MAP[clean.toUpperCase()];
+  const normalizedId = (mapped?.id || clean).toLowerCase().replace(/-tiered-/g, "-");
+  const { family } = splitAntigravityModelFamily(normalizedId);
+  if (Array.isArray(models) && models.length > 0) {
+    const exact = models.find((m) => String(m?.id || "").toLowerCase().replace(/-tiered-/g, "-") === normalizedId);
+    if (exact && Array.isArray(exact.efforts)) return [...exact.efforts];
+    const famSibling = models.find(
+      (m) => splitAntigravityModelFamily(m?.id).family === family && Array.isArray(m?.efforts)
+    );
+    if (famSibling) return [...famSibling.efforts];
+  }
+  if (ANTIGRAVITY_PLACEHOLDER_FAMILY_EFFORTS.has(family)) {
+    return [...ANTIGRAVITY_PLACEHOLDER_FAMILY_EFFORTS.get(family)];
+  }
+  return null;
+}
+
 function sortAntigravityModels(models) {
   if (!Array.isArray(models) || models.length === 0) return models || [];
   const familyOrder = new Map();
@@ -270,14 +312,19 @@ function sortAntigravityModels(models) {
       familyTiers.get(family).add(tier);
     }
   }
-  const TIER_ORDER_ASC = ["none", "low", "medium", "high", "xhigh", "max"];
   return models
     .map((m, idx) => {
       const { family, tier } = splitAntigravityModelFamily(m.id);
       const tierRank = TIER_RANK_DESC.has(tier) ? TIER_RANK_DESC.get(tier) : 99;
       const tiersSet = familyTiers.get(family);
-      const modelEfforts = tiersSet ? TIER_ORDER_ASC.filter((t) => tiersSet.has(t)) : [];
-      const enriched = modelEfforts.length > 0 ? { ...m, efforts: modelEfforts } : m;
+      const modelEfforts = tiersSet
+        ? ANTIGRAVITY_TIER_ORDER_ASC.filter((t) => tiersSet.has(t))
+        : ANTIGRAVITY_PLACEHOLDER_FAMILY_EFFORTS.has(family)
+        ? [...ANTIGRAVITY_PLACEHOLDER_FAMILY_EFFORTS.get(family)]
+        : Array.isArray(m.efforts)
+        ? [...m.efforts]
+        : [];
+      const enriched = { ...m, efforts: modelEfforts };
       return { m: enriched, idx, famRank: familyOrder.get(family), tierRank };
     })
     .sort((a, b) => a.famRank - b.famRank || a.tierRank - b.tierRank || a.idx - b.idx)
@@ -426,28 +473,63 @@ function discoverAntigravityCatalog(homeDir, probe, agyCliModels = [], hubConfig
       defaultModel = staticMapped.id;
       defaultEffort = staticMapped.effort || extractTierEffortFromModel(staticMapped.id);
       if (sortedModels.length === 0) {
-        addUniqueModel(sortedModels, seen, { id: staticMapped.id, label: staticMapped.label });
+        const fallbackEfforts = resolveAntigravityModelEfforts(staticMapped.id);
+        addUniqueModel(sortedModels, seen, {
+          id: staticMapped.id,
+          label: staticMapped.label,
+          ...(Array.isArray(fallbackEfforts) ? { efforts: fallbackEfforts } : {}),
+        });
       }
     } else {
       defaultModel = rawHint;
       defaultEffort = extractTierEffortFromModel(rawHint);
       if (hubLabel && sortedModels.length === 0) {
-        addUniqueModel(sortedModels, seen, { id: rawHint, label: hubLabel });
+        const fallbackEfforts = resolveAntigravityModelEfforts(rawHint);
+        addUniqueModel(sortedModels, seen, {
+          id: rawHint,
+          label: hubLabel,
+          ...(Array.isArray(fallbackEfforts) ? { efforts: fallbackEfforts } : {}),
+        });
       }
     }
   }
 
   const agyAvailable = Boolean(probe?.hasAgyCli || probe?.acpSupported || /agy/i.test(probe?.executable || ""));
   const supportsEffort = Boolean(agyAvailable);
+  const unionSet = new Set();
+  for (const m of sortedModels) {
+    if (Array.isArray(m.efforts)) {
+      for (const eff of m.efforts) {
+        if (eff) unionSet.add(eff);
+      }
+    }
+  }
+  let catalogEfforts = [];
+  if (supportsEffort) {
+    if (unionSet.size > 0) {
+      catalogEfforts = ANTIGRAVITY_TIER_ORDER_ASC.filter((t) => unionSet.has(t));
+    } else {
+      const hasKnownZeroEffortModel =
+        sortedModels.length > 0 && sortedModels.every((m) => Array.isArray(m.efforts) && m.efforts.length === 0);
+      if (!hasKnownZeroEffortModel) {
+        const fallbackSet = new Set(ANTIGRAVITY_DEFAULT_EFFORTS);
+        if (defaultEffort && ANTIGRAVITY_TIER_ORDER_ASC.includes(defaultEffort)) {
+          fallbackSet.add(defaultEffort);
+        }
+        catalogEfforts = ANTIGRAVITY_TIER_ORDER_ASC.filter((t) => fallbackSet.has(t));
+      }
+    }
+  }
 
   return {
     engine: "antigravity",
     defaultModel,
     defaultEffort,
     models: sortedModels,
-    efforts: supportsEffort ? ["none", "low", "medium", "high", "xhigh", "max"] : [],
+    efforts: catalogEfforts,
     supportsEffort,
     effortType: supportsEffort ? "effort" : "none",
+    modelsIncomplete: agyCliModels.length === 0,
   };
 }
 
@@ -629,6 +711,8 @@ function resolveLocalAgyBin(homeDir, agyProbe) {
         ? path.join(process.env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local"), "agy", "bin", "agy.exe")
         : path.join(homeDir, ".local", "bin", "agy");
     if (existsSync(localAgy)) return localAgy;
+    const found = findExecutable(["agy"], [process.env.AGY_BIN || ""]);
+    if (found) return found;
   }
   return "";
 }
