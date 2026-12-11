@@ -1327,6 +1327,12 @@ test("multi-language copy, localized release notes, and release-asset readiness 
   assert.equal(getUiCopy("zh").desktop.about.copyInfoBtn, "复制信息");
   assert.equal(getUiCopy("en").desktop.about.copyInfoBtn, "Copy Info");
   assert.equal(getUiCopy("ja").desktop.about.copyInfoBtn, "情報をコピー");
+  assert.equal(getUiCopy("zh").desktop.about.cancelDownloadBtn, "取消下载");
+  assert.equal(getUiCopy("en").desktop.about.cancelDownloadBtn, "Cancel");
+  assert.equal(getUiCopy("ja").desktop.about.cancelDownloadBtn, "キャンセル");
+  assert.ok(getUiCopy("zh").desktop.about.cancelledDownloadToast);
+  assert.ok(getUiCopy("en").desktop.about.cancelledDownloadToast);
+  assert.ok(getUiCopy("ja").desktop.about.cancelledDownloadToast);
 
   const sampleUpdate = {
     notes: ["中文说明"],
@@ -13599,6 +13605,385 @@ test("root portal (/), /remote/chat zero-redirect routing, and full deviceId pas
   assert.ok(appSrc.includes("canonicalizeChatBaseUrl()"));
   assert.ok(appSrc.includes('class="brand-home-link" href="/"'));
 });
+
+test("downloadAndPrepareUpdate single-flight lock prevents dual-stream progress regression and mid-stream checkForUpdates clobbering", async t => {
+  const dataDir = await temporary(t);
+  const totalBytes = 256 * 1024;
+  const payload = Buffer.alloc(totalBytes, 0x5a);
+  const validSha = createHash("sha256").update(payload).digest("hex");
+  const assetName = process.platform === "darwin" ? "LocalMCP-9.9.10-mac-arm64.zip" : "LocalMCP-9.9.10-win-x64.msi";
+
+  let srvOrigin = "";
+  let installerGetCount = 0;
+  let midStreamCheckStarted = false;
+  let midStreamCheckPromise = null;
+  let midStreamSilentPrepPromise = null;
+  let managerRef = null;
+
+  const srv = createHttpServer(async (req, res) => {
+    if (req.url === "/version.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "9.9.10",
+          notes: ["Single-flight update download test"],
+          notesI18n: { zh: ["并发锁测试"], en: ["Single-flight test"], ja: ["同時実行ロック試験"] },
+          releasePage: `${srvOrigin}/release`,
+          downloads: {
+            winSetup: `${srvOrigin}/LocalMCP-9.9.10-win-x64.msi`,
+            macZip: `${srvOrigin}/LocalMCP-9.9.10-mac-arm64.zip`,
+            checksums: `${srvOrigin}/SHA256SUMS.txt`,
+          },
+        })
+      );
+      return;
+    }
+    if (req.url === "/SHA256SUMS.txt") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(`${validSha}  LocalMCP-9.9.10-win-x64.msi\n${validSha}  LocalMCP-9.9.10-mac-arm64.zip\n`);
+      return;
+    }
+    if (req.url === `/${assetName}`) {
+      if (req.method === "HEAD") {
+        res.writeHead(200, { "content-length": String(payload.length) }).end();
+        return;
+      }
+      installerGetCount += 1;
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(payload.length),
+        "accept-ranges": "bytes",
+        etag: '"single-flight-v1"',
+      });
+      const chunkSize = 32 * 1024;
+      for (let off = 0; off < payload.length; off += chunkSize) {
+        if (res.destroyed) return;
+        res.write(payload.subarray(off, Math.min(payload.length, off + chunkSize)));
+        if (off >= chunkSize && !midStreamCheckStarted && managerRef) {
+          midStreamCheckStarted = true;
+          midStreamCheckPromise = managerRef.checkForUpdates({ silent: true });
+          midStreamSilentPrepPromise = managerRef.prepareFullUpdateIfCompatible({ silent: true });
+        }
+        await delay(20);
+      }
+      res.end();
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    srv.closeAllConnections?.();
+    srv.close();
+  });
+  srvOrigin = `http://127.0.0.1:${srv.address().port}`;
+
+  const manager = new RuntimeManager(root, {
+    dataDir,
+    isBundled: true,
+    mode: "installed",
+    updateSources: [`${srvOrigin}/version.json`],
+    allowLoopbackPatchForTests: true,
+  });
+  managerRef = manager;
+  t.after(() => manager.dispose());
+
+  const observedBytes = [];
+  const observedPct = [];
+  manager.on("state", (snap) => {
+    const info = snap?.updateInfo;
+    if (info?.downloading) {
+      observedBytes.push(Number(info.downloadedBytes) || 0);
+      observedPct.push(Number(info.downloadProgress) || 0);
+    }
+  });
+
+  await manager.checkForUpdates({ silent: false });
+  const p1 = manager.downloadAndPrepareUpdate();
+  const p2 = manager.downloadAndPrepareUpdate();
+  assert.equal(p1, p2, "concurrent downloadAndPrepareUpdate calls must reuse single-flight promise");
+
+  await delay(30);
+  const p3 = manager.downloadAndPrepareUpdate();
+  assert.equal(p3, p1, "mid-flight downloadAndPrepareUpdate call must reuse active promise");
+
+  const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(r3.ok, true);
+  assert.equal(r1.sha256, validSha);
+  assert.equal(r2.installerPath, r1.installerPath);
+  assert.equal(installerGetCount, 1, "must open exactly one HTTP download stream");
+
+  assert.ok(midStreamCheckStarted, "expected mid-stream checkForUpdates trigger");
+  await midStreamCheckPromise;
+  const silentPrepRes = await midStreamSilentPrepPromise;
+  assert.equal(silentPrepRes.mode, "skipped");
+  assert.equal(silentPrepRes.reason, "download_in_progress");
+
+  assert.ok(observedBytes.length >= 2, "expected multiple download progress snapshots");
+  for (let i = 1; i < observedBytes.length; i += 1) {
+    assert.ok(
+      observedBytes[i] >= observedBytes[i - 1],
+      `downloadedBytes regressed from ${observedBytes[i - 1]} to ${observedBytes[i]}`
+    );
+    assert.ok(
+      observedPct[i] >= observedPct[i - 1],
+      `downloadProgress regressed from ${observedPct[i - 1]}% to ${observedPct[i]}%`
+    );
+  }
+  assert.equal(manager.isDownloadActive(), false);
+  assert.equal(manager.updateInfo.readyToApply, true);
+});
+
+test("cancelUpdateDownload immediately aborts active stream and retry sleep, resets state cleanly, and retains .part for resume", async t => {
+  const dataDir = await temporary(t);
+  const totalBytes = 256 * 1024;
+  const payload = Buffer.alloc(totalBytes, 0x6b);
+  const validSha = createHash("sha256").update(payload).digest("hex");
+  const assetName = process.platform === "darwin" ? "LocalMCP-9.9.11-mac-arm64.zip" : "LocalMCP-9.9.11-win-x64.msi";
+
+  let srvOrigin = "";
+  let mode = "pause_after_64k";
+  let signalPauseReached = null;
+  const pauseReached = new Promise((resolve) => {
+    signalPauseReached = resolve;
+  });
+  let releasePausedReq = null;
+  const observedRanges = [];
+
+  const srv = createHttpServer((req, res) => {
+    if (req.url === "/version.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "9.9.11",
+          notes: ["Cancel & resume test"],
+          notesI18n: { zh: ["取消续传测试"], en: ["Cancel resume test"], ja: ["キャンセル再開試験"] },
+          releasePage: `${srvOrigin}/release`,
+          downloads: {
+            winSetup: `${srvOrigin}/LocalMCP-9.9.11-win-x64.msi`,
+            macZip: `${srvOrigin}/LocalMCP-9.9.11-mac-arm64.zip`,
+            checksums: `${srvOrigin}/SHA256SUMS.txt`,
+          },
+        })
+      );
+      return;
+    }
+    if (req.url === "/SHA256SUMS.txt") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(`${validSha}  LocalMCP-9.9.11-win-x64.msi\n${validSha}  LocalMCP-9.9.11-mac-arm64.zip\n`);
+      return;
+    }
+    if (req.url === `/${assetName}`) {
+      if (req.method === "HEAD") {
+        res.writeHead(200, { "content-length": String(payload.length) }).end();
+        return;
+      }
+      const rangeHeader = String(req.headers.range || "");
+      observedRanges.push(rangeHeader);
+      const m = rangeHeader.match(/^bytes=(\d+)-$/);
+      const start = m ? Number(m[1]) : 0;
+
+      if (mode === "pause_after_64k") {
+        res.writeHead(start > 0 ? 206 : 200, {
+          "content-type": "application/octet-stream",
+          ...(start > 0
+            ? {
+                "content-length": String(payload.length - start),
+                "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
+              }
+            : { "content-length": String(payload.length) }),
+          "accept-ranges": "bytes",
+          etag: '"cancel-etag-v1"',
+        });
+        res.write(payload.subarray(start, Math.min(payload.length, start + 64 * 1024)));
+        signalPauseReached?.();
+        releasePausedReq = () => {
+          try {
+            res.destroy();
+          } catch {}
+        };
+        req.on("close", () => {
+          releasePausedReq = null;
+        });
+        return;
+      }
+
+      if (mode === "drop_for_retry") {
+        res.writeHead(start > 0 ? 206 : 200, {
+          "content-type": "application/octet-stream",
+          ...(start > 0
+            ? {
+                "content-length": String(payload.length - start),
+                "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
+              }
+            : { "content-length": String(payload.length) }),
+          "accept-ranges": "bytes",
+          etag: '"cancel-etag-v1"',
+        });
+        res.write(payload.subarray(start, Math.min(payload.length, start + 32 * 1024)));
+        setTimeout(() => res.destroy(), 15);
+        return;
+      }
+
+      if (start > 0) {
+        const slice = payload.subarray(start);
+        res.writeHead(206, {
+          "content-type": "application/octet-stream",
+          "content-length": String(slice.length),
+          "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
+          "accept-ranges": "bytes",
+          etag: '"cancel-etag-v1"',
+        });
+        res.end(slice);
+        return;
+      }
+
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(payload.length),
+        "accept-ranges": "bytes",
+        etag: '"cancel-etag-v1"',
+      });
+      res.end(payload);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    releasePausedReq?.();
+    srv.closeAllConnections?.();
+    srv.close();
+  });
+  srvOrigin = `http://127.0.0.1:${srv.address().port}`;
+
+  const manager = new RuntimeManager(root, {
+    dataDir,
+    isBundled: true,
+    mode: "installed",
+    updateSources: [`${srvOrigin}/version.json`],
+    allowLoopbackPatchForTests: true,
+    downloadRetryDelaysMs: [15000],
+  });
+  t.after(() => manager.dispose());
+
+  // Idle cancel is safe and idempotent
+  const idleCancel = manager.cancelUpdateDownload();
+  assert.equal(idleCancel.ok, true);
+  assert.equal(idleCancel.cancelled, false);
+
+  await manager.checkForUpdates({ silent: false });
+  const destPath = path.join(manager.downloadsDir, assetName);
+  const partPath = `${destPath}.part`;
+  const metaPath = `${destPath}.part.meta.json`;
+
+  // 1. Cancel mid-stream after >= 64KB written
+  const dl1 = manager.downloadAndPrepareUpdate();
+  await pauseReached;
+  for (let i = 0; i < 40 && (!existsSync(partPath) || (await stat(partPath)).size < 64 * 1024); i++) {
+    await delay(15);
+  }
+
+  let postCancelBadWrite = false;
+  let recordingPostCancel = false;
+  manager.on("state", (snap) => {
+    if (!recordingPostCancel) return;
+    const info = snap?.updateInfo;
+    if (info?.downloading || info?.retrying || info?.verifying || info?.error) {
+      postCancelBadWrite = true;
+    }
+  });
+
+  const cancelRes = manager.cancelUpdateDownload();
+  recordingPostCancel = true;
+  assert.equal(cancelRes.ok, true);
+  assert.equal(cancelRes.cancelled, true);
+  assert.equal(manager.updateInfo.downloading, false);
+  assert.equal(manager.updateInfo.retrying, false);
+  assert.equal(manager.updateInfo.verifying, false);
+  assert.equal(manager.updateInfo.error, "");
+  assert.equal(manager.updateInfo.downloadProgress, 0);
+  assert.equal(manager.updateInfo.downloadedBytes, 0);
+  assert.equal(manager.getSnapshot().updateState, "available");
+
+  const dl1Res = await dl1;
+  assert.equal(dl1Res.ok, false);
+  assert.equal(dl1Res.cancelled, true);
+  await delay(40);
+  assert.equal(postCancelBadWrite, false, "cancelled stream must not write stale state or error");
+  assert.equal(existsSync(partPath), true, ".part file must be retained after cancel");
+  assert.equal(existsSync(metaPath), true, ".part.meta.json must be retained after cancel");
+  assert.equal(existsSync(destPath), false);
+  const partSizeAfterCancel1 = (await stat(partPath)).size;
+  assert.ok(partSizeAfterCancel1 >= 64 * 1024 && partSizeAfterCancel1 < payload.length);
+
+  // 2. Cancel during 15s retry backoff sleep interrupts immediately
+  mode = "drop_for_retry";
+  recordingPostCancel = false;
+  let sawRetryingResolve = null;
+  const sawRetrying = new Promise((resolve) => {
+    sawRetryingResolve = resolve;
+  });
+  const onRetryState = (snap) => {
+    if (snap?.updateInfo?.retrying) {
+      sawRetryingResolve?.();
+    }
+  };
+  manager.on("state", onRetryState);
+  const dl2 = manager.downloadAndPrepareUpdate();
+  await sawRetrying;
+  manager.off("state", onRetryState);
+
+  const t0 = Date.now();
+  const cancelRetryRes = manager.cancelUpdateDownload();
+  const dl2Res = await dl2;
+  const cancelElapsedMs = Date.now() - t0;
+  assert.equal(cancelRetryRes.cancelled, true);
+  assert.equal(dl2Res.cancelled, true);
+  assert.ok(cancelElapsedMs < 2000, `retry sleep cancel took too long: ${cancelElapsedMs}ms`);
+  assert.equal(manager.updateInfo.retrying, false);
+  assert.equal(manager.updateInfo.downloading, false);
+  assert.equal(manager.updateInfo.error, "");
+  assert.equal(existsSync(partPath), true);
+  const partSizeAfterCancel2 = (await stat(partPath)).size;
+  assert.ok(partSizeAfterCancel2 >= partSizeAfterCancel1);
+
+  // 3. Cancel immediately followed by new download cleanly hands off via prevSettled and completes via Range 206
+  mode = "pause_after_64k";
+  const dlQuickCancel = manager.downloadAndPrepareUpdate();
+  await delay(20);
+  assert.equal(manager.cancelUpdateDownload().cancelled, true);
+  mode = "serve_rest";
+  const dl3Res = await manager.downloadAndPrepareUpdate();
+  const quickCancelRes = await dlQuickCancel;
+  assert.equal(quickCancelRes.cancelled, true);
+  assert.equal(dl3Res.ok, true);
+  assert.equal(dl3Res.sha256, validSha);
+  const lastRangeMatch = String(observedRanges[observedRanges.length - 1] || "").match(/^bytes=(\d+)-$/);
+  assert.ok(lastRangeMatch && Number(lastRangeMatch[1]) >= partSizeAfterCancel2);
+  const finalBuf = await readFile(dl3Res.installerPath);
+  assert.ok(finalBuf.equals(payload));
+  assert.equal(existsSync(partPath), false);
+  assert.equal(existsSync(metaPath), false);
+
+  // 4. Desktop IPC, preload, and About UI contracts for cancelUpdateDownload and 262px grid alignment
+  const preloadSrc = await readFile(path.join(root, "desktop", "preload.cjs"), "utf8");
+  const mainSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
+  const appJsxSrc = await readFile(path.join(root, "desktop", "renderer-src", "App.jsx"), "utf8");
+  assert.ok(preloadSrc.includes("cancelUpdateDownload"));
+  assert.ok(mainSrc.includes('case "cancelUpdateDownload"'));
+  assert.ok(mainSrc.includes("if (prep?.cancelled)"));
+  assert.ok(mainSrc.includes("this.runtime.isDownloadActive()"));
+  assert.ok(appJsxSrc.includes("cancelUpdateDownload"));
+  assert.ok(appJsxSrc.includes("dCopy.about.cancelDownloadBtn"));
+  assert.ok(appJsxSrc.includes("if (res?.cancelled)"));
+  assert.ok(appJsxSrc.includes("flex shrink-0 items-center gap-1.5"));
+});
+
 
 
 

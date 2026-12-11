@@ -1794,6 +1794,7 @@ export default function App() {
   const [agentsOnly, setAgentsOnly] = useState(false);
 
   const [restartingApp, setRestartingApp] = useState(false);
+  const [cancellingDownload, setCancellingDownload] = useState(false);
   const [cleaningCache, setCleaningCache] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [resetClearGuide, setResetClearGuide] = useState(false);
@@ -2461,7 +2462,14 @@ export default function App() {
       state.settings.updatePolicy ||
       (state.settings.autoUpdate === false ? "notify_only" : "auto_hot_notify_restart");
     if (effectivePolicy === "disabled" || state.settings.autoUpdate === false) return;
-    if (state.updateInfo?.checking) return;
+    if (
+      state.updateInfo?.checking ||
+      state.updateInfo?.downloading ||
+      state.updateInfo?.retrying ||
+      state.updateInfo?.verifying
+    ) {
+      return;
+    }
     const lastTs = state.updateInfo?.checkedAt ? Date.parse(state.updateInfo.checkedAt) : 0;
     if (!lastTs || Date.now() - lastTs > 60_000) {
       void api.invoke("checkUpdates", { silent: true });
@@ -5316,83 +5324,121 @@ export default function App() {
                         </div>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-2">
+                      <div className="flex shrink-0 items-center gap-1.5">
                         {(state.settings?.updatePolicy || "auto_hot_notify_restart") !== "disabled" &&
                         (state.updateInfo?.hasUpdate ||
                           state.updateInfo?.needsFullInstaller ||
                           state.updateInfo?.downloading ||
+                          state.updateInfo?.retrying ||
                           state.updateInfo?.verifying) ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={Boolean(state.updateInfo?.downloading || state.updateInfo?.verifying)}
-                            className="hg-accent-btn w-[128px] border border-foreground/15 px-2 font-semibold"
-                            onClick={async () => {
-                              try {
-                                const activeCount = Number(
-                                  state.updateInfo?.activeTaskCount ?? state.activeTaskCount ?? 0
-                                );
-                                let confirmedForce = false;
-                                if (activeCount > 0) {
-                                  const ok = window.confirm(
-                                    dCopy.about.activeTasksConfirm.replace("{n}", String(activeCount))
-                                  );
-                                  if (!ok) return;
-                                  confirmedForce = true;
-                                }
-                                const res = await api.invoke("installUpdate", {
-                                  force: confirmedForce,
-                                  confirmed: confirmedForce,
-                                  forceFull: Boolean(
-                                    !state.updateInfo?.hasUpdate &&
-                                      state.updateInfo?.needsFullInstaller
-                                  ),
-                                });
-                                if (res?.deferred) {
-                                  pushToast(
-                                    dCopy.about.activeTasksWarning.replace(
-                                      "{n}",
-                                      String(res.activeTaskCount || activeCount)
-                                    ),
-                                    true
-                                  );
-                                } else if (res?.inPlace) {
-                                  pushToast(dCopy.about.inPlaceUpdatedToast.replace("{ver}", res.version));
-                                } else if (res?.hotApplied) {
-                                  pushToast(dCopy.about.restartingToast);
-                                } else if (res?.launchedInstaller) {
-                                  pushToast(
-                                    res?.silent
-                                      ? dCopy.about.silentInstallingToast
-                                      : dCopy.about.autoInstallingToast
-                                  );
-                                } else {
-                                  pushToast(dCopy.about.openedInstallerToast);
-                                }
-                              } catch (err) {
-                                pushToast(err?.message || String(err), true);
-                              }
-                            }}
-                          >
-                            {state.updateInfo?.downloading || state.updateInfo?.verifying ? (
+                          state.updateInfo?.verifying ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled
+                              className="hg-accent-btn w-[128px] border border-foreground/15 px-2 font-semibold"
+                            >
                               <RefreshCw size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} animate-spin`} />
-                            ) : (
+                              <span>{dCopy.about.stateLabels?.verifying || "Verifying"}</span>
+                            </Button>
+                          ) : state.updateInfo?.downloading || state.updateInfo?.retrying ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={cancellingDownload}
+                              className="w-[128px] px-2 hover:border-destructive/60 hover:bg-destructive/10 hover:text-destructive"
+                              onClick={async () => {
+                                if (cancellingDownload) return;
+                                setCancellingDownload(true);
+                                try {
+                                  const res = api?.cancelUpdateDownload
+                                    ? await api.cancelUpdateDownload()
+                                    : await api.invoke("cancelUpdateDownload");
+                                  if (res?.snapshot) {
+                                    setState(res.snapshot);
+                                  }
+                                  if (res?.cancelled !== false) {
+                                    pushToast(dCopy.about.cancelledDownloadToast);
+                                  }
+                                } catch (err) {
+                                  pushToast(err?.message || String(err), true);
+                                } finally {
+                                  setCancellingDownload(false);
+                                }
+                              }}
+                            >
+                              <Square size={11} strokeWidth={ICON_STROKE} className={ICON_CLS.winSquare} />
+                              <span>
+                                {cancellingDownload
+                                  ? dCopy.about.cancellingDownloadBtn
+                                  : dCopy.about.cancelDownloadBtn}
+                              </span>
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="hg-accent-btn w-[128px] border border-foreground/15 px-2 font-semibold"
+                              onClick={async () => {
+                                try {
+                                  const activeCount = Number(
+                                    state.updateInfo?.activeTaskCount ?? state.activeTaskCount ?? 0
+                                  );
+                                  let confirmedForce = false;
+                                  if (activeCount > 0) {
+                                    const ok = window.confirm(
+                                      dCopy.about.activeTasksConfirm.replace("{n}", String(activeCount))
+                                    );
+                                    if (!ok) return;
+                                    confirmedForce = true;
+                                  }
+                                  const res = await api.invoke("installUpdate", {
+                                    force: confirmedForce,
+                                    confirmed: confirmedForce,
+                                    forceFull: Boolean(
+                                      !state.updateInfo?.hasUpdate &&
+                                        state.updateInfo?.needsFullInstaller
+                                    ),
+                                  });
+                                  if (res?.cancelled) {
+                                    return;
+                                  } else if (res?.deferred) {
+                                    pushToast(
+                                      dCopy.about.activeTasksWarning.replace(
+                                        "{n}",
+                                        String(res.activeTaskCount || activeCount)
+                                      ),
+                                      true
+                                    );
+                                  } else if (res?.inPlace) {
+                                    pushToast(dCopy.about.inPlaceUpdatedToast.replace("{ver}", res.version));
+                                  } else if (res?.hotApplied) {
+                                    pushToast(dCopy.about.restartingToast);
+                                  } else if (res?.launchedInstaller) {
+                                    pushToast(
+                                      res?.silent
+                                        ? dCopy.about.silentInstallingToast
+                                        : dCopy.about.autoInstallingToast
+                                    );
+                                  } else {
+                                    pushToast(dCopy.about.openedInstallerToast);
+                                  }
+                                } catch (err) {
+                                  pushToast(err?.message || String(err), true);
+                                }
+                              }}
+                            >
                               <Download size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
-                            )}
-                            <span>
-                              {state.updateInfo?.verifying
-                                ? dCopy.about.stateLabels?.verifying || "Verifying"
-                                : state.updateInfo?.downloading
-                                ? state.updateInfo.retrying
-                                  ? `${dCopy.about.retryingPrefix}${state.updateInfo.downloadProgress || 0}%...`
-                                  : `${dCopy.about.downloadingPrefix}${state.updateInfo.downloadProgress || 0}%`
-                                : state.updateInfo?.hasUpdate
-                                ? state.updateInfo?.readyToApply
-                                  ? dCopy.about.applyReadyBtn
-                                  : dCopy.about.updateNowBtn
-                                : dCopy.about.repairInstallerBtn}
-                            </span>
-                          </Button>
+                              <span>
+                                {state.updateInfo?.hasUpdate
+                                  ? state.updateInfo?.readyToApply
+                                    ? dCopy.about.applyReadyBtn
+                                    : dCopy.about.updateNowBtn
+                                  : dCopy.about.repairInstallerBtn}
+                              </span>
+                            </Button>
+                          )
                         ) : (
                           <Button
                             type="button"
@@ -5509,7 +5555,7 @@ export default function App() {
                           }}
                         />
                       </div>
-                      {(state.updateInfo?.downloading || state.updateInfo?.verifying) && (
+                      {(state.updateInfo?.downloading || state.updateInfo?.retrying || state.updateInfo?.verifying) && (
                         <div className="flex flex-col gap-2 py-3">
                           <div className="flex items-center justify-between gap-3 text-[13px]">
                             <span className="font-mono text-foreground">

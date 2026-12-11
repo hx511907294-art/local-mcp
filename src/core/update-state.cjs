@@ -533,6 +533,7 @@ function deriveUpdateState({
   policy = DEFAULT_UPDATE_POLICY,
   checking = false,
   downloading = false,
+  retrying = false,
   verifying = false,
   readyToApply = false,
   hasUpdate = false,
@@ -541,7 +542,7 @@ function deriveUpdateState({
   const normPolicy = normalizeUpdatePolicy(policy);
   if (normPolicy === "disabled") return "disabled";
   if (verifying) return "verifying";
-  if (downloading) return "downloading";
+  if (downloading || retrying) return "downloading";
   if (checking) return "checking";
   if (hasUpdate && readyToApply) return "ready_to_restart";
   if (error) return "error";
@@ -645,6 +646,7 @@ function buildUnifiedUpdateState({
     policy: effectivePolicy,
     checking,
     downloading,
+    retrying,
     verifying,
     readyToApply,
     hasUpdate,

@@ -584,6 +584,12 @@ class RuntimeManager extends EventEmitter {
     this._uiCopyMod = null;
     this.hasActiveTunInterfaceFn =
       typeof options.hasActiveTunInterface === "function" ? options.hasActiveTunInterface : hasActiveTunInterface;
+    this._downloadInFlight = null;
+    this._downloadSessionSeq = 0;
+    this._downloadSessionId = 0;
+    this._downloadAbortController = null;
+    this._downloadSettledPromise = null;
+    this._checkInFlight = null;
   }
 
   setPerformanceContext(profile) {
@@ -923,8 +929,13 @@ class RuntimeManager extends EventEmitter {
     return downloads.winSetup || fallbackPage;
   }
 
-  async fetchSingleUpdateSource(url) {
+  async fetchSingleUpdateSource(url, signal = null) {
     const ctrl = new AbortController();
+    const onParentAbort = () => ctrl.abort(signal?.reason || new Error("Request aborted"));
+    if (signal) {
+      if (signal.aborted) onParentAbort();
+      else signal.addEventListener("abort", onParentAbort, { once: true });
+    }
     const timer = setTimeout(() => ctrl.abort(), 6000);
     try {
       const res = await fetch(url, {
@@ -1059,6 +1070,9 @@ class RuntimeManager extends EventEmitter {
       };
     } finally {
       clearTimeout(timer);
+      if (signal) {
+        signal.removeEventListener("abort", onParentAbort);
+      }
     }
   }
 
@@ -1079,210 +1093,330 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
-  async checkForUpdates({ silent = false, force = false } = {}) {
-    this.syncSettingsFromDiskIfChanged({ emit: false });
-    const policy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
-    if (policy === "disabled" && !force) {
-      this.updateInfo = {
-        ...this.updateInfo,
-        state: "disabled",
-        policy: "disabled",
-        checking: false,
-        downloading: false,
-        verifying: false,
-        retrying: false,
-        hasUpdate: false,
-        readyToApply: false,
-        error: "",
-      };
-      this.saveCachedUpdateState();
-      this.emitState();
-      return this.updateInfo;
+  isDownloadActive() {
+    return Boolean(
+      this._downloadInFlight ||
+        this._downloadSessionId > 0 ||
+        this.updateInfo.downloading ||
+        this.updateInfo.retrying ||
+        this.updateInfo.verifying
+    );
+  }
+
+  cancelUpdateDownload() {
+    const hadActive = Boolean(
+      this._downloadInFlight ||
+        this._downloadSessionId > 0 ||
+        this._downloadAbortController ||
+        this.updateInfo.downloading ||
+        this.updateInfo.retrying ||
+        this.updateInfo.verifying
+    );
+    const ctrl = this._downloadAbortController;
+    this._downloadSessionId = 0;
+    this._downloadInFlight = null;
+    this._downloadAbortController = null;
+    if (ctrl && !ctrl.signal.aborted) {
+      try {
+        ctrl.abort(new Error("UPDATE_DOWNLOAD_CANCELLED"));
+      } catch {}
     }
-    if (this.updateInfo.checking) return this.updateInfo;
-    this.updateInfo = { ...this.updateInfo, state: "checking", checking: true, verifying: false, error: "" };
-    this.emitState();
-
-    const sources = this.updateSources || UPDATE_SOURCES;
-    const settled = await Promise.allSettled(sources.map((url) => this.fetchSingleUpdateSource(url)));
-
-    const valid = [];
-    let lastErr = "";
-    for (const item of settled) {
-      if (item.status === "rejected") {
-        lastErr = item.reason instanceof Error ? item.reason.message : String(item.reason);
-        continue;
-      }
-      valid.push(item.value);
+    if (!hadActive) {
+      return { ok: true, cancelled: false, reason: "not_downloading" };
     }
-
-    const globalKillSwitch = valid.some((v) => Boolean(v.killSwitch));
-    const globalBlocked = Array.from(new Set(valid.flatMap((v) => (Array.isArray(v.blockedVersions) ? v.blockedVersions : []))));
-
-    // Group by version so version.json notesI18n enriches github_release of the same version without wiping sha256Map
-    const byVersion = new Map();
-    for (const cand of valid) {
-      const prev = byVersion.get(cand.latestVersion);
-      if (!prev) {
-        byVersion.set(cand.latestVersion, { ...cand });
-        continue;
-      }
-      const mergedShaMap = { ...(prev.sha256Map || {}), ...(cand.sha256Map || {}) };
-      byVersion.set(cand.latestVersion, {
-        ...prev,
-        ...(cand.hasManifestDownloads ? cand : {}),
-        sha256Map: mergedShaMap,
-        checksumsUrl: cand.checksumsUrl || prev.checksumsUrl || "",
-        expectedBytes: Number(cand.expectedBytes) || Number(prev.expectedBytes) || 0,
-        notes: cand.notes?.length ? cand.notes : prev.notes,
-        notesI18n: Object.keys(cand.notesI18n || {}).length ? cand.notesI18n : prev.notesI18n,
-        publishedAt: cand.publishedAt || prev.publishedAt || "",
-        releaseTitle: cand.releaseTitle || prev.releaseTitle || "",
-        rawBody: cand.rawBody || prev.rawBody || "",
-        summary: cand.summary || prev.summary || "",
-        highlights: cand.highlights?.length ? cand.highlights : prev.highlights || [],
-        urgency: cand.urgency || prev.urgency || "",
-        killSwitch: Boolean(prev.killSwitch || cand.killSwitch),
-        rolloutPercent:
-          cand.sourceKind === "manifest" && cand.rolloutPercent !== undefined
-            ? cand.rolloutPercent
-            : prev.rolloutPercent,
-        blockedVersions: Array.from(new Set([...(prev.blockedVersions || []), ...(cand.blockedVersions || [])])),
-        sourceKind: prev.sourceKind === "github_release" || cand.sourceKind === "github_release" ? "github_release" : prev.sourceKind,
-      });
-    }
-
-    const sorted = Array.from(byVersion.values()).sort((a, b) => compareSemver(b.latestVersion, a.latestVersion));
-    let best = null;
-    for (const cand of sorted) {
-      if (globalKillSwitch || cand.killSwitch || globalBlocked.includes(cand.latestVersion)) {
-        continue;
-      }
-      if (compareSemver(cand.latestVersion, this.appVersion) > 0) {
-        const published = await this.verifyReleaseAssetsPublished(cand);
-        if (!published) continue;
-      }
-      best = cand;
-      break;
-    }
-    if (!best && sorted.length > 0) {
-      best = sorted.find((c) => compareSemver(c.latestVersion, this.appVersion) <= 0) || null;
-    }
-
-    if (globalKillSwitch) {
-      this.updateInfo = {
-        ...this.updateInfo,
-        currentVersion: this.appVersion,
-        latestVersion: this.appVersion,
-        hasUpdate: false,
-        readyToApply: false,
-        updateMode: "",
-        expectedBytes: 0,
-        stagedInstallerPath: "",
-        verifiedSha256: "",
-        killSwitch: true,
-        rolloutAllowed: false,
-        rolloutReason: "kill_switch_active",
-        checking: false,
-        downloading: false,
-        verifying: false,
-        retrying: false,
-        checkedAt: new Date().toISOString(),
-        error: "",
-      };
-      this.saveCachedUpdateState();
-      this.emitState();
-      return this.updateInfo;
-    }
-
-    if (best) {
-      const hasUpdate = compareSemver(best.latestVersion, this.appVersion) > 0;
-      const rolloutGate = evaluateRolloutGate({
-        targetVersion: best.latestVersion,
-        rolloutPercent: best.rolloutPercent,
-        killSwitch: best.killSwitch,
-        blockedVersions: [...globalBlocked, ...(best.blockedVersions || [])],
-        bucketSeed: this.updateBucketSeed,
-        isManual: false,
-      });
-      const circuit = hasUpdate ? isUpdateBlockedByCircuit(this.dataDir, best.latestVersion) : { blocked: false, reason: "" };
-      const readyToApply =
-        hasUpdate &&
-        rolloutGate.allowed &&
-        !circuit.blocked &&
-        this.hasVerifiedFullInstaller(best.latestVersion, best.downloadUrl, best.sha256Map);
-      let updateMode = "";
-      let expectedBytes = 0;
-      if (hasUpdate) {
-        const probe = await this.probeUpdateModeAndSize(best);
-        updateMode = probe.updateMode;
-        expectedBytes = probe.expectedBytes;
-      }
-      const digest = extractReleaseDigest({
-        rawBody: best.rawBody || "",
-        releaseTitle: best.releaseTitle || "",
-        notes: best.notes || [],
-        notesI18n: best.notesI18n || {},
-        summary: best.summary || "",
-        highlights: best.highlights || [],
-        urgency: best.urgency || "",
-        publishedAt: best.publishedAt || "",
-        releaseUrl: best.releasePage || DEFAULT_RELEASE_URL,
-        uiLanguage: this.settings.language || "auto",
-      });
-      this.updateInfo = {
-        ...this.updateInfo,
-        currentVersion: this.appVersion,
-        latestVersion: hasUpdate ? best.latestVersion : this.appVersion,
-        hasUpdate,
-        readyToApply,
-        updateMode,
-        updateType: updateMode === "hot" ? "hot" : "full",
-        requiresRestart: Boolean(hasUpdate && (updateMode !== "hot" || readyToApply)),
-        summary: hasUpdate ? digest.summary : "",
-        highlights: hasUpdate ? digest.highlights : [],
-        urgency: hasUpdate ? digest.urgency : "normal",
-        publishedAt: digest.publishedAt,
-        releaseUrl: digest.releaseUrl,
-        expectedBytes,
-        notes: best.notes || [],
-        notesI18n: best.notesI18n || {},
-        rawBody: best.rawBody || "",
-        releaseTitle: best.releaseTitle || "",
-        releasePage: best.releasePage,
-        downloadUrl: best.downloadUrl,
-        checksumsUrl: best.checksumsUrl || "",
-        sha256Map: best.sha256Map || {},
-        stagedInstallerPath: readyToApply ? this.updateInfo.stagedInstallerPath : "",
-        verifiedSha256: readyToApply ? this.updateInfo.verifiedSha256 : "",
-        killSwitch: false,
-        rolloutAllowed: rolloutGate.allowed,
-        rolloutReason: rolloutGate.reason,
-        circuitBlocked: Boolean(circuit.blocked),
-        circuitReason: circuit.reason || "",
-        checking: false,
-        downloading: false,
-        verifying: false,
-        retrying: false,
-        checkedAt: new Date().toISOString(),
-        error: "",
-      };
-      this.saveCachedUpdateState();
-      this.emitState();
-      return this.updateInfo;
-    }
-
     this.updateInfo = {
       ...this.updateInfo,
-      ...(valid.length > 0 ? { hasUpdate: false, readyToApply: false, latestVersion: this.appVersion, stagedInstallerPath: "" } : {}),
-      checking: false,
+      readyToApply: false,
+      downloading: false,
+      retrying: false,
       verifying: false,
-      checkedAt: new Date().toISOString(),
-      error: silent ? "" : `检查失败: ${lastErr || "网络不可达"}`,
+      downloadProgress: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      error: "",
     };
     this.saveCachedUpdateState();
     this.emitState();
-    return this.updateInfo;
+    this.writeAppLog("info", "Update download cancelled by user (.part retained for resume)");
+    return { ok: true, cancelled: true };
+  }
+
+  async checkForUpdates({ silent = false, force = false, _downloadSessionId = 0 } = {}) {
+    const isOwnedByActiveDownload =
+      _downloadSessionId > 0 && _downloadSessionId === this._downloadSessionId;
+    if (_downloadSessionId > 0 && !isOwnedByActiveDownload) {
+      return this.updateInfo;
+    }
+    if (this.isDownloadActive() && !isOwnedByActiveDownload) {
+      return this.updateInfo;
+    }
+    if (!isOwnedByActiveDownload && this._checkInFlight) {
+      return await this._checkInFlight;
+    }
+
+    const runCheck = async () => {
+      this.syncSettingsFromDiskIfChanged({ emit: false });
+      const policy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
+      if (policy === "disabled" && !force) {
+        if (_downloadSessionId > 0 && _downloadSessionId !== this._downloadSessionId) {
+          return this.updateInfo;
+        }
+        if (this.isDownloadActive() && !isOwnedByActiveDownload) {
+          return this.updateInfo;
+        }
+        this.updateInfo = {
+          ...this.updateInfo,
+          state: "disabled",
+          policy: "disabled",
+          checking: false,
+          downloading: false,
+          verifying: false,
+          retrying: false,
+          hasUpdate: false,
+          readyToApply: false,
+          error: "",
+        };
+        this.saveCachedUpdateState();
+        this.emitState();
+        return this.updateInfo;
+      }
+
+      this.updateInfo = { ...this.updateInfo, state: "checking", checking: true, error: "" };
+      this.emitState();
+
+      const checkSignal = isOwnedByActiveDownload ? this._downloadAbortController?.signal || null : null;
+      const sources = this.updateSources || UPDATE_SOURCES;
+      const settled = await Promise.allSettled(sources.map((url) => this.fetchSingleUpdateSource(url, checkSignal)));
+
+      if (_downloadSessionId > 0 && _downloadSessionId !== this._downloadSessionId) {
+        if (this.updateInfo.checking) {
+          this.updateInfo = { ...this.updateInfo, checking: false };
+          this.emitState();
+        }
+        return this.updateInfo;
+      }
+      if (!isOwnedByActiveDownload && this.isDownloadActive()) {
+        this.updateInfo = { ...this.updateInfo, checking: false };
+        this.emitState();
+        return this.updateInfo;
+      }
+
+      const valid = [];
+      let lastErr = "";
+      for (const item of settled) {
+        if (item.status === "rejected") {
+          lastErr = item.reason instanceof Error ? item.reason.message : String(item.reason);
+          continue;
+        }
+        valid.push(item.value);
+      }
+
+      const globalKillSwitch = valid.some((v) => Boolean(v.killSwitch));
+      const globalBlocked = Array.from(new Set(valid.flatMap((v) => (Array.isArray(v.blockedVersions) ? v.blockedVersions : []))));
+
+      // Group by version so version.json notesI18n enriches github_release of the same version without wiping sha256Map
+      const byVersion = new Map();
+      for (const cand of valid) {
+        const prev = byVersion.get(cand.latestVersion);
+        if (!prev) {
+          byVersion.set(cand.latestVersion, { ...cand });
+          continue;
+        }
+        const mergedShaMap = { ...(prev.sha256Map || {}), ...(cand.sha256Map || {}) };
+        byVersion.set(cand.latestVersion, {
+          ...prev,
+          ...(cand.hasManifestDownloads ? cand : {}),
+          sha256Map: mergedShaMap,
+          checksumsUrl: cand.checksumsUrl || prev.checksumsUrl || "",
+          expectedBytes: Number(cand.expectedBytes) || Number(prev.expectedBytes) || 0,
+          notes: cand.notes?.length ? cand.notes : prev.notes,
+          notesI18n: Object.keys(cand.notesI18n || {}).length ? cand.notesI18n : prev.notesI18n,
+          publishedAt: cand.publishedAt || prev.publishedAt || "",
+          releaseTitle: cand.releaseTitle || prev.releaseTitle || "",
+          rawBody: cand.rawBody || prev.rawBody || "",
+          summary: cand.summary || prev.summary || "",
+          highlights: cand.highlights?.length ? cand.highlights : prev.highlights || [],
+          urgency: cand.urgency || prev.urgency || "",
+          killSwitch: Boolean(prev.killSwitch || cand.killSwitch),
+          rolloutPercent:
+            cand.sourceKind === "manifest" && cand.rolloutPercent !== undefined
+              ? cand.rolloutPercent
+              : prev.rolloutPercent,
+          blockedVersions: Array.from(new Set([...(prev.blockedVersions || []), ...(cand.blockedVersions || [])])),
+          sourceKind: prev.sourceKind === "github_release" || cand.sourceKind === "github_release" ? "github_release" : prev.sourceKind,
+        });
+      }
+
+      const sorted = Array.from(byVersion.values()).sort((a, b) => compareSemver(b.latestVersion, a.latestVersion));
+      let best = null;
+      for (const cand of sorted) {
+        if (globalKillSwitch || cand.killSwitch || globalBlocked.includes(cand.latestVersion)) {
+          continue;
+        }
+        if (compareSemver(cand.latestVersion, this.appVersion) > 0) {
+          const published = await this.verifyReleaseAssetsPublished(cand);
+          if (!published) continue;
+        }
+        best = cand;
+        break;
+      }
+      if (!best && sorted.length > 0) {
+        best = sorted.find((c) => compareSemver(c.latestVersion, this.appVersion) <= 0) || null;
+      }
+
+      if (_downloadSessionId > 0 && _downloadSessionId !== this._downloadSessionId) {
+        if (this.updateInfo.checking) {
+          this.updateInfo = { ...this.updateInfo, checking: false };
+          this.emitState();
+        }
+        return this.updateInfo;
+      }
+      if (!isOwnedByActiveDownload && this.isDownloadActive()) {
+        this.updateInfo = { ...this.updateInfo, checking: false };
+        this.emitState();
+        return this.updateInfo;
+      }
+
+      if (globalKillSwitch) {
+        this.updateInfo = {
+          ...this.updateInfo,
+          currentVersion: this.appVersion,
+          latestVersion: this.appVersion,
+          hasUpdate: false,
+          readyToApply: false,
+          updateMode: "",
+          expectedBytes: 0,
+          stagedInstallerPath: "",
+          verifiedSha256: "",
+          killSwitch: true,
+          rolloutAllowed: false,
+          rolloutReason: "kill_switch_active",
+          checking: false,
+          downloading: false,
+          verifying: false,
+          retrying: false,
+          checkedAt: new Date().toISOString(),
+          error: "",
+        };
+        this.saveCachedUpdateState();
+        this.emitState();
+        return this.updateInfo;
+      }
+
+      if (best) {
+        const hasUpdate = compareSemver(best.latestVersion, this.appVersion) > 0;
+        const rolloutGate = evaluateRolloutGate({
+          targetVersion: best.latestVersion,
+          rolloutPercent: best.rolloutPercent,
+          killSwitch: best.killSwitch,
+          blockedVersions: [...globalBlocked, ...(best.blockedVersions || [])],
+          bucketSeed: this.updateBucketSeed,
+          isManual: false,
+        });
+        const circuit = hasUpdate ? isUpdateBlockedByCircuit(this.dataDir, best.latestVersion) : { blocked: false, reason: "" };
+        const readyToApply =
+          hasUpdate &&
+          rolloutGate.allowed &&
+          !circuit.blocked &&
+          this.hasVerifiedFullInstaller(best.latestVersion, best.downloadUrl, best.sha256Map);
+        let updateMode = "";
+        let expectedBytes = 0;
+        if (hasUpdate) {
+          const probe = await this.probeUpdateModeAndSize(best);
+          updateMode = probe.updateMode;
+          expectedBytes = probe.expectedBytes;
+        }
+        if (_downloadSessionId > 0 && _downloadSessionId !== this._downloadSessionId) {
+          if (this.updateInfo.checking) {
+            this.updateInfo = { ...this.updateInfo, checking: false };
+            this.emitState();
+          }
+          return this.updateInfo;
+        }
+        if (!isOwnedByActiveDownload && this.isDownloadActive()) {
+          this.updateInfo = { ...this.updateInfo, checking: false };
+          this.emitState();
+          return this.updateInfo;
+        }
+        const digest = extractReleaseDigest({
+          rawBody: best.rawBody || "",
+          releaseTitle: best.releaseTitle || "",
+          notes: best.notes || [],
+          notesI18n: best.notesI18n || {},
+          summary: best.summary || "",
+          highlights: best.highlights || [],
+          urgency: best.urgency || "",
+          publishedAt: best.publishedAt || "",
+          releaseUrl: best.releasePage || DEFAULT_RELEASE_URL,
+          uiLanguage: this.settings.language || "auto",
+        });
+        this.updateInfo = {
+          ...this.updateInfo,
+          currentVersion: this.appVersion,
+          latestVersion: hasUpdate ? best.latestVersion : this.appVersion,
+          hasUpdate,
+          readyToApply,
+          updateMode,
+          updateType: updateMode === "hot" ? "hot" : "full",
+          requiresRestart: Boolean(hasUpdate && (updateMode !== "hot" || readyToApply)),
+          summary: hasUpdate ? digest.summary : "",
+          highlights: hasUpdate ? digest.highlights : [],
+          urgency: hasUpdate ? digest.urgency : "normal",
+          publishedAt: digest.publishedAt,
+          releaseUrl: digest.releaseUrl,
+          expectedBytes,
+          notes: best.notes || [],
+          notesI18n: best.notesI18n || {},
+          rawBody: best.rawBody || "",
+          releaseTitle: best.releaseTitle || "",
+          releasePage: best.releasePage,
+          downloadUrl: best.downloadUrl,
+          checksumsUrl: best.checksumsUrl || "",
+          sha256Map: best.sha256Map || {},
+          stagedInstallerPath: readyToApply ? this.updateInfo.stagedInstallerPath : "",
+          verifiedSha256: readyToApply ? this.updateInfo.verifiedSha256 : "",
+          killSwitch: false,
+          rolloutAllowed: rolloutGate.allowed,
+          rolloutReason: rolloutGate.reason,
+          circuitBlocked: Boolean(circuit.blocked),
+          circuitReason: circuit.reason || "",
+          checking: false,
+          downloading: isOwnedByActiveDownload ? Boolean(this.updateInfo.downloading) : false,
+          verifying: isOwnedByActiveDownload ? Boolean(this.updateInfo.verifying) : false,
+          retrying: isOwnedByActiveDownload ? Boolean(this.updateInfo.retrying) : false,
+          checkedAt: new Date().toISOString(),
+          error: "",
+        };
+        this.saveCachedUpdateState();
+        this.emitState();
+        return this.updateInfo;
+      }
+
+      this.updateInfo = {
+        ...this.updateInfo,
+        ...(valid.length > 0 ? { hasUpdate: false, readyToApply: false, latestVersion: this.appVersion, stagedInstallerPath: "" } : {}),
+        checking: false,
+        verifying: isOwnedByActiveDownload ? Boolean(this.updateInfo.verifying) : false,
+        checkedAt: new Date().toISOString(),
+        error: silent ? "" : `检查失败: ${lastErr || "网络不可达"}`,
+      };
+      this.saveCachedUpdateState();
+      this.emitState();
+      return this.updateInfo;
+    };
+
+    if (isOwnedByActiveDownload) {
+      return await runCheck();
+    }
+
+    let checkPromise = null;
+    checkPromise = runCheck().finally(() => {
+      if (this._checkInFlight === checkPromise) {
+        this._checkInFlight = null;
+      }
+    });
+    this._checkInFlight = checkPromise;
+    return await checkPromise;
   }
 
   getTrustedReleaseHostRegex() {
@@ -1291,13 +1425,15 @@ class RuntimeManager extends EventEmitter {
       : /^https:\/\/(github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i;
   }
 
-  async fetchContentLengthHead(url, timeoutMs = 3500) {
+  async fetchContentLengthHead(url, timeoutMs = 3500, signal = null) {
     if (!url || !/^https?:\/\//i.test(url)) return 0;
     try {
+      const timeoutSig = AbortSignal.timeout(timeoutMs);
+      const combinedSig = signal ? AbortSignal.any([timeoutSig, signal]) : timeoutSig;
       const res = await fetch(url, {
         method: "HEAD",
         redirect: "follow",
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: combinedSig,
         headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
       });
       if (!res.ok) return 0;
@@ -1348,7 +1484,7 @@ class RuntimeManager extends EventEmitter {
     });
   }
 
-  async resolveExpectedSha256(baseName, updateInfo = this.updateInfo) {
+  async resolveExpectedSha256(baseName, updateInfo = this.updateInfo, signal = null) {
     const direct = String(updateInfo?.expectedSha256 || "").trim().toLowerCase();
     if (/^[0-9a-f]{64}$/.test(direct)) return direct;
     const mapHit = String(updateInfo?.sha256Map?.[baseName] || "").trim().toLowerCase();
@@ -1361,6 +1497,7 @@ class RuntimeManager extends EventEmitter {
       const fetched = await this.fetchBufferWithRetry(checksumsUrl, {
         accept: "text/plain",
         timeoutMs: 6000,
+        signal,
       });
       if (!fetched.ok || !fetched.buffer) return "";
       return this.parseSha256SumsText(fetched.buffer.toString("utf8"), baseName);
@@ -1448,11 +1585,18 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
-  async fetchBufferWithRetry(url, { accept = "*/*", timeoutMs = 15000, onRetry } = {}) {
+  async fetchBufferWithRetry(url, { accept = "*/*", timeoutMs = 15000, onRetry, signal = null } = {}) {
     const delays = Array.isArray(this.hotRetryDelaysMs) ? this.hotRetryDelaysMs : [600, 1200, 2000];
     let lastErr = null;
     for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error("Request aborted");
+      }
       const ctrl = new AbortController();
+      const onParentAbort = () => ctrl.abort(signal?.reason || new Error("Request aborted"));
+      if (signal) {
+        signal.addEventListener("abort", onParentAbort, { once: true });
+      }
       const timer = setTimeout(() => ctrl.abort(new Error("Request timeout")), timeoutMs);
       try {
         const res = await fetch(url, {
@@ -1473,13 +1617,37 @@ class RuntimeManager extends EventEmitter {
         }
         lastErr = err;
       } catch (err) {
+        if (signal?.aborted) throw err;
         lastErr = err;
       } finally {
         clearTimeout(timer);
+        if (signal) {
+          signal.removeEventListener("abort", onParentAbort);
+        }
       }
       if (attempt < delays.length) {
         if (typeof onRetry === "function") onRetry(attempt + 1, lastErr);
-        await new Promise((r) => setTimeout(r, delays[attempt]));
+        await new Promise((resolve) => {
+          if (signal?.aborted) {
+            resolve();
+            return;
+          }
+          let sleepTimer = null;
+          const onAbortSleep = () => {
+            if (sleepTimer) clearTimeout(sleepTimer);
+            resolve();
+          };
+          if (signal) {
+            signal.addEventListener("abort", onAbortSleep, { once: true });
+          }
+          sleepTimer = setTimeout(() => {
+            if (signal) signal.removeEventListener("abort", onAbortSleep);
+            resolve();
+          }, delays[attempt]);
+        });
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error ? signal.reason : new Error("Request aborted");
+        }
       }
     }
     throw lastErr || new Error("Network error");
@@ -1501,6 +1669,16 @@ class RuntimeManager extends EventEmitter {
       if (this.hasLocalCodeChanges()) {
         return { mode: "skipped", reason: "local_code_modified" };
       }
+      if (this.isDownloadActive()) {
+        return { mode: "skipped", reason: "download_in_progress" };
+      }
+    }
+    if (this.isDownloadActive()) {
+      const prep = await this.downloadAndPrepareUpdate({ force });
+      if (prep?.cancelled) {
+        return { mode: "cancelled", prep };
+      }
+      return { mode: "full", prep };
     }
     if (!this.updateInfo.hasUpdate || !this.updateInfo.latestVersion) {
       await this.checkForUpdates({ silent, force });
@@ -1516,9 +1694,15 @@ class RuntimeManager extends EventEmitter {
       if (circuit.blocked) {
         return { mode: "skipped", reason: circuit.reason || "circuit_blocked" };
       }
+      if (this.isDownloadActive()) {
+        return { mode: "skipped", reason: "download_in_progress" };
+      }
     }
     try {
       const prep = await this.downloadAndPrepareUpdate({ force });
+      if (prep?.cancelled) {
+        return { mode: "cancelled", prep };
+      }
       return { mode: "full", prep };
     } catch (err) {
       if (silent && !force && this.updateInfo.latestVersion) {
@@ -1532,17 +1716,101 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
-  async downloadAndPrepareUpdate({ force = false } = {}) {
+  downloadAndPrepareUpdate({ force = false } = {}) {
+    if (this._downloadInFlight) {
+      return this._downloadInFlight;
+    }
     this.syncSettingsFromDiskIfChanged({ emit: false });
     const policy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
     if (policy === "disabled" && !force) {
-      throw new Error("当前更新策略已设为 disabled，已禁止下载更新包");
+      return Promise.reject(new Error("当前更新策略已设为 disabled，已禁止下载更新包"));
     }
     if (this.updateInfo.downloading || this.updateInfo.verifying) {
-      throw new Error("更新包正在下载或校验中，请稍候");
+      return Promise.reject(new Error("更新包正在下载或校验中，请稍候"));
     }
+
+    this._downloadSessionSeq = (this._downloadSessionSeq || 0) + 1;
+    const sessionId = this._downloadSessionSeq;
+    const sessionAbortCtrl = new AbortController();
+    const prevSettled = this._downloadSettledPromise;
+    this._downloadSessionId = sessionId;
+    this._downloadAbortController = sessionAbortCtrl;
+
+    let run = null;
+    let settled = null;
+    run = this._runDownloadAndPrepareUpdate({
+      force,
+      sessionId,
+      sessionAbortCtrl,
+      prevSettled,
+    }).finally(() => {
+      if (this._downloadSessionId === sessionId) {
+        this._downloadSessionId = 0;
+      }
+      if (this._downloadInFlight === run) {
+        this._downloadInFlight = null;
+      }
+      if (this._downloadAbortController === sessionAbortCtrl) {
+        this._downloadAbortController = null;
+      }
+      if (this._downloadSettledPromise === settled) {
+        this._downloadSettledPromise = null;
+      }
+    });
+    settled = run.catch(() => {});
+    this._downloadInFlight = run;
+    this._downloadSettledPromise = settled;
+    return run;
+  }
+
+  async _runDownloadAndPrepareUpdate({
+    force = false,
+    sessionId = 0,
+    sessionAbortCtrl = new AbortController(),
+    prevSettled = null,
+  } = {}) {
+    const isSessionActive = () =>
+      !this.disposed &&
+      sessionId > 0 &&
+      this._downloadSessionId === sessionId &&
+      !sessionAbortCtrl.signal.aborted;
+
+    const updateSessionInfo = (patch) => {
+      if (!isSessionActive()) return false;
+      this.updateInfo = { ...this.updateInfo, ...patch };
+      return true;
+    };
+
+    const sleepAbortable = (ms) =>
+      new Promise((resolve) => {
+        if (!isSessionActive()) {
+          resolve();
+          return;
+        }
+        let sleepTimer = null;
+        const onAbort = () => {
+          if (sleepTimer) clearTimeout(sleepTimer);
+          resolve();
+        };
+        sessionAbortCtrl.signal.addEventListener("abort", onAbort, { once: true });
+        sleepTimer = setTimeout(() => {
+          sessionAbortCtrl.signal.removeEventListener("abort", onAbort);
+          resolve();
+        }, ms);
+      });
+
+    if (prevSettled) {
+      await prevSettled.catch(() => {});
+    }
+    if (!isSessionActive()) {
+      return { ok: false, cancelled: true };
+    }
+
     if (!this.updateInfo.downloadUrl) {
-      await this.checkForUpdates({ silent: false, force });
+      await this.checkForUpdates({ silent: false, force, _downloadSessionId: sessionId });
+    }
+    if (!isSessionActive()) {
+      return { ok: false, cancelled: true };
     }
     if (this.updateInfo.killSwitch) {
       throw new Error("远程更新通道已临时暂停（killSwitch）");
@@ -1621,26 +1889,43 @@ class RuntimeManager extends EventEmitter {
         }
       }
       if (!knownTotal && destSize > 0) {
-        knownTotal = await this.fetchContentLengthHead(rawUrl, 3500);
+        knownTotal = await this.fetchContentLengthHead(rawUrl, 3500, sessionAbortCtrl.signal);
+        if (!isSessionActive()) {
+          return { ok: false, cancelled: true };
+        }
       }
       if (destSize > 0 && knownTotal > 0 && destSize === knownTotal) {
-        this.updateInfo = {
-          ...this.updateInfo,
-          downloading: false,
-          verifying: true,
-          retrying: false,
-          error: "",
-        };
+        if (
+          !updateSessionInfo({
+            downloading: false,
+            verifying: true,
+            retrying: false,
+            error: "",
+          })
+        ) {
+          return { ok: false, cancelled: true };
+        }
         this.emitState();
-        const expectedSha = await this.resolveExpectedSha256(baseName, this.updateInfo);
+        const expectedSha = await this.resolveExpectedSha256(
+          baseName,
+          this.updateInfo,
+          sessionAbortCtrl.signal
+        );
+        if (!isSessionActive()) {
+          return { ok: false, cancelled: true };
+        }
         const actualSha = await this.computeFileSha256(destPath);
+        if (!isSessionActive()) {
+          return { ok: false, cancelled: true };
+        }
         if (!expectedSha || !/^[0-9a-f]{64}$/i.test(expectedSha)) {
           fs.rmSync(destPath, { force: true });
           fs.rmSync(verifiedPath, { force: true });
           fs.rmSync(partPath, { force: true });
           fs.rmSync(metaPath, { force: true });
-          this.updateInfo = { ...this.updateInfo, verifying: false };
-          this.emitState();
+          if (updateSessionInfo({ verifying: false })) {
+            this.emitState();
+          }
           throw new Error("未能获取官方 SHA-256 校验摘要，已拒绝复用未校验安装包");
         }
         if (actualSha !== expectedSha) {
@@ -1648,8 +1933,9 @@ class RuntimeManager extends EventEmitter {
           fs.rmSync(verifiedPath, { force: true });
           fs.rmSync(partPath, { force: true });
           fs.rmSync(metaPath, { force: true });
-          this.updateInfo = { ...this.updateInfo, verifying: false };
-          this.emitState();
+          if (updateSessionInfo({ verifying: false })) {
+            this.emitState();
+          }
         } else {
           fs.rmSync(partPath, { force: true });
           fs.rmSync(metaPath, { force: true });
@@ -1667,21 +1953,24 @@ class RuntimeManager extends EventEmitter {
               "utf8"
             );
           } catch {}
-          this.updateInfo = {
-            ...this.updateInfo,
-            updateMode: "full",
-            expectedBytes: knownTotal,
-            readyToApply: true,
-            stagedInstallerPath: destPath,
-            verifiedSha256: actualSha,
-            downloading: false,
-            verifying: false,
-            retrying: false,
-            downloadProgress: 100,
-            downloadedBytes: destSize,
-            totalBytes: knownTotal,
-            error: "",
-          };
+          if (
+            !updateSessionInfo({
+              updateMode: "full",
+              expectedBytes: knownTotal,
+              readyToApply: true,
+              stagedInstallerPath: destPath,
+              verifiedSha256: actualSha,
+              downloading: false,
+              verifying: false,
+              retrying: false,
+              downloadProgress: 100,
+              downloadedBytes: destSize,
+              totalBytes: knownTotal,
+              error: "",
+            })
+          ) {
+            return { ok: false, cancelled: true };
+          }
           this.saveCachedUpdateState();
           this.emitState();
           return { ok: true, installerPath: destPath, ext, reused: true, bytes: destSize, sha256: actualSha };
@@ -1689,27 +1978,36 @@ class RuntimeManager extends EventEmitter {
       }
     }
 
+    if (!isSessionActive()) {
+      return { ok: false, cancelled: true };
+    }
+
     const initialMeta = readPartMeta();
-    const initialPartSize = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+    const initialMetaMatches = !initialMeta?.url || initialMeta.url === rawUrl;
+    const initialPartSize = initialMetaMatches && fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
     const initialTotal =
-      Number(initialMeta?.totalBytes) ||
+      (initialMetaMatches ? Number(initialMeta?.totalBytes) : 0) ||
       (this.updateInfo.updateMode === "full" ? Number(this.updateInfo.expectedBytes) || 0 : 0);
     const initialPct =
       initialTotal > 0 && initialPartSize > 0
         ? Math.min(99, Math.floor((initialPartSize / initialTotal) * 100))
         : 0;
 
-    this.updateInfo = {
-      ...this.updateInfo,
-      updateMode: "full",
-      expectedBytes: initialTotal,
-      downloading: true,
-      retrying: false,
-      downloadProgress: initialPct,
-      downloadedBytes: initialPartSize,
-      totalBytes: initialTotal,
-      error: "",
-    };
+    if (
+      !updateSessionInfo({
+        updateMode: "full",
+        expectedBytes: initialTotal,
+        downloading: true,
+        retrying: false,
+        verifying: false,
+        downloadProgress: initialPct,
+        downloadedBytes: initialPartSize,
+        totalBytes: initialTotal,
+        error: "",
+      })
+    ) {
+      return { ok: false, cancelled: true };
+    }
     this.emitState();
 
     const retryDelays = Array.isArray(this.downloadRetryDelaysMs)
@@ -1724,6 +2022,9 @@ class RuntimeManager extends EventEmitter {
 
     try {
       for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+        if (!isSessionActive()) {
+          return { ok: false, cancelled: true };
+        }
         attemptsUsed = attempt + 1;
         let meta = readPartMeta();
         if (meta && meta.url && meta.url !== rawUrl) {
@@ -1742,23 +2043,38 @@ class RuntimeManager extends EventEmitter {
           }
         }
 
-        const ctrl = new AbortController();
+        const attemptCtrl = new AbortController();
+        const onSessionAbort = () => {
+          try {
+            attemptCtrl.abort(sessionAbortCtrl.signal.reason || new Error("UPDATE_DOWNLOAD_CANCELLED"));
+          } catch {}
+        };
+        sessionAbortCtrl.signal.addEventListener("abort", onSessionAbort, { once: true });
+        if (sessionAbortCtrl.signal.aborted) {
+          onSessionAbort();
+        }
         let stallTimer = null;
         const resetStallTimer = () => {
           if (stallTimer) clearTimeout(stallTimer);
           stallTimer = setTimeout(() => {
-            ctrl.abort(new Error(`下载超时（${Math.round(stallTimeoutMs / 1000)}s 无响应）`));
+            attemptCtrl.abort(new Error(`下载超时（${Math.round(stallTimeoutMs / 1000)}s 无响应）`));
           }, stallTimeoutMs);
         };
 
         try {
+          if (!isSessionActive()) {
+            return { ok: false, cancelled: true };
+          }
           resetStallTimer();
           const res = await fetch(rawUrl, {
             redirect: "follow",
-            signal: ctrl.signal,
+            signal: attemptCtrl.signal,
             headers,
           });
           resetStallTimer();
+          if (!isSessionActive()) {
+            return { ok: false, cancelled: true };
+          }
 
           if (res.status === 416) {
             const remoteTotal = parseContentRangeTotal(res.headers.get("content-range")) || Number(meta?.totalBytes) || 0;
@@ -1811,17 +2127,20 @@ class RuntimeManager extends EventEmitter {
           });
 
           const startPct = knownTotal > 0 ? Math.min(99, Math.floor((received / knownTotal) * 100)) : 0;
-          this.updateInfo = {
-            ...this.updateInfo,
-            updateMode: "full",
-            expectedBytes: knownTotal || this.updateInfo.expectedBytes,
-            downloading: true,
-            retrying: false,
-            downloadProgress: startPct,
-            downloadedBytes: received,
-            totalBytes: knownTotal,
-            error: "",
-          };
+          if (
+            !updateSessionInfo({
+              updateMode: "full",
+              expectedBytes: knownTotal || this.updateInfo.expectedBytes,
+              downloading: true,
+              retrying: false,
+              downloadProgress: startPct,
+              downloadedBytes: received,
+              totalBytes: knownTotal,
+              error: "",
+            })
+          ) {
+            return { ok: false, cancelled: true };
+          }
           this.emitState();
 
           const ws = fs.createWriteStream(partPath, { flags: writeFlags });
@@ -1835,19 +2154,41 @@ class RuntimeManager extends EventEmitter {
                 return;
               }
               let done = false;
+              let safetyTimer = null;
               const finish = () => {
                 if (done) return;
                 done = true;
+                if (safetyTimer) clearTimeout(safetyTimer);
                 resolve();
               };
-              ws.once("finish", finish);
               ws.once("close", finish);
               ws.once("error", finish);
+              safetyTimer = setTimeout(finish, 2000);
+              safetyTimer.unref?.();
               try {
                 ws.end();
               } catch {
                 finish();
               }
+            });
+
+          const waitDrain = () =>
+            new Promise((resolve) => {
+              if (ws.closed || ws.destroyed || !isSessionActive()) {
+                resolve();
+                return;
+              }
+              const onDone = () => {
+                ws.removeListener("drain", onDone);
+                ws.removeListener("close", onDone);
+                ws.removeListener("error", onDone);
+                sessionAbortCtrl.signal.removeEventListener("abort", onDone);
+                resolve();
+              };
+              ws.once("drain", onDone);
+              ws.once("close", onDone);
+              ws.once("error", onDone);
+              sessionAbortCtrl.signal.addEventListener("abort", onDone, { once: true });
             });
 
           await new Promise((resolve, reject) => {
@@ -1863,28 +2204,32 @@ class RuntimeManager extends EventEmitter {
             (async () => {
               try {
                 for await (const chunk of res.body) {
+                  if (!isSessionActive()) break;
                   resetStallTimer();
                   const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
                   if (!ws.write(buf)) {
-                    await new Promise((r) => ws.once("drain", r));
+                    await waitDrain();
                   }
+                  if (!isSessionActive()) break;
                   received += buf.length;
                   const now = Date.now();
                   const pct = knownTotal > 0 ? Math.min(99, Math.floor((received / knownTotal) * 100)) : 0;
                   if (pct !== lastPct || now - lastEmitAt >= 250) {
                     lastPct = pct;
                     lastEmitAt = now;
-                    this.updateInfo = {
-                      ...this.updateInfo,
-                      updateMode: "full",
-                      ...(knownTotal > 0 ? { expectedBytes: knownTotal } : {}),
-                      downloading: true,
-                      retrying: false,
-                      downloadProgress: pct,
-                      downloadedBytes: received,
-                      totalBytes: knownTotal,
-                    };
-                    this.emitState();
+                    if (
+                      updateSessionInfo({
+                        updateMode: "full",
+                        ...(knownTotal > 0 ? { expectedBytes: knownTotal } : {}),
+                        downloading: true,
+                        retrying: false,
+                        downloadProgress: pct,
+                        downloadedBytes: received,
+                        totalBytes: knownTotal,
+                      })
+                    ) {
+                      this.emitState();
+                    }
                   }
                 }
                 await closeStreamSafe();
@@ -1896,38 +2241,54 @@ class RuntimeManager extends EventEmitter {
             })();
           });
 
+          if (!isSessionActive()) {
+            return { ok: false, cancelled: true };
+          }
           if (knownTotal > 0 && received < knownTotal) {
             throw new Error(`连接提前断开 (${received}/${knownTotal} bytes)`);
           }
           completed = true;
           break;
         } catch (err) {
+          if (!isSessionActive()) {
+            return { ok: false, cancelled: true };
+          }
           lastError = err;
           if (err?.nonRetryable || attempt >= retryDelays.length) {
             throw err;
           }
           const curBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
           const retryPct = knownTotal > 0 ? Math.min(99, Math.floor((curBytes / knownTotal) * 100)) : 0;
-          this.updateInfo = {
-            ...this.updateInfo,
-            downloading: true,
-            retrying: true,
-            downloadProgress: retryPct,
-            downloadedBytes: curBytes,
-            totalBytes: knownTotal,
-            error: "",
-          };
+          if (
+            !updateSessionInfo({
+              downloading: true,
+              retrying: true,
+              downloadProgress: retryPct,
+              downloadedBytes: curBytes,
+              totalBytes: knownTotal,
+              error: "",
+            })
+          ) {
+            return { ok: false, cancelled: true };
+          }
           this.emitState();
           this.writeAppLog(
             "warn",
             `Update download interrupted (attempt ${attempt + 1}/${retryDelays.length + 1}, ${curBytes}/${knownTotal || "?"} bytes): ${err?.message || err}`
           );
-          await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+          await sleepAbortable(retryDelays[attempt]);
+          if (!isSessionActive()) {
+            return { ok: false, cancelled: true };
+          }
         } finally {
           if (stallTimer) clearTimeout(stallTimer);
+          sessionAbortCtrl.signal.removeEventListener("abort", onSessionAbort);
         }
       }
 
+      if (!isSessionActive()) {
+        return { ok: false, cancelled: true };
+      }
       if (!completed) {
         throw lastError || new Error("下载未完成");
       }
@@ -1936,26 +2297,42 @@ class RuntimeManager extends EventEmitter {
       if (knownTotal > 0 && finalSize !== knownTotal) {
         throw new Error(`文件体积校验不匹配 (${finalSize}/${knownTotal} bytes)`);
       }
+      if (!isSessionActive()) {
+        return { ok: false, cancelled: true };
+      }
       if (fs.existsSync(destPath)) {
         fs.rmSync(destPath, { force: true });
       }
       fs.renameSync(partPath, destPath);
       fs.rmSync(metaPath, { force: true });
 
-      this.updateInfo = {
-        ...this.updateInfo,
-        downloading: false,
-        verifying: true,
-        retrying: false,
-        downloadProgress: 100,
-        downloadedBytes: finalSize,
-        totalBytes: finalSize,
-        error: "",
-      };
+      if (
+        !updateSessionInfo({
+          downloading: false,
+          verifying: true,
+          retrying: false,
+          downloadProgress: 100,
+          downloadedBytes: finalSize,
+          totalBytes: finalSize,
+          error: "",
+        })
+      ) {
+        return { ok: false, cancelled: true };
+      }
       this.emitState();
 
       const actualSha = await this.computeFileSha256(destPath);
-      const expectedSha = await this.resolveExpectedSha256(baseName, this.updateInfo);
+      if (!isSessionActive()) {
+        return { ok: false, cancelled: true };
+      }
+      const expectedSha = await this.resolveExpectedSha256(
+        baseName,
+        this.updateInfo,
+        sessionAbortCtrl.signal
+      );
+      if (!isSessionActive()) {
+        return { ok: false, cancelled: true };
+      }
       if (!expectedSha || !/^[0-9a-f]{64}$/i.test(expectedSha)) {
         fs.rmSync(destPath, { force: true });
         fs.rmSync(verifiedPath, { force: true });
@@ -1984,34 +2361,42 @@ class RuntimeManager extends EventEmitter {
         );
       } catch {}
 
-      this.updateInfo = {
-        ...this.updateInfo,
-        readyToApply: true,
-        stagedInstallerPath: destPath,
-        verifiedSha256: actualSha,
-        downloading: false,
-        verifying: false,
-        retrying: false,
-        downloadProgress: 100,
-        downloadedBytes: finalSize,
-        totalBytes: finalSize,
-        error: "",
-      };
+      if (
+        !updateSessionInfo({
+          readyToApply: true,
+          stagedInstallerPath: destPath,
+          verifiedSha256: actualSha,
+          downloading: false,
+          verifying: false,
+          retrying: false,
+          downloadProgress: 100,
+          downloadedBytes: finalSize,
+          totalBytes: finalSize,
+          error: "",
+        })
+      ) {
+        return { ok: false, cancelled: true };
+      }
       this.saveCachedUpdateState();
       this.emitState();
       return { ok: true, installerPath: destPath, ext, bytes: finalSize, sha256: actualSha, attempts: attemptsUsed };
     } catch (err) {
+      if (!isSessionActive()) {
+        return { ok: false, cancelled: true };
+      }
       const msg = err instanceof Error ? err.message : String(err);
-      this.updateInfo = {
-        ...this.updateInfo,
-        readyToApply: false,
-        downloading: false,
-        verifying: false,
-        retrying: false,
-        error: `下载失败: ${msg}`,
-      };
-      this.saveCachedUpdateState();
-      this.emitState();
+      if (
+        updateSessionInfo({
+          readyToApply: false,
+          downloading: false,
+          verifying: false,
+          retrying: false,
+          error: `下载失败: ${msg}`,
+        })
+      ) {
+        this.saveCachedUpdateState();
+        this.emitState();
+      }
       throw err;
     }
   }
@@ -4022,6 +4407,21 @@ class RuntimeManager extends EventEmitter {
           updateInfo: upgradeInfo,
           upgradeInfo,
           message: dlErr instanceof Error ? dlErr.message : String(dlErr),
+        });
+        return;
+      }
+      if (prep?.cancelled) {
+        const latestUpgrade = this.buildUpgradeInfoSnapshot(langPref);
+        reply(true, {
+          ok: false,
+          updated: false,
+          cancelled: true,
+          reason: "download_cancelled",
+          ...latestUpgrade,
+          mcpRuntime: msg.mcpRuntime || null,
+          updateInfo: latestUpgrade,
+          upgradeInfo: latestUpgrade,
+          message: "更新包下载已取消，已保留断点文件供下次续传。",
         });
         return;
       }
@@ -6823,6 +7223,14 @@ class RuntimeManager extends EventEmitter {
 
   async dispose() {
     this.disposed = true;
+    this._downloadSessionId = 0;
+    this._downloadInFlight = null;
+    if (this._downloadAbortController && !this._downloadAbortController.signal.aborted) {
+      try {
+        this._downloadAbortController.abort(new Error("RUNTIME_DISPOSED"));
+      } catch {}
+    }
+    this._downloadAbortController = null;
     this.stopTunnelWatchdog();
     if (this.hotSwapTimer) {
       clearTimeout(this.hotSwapTimer);
@@ -6842,7 +7250,7 @@ class RuntimeManager extends EventEmitter {
     }
     this.generation += 1;
     await this.cleanupChildrenOnly();
-    for (const pending of [this.activeHotSwapPromise, this.activeReloadPromise]) {
+    for (const pending of [this.activeHotSwapPromise, this.activeReloadPromise, this._downloadSettledPromise]) {
       if (pending) {
         await Promise.race([
           pending.catch(() => {}),

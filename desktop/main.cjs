@@ -1713,6 +1713,9 @@ async function doOpenDir(){
 
   async launchPreparedFullUpdate({ prep = null, forceSilent = false } = {}) {
     const prepared = prep || (await this.runtime.downloadAndPrepareUpdate());
+    if (prepared?.cancelled) {
+      return { ok: false, cancelled: true };
+    }
     const targetVersion = String(
       prepared?.version || this.runtime.updateInfo?.latestVersion || ""
     ).trim();
@@ -1866,7 +1869,8 @@ async function doOpenDir(){
         activePolicy === "disabled" ||
         !this.runtime.isBundled ||
         this.runtime.mode === "dev" ||
-        this.runtime.hasLocalCodeChanges()
+        this.runtime.hasLocalCodeChanges() ||
+        this.runtime.isDownloadActive()
       ) {
         return;
       }
@@ -1880,7 +1884,8 @@ async function doOpenDir(){
           !info.circuitBlocked &&
           this.runtime.settings.autoUpdate !== false &&
           !this.runtime.hasLocalCodeChanges() &&
-          !info.readyToApply
+          !info.readyToApply &&
+          !this.runtime.isDownloadActive()
         ) {
           await this.runtime.prepareFullUpdateIfCompatible({ silent: true });
         }
@@ -1917,7 +1922,7 @@ async function doOpenDir(){
           return;
         }
         const upd = this.runtime.updateInfo;
-        if (!upd?.readyToApply || upd.killSwitch || upd.rolloutAllowed === false) return;
+        if (!upd?.readyToApply || upd.downloading || upd.verifying || upd.killSwitch || upd.rolloutAllowed === false) return;
         const circuit = isUpdateBlockedByCircuit(this.runtimePaths.dataDir, upd.latestVersion);
         if (circuit.blocked) return;
         const isWindowActive = Boolean(
@@ -2140,6 +2145,9 @@ async function doOpenDir(){
             return { ok: true, upToDate: true, currentVersion: info?.currentVersion || this.runtime.appVersion };
           }
           const prep = await this.runtime.downloadAndPrepareUpdate();
+          if (prep?.cancelled) {
+            return { ok: false, cancelled: true };
+          }
           return await this.launchPreparedFullUpdate({ prep, forceSilent: false });
         }
         case "openDataDir":
@@ -2303,8 +2311,15 @@ async function doOpenDir(){
             silent: Boolean(payload?.silent),
             force: Boolean(payload?.force),
           });
+        case "cancelUpdateDownload": {
+          const res = this.runtime.cancelUpdateDownload();
+          return { ...res, snapshot: this.runtime.getSnapshot() };
+        }
         case "installUpdate": {
           const prep = await this.runtime.downloadAndPrepareUpdate({ force: Boolean(payload?.force) });
+          if (prep?.cancelled) {
+            return { ok: false, cancelled: true };
+          }
           const { activeTaskCount } = countActiveAgentTasks({ dataDir: this.runtimePaths.dataDir });
           if (activeTaskCount > 0 && !payload?.force && !payload?.confirmed) {
             return {

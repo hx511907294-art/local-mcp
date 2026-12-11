@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld("mcpDesktop", {
   platform: process.platform,
   arch: process.arch,
   invoke: (action, payload) => ipcRenderer.invoke("mcp-desktop:invoke", action, payload),
+  cancelUpdateDownload: () => ipcRenderer.invoke("mcp-desktop:invoke", "cancelUpdateDownload"),
   onState: (callback) => {
     const handler = (_event, state) => callback(state);
     ipcRenderer.on("mcp-desktop:state", handler);
