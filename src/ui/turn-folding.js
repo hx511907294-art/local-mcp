@@ -102,7 +102,7 @@ export function foldTimelineItems(rawItems, opts = {}) {
 
   const folded = [];
   const usedStepIds = new Set();
-  let groupOrdinal = 0;
+  let groupOrdinal = Math.max(0, Number(opts?.groupOrdinalOffset) || 0);
 
   const assignUniqueStepId = (preferred, fallbackPrefix) => {
     const clean = cleanStepIdToken(preferred);
@@ -119,10 +119,12 @@ export function foldTimelineItems(rawItems, opts = {}) {
     return candidate;
   };
 
+  const forceNotLastTurn = Boolean(typeof opts === "object" && opts?.forceNotLastTurn);
+
   for (let tIdx = 0; tIdx < turns.length; tIdx += 1) {
     const turn = turns[tIdx];
-    const isLastTurn = tIdx === turns.length - 1;
-    const hasNextUserTurn = !isLastTurn;
+    const isLastTurn = !forceNotLastTurn && tIdx === turns.length - 1;
+    const hasNextUserTurn = forceNotLastTurn || !isLastTurn;
     const isTurnActive = Boolean(isLastTurn && (sessionStatus === "running" || sessionStatus === "waiting"));
 
     if (turn.user) {

@@ -15,10 +15,12 @@ import {
 } from "../tool-normalizer.js";
 import {
   ACTIVE_MTIME_WINDOW_MS,
+  DEFAULT_DETAIL_PAGE_LIMIT,
   MAX_SESSIONS_PER_ENGINE,
   buildSessionSummary,
   extractContentText,
   foldTimelineItems,
+  loadJsonlSessionOptimized,
   normalizeToolStep,
   readByteSlice,
   streamJsonLines,
@@ -26,6 +28,214 @@ import {
   summarizeTitle,
   withSummaryCache,
 } from "./io-cache.js";
+
+function createCodexState({ filePath, sessionId, cwd = "", needFull = false, collabCtx = null, headMeta = null, existingMeta = null } = {}) {
+  return {
+    filePath,
+    sessionId: headMeta?.sessionId || sessionId,
+    cwd: headMeta?.cwd || cwd || existingMeta?.cwd || "",
+    needFull,
+    collabCtx,
+    existingMeta,
+    title: headMeta?.title || "",
+    inboundCollabHint: headMeta?.inboundCollabHint || null,
+    lastMeaningfulType: "",
+    preview: "",
+    model: "",
+    contextTokens: 0,
+    contextWindow: 0,
+    quotaPct: null,
+    quotaLabel: "",
+    rateLimits: undefined,
+    rawItems: [],
+    callMap: new Map(),
+    outboundCollabHints: [],
+    seenOutRefs: new Set(),
+  };
+}
+
+function processCodexLine(line, state) {
+  if (!line) return;
+  let obj;
+  try { obj = JSON.parse(line); } catch { return; }
+  const time = obj.timestamp || "";
+  if (obj.type === "session_meta" && obj.payload) {
+    if (!state.sessionId && obj.payload.id) state.sessionId = String(obj.payload.id);
+    if (!state.cwd && obj.payload.cwd) state.cwd = String(obj.payload.cwd);
+  } else if (obj.type === "event_msg" && obj.payload?.type === "user_message" && obj.payload?.message) {
+    if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(obj.payload.message);
+    const cand = summarizeTitle(obj.payload.message);
+    if (cand && !state.title) state.title = cand;
+  } else if (obj.type === "turn_context" && obj.payload) {
+    const m = obj.payload.model || obj.payload.collaboration_mode?.settings?.model;
+    if (m) state.model = String(m);
+  } else if (obj.type === "event_msg" && obj.payload?.type === "token_count") {
+    const info = obj.payload.info;
+    const lastU = info?.last_token_usage || info?.total_token_usage;
+    if (lastU && Number.isFinite(Number(lastU.total_tokens))) {
+      state.contextTokens = Number(lastU.total_tokens);
+    } else if (lastU && Number.isFinite(Number(lastU.input_tokens))) {
+      state.contextTokens = Number(lastU.input_tokens) + Number(lastU.cached_input_tokens || 0);
+    }
+    if (Number.isFinite(Number(info?.model_context_window)) && Number(info.model_context_window) > 0) {
+      state.contextWindow = Number(info.model_context_window);
+    }
+    const parsedRl = parseCodexRateLimits(obj.payload.rate_limits);
+    if (parsedRl) {
+      state.quotaPct = parsedRl.quotaPct;
+      state.quotaLabel = parsedRl.quotaLabel;
+      state.rateLimits = parsedRl.rateLimits;
+    }
+  } else if (obj.type === "event_msg" && obj.payload?.type === "task_complete") {
+    state.lastMeaningfulType = "task_complete";
+    if (obj.payload.last_agent_message) {
+      state.preview = stripInjectedXml(obj.payload.last_agent_message).replace(/\s+/g, " ").slice(0, 140);
+    }
+  } else if (obj.type === "response_item" && obj.payload) {
+    const p = obj.payload;
+    if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
+      const txt = extractContentText(p.content);
+      const clean = stripInjectedXml(txt);
+      if (clean) {
+        state.lastMeaningfulType = p.role === "assistant" ? "assistant_message" : "user_message";
+        state.preview = clean.replace(/\s+/g, " ").slice(0, 140);
+        if (p.role === "user" && !state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(clean);
+        if (!state.title && p.role === "user") state.title = summarizeTitle(clean);
+        if (state.needFull) {
+          state.rawItems.push({
+            kind: p.role,
+            text: clean,
+            isStageReply: p.phase === "commentary",
+            time,
+          });
+        }
+      }
+    } else if (p.type === "reasoning") {
+      state.lastMeaningfulType = "reasoning";
+      if (state.needFull && Array.isArray(p.summary)) {
+        const sTxt = p.summary
+          .map((s) => (typeof s?.text === "string" ? s.text : ""))
+          .filter(Boolean)
+          .join("\n");
+        if (sTxt) state.rawItems.push({ kind: "thinking", text: sTxt, time });
+      }
+    } else if (
+      p.type === "custom_tool_call" ||
+      p.type === "function_call" ||
+      p.type === "local_shell_call" ||
+      p.type === "web_search_call"
+    ) {
+      state.lastMeaningfulType = "tool_call";
+      const argsVal =
+        p.arguments ??
+        p.input ??
+        (p.action?.command ? { command: p.action.command, workdir: p.action.working_directory } : p.action || "");
+      if (state.outboundCollabHints.length < 6) {
+        const cHint = extractCollabHintFromCall(p.name, argsVal);
+        if (cHint && !state.seenOutRefs.has(cHint.targetRef)) {
+          state.seenOutRefs.add(cHint.targetRef);
+          state.outboundCollabHints.push(cHint);
+        }
+      }
+      if (state.needFull) {
+        const step = normalizeToolStep(
+          {
+            id: p.call_id || p.id || "",
+            name: p.name || (p.type === "local_shell_call" ? "local_shell_call" : p.type === "web_search_call" ? "web_search" : "tool"),
+            arguments: argsVal,
+            time,
+          },
+          state.cwd
+        );
+        const toolItem = { kind: "tool", ...step };
+        state.rawItems.push(toolItem);
+        if (toolItem.id) state.callMap.set(toolItem.id, toolItem);
+      }
+    } else if (
+      state.needFull &&
+      (p.type === "custom_tool_call_output" ||
+        p.type === "function_call_output" ||
+        p.type === "local_shell_call_output")
+    ) {
+      const target = state.callMap.get(String(p.call_id || ""));
+      if (target) {
+        enrichToolStepWithOutput(target, p.output, {
+          sanitize: sanitizeSensitiveText,
+        });
+      }
+    }
+  }
+}
+
+function resolveCodexStatus(state, mtimeMs) {
+  const ageMs = Date.now() - mtimeMs;
+  const codexTerminalDone = state.lastMeaningfulType === "task_complete";
+  const status =
+    ageMs < ACTIVE_MTIME_WINDOW_MS && state.lastMeaningfulType && !codexTerminalDone
+      ? "running"
+      : "ready";
+  return { status, codexTerminalDone };
+}
+
+function finalizeCodexState(state, { mtimeMs, size = 0, foldedTimeline } = {}) {
+  const fullId = `codex:${state.sessionId}`;
+  const { status, codexTerminalDone } = resolveCodexStatus(state, mtimeMs);
+  const title =
+    state.title ||
+    state.existingMeta?.title ||
+    (state.cwd ? `${path.basename(state.cwd)} · ${state.sessionId.slice(0, 8)}` : `Codex ${state.sessionId.slice(0, 8)}`);
+
+  const effModel = state.model || state.existingMeta?.usage?.model || "";
+  const effCtx = state.contextTokens || state.existingMeta?.usage?.contextTokens || 0;
+  const effWin = state.contextWindow || state.existingMeta?.usage?.contextWindow || 0;
+  const effQuotaPct = state.quotaPct !== null ? state.quotaPct : (state.existingMeta?.usage?.quotaPct ?? null);
+  const effQuotaLabel = state.quotaLabel || state.existingMeta?.usage?.quotaLabel || "";
+  const effRateLimits = state.rateLimits || state.existingMeta?.usage?.rateLimits;
+
+  const usage =
+    effModel || effCtx > 0 || effWin > 0 || effQuotaPct !== null
+      ? {
+          ...(effModel ? { model: effModel } : {}),
+          ...(effCtx > 0 ? { contextTokens: effCtx } : {}),
+          ...(effWin > 0 ? { contextWindow: effWin } : {}),
+          ...(effQuotaPct !== null ? { quotaPct: effQuotaPct, quotaLabel: effQuotaLabel } : {}),
+          ...(effRateLimits ? { rateLimits: effRateLimits } : {}),
+        }
+      : undefined;
+
+  return buildSessionSummary({
+    engine: "codex",
+    sessionId: state.sessionId,
+    title,
+    cwd: state.cwd,
+    status,
+    mtimeMs,
+    sourcePath: state.filePath,
+    sourceMtimeMs: mtimeMs,
+    sourceSize: size,
+    preview: state.preview,
+    usage,
+    canReply: true,
+    canStop: false,
+    timeline: state.needFull
+      ? foldedTimeline !== undefined
+        ? foldedTimeline
+        : foldTimelineItems(state.rawItems, {
+            maxItems: 0,
+            sessionStatus: status,
+            cwd: state.cwd,
+            collabCtx: state.collabCtx,
+            currentSessionId: fullId,
+          })
+      : undefined,
+    extra: {
+      rolloutPath: state.filePath,
+      ...(codexTerminalDone ? { _logTerminalDone: true } : {}),
+      ...(state.inboundCollabHint?.fromRef ? { inboundCollabHint: state.inboundCollabHint } : {}),
+      ...(state.outboundCollabHints.length > 0 ? { outboundCollabHints: state.outboundCollabHints } : {}),
+    },
+  });
+}
 
 export function listRecentCodexFiles(codexRoot, limit = MAX_SESSIONS_PER_ENGINE) {
   return listAllCodexRolloutFiles(codexRoot).slice(0, limit);
@@ -45,137 +255,13 @@ export function extractCodexHeadMeta(filePath, fileName) {
 }
 
 export function parseCodexRolloutFile(fileInfo, { sessionId, cwd, needFull = false, collabCtx = null } = {}) {
-  const fullId = `codex:${sessionId}`;
   return withSummaryCache(`codex:${fileInfo.full}`, fileInfo.mtimeMs, needFull, () => {
-    let title = "";
-    let inboundCollabHint = null;
-    let lastMeaningfulType = "";
-    let preview = "";
-    let model = "";
-    let contextTokens = 0;
-    let contextWindow = 0;
-    let quotaPct = null;
-    let quotaLabel = "";
-    let rateLimits = undefined;
-    const rawItems = [];
-    const callMap = new Map();
-    const outboundCollabHints = [];
-    const seenOutRefs = new Set();
+    const state = createCodexState({ filePath: fileInfo.full, sessionId, cwd, needFull, collabCtx });
     let resolvedSize = Number(fileInfo.size) || 0;
     let resolvedMtime = Number(fileInfo.mtimeMs) || 0;
 
-    const processLine = (line) => {
-      if (!line) return;
-      let obj;
-      try { obj = JSON.parse(line); } catch { return; }
-      const time = obj.timestamp || "";
-      if (obj.type === "event_msg" && obj.payload?.type === "user_message" && obj.payload?.message) {
-        if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(obj.payload.message);
-        const cand = summarizeTitle(obj.payload.message);
-        if (cand && !title) title = cand;
-      } else if (obj.type === "turn_context" && obj.payload) {
-        const m = obj.payload.model || obj.payload.collaboration_mode?.settings?.model;
-        if (m) model = String(m);
-      } else if (obj.type === "event_msg" && obj.payload?.type === "token_count") {
-        const info = obj.payload.info;
-        const lastU = info?.last_token_usage || info?.total_token_usage;
-        if (lastU && Number.isFinite(Number(lastU.total_tokens))) {
-          contextTokens = Number(lastU.total_tokens);
-        } else if (lastU && Number.isFinite(Number(lastU.input_tokens))) {
-          contextTokens = Number(lastU.input_tokens) + Number(lastU.cached_input_tokens || 0);
-        }
-        if (Number.isFinite(Number(info?.model_context_window)) && Number(info.model_context_window) > 0) {
-          contextWindow = Number(info.model_context_window);
-        }
-        const parsedRl = parseCodexRateLimits(obj.payload.rate_limits);
-        if (parsedRl) {
-          quotaPct = parsedRl.quotaPct;
-          quotaLabel = parsedRl.quotaLabel;
-          rateLimits = parsedRl.rateLimits;
-        }
-      } else if (obj.type === "event_msg" && obj.payload?.type === "task_complete") {
-        lastMeaningfulType = "task_complete";
-        if (obj.payload.last_agent_message) {
-          preview = stripInjectedXml(obj.payload.last_agent_message).replace(/\s+/g, " ").slice(0, 140);
-        }
-      } else if (obj.type === "response_item" && obj.payload) {
-        const p = obj.payload;
-        if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
-          const txt = extractContentText(p.content);
-          const clean = stripInjectedXml(txt);
-          if (clean) {
-            lastMeaningfulType = p.role === "assistant" ? "assistant_message" : "user_message";
-            preview = clean.replace(/\s+/g, " ").slice(0, 140);
-            if (p.role === "user" && !inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(clean);
-            if (!title && p.role === "user") title = summarizeTitle(clean);
-            if (needFull) {
-              rawItems.push({
-                kind: p.role,
-                text: clean,
-                isStageReply: p.phase === "commentary",
-                time,
-              });
-            }
-          }
-        } else if (p.type === "reasoning") {
-          lastMeaningfulType = "reasoning";
-          if (needFull && Array.isArray(p.summary)) {
-            const sTxt = p.summary
-              .map((s) => (typeof s?.text === "string" ? s.text : ""))
-              .filter(Boolean)
-              .join("\n");
-            if (sTxt) rawItems.push({ kind: "thinking", text: sTxt, time });
-          }
-        } else if (
-          p.type === "custom_tool_call" ||
-          p.type === "function_call" ||
-          p.type === "local_shell_call" ||
-          p.type === "web_search_call"
-        ) {
-          lastMeaningfulType = "tool_call";
-          const argsVal =
-            p.arguments ??
-            p.input ??
-            (p.action?.command ? { command: p.action.command, workdir: p.action.working_directory } : p.action || "");
-          if (outboundCollabHints.length < 6) {
-            const cHint = extractCollabHintFromCall(p.name, argsVal);
-            if (cHint && !seenOutRefs.has(cHint.targetRef)) {
-              seenOutRefs.add(cHint.targetRef);
-              outboundCollabHints.push(cHint);
-            }
-          }
-          if (needFull) {
-            const step = normalizeToolStep(
-              {
-                id: p.call_id || p.id || "",
-                name: p.name || (p.type === "local_shell_call" ? "local_shell_call" : p.type === "web_search_call" ? "web_search" : "tool"),
-                arguments: argsVal,
-                time,
-              },
-              cwd
-            );
-            const toolItem = { kind: "tool", ...step };
-            rawItems.push(toolItem);
-            if (toolItem.id) callMap.set(toolItem.id, toolItem);
-          }
-        } else if (
-          needFull &&
-          (p.type === "custom_tool_call_output" ||
-            p.type === "function_call_output" ||
-            p.type === "local_shell_call_output")
-        ) {
-          const target = callMap.get(String(p.call_id || ""));
-          if (target) {
-            enrichToolStepWithOutput(target, p.output, {
-              sanitize: sanitizeSensitiveText,
-            });
-          }
-        }
-      }
-    };
-
     if (needFull) {
-      const st = streamJsonLines(fileInfo.full, processLine);
+      const st = streamJsonLines(fileInfo.full, (line) => processCodexLine(line, state));
       if (st.mtimeMs) resolvedMtime = st.mtimeMs;
       if (st.size >= 0) resolvedSize = st.size;
     } else {
@@ -194,79 +280,33 @@ export function parseCodexRolloutFile(fileInfo, { sessionId, cwd, needFull = fal
         try {
           const obj = JSON.parse(line);
           if (obj.type === "event_msg" && obj.payload?.type === "user_message" && obj.payload?.message) {
-            if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(obj.payload.message);
+            if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(obj.payload.message);
             const cand = summarizeTitle(obj.payload.message);
-            if (cand) { title = cand; break; }
+            if (cand) { state.title = cand; break; }
           }
           if (obj.type === "response_item" && obj.payload?.type === "message" && obj.payload?.role === "user") {
             const msgTxt = extractContentText(obj.payload.content);
-            if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(msgTxt);
+            if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(msgTxt);
             const cand = summarizeTitle(msgTxt);
-            if (cand) { title = cand; break; }
+            if (cand) { state.title = cand; break; }
           }
         } catch {}
       }
       for (const line of tailLines) {
-        processLine(line);
+        processCodexLine(line, state);
       }
     }
 
-    const ageMs = Date.now() - resolvedMtime;
-    const codexTerminalDone = lastMeaningfulType === "task_complete";
-    const status =
-      ageMs < ACTIVE_MTIME_WINDOW_MS && lastMeaningfulType && !codexTerminalDone
-        ? "running"
-        : "ready";
-
-    if (!title) {
-      title = cwd ? `${path.basename(cwd)} · ${sessionId.slice(0, 8)}` : `Codex ${sessionId.slice(0, 8)}`;
-    }
-
-    const usage =
-      model || contextTokens > 0 || contextWindow > 0 || quotaPct !== null
-        ? {
-            ...(model ? { model } : {}),
-            ...(contextTokens > 0 ? { contextTokens } : {}),
-            ...(contextWindow > 0 ? { contextWindow } : {}),
-            ...(quotaPct !== null ? { quotaPct, quotaLabel } : {}),
-            ...(rateLimits ? { rateLimits } : {}),
-          }
-        : undefined;
-
-    return buildSessionSummary({
-      engine: "codex",
-      sessionId,
-      title,
-      cwd,
-      status,
-      mtimeMs: resolvedMtime,
-      sourcePath: fileInfo.full,
-      sourceMtimeMs: resolvedMtime,
-      sourceSize: resolvedSize,
-      preview,
-      usage,
-      canReply: true,
-      canStop: false,
-      timeline: needFull
-        ? foldTimelineItems(rawItems, {
-            maxItems: 0,
-            sessionStatus: status,
-            cwd,
-            collabCtx,
-            currentSessionId: fullId,
-          })
-        : undefined,
-      extra: {
-        rolloutPath: fileInfo.full,
-        ...(codexTerminalDone ? { _logTerminalDone: true } : {}),
-        ...(inboundCollabHint?.fromRef ? { inboundCollabHint } : {}),
-        ...(outboundCollabHints.length > 0 ? { outboundCollabHints } : {}),
-      },
-    });
+    return finalizeCodexState(state, { mtimeMs: resolvedMtime, size: resolvedSize });
   });
 }
 
-export function loadCodexSessionDetail(homeDir, sessionId, existingMeta = null, { collabCtx = null } = {}) {
+export function loadCodexSessionDetail(
+  homeDir,
+  sessionId,
+  existingMeta = null,
+  { collabCtx = null, tailOnly = false, tailLimit = DEFAULT_DETAIL_PAGE_LIMIT, allowIncremental = true } = {}
+) {
   let rolloutPath = existingMeta?.rolloutPath || existingMeta?.sourcePath || "";
   if (rolloutPath && !existsSync(rolloutPath)) rolloutPath = "";
   if (!rolloutPath) {
@@ -278,12 +318,60 @@ export function loadCodexSessionDetail(homeDir, sessionId, existingMeta = null, 
 
   if (rolloutPath && existsSync(rolloutPath)) {
     try {
-      const st = statSync(rolloutPath);
-      const headMeta = extractCodexHeadMeta(rolloutPath, path.basename(rolloutPath));
-      const parsed = parseCodexRolloutFile(
-        { full: rolloutPath, name: path.basename(rolloutPath), mtimeMs: st.mtimeMs, size: st.size },
-        { sessionId: headMeta.sessionId || sessionId, cwd: headMeta.cwd || existingMeta?.cwd || "", needFull: true, collabCtx }
-      );
+      const parsed = loadJsonlSessionOptimized({
+        cacheKey: `codex:${rolloutPath}`,
+        filePath: rolloutPath,
+        tailOnly,
+        tailLimit,
+        allowIncremental,
+        headBytes: 262144,
+        createHeadMeta: () => ({
+          sessionId: existingMeta?.sessionId || sessionId,
+          cwd: existingMeta?.cwd || "",
+          title: "",
+          inboundCollabHint: null,
+          done: false,
+        }),
+        extractHeadLine: (line, headMeta) => {
+          try {
+            const obj = JSON.parse(line);
+            if (obj.type === "session_meta" && obj.payload) {
+              if (obj.payload.id) headMeta.sessionId = String(obj.payload.id);
+              if (!headMeta.cwd && obj.payload.cwd) headMeta.cwd = String(obj.payload.cwd);
+            } else if (!headMeta.title && obj.type === "event_msg" && obj.payload?.type === "user_message" && obj.payload?.message) {
+              if (!headMeta.inboundCollabHint) headMeta.inboundCollabHint = parseInboundCollabHeader(obj.payload.message);
+              const cand = summarizeTitle(obj.payload.message);
+              if (cand) headMeta.title = cand;
+            } else if (!headMeta.title && obj.type === "response_item" && obj.payload?.type === "message" && obj.payload?.role === "user") {
+              const msgTxt = extractContentText(obj.payload.content);
+              if (!headMeta.inboundCollabHint) headMeta.inboundCollabHint = parseInboundCollabHeader(msgTxt);
+              const cand = summarizeTitle(msgTxt);
+              if (cand) headMeta.title = cand;
+            }
+            if (headMeta.cwd && headMeta.title) headMeta.done = true;
+          } catch {}
+        },
+        createParserState: (headMeta) =>
+          createCodexState({
+            filePath: rolloutPath,
+            sessionId: headMeta?.sessionId || sessionId,
+            cwd: headMeta?.cwd || existingMeta?.cwd || "",
+            needFull: true,
+            collabCtx,
+            headMeta,
+            existingMeta,
+          }),
+        processLine: processCodexLine,
+        resolveStatus: (state, st) => resolveCodexStatus(state, st.mtimeMs).status,
+        getFoldOptions: (state, status) => ({
+          sessionStatus: status,
+          cwd: state.cwd,
+          collabCtx,
+          currentSessionId: `codex:${state.sessionId}`,
+        }),
+        finalizeSession: (state, { st, foldedTimeline }) =>
+          finalizeCodexState(state, { mtimeMs: st.mtimeMs, size: st.size, foldedTimeline }),
+      });
       if (parsed) {
         return {
           ...(existingMeta || {}),

@@ -423,11 +423,17 @@ export function buildDetailVersion(merged, totalTurns, sourceMtimeMs = 0, source
   return `${mt}:${sz}:${Number(totalTurns || 0)}:${status}:${qLen}:${canStopBit}:${permKey}`;
 }
 
-export function loadFullParsedDetailByEngine(homeDir, engine, sid, existing, { collabCtx = null } = {}) {
-  if (engine === "codex") return loadCodexSessionDetail(homeDir, sid, existing, { collabCtx });
+export function loadFullParsedDetailByEngine(
+  homeDir,
+  engine,
+  sid,
+  existing,
+  { collabCtx = null, tailOnly = false, tailLimit = 15, allowIncremental = true } = {}
+) {
+  if (engine === "codex") return loadCodexSessionDetail(homeDir, sid, existing, { collabCtx, tailOnly, tailLimit, allowIncremental });
   if (engine === "dsh") return loadDshSessionDetail(homeDir, sid, existing, { collabCtx });
-  if (engine === "antigravity") return loadAntigravitySessionDetail(homeDir, sid, existing, { collabCtx });
-  if (engine === "claude") return loadClaudeSessionDetail(homeDir, sid, existing, { collabCtx });
+  if (engine === "antigravity") return loadAntigravitySessionDetail(homeDir, sid, existing, { collabCtx, tailOnly, tailLimit, allowIncremental });
+  if (engine === "claude") return loadClaudeSessionDetail(homeDir, sid, existing, { collabCtx, tailOnly, tailLimit, allowIncremental });
   if (engine === "opencode") return loadOpenCodeSessionDetail(homeDir, sid, existing, { collabCtx });
   if (engine === "zcode") return loadZCodeSessionDetail(homeDir, sid, existing, { collabCtx });
   if (engine === "gemini") return loadGeminiSessionDetail(homeDir, sid, existing);

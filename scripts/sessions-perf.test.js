@@ -1948,3 +1948,70 @@ test("unified layered quota ring mapper handles multi-layer pools, severity colo
   assert.equal(obsModel.centerPrimary, "本地观测");
   assert.equal(obsModel.centerSecondary, "15K");
 });
+
+test("large JSONL (>2.5MB) cold tail fast-path beats full parse by >= 5x and stays under 30ms", async (t) => {
+  const { createRuntimeConfig } = await import("../src/core/config.js");
+  const { createSessionController } = await import("../src/ui/sessions.js");
+  const { clearTailHotCache } = await import("../src/ui/sessions/io-cache.js");
+
+  const home = await realpath(await temporary(t));
+  const repo = path.join(home, "workspace", "big-bench");
+  await mkdir(repo, { recursive: true });
+  const agSid = "88889999-aaaa-4bbb-8ccc-ddddeeeeffff";
+  const agLog = path.join(home, ".gemini", "antigravity", "brain", agSid, ".system_generated", "logs", "transcript.jsonl");
+  await mkdir(path.dirname(agLog), { recursive: true });
+  await writeFile(path.join(home, ".gemini", "antigravity", "brain", agSid, "metadata.json"), JSON.stringify({ workspace: repo }), "utf8");
+
+  const pad = "B".repeat(4000);
+  const rows = [];
+  for (let i = 1; i <= 650; i += 1) {
+    rows.push(JSON.stringify({ source: "USER", type: "USER_INPUT", content: i === 1 ? "Benchmark Root Title" : `Msg ${i}` }));
+    rows.push(
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: `Reply ${i} ${pad}`,
+        tool_calls: [{ id: `tc_${i}`, name: "read_file", args: { Path: path.join(repo, "x.js") }, status: "DONE" }],
+      })
+    );
+    rows.push(JSON.stringify({ type: "TOOL_RESPONSE", tool_call_id: `tc_${i}`, content: `Tool out ${i} ${pad}` }));
+  }
+  await writeFile(agLog, rows.join("\n") + "\n", "utf8");
+
+  const config = createRuntimeConfig({ cwd: repo, env: { ALLOW_AGENTS: "1", LOCAL_CONTROL_ROOTS: home } });
+  const fakeHub = {
+    events: { on() {}, off() {} },
+    probeEngines: () => [{ engine: "antigravity", installed: true, available: true }],
+    store: { baseDir: path.join(home, "hub"), listTasks: () => [], listRegistered: () => [], getTask: () => null },
+  };
+  const ctl = createSessionController({ config, agentHub: fakeHub, homeDir: home, dbPath: path.join(home, ".local-mcp", "ui-cache.sqlite") });
+  t.after(() => ctl.close());
+  ctl.listSessions({ force: true });
+
+  clearTailHotCache();
+  const tFull0 = performance.now();
+  const fullRes = ctl.getSessionDetail(`antigravity:${agSid}`, { limit: 15, forceFullParse: true, bypassTurnCache: true });
+  const fullMs = performance.now() - tFull0;
+  assert.ok(fullRes.session.totalTurns > 1000);
+
+  // Measure cold tail fast-path on a fresh controller (uncached SQLite & memory)
+  const ctl2 = createSessionController({
+    config,
+    agentHub: fakeHub,
+    homeDir: home,
+    dbPath: path.join(home, ".local-mcp", "ui-cache-tail.sqlite"),
+  });
+  t.after(() => ctl2.close());
+  ctl2.listSessions({ force: true });
+
+  clearTailHotCache();
+  const tTail0 = performance.now();
+  const tailRes = ctl2.getSessionDetail(`antigravity:${agSid}`, { limit: 15 });
+  const tailMs = performance.now() - tTail0;
+
+  assert.equal(tailRes.session.timeline.length, 15);
+  assert.equal(tailRes.session.hasMore, true);
+  assert.equal(tailRes.session.title, "Benchmark Root Title");
+  assert.ok(tailMs < 30, `Expected tail fast-path < 30ms, got ${tailMs.toFixed(2)}ms`);
+  assert.ok(fullMs / Math.max(0.1, tailMs) >= 5, `Expected >=5x speedup vs full parse (tail=${tailMs.toFixed(2)}ms full=${fullMs.toFixed(2)}ms)`);
+});

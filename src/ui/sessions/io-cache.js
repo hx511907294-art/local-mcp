@@ -15,6 +15,13 @@ export const ACTIVE_MTIME_WINDOW_MS = 85_000;
 export const MAX_SESSIONS_PER_ENGINE = 500;
 export const DAY_MS = 86_400_000;
 export const TURNS_PARSER_VERSION = 5;
+export const DEFAULT_DETAIL_PAGE_LIMIT = 15;
+export const TAIL_FAST_PATH_MIN_BYTES = 512 * 1024;
+export const TAIL_LADDER_BYTES = Object.freeze([64 * 1024, 512 * 1024, 1536 * 1024]);
+export const TAIL_INCREMENTAL_MAX_BYTES = 256 * 1024;
+export const TAIL_SEQ_BASE = 1_000_000_000;
+const MAX_TAIL_HOT_CACHE = 80;
+const DEFAULT_MAX_LINE_BYTES = 4 * 1024 * 1024;
 
 export function cleanToolOutput(rawOutput) {
   return cleanToolOutputBase(rawOutput, sanitizeSensitiveText);
@@ -219,8 +226,612 @@ export function foldTimelineItems(rawItems, opts = {}) {
 // Per-file summary memoization keyed by filePath -> { mtimeMs, summary }
 export const SUMMARY_CACHE = new Map();
 
+export const TAIL_HOT_CACHE = new Map();
+
+export function clearTailHotCache() {
+  TAIL_HOT_CACHE.clear();
+}
+
 export function clearSummaryCache() {
   SUMMARY_CACHE.clear();
+  TAIL_HOT_CACHE.clear();
+}
+
+export function computeTurnAnchorSig(item) {
+  if (!item || typeof item !== "object") return "";
+  if (item.kind === "process_group") {
+    const steps = Array.isArray(item.steps) ? item.steps : [];
+    const realStep = steps.find((s) => s?.stepId && !/^g\d+_/.test(String(s.stepId)));
+    const firstId = realStep?.stepId || "";
+    const lastText = String(item.latestSummary?.text || "").slice(0, 60);
+    return `pg|${item.time || ""}|${item.count || 0}|${firstId}|${lastText}`;
+  }
+  return `${item.kind || ""}|${item.time || ""}|${String(item.text || "").slice(0, 120)}`;
+}
+
+function readExactFromFd(fd, offset, length) {
+  if (length <= 0) return Buffer.alloc(0);
+  const buf = Buffer.allocUnsafe(length);
+  let total = 0;
+  while (total < length) {
+    const n = readSync(fd, buf, total, length - total, offset + total);
+    if (n <= 0) break;
+    total += n;
+  }
+  return total === length ? buf : buf.subarray(0, total);
+}
+
+function iterateLinesWithOffset(buf, baseOffset, startOffsetInBuf, onLine, { maxLineBytes = DEFAULT_MAX_LINE_BYTES } = {}) {
+  let pos = startOffsetInBuf;
+  let parsedEndOffset = baseOffset + pos;
+  while (pos < buf.length) {
+    const nl = buf.indexOf(10, pos);
+    if (nl !== -1) {
+      const end = nl > pos && buf[nl - 1] === 13 ? nl - 1 : nl;
+      if (end > pos && end - pos <= maxLineBytes) {
+        onLine(buf.toString("utf8", pos, end));
+      }
+      pos = nl + 1;
+      parsedEndOffset = baseOffset + pos;
+      continue;
+    }
+    const end = buf.length > pos && buf[buf.length - 1] === 13 ? buf.length - 1 : buf.length;
+    if (end <= pos) {
+      parsedEndOffset = baseOffset + buf.length;
+      break;
+    }
+    if (end - pos > maxLineBytes) {
+      parsedEndOffset = baseOffset + buf.length;
+      break;
+    }
+    const tailStr = buf.toString("utf8", pos, end);
+    if (!tailStr.trim()) {
+      parsedEndOffset = baseOffset + buf.length;
+      break;
+    }
+    try {
+      JSON.parse(tailStr);
+      onLine(tailStr);
+      parsedEndOffset = baseOffset + buf.length;
+    } catch {
+      // Incomplete trailing line mid-write: keep parsedEndOffset at last newline so next append catches it cleanly.
+    }
+    break;
+  }
+  return parsedEndOffset;
+}
+
+function streamFdLinesWithOffset(fd, fileSize, onLine, { chunkSize = 262144, maxLineBytes = DEFAULT_MAX_LINE_BYTES } = {}) {
+  if (fileSize <= 0) return 0;
+  const buf = Buffer.allocUnsafe(chunkSize);
+  let carry = Buffer.alloc(0);
+  let carryBaseOffset = 0;
+  let fileOffset = 0;
+  let skippingLongLine = false;
+  let parsedEndOffset = 0;
+
+  while (fileOffset < fileSize) {
+    const toRead = Math.min(chunkSize, fileSize - fileOffset);
+    const bytesRead = readSync(fd, buf, 0, toRead, fileOffset);
+    if (bytesRead <= 0) break;
+    const rawSlice = buf.subarray(0, bytesRead);
+    const chunk = carry.length > 0 ? Buffer.concat([carry, rawSlice]) : rawSlice;
+    const chunkBaseOffset = carry.length > 0 ? carryBaseOffset : fileOffset;
+    fileOffset += bytesRead;
+
+    let start = 0;
+    if (skippingLongLine) {
+      const nl = chunk.indexOf(10, 0);
+      if (nl === -1) {
+        carry = Buffer.alloc(0);
+        carryBaseOffset = fileOffset;
+        parsedEndOffset = fileOffset;
+        continue;
+      }
+      start = nl + 1;
+      parsedEndOffset = chunkBaseOffset + start;
+      skippingLongLine = false;
+    }
+    while (true) {
+      const nl = chunk.indexOf(10, start);
+      if (nl === -1) break;
+      const end = nl > start && chunk[nl - 1] === 13 ? nl - 1 : nl;
+      if (end > start && end - start <= maxLineBytes) {
+        onLine(chunk.toString("utf8", start, end));
+      }
+      start = nl + 1;
+      parsedEndOffset = chunkBaseOffset + start;
+    }
+    if (start < chunk.length) {
+      if (chunk.length - start <= maxLineBytes) {
+        carry = Buffer.from(chunk.subarray(start));
+        carryBaseOffset = chunkBaseOffset + start;
+      } else {
+        carry = Buffer.alloc(0);
+        carryBaseOffset = fileOffset;
+        skippingLongLine = true;
+        parsedEndOffset = fileOffset;
+      }
+    } else {
+      carry = Buffer.alloc(0);
+      carryBaseOffset = fileOffset;
+    }
+  }
+
+  if (!skippingLongLine && carry.length > 0 && carry.length <= maxLineBytes) {
+    const end = carry.length > 0 && carry[carry.length - 1] === 13 ? carry.length - 1 : carry.length;
+    if (end > 0) {
+      const tailStr = carry.toString("utf8", 0, end);
+      if (!tailStr.trim()) {
+        parsedEndOffset = fileOffset;
+      } else {
+        try {
+          JSON.parse(tailStr);
+          onLine(tailStr);
+          parsedEndOffset = fileOffset;
+        } catch {
+          // Leave parsedEndOffset at last complete newline
+        }
+      }
+    }
+  }
+  return parsedEndOffset;
+}
+
+function readHeadUntilDone(fd, fileSize, maxHeadBytes, onLine, isDone) {
+  const limit = Math.min(fileSize, Math.max(0, maxHeadBytes || 0));
+  if (limit <= 0) return;
+  const step = Math.min(32768, limit);
+  let offset = 0;
+  let carry = Buffer.alloc(0);
+  while (offset < limit && !isDone()) {
+    const chunk = readExactFromFd(fd, offset, Math.min(step, limit - offset));
+    if (chunk.length === 0) break;
+    offset += chunk.length;
+    const buf = carry.length > 0 ? Buffer.concat([carry, chunk]) : chunk;
+    let pos = 0;
+    while (pos < buf.length) {
+      const nl = buf.indexOf(10, pos);
+      if (nl === -1) break;
+      const end = nl > pos && buf[nl - 1] === 13 ? nl - 1 : nl;
+      if (end > pos && end - pos <= DEFAULT_MAX_LINE_BYTES) {
+        onLine(buf.toString("utf8", pos, end));
+        if (isDone()) return;
+      }
+      pos = nl + 1;
+    }
+    carry = pos < buf.length && buf.length - pos <= DEFAULT_MAX_LINE_BYTES ? Buffer.from(buf.subarray(pos)) : Buffer.alloc(0);
+  }
+  if (!isDone() && carry.length > 0 && offset >= fileSize) {
+    const end = carry.length > 0 && carry[carry.length - 1] === 13 ? carry.length - 1 : carry.length;
+    if (end > 0) {
+      try {
+        const s = carry.toString("utf8", 0, end);
+        JSON.parse(s);
+        onLine(s);
+      } catch {}
+    }
+  }
+}
+
+function assignTurnSeqsInPlace(foldedList, prevSeqMap, allocSeq) {
+  let userSeq = prevSeqMap?.userSeq || 0;
+  let groupSeq = prevSeqMap?.groupSeq || 0;
+  const assistantSeqs = Array.isArray(prevSeqMap?.assistantSeqs) ? [...prevSeqMap.assistantSeqs] : [];
+  let assistantIdx = 0;
+
+  for (const item of foldedList) {
+    if (!item) continue;
+    if (item.kind === "user") {
+      if (!userSeq) userSeq = allocSeq();
+      item.seq = userSeq;
+    } else if (item.kind === "process_group") {
+      if (!groupSeq) groupSeq = allocSeq();
+      item.seq = groupSeq;
+    } else {
+      let sq = assistantSeqs[assistantIdx];
+      if (!sq) {
+        sq = allocSeq();
+        assistantSeqs[assistantIdx] = sq;
+      }
+      item.seq = sq;
+      assistantIdx += 1;
+    }
+  }
+  return { userSeq, groupSeq, assistantSeqs };
+}
+
+function buildInitialFoldedSegments(rawItems, { seqBase = 0, foldOpts = {}, sessionStatus = "ready" } = {}) {
+  const list = Array.isArray(rawItems) ? rawItems : [];
+  let lastUserIdx = -1;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i]?.kind === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+
+  const prefixRaw = lastUserIdx > 0 ? list.slice(0, lastUserIdx) : [];
+  const activeRaw = lastUserIdx > 0 ? list.slice(lastUserIdx) : list;
+  const activeTurnStartIdx = lastUserIdx > 0 ? lastUserIdx : 0;
+
+  let nextSeq = seqBase;
+  const allocSeq = () => {
+    nextSeq += 1;
+    return nextSeq;
+  };
+
+  const frozenItems =
+    prefixRaw.length > 0
+      ? foldTimelineItems(prefixRaw, {
+          ...foldOpts,
+          maxItems: 0,
+          sessionStatus: "ready",
+          forceNotLastTurn: true,
+          groupOrdinalOffset: 0,
+        })
+      : [];
+  for (const item of frozenItems) {
+    item.seq = allocSeq();
+  }
+  const frozenGroupCount = frozenItems.reduce((acc, it) => acc + (it?.kind === "process_group" ? 1 : 0), 0);
+
+  const activeItems =
+    activeRaw.length > 0
+      ? foldTimelineItems(activeRaw, {
+          ...foldOpts,
+          maxItems: 0,
+          sessionStatus,
+          groupOrdinalOffset: frozenGroupCount,
+        })
+      : [];
+  const lastTurnSeqMap = assignTurnSeqsInPlace(activeItems, null, allocSeq);
+  if (
+    frozenItems.length > 0 &&
+    activeItems.length > 0 &&
+    frozenItems[frozenItems.length - 1]?.kind === "user" &&
+    activeItems[0]?.kind === "user" &&
+    frozenItems[frozenItems.length - 1].text === activeItems[0].text
+  ) {
+    activeItems.shift();
+  }
+  const timeline = [...frozenItems, ...activeItems];
+
+  return {
+    frozenItems,
+    activeItems,
+    timeline,
+    activeTurnStartIdx,
+    frozenGroupCount,
+    nextSeq,
+    lastTurnSeqMap,
+  };
+}
+
+function touchTailHotCache(cacheKey, entry) {
+  if (TAIL_HOT_CACHE.has(cacheKey)) {
+    TAIL_HOT_CACHE.delete(cacheKey);
+  }
+  TAIL_HOT_CACHE.set(cacheKey, entry);
+  while (TAIL_HOT_CACHE.size > MAX_TAIL_HOT_CACHE) {
+    const oldestKey = TAIL_HOT_CACHE.keys().next().value;
+    if (oldestKey === undefined) break;
+    TAIL_HOT_CACHE.delete(oldestKey);
+  }
+}
+
+/**
+ * Unified high-speed JSONL session loader with:
+ * 1. Exact hot cache hit (< 0.1ms)
+ * 2. Byte-offset incremental append (< 1ms for <= 256 KB appends)
+ * 3. Ladder tail fast-path for > 512 KB files (64 KB -> 256 KB -> 1 MB -> 1.5 MB)
+ * 4. Full streaming parse fallback & cache seeding
+ */
+export function loadJsonlSessionOptimized({
+  cacheKey,
+  filePath,
+  tailOnly = false,
+  tailLimit = DEFAULT_DETAIL_PAGE_LIMIT,
+  allowIncremental = true,
+  headBytes = 32768,
+  shouldReadHead = () => true,
+  createHeadMeta = () => ({ done: false }),
+  extractHeadLine = () => {},
+  createParserState,
+  processLine,
+  resolveStatus,
+  getFoldOptions,
+  finalizeSession,
+} = {}) {
+  let fd = -1;
+  try {
+    fd = openSync(filePath, "r");
+    const st = fstatSync(fd);
+    const ino = Number(st.ino) || 0;
+    const effLimit = Math.max(1, Math.min(200, Number(tailLimit) || DEFAULT_DETAIL_PAGE_LIMIT));
+
+    // 1 & 2. Check TAIL_HOT_CACHE for exact hit or byte-offset incremental append
+    const hit = cacheKey ? TAIL_HOT_CACHE.get(cacheKey) : null;
+    const sameInode = !hit || st.ino === 0 || hit.ino === 0 || Number(st.ino) === hit.ino;
+    const compatibleMode = Boolean(
+      hit &&
+        (!hit.hasTruncatedHead ||
+          (tailOnly && (hit.reachedMaxTail || Number(hit.timelineCount || 0) >= effLimit)))
+    );
+
+    if (hit && compatibleMode && hit.filePath === filePath && sameInode) {
+      if (hit.size === st.size && Math.abs(hit.mtimeMs - st.mtimeMs) <= 0.5) {
+        touchTailHotCache(cacheKey, hit);
+        const cloned = { ...hit.summary };
+        if (cloned.status === "running" && Date.now() - st.mtimeMs >= ACTIVE_MTIME_WINDOW_MS) {
+          cloned.status = "ready";
+          cloned.canStop = false;
+        }
+        return cloned;
+      }
+
+      const deltaBytes = st.size - hit.lastParsedOffset;
+      if (
+        allowIncremental &&
+        hit.lastParsedOffset > 0 &&
+        st.size >= hit.lastParsedOffset &&
+        deltaBytes <= TAIL_INCREMENTAL_MAX_BYTES
+      ) {
+        const state = hit.parserState;
+        if (deltaBytes > 0) {
+          const deltaBuf = readExactFromFd(fd, hit.lastParsedOffset, deltaBytes);
+          const nextOffset = iterateLinesWithOffset(deltaBuf, hit.lastParsedOffset, 0, (line) => {
+            processLine(line, state);
+          });
+          hit.lastParsedOffset = nextOffset;
+        }
+        hit.size = st.size;
+        hit.mtimeMs = st.mtimeMs;
+
+        const sessionStatus = resolveStatus(state, st);
+        const foldOpts = getFoldOptions(state, sessionStatus);
+        const rawItems = state.rawItems;
+
+        // Check if any new user items appeared after activeTurnStartIdx
+        let lastUserIdx = -1;
+        for (let i = rawItems.length - 1; i >= hit.activeTurnStartIdx; i -= 1) {
+          if (rawItems[i]?.kind === "user") {
+            lastUserIdx = i;
+            break;
+          }
+        }
+
+        const allocSeq = () => {
+          hit.nextSeq += 1;
+          return hit.nextSeq;
+        };
+
+        if (lastUserIdx > hit.activeTurnStartIdx) {
+          // Finalize the previous active turn & any intermediate completed turns
+          const finishedSlice = rawItems.slice(hit.activeTurnStartIdx, lastUserIdx);
+          const finishedTurns = [];
+          let cur = [];
+          for (const it of finishedSlice) {
+            if (it?.kind === "user" && cur.length > 0) {
+              finishedTurns.push(cur);
+              cur = [it];
+            } else {
+              cur.push(it);
+            }
+          }
+          if (cur.length > 0) finishedTurns.push(cur);
+
+          for (let ti = 0; ti < finishedTurns.length; ti += 1) {
+            const foldedDone = foldTimelineItems(finishedTurns[ti], {
+              ...foldOpts,
+              maxItems: 0,
+              sessionStatus: "ready",
+              forceNotLastTurn: true,
+              groupOrdinalOffset: hit.frozenGroupCount,
+            });
+            if (ti === 0) {
+              assignTurnSeqsInPlace(foldedDone, hit.lastTurnSeqMap, allocSeq);
+            } else {
+              for (const it of foldedDone) it.seq = allocSeq();
+            }
+            for (const it of foldedDone) {
+              const prev = hit.frozenItems[hit.frozenItems.length - 1];
+              if (prev && prev.kind === "user" && it.kind === "user" && prev.text === it.text) continue;
+              hit.frozenItems.push(it);
+              if (it.kind === "process_group") hit.frozenGroupCount += 1;
+            }
+          }
+          hit.activeTurnStartIdx = lastUserIdx;
+          hit.lastTurnSeqMap = null;
+        }
+
+        const activeRaw = rawItems.slice(hit.activeTurnStartIdx);
+        const activeItems =
+          activeRaw.length > 0
+            ? foldTimelineItems(activeRaw, {
+                ...foldOpts,
+                maxItems: 0,
+                sessionStatus,
+                groupOrdinalOffset: hit.frozenGroupCount,
+              })
+            : [];
+        hit.lastTurnSeqMap = assignTurnSeqsInPlace(activeItems, hit.lastTurnSeqMap, allocSeq);
+
+        if (hit.hasTruncatedHead && hit.frozenItems.length > 160) {
+          hit.frozenItems = hit.frozenItems.slice(-100);
+          if (hit.activeTurnStartIdx > 250) {
+            rawItems.splice(0, hit.activeTurnStartIdx);
+            hit.activeTurnStartIdx = 0;
+          }
+        }
+
+        const mergedTimeline = [...hit.frozenItems, ...activeItems];
+        const summary = finalizeSession(state, {
+          st,
+          hasTruncatedHead: hit.hasTruncatedHead,
+          foldedTimeline: mergedTimeline,
+        });
+        summary._partialTail = hit.hasTruncatedHead;
+        summary._incrementalHit = true;
+        hit.timelineCount = mergedTimeline.length;
+        hit.summary = summary;
+        touchTailHotCache(cacheKey, hit);
+        return { ...summary };
+      }
+    }
+
+    // 3. Cold Tail Fast-Path for large files (> 512 KB) when tailOnly === true
+    if (tailOnly && st.size > TAIL_FAST_PATH_MIN_BYTES) {
+      const headMeta = createHeadMeta();
+      if (shouldReadHead()) {
+        readHeadUntilDone(
+          fd,
+          st.size,
+          headBytes,
+          (line) => extractHeadLine(line, headMeta),
+          () => Boolean(headMeta.done)
+        );
+      }
+
+      let chosenState = null;
+      let chosenSegs = null;
+      let chosenParsedEnd = 0;
+      let chosenTruncatedHead = true;
+      let chosenReachedMaxTail = false;
+
+      for (let wIdx = 0; wIdx < TAIL_LADDER_BYTES.length; wIdx += 1) {
+        const winBytes = TAIL_LADDER_BYTES[wIdx];
+        const isLastStep = wIdx === TAIL_LADDER_BYTES.length - 1 || winBytes >= st.size;
+        const startOffset = Math.max(0, st.size - winBytes);
+        const truncatedHead = startOffset > 0;
+        const len = st.size - startOffset;
+        const buf = readExactFromFd(fd, startOffset, len);
+        const startInBuf = truncatedHead ? (() => {
+          const nl = buf.indexOf(10);
+          return nl === -1 ? buf.length : nl + 1;
+        })() : 0;
+
+        const state = createParserState(headMeta);
+        const parsedEndOffset =
+          startInBuf < buf.length
+            ? iterateLinesWithOffset(buf, startOffset, startInBuf, (line) => processLine(line, state))
+            : startOffset;
+
+        // Trim leading partial turn before first user item if truncated, and cap surplus prefix turns beyond effLimit
+        let trimIdx = 0;
+        if (truncatedHead) {
+          const userPositions = [];
+          for (let ri = 0; ri < state.rawItems.length; ri += 1) {
+            if (state.rawItems[ri]?.kind === "user") userPositions.push(ri);
+          }
+          if (userPositions.length === 0 && !isLastStep) {
+            continue;
+          }
+          if (userPositions.length > effLimit) {
+            trimIdx = userPositions[userPositions.length - effLimit];
+          } else if (userPositions.length > 0 && userPositions[0] > 0) {
+            trimIdx = userPositions[0];
+          }
+        }
+        const trimmedRaw = trimIdx > 0 ? state.rawItems.slice(trimIdx) : state.rawItems;
+        if (trimIdx > 0) state.rawItems = trimmedRaw;
+
+        const sessionStatus = resolveStatus(state, st);
+        const foldOpts = getFoldOptions(state, sessionStatus);
+        const segs = buildInitialFoldedSegments(trimmedRaw, {
+          seqBase: truncatedHead ? TAIL_SEQ_BASE : 0,
+          foldOpts,
+          sessionStatus,
+        });
+
+        const hasUser = trimmedRaw.some((it) => it?.kind === "user");
+        const hasReplyOrProc = segs.timeline.some((it) => it?.kind === "assistant" || it?.kind === "process_group");
+        const enoughItems = segs.timeline.length >= effLimit && hasUser && hasReplyOrProc;
+
+        chosenState = state;
+        chosenSegs = segs;
+        chosenParsedEnd = parsedEndOffset;
+        chosenTruncatedHead = truncatedHead;
+        chosenReachedMaxTail = isLastStep;
+
+        if (!truncatedHead || enoughItems || isLastStep) {
+          break;
+        }
+      }
+
+      const summary = finalizeSession(chosenState, {
+        st,
+        hasTruncatedHead: chosenTruncatedHead,
+        foldedTimeline: chosenSegs.timeline,
+      });
+      summary._partialTail = chosenTruncatedHead;
+
+      if (cacheKey) {
+        touchTailHotCache(cacheKey, {
+          filePath,
+          ino,
+          size: st.size,
+          mtimeMs: st.mtimeMs,
+          lastParsedOffset: chosenParsedEnd,
+          hasTruncatedHead: chosenTruncatedHead,
+          reachedMaxTail: chosenReachedMaxTail,
+          timelineCount: chosenSegs.timeline.length,
+          parserState: chosenState,
+          frozenItems: chosenSegs.frozenItems,
+          activeTurnStartIdx: chosenSegs.activeTurnStartIdx,
+          frozenGroupCount: chosenSegs.frozenGroupCount,
+          nextSeq: chosenSegs.nextSeq,
+          lastTurnSeqMap: chosenSegs.lastTurnSeqMap,
+          summary,
+        });
+      }
+      return { ...summary };
+    }
+
+    // 4. Full streaming parse (file <= 512 KB OR explicit full parse requested)
+    const state = createParserState(null);
+    const parsedEndOffset = streamFdLinesWithOffset(fd, st.size, (line) => processLine(line, state));
+    const sessionStatus = resolveStatus(state, st);
+    const foldOpts = getFoldOptions(state, sessionStatus);
+    const segs = buildInitialFoldedSegments(state.rawItems, {
+      seqBase: 0,
+      foldOpts,
+      sessionStatus,
+    });
+    const summary = finalizeSession(state, {
+      st,
+      hasTruncatedHead: false,
+      foldedTimeline: segs.timeline,
+    });
+    summary._partialTail = false;
+
+    if (cacheKey) {
+      touchTailHotCache(cacheKey, {
+        filePath,
+        ino,
+        size: st.size,
+        mtimeMs: st.mtimeMs,
+        lastParsedOffset: parsedEndOffset,
+        hasTruncatedHead: false,
+        reachedMaxTail: true,
+        timelineCount: segs.timeline.length,
+        parserState: state,
+        frozenItems: segs.frozenItems,
+        activeTurnStartIdx: segs.activeTurnStartIdx,
+        frozenGroupCount: segs.frozenGroupCount,
+        nextSeq: segs.nextSeq,
+        lastTurnSeqMap: segs.lastTurnSeqMap,
+        summary,
+      });
+    }
+    return { ...summary };
+  } catch {
+    return null;
+  } finally {
+    if (fd >= 0) {
+      try { closeSync(fd); } catch {}
+    }
+  }
 }
 
 export function withSummaryCache(cacheKey, mtimeMs, needFull, compute) {
@@ -259,11 +870,11 @@ export function getSqliteSync() {
   return cachedSqliteModule;
 }
 
-export function sliceTurnsPageInMemory(allTurns, { before = 0, limit = 30 } = {}) {
+export function sliceTurnsPageInMemory(allTurns, { before = 0, limit = DEFAULT_DETAIL_PAGE_LIMIT } = {}) {
   const list = Array.isArray(allTurns) ? allTurns : [];
   const indexed = list.map((t, idx) => ({ ...t, seq: Number(t.seq) || idx + 1 }));
   const totalTurns = indexed.length;
-  const pageLimit = Math.max(1, Math.min(200, Number(limit) || 30));
+  const pageLimit = Math.max(1, Math.min(200, Number(limit) || DEFAULT_DETAIL_PAGE_LIMIT));
   const cursorBefore = Number(before) || 0;
   const filtered = cursorBefore > 0 ? indexed.filter((t) => t.seq < cursorBefore) : indexed;
   const timeline = filtered.slice(-pageLimit);
@@ -276,6 +887,7 @@ export function sliceTurnsPageInMemory(allTurns, { before = 0, limit = 30 } = {}
     oldestSeq,
     newestSeq,
     hasOlder: olderCount > 0,
+    hasMore: olderCount > 0,
     olderCount,
   };
 }

@@ -28,6 +28,7 @@ export function stripTimelineStepPayloads(timeline) {
 
   const slimTimeline = list.map((item) => {
     if (!item || item.kind !== "process_group") return item;
+    const isSettledGroup = Boolean(item.settled && !item.active);
     const steps = Array.isArray(item.steps) ? item.steps : [];
     const slimSteps = steps.map((step) => {
       if (!step) return step;
@@ -36,7 +37,9 @@ export function stripTimelineStepPayloads(timeline) {
       if (step.stepKind === "thinking") {
         const fullText = String(step.text || "");
         const payloadBytes = Buffer.byteLength(fullText, "utf8");
-        const isLarge = fullText.length > THINKING_INLINE_LIMIT;
+        const inlineLimit = isSettledGroup ? 0 : THINKING_INLINE_LIMIT;
+        const preview = step.preview || fullText.slice(0, 120);
+        const keepInline = !isSettledGroup && fullText.length <= inlineLimit;
         if (stepId && fullText) {
           detailsByStepId.set(stepId, {
             stepId,
@@ -48,9 +51,9 @@ export function stripTimelineStepPayloads(timeline) {
         return {
           stepKind: "thinking",
           stepId,
-          preview: step.preview || fullText.slice(0, 120),
-          ...(isLarge ? {} : { text: fullText }),
-          hasDetail: Boolean(fullText && (isLarge || fullText.length > String(step.preview || "").length)),
+          preview,
+          ...(keepInline ? { text: fullText } : {}),
+          hasDetail: Boolean(fullText && (!keepInline || fullText.length > String(preview || "").length)),
           payloadBytes,
           time: step.time || "",
         };
@@ -59,11 +62,14 @@ export function stripTimelineStepPayloads(timeline) {
       if (step.stepKind === "commentary") {
         const fullText = String(step.text || "");
         const payloadBytes = Buffer.byteLength(fullText, "utf8");
-        const isLarge = fullText.length > COMMENTARY_INLINE_LIMIT;
-        let excerpt = fullText.slice(0, 520);
-        if (isLarge) {
+        const inlineLimit = isSettledGroup ? 200 : COMMENTARY_INLINE_LIMIT;
+        const previewCap = isSettledGroup ? 240 : 520;
+        const minNlBreak = isSettledGroup ? 90 : 180;
+        const isLarge = fullText.length > inlineLimit;
+        let excerpt = fullText.slice(0, previewCap);
+        if (fullText.length > previewCap) {
           const lastNl = excerpt.lastIndexOf("\n");
-          if (lastNl > 180) excerpt = excerpt.slice(0, lastNl);
+          if (lastNl > minNlBreak) excerpt = excerpt.slice(0, lastNl);
           const fenceCount = (excerpt.match(/```/g) || []).length;
           if (fenceCount % 2 === 1) excerpt += "\n```";
         }
@@ -171,6 +177,7 @@ export function stripTimelineStepPayloads(timeline) {
         });
       }
 
+      const hasStats = step.stats && typeof step.stats === "object" && Object.keys(step.stats).length > 0;
       return {
         stepKind: "tool",
         stepId,
@@ -182,16 +189,16 @@ export function stripTimelineStepPayloads(timeline) {
         title: step.title || step.name || "",
         target: step.target || step.summary || "",
         summary: step.summary || step.target || step.name || "",
-        suffix: step.suffix || "",
-        stats: step.stats || {},
+        ...(step.suffix ? { suffix: step.suffix } : {}),
+        ...(hasStats ? { stats: step.stats } : {}),
         ...(step.openFilePath ? { openFilePath: step.openFilePath } : {}),
-        diffAdded: Number(step.diffAdded || 0),
-        diffRemoved: Number(step.diffRemoved || 0),
-        exitCode: step.exitCode ?? null,
+        ...(Number(step.diffAdded || 0) > 0 ? { diffAdded: Number(step.diffAdded) } : {}),
+        ...(Number(step.diffRemoved || 0) > 0 ? { diffRemoved: Number(step.diffRemoved) } : {}),
+        ...(step.exitCode !== null && step.exitCode !== undefined ? { exitCode: step.exitCode } : {}),
         durationMs: Number(step.durationMs || 0),
         status: step.status || "ok",
         ...(step.recovered ? { recovered: true } : {}),
-        isDiff: Boolean(step.isDiff),
+        ...(step.isDiff ? { isDiff: true } : {}),
         hasDetail,
         payloadBytes,
         time: step.time || "",

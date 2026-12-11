@@ -5,6 +5,7 @@ import { chmod, lstat, readdir, readFile, realpath, stat, writeFile } from "node
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 
 import {
   detectAuthPageLanguage,
@@ -14,7 +15,7 @@ import {
 import { discoverLocalSkills } from "../core/context-discovery.js";
 import { isPathInside } from "../core/config.js";
 import { renderPortalPageHtml } from "../core/portal-page.js";
-import { sendJson } from "../core/protocol.js";
+import { corsHeaders } from "../core/protocol.js";
 import { getUnifiedUpdateStatus } from "../core/updater-client.js";
 import {
   createAttachmentStore,
@@ -36,6 +37,7 @@ import {
 import { renderQrSvg } from "./qr.js";
 import { createSessionStreamManager } from "./session-stream.js";
 import { createSessionController } from "./sessions.js";
+import { DEFAULT_DETAIL_PAGE_LIMIT } from "./sessions/io-cache.js";
 import { createShellManager } from "./shell-manager.js";
 import { createUiStaticAssets, UI_STATIC_ASSET_DEFS } from "./static-assets.js";
 import { parseSessionFilterValues } from "./ui-db.js";
@@ -50,6 +52,38 @@ const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
 const MAX_DIFF_CHARS = 160 * 1024;
 const MAX_ENV_SECRET_VALUE_BYTES = 32 * 1024;
 const ENV_SECRET_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const GZIP_MIN_BYTES = 2048;
+
+function mergeVaryHeader(existingVary, token) {
+  const raw = String(existingVary || "").trim();
+  if (!raw) return token;
+  const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  if (parts.some((p) => p.toLowerCase() === token.toLowerCase())) return raw;
+  return `${raw}, ${token}`;
+}
+
+export function sendJson(res, statusCode, payload, extraHeaders = {}, req = res?.req) {
+  const jsonBuf = Buffer.from(JSON.stringify(payload), "utf8");
+  const acceptEnc = String(req?.headers?.["accept-encoding"] || "");
+  const headers = {
+    ...corsHeaders(),
+    "content-type": "application/json; charset=utf-8",
+    ...extraHeaders,
+  };
+  if (req?.method !== "HEAD" && jsonBuf.length > GZIP_MIN_BYTES && /\bgzip\b/i.test(acceptEnc)) {
+    const gz = zlib.gzipSync(jsonBuf, { level: 6 });
+    const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === "vary") || "Vary";
+    headers[varyKey] = mergeVaryHeader(headers[varyKey], "Accept-Encoding");
+    headers["Content-Encoding"] = "gzip";
+    headers["Content-Length"] = String(gz.length);
+    res.writeHead(statusCode, headers);
+    res.end(gz);
+    return;
+  }
+  headers["Content-Length"] = String(jsonBuf.length);
+  res.writeHead(statusCode, headers);
+  res.end(jsonBuf);
+}
 
 function formatEnvSecretValue(value) {
   const raw = String(value ?? "");
@@ -553,6 +587,9 @@ export function createUiRouter({
   }
 
   async function handle(req, res, url) {
+    if (res && !res.req) {
+      try { res.req = req; } catch {}
+    }
     syncSecretRotationState();
     const pathname = url.pathname;
 
@@ -766,7 +803,7 @@ export function createUiRouter({
         }
         const before = Number(url.searchParams.get("before") || 0) || 0;
         const rawLimit = Number(url.searchParams.get("limit") || 0);
-        const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 30;
+        const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : DEFAULT_DETAIL_PAGE_LIMIT;
         const version = String(url.searchParams.get("version") || "");
         const includeStepDetails = url.searchParams.get("includeStepDetails") === "1";
         const detail = sessionCtl.getSessionDetail(detailId, { before, limit, version, includeStepDetails });

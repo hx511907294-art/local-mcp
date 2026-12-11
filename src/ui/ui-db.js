@@ -505,13 +505,13 @@ export function openUiDb(dbPath) {
     }
   }
 
-  function getSessionTurnsPage(id, { before = 0, limit = 30 } = {}) {
+  function getSessionTurnsPage(id, { before = 0, limit = 15 } = {}) {
     if (closed || !id) {
-      return { timeline: [], totalTurns: 0, oldestSeq: 0, newestSeq: 0, hasOlder: false, olderCount: 0 };
+      return { timeline: [], totalTurns: 0, oldestSeq: 0, newestSeq: 0, hasOlder: false, hasMore: false, olderCount: 0 };
     }
     const row = db.prepare("SELECT total_turns FROM sessions WHERE id = ?").get(id);
     const totalTurns = Number(row?.total_turns || 0);
-    const pageLimit = Math.max(1, Math.min(200, Number(limit) || 30));
+    const pageLimit = Math.max(1, Math.min(200, Number(limit) || 15));
     const cursorBefore = Number(before) || 0;
 
     const rawRows =
@@ -539,6 +539,7 @@ export function openUiDb(dbPath) {
       oldestSeq,
       newestSeq,
       hasOlder: olderCount > 0,
+      hasMore: olderCount > 0,
       olderCount,
     };
   }

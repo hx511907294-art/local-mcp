@@ -10,10 +10,12 @@ import {
 } from "../tool-normalizer.js";
 import {
   ACTIVE_MTIME_WINDOW_MS,
+  DEFAULT_DETAIL_PAGE_LIMIT,
   MAX_SESSIONS_PER_ENGINE,
   buildSessionSummary,
   extractContentText,
   foldTimelineItems,
+  loadJsonlSessionOptimized,
   normalizeToolStep,
   readJsonLinesWindow,
   streamJsonLines,
@@ -22,136 +24,212 @@ import {
   withSummaryCache,
 } from "./io-cache.js";
 
+function createClaudeState({ filePath, sessionId, needFull = false, collabCtx = null, headMeta = null, existingMeta = null } = {}) {
+  return {
+    filePath,
+    sessionId,
+    needFull,
+    collabCtx,
+    existingMeta,
+    cwd: headMeta?.cwd || existingMeta?.cwd || "",
+    customTitle: headMeta?.customTitle || "",
+    firstPrompt: headMeta?.firstPrompt || "",
+    inboundCollabHint: headMeta?.inboundCollabHint || null,
+    preview: "",
+    lastTurnRole: "",
+    model: "",
+    contextTokens: 0,
+    outputTokens: 0,
+    rawItems: [],
+    toolMap: new Map(),
+    outboundCollabHints: [],
+    seenOutRefs: new Set(),
+  };
+}
+
+function processClaudeLine(line, state, isTailOrFull = true) {
+  if (!line) return;
+  let obj;
+  try { obj = JSON.parse(line); } catch { return; }
+  if (!state.cwd && obj.cwd) state.cwd = String(obj.cwd);
+  if (obj.type === "custom-title" && obj.customTitle) state.customTitle = String(obj.customTitle);
+  if (!state.firstPrompt && obj.type === "user" && obj.message?.content) {
+    const txt = extractContentText(obj.message.content);
+    if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(txt);
+    const clean = summarizeTitle(txt);
+    if (clean) state.firstPrompt = clean;
+  }
+  if (!isTailOrFull) return;
+
+  const time = obj.timestamp || "";
+  if (obj.type === "user" && obj.message) {
+    const content = obj.message.content;
+    if (Array.isArray(content) && state.needFull) {
+      for (const c of content) {
+        if (c?.type === "tool_result" && c.tool_use_id) {
+          const target = state.toolMap.get(String(c.tool_use_id));
+          if (target) {
+            const outStr = extractContentText(c.content) || String(c.content || "");
+            enrichToolStepWithOutput(target, outStr, {
+              isError: Boolean(c.is_error),
+              sanitize: sanitizeSensitiveText,
+            });
+          }
+        }
+      }
+    }
+    const isToolResultOnly =
+      Array.isArray(content) && content.length > 0 && content.every((c) => c?.type === "tool_result");
+    if (!isToolResultOnly) {
+      const txt = stripInjectedXml(extractContentText(content));
+      if (txt) {
+        state.lastTurnRole = "user";
+        state.preview = txt.replace(/\s+/g, " ").slice(0, 140);
+        if (!state.inboundCollabHint) state.inboundCollabHint = parseInboundCollabHeader(txt);
+        if (state.needFull) state.rawItems.push({ kind: "user", text: txt, time });
+      }
+    }
+  } else if (obj.type === "assistant" && obj.message) {
+    if (obj.message.model) state.model = String(obj.message.model);
+    const u = obj.message.usage;
+    if (u && typeof u === "object") {
+      const inTok =
+        Number(u.input_tokens || 0) +
+        Number(u.cache_read_input_tokens || 0) +
+        Number(u.cache_creation_input_tokens || 0);
+      if (inTok > 0) state.contextTokens = inTok;
+      if (Number(u.output_tokens || 0) > 0) state.outputTokens = Number(u.output_tokens);
+    }
+    const content = obj.message.content;
+    if (Array.isArray(content)) {
+      const hasToolUse = content.some((b) => b?.type === "tool_use");
+      for (const block of content) {
+        if (block?.type === "thinking" && block.thinking && state.needFull) {
+          state.rawItems.push({ kind: "thinking", text: block.thinking, time });
+        } else if (block?.type === "tool_use") {
+          state.lastTurnRole = "tool_use";
+          if (state.outboundCollabHints.length < 6) {
+            const cHint = extractCollabHintFromCall(block.name, block.input);
+            if (cHint && !state.seenOutRefs.has(cHint.targetRef)) {
+              state.seenOutRefs.add(cHint.targetRef);
+              state.outboundCollabHints.push(cHint);
+            }
+          }
+          if (state.needFull) {
+            const step = normalizeToolStep(
+              {
+                id: block.id || "",
+                name: block.name || "tool",
+                arguments: block.input || {},
+                time,
+              },
+              state.cwd
+            );
+            const toolItem = { kind: "tool", ...step };
+            state.rawItems.push(toolItem);
+            if (toolItem.id) state.toolMap.set(toolItem.id, toolItem);
+          }
+        } else if (block?.type === "text" && block.text) {
+          const clean = stripInjectedXml(block.text);
+          if (clean) {
+            state.lastTurnRole = "assistant";
+            state.preview = clean.replace(/\s+/g, " ").slice(0, 140);
+            if (state.needFull) {
+              state.rawItems.push({
+                kind: "assistant",
+                text: clean,
+                isStageReply: hasToolUse,
+                time,
+              });
+            }
+          }
+        }
+      }
+    } else if (typeof content === "string") {
+      const clean = stripInjectedXml(content);
+      if (clean) {
+        state.lastTurnRole = "assistant";
+        state.preview = clean.replace(/\s+/g, " ").slice(0, 140);
+        if (state.needFull) state.rawItems.push({ kind: "assistant", text: clean, time });
+      }
+    }
+  }
+}
+
+function resolveClaudeStatus(state, mtimeMs) {
+  const ageMs = Date.now() - mtimeMs;
+  const claudeTerminalDone = state.lastTurnRole === "assistant";
+  const status =
+    ageMs < ACTIVE_MTIME_WINDOW_MS && (state.lastTurnRole === "user" || state.lastTurnRole === "tool_use")
+      ? "running"
+      : "ready";
+  return { status, claudeTerminalDone };
+}
+
+function finalizeClaudeState(state, { mtimeMs, size = 0, foldedTimeline } = {}) {
+  const fullId = `claude:${state.sessionId}`;
+  const { status, claudeTerminalDone } = resolveClaudeStatus(state, mtimeMs);
+  const title =
+    summarizeTitle(state.customTitle) ||
+    state.firstPrompt ||
+    state.existingMeta?.title ||
+    (state.cwd ? `${path.basename(state.cwd)} · ${state.sessionId.slice(0, 8)}` : `Claude ${state.sessionId.slice(0, 8)}`);
+
+  const effModel = state.model || state.existingMeta?.usage?.model || "";
+  const effCtx = state.contextTokens || state.existingMeta?.usage?.contextTokens || 0;
+  const effOut = state.outputTokens || state.existingMeta?.usage?.outputTokens || 0;
+
+  const usage =
+    effModel || effCtx > 0 || effOut > 0
+      ? {
+          ...(effModel ? { model: effModel } : {}),
+          ...(effCtx > 0 ? { contextTokens: effCtx } : {}),
+          ...(effCtx > 0 ? { contextWindow: 200000 } : {}),
+          ...(effOut > 0 ? { outputTokens: effOut } : {}),
+        }
+      : undefined;
+
+  return buildSessionSummary({
+    engine: "claude",
+    sessionId: state.sessionId,
+    title,
+    cwd: state.cwd,
+    status,
+    mtimeMs,
+    sourcePath: state.filePath,
+    sourceMtimeMs: mtimeMs,
+    sourceSize: size,
+    preview: state.preview,
+    usage,
+    canReply: true,
+    canStop: false,
+    timeline: state.needFull
+      ? foldedTimeline !== undefined
+        ? foldedTimeline
+        : foldTimelineItems(state.rawItems, {
+            maxItems: 0,
+            sessionStatus: status,
+            cwd: state.cwd,
+            collabCtx: state.collabCtx,
+            currentSessionId: fullId,
+          })
+      : undefined,
+    extra: {
+      ...(claudeTerminalDone ? { _logTerminalDone: true } : {}),
+      ...(state.inboundCollabHint?.fromRef ? { inboundCollabHint: state.inboundCollabHint } : {}),
+      ...(state.outboundCollabHints.length > 0 ? { outboundCollabHints: state.outboundCollabHints } : {}),
+    },
+  });
+}
+
 export function parseSingleClaudeJsonl(f, { sessionId, needFull = false, collabCtx = null } = {}) {
-  const fullId = `claude:${sessionId}`;
   return withSummaryCache(`claude:${f.full}`, f.mtimeMs, needFull, () => {
-    let cwd = "";
-    let customTitle = "";
-    let firstPrompt = "";
-    let inboundCollabHint = null;
-    let preview = "";
-    let lastTurnRole = "";
-    let model = "";
-    let contextTokens = 0;
-    let outputTokens = 0;
-    const rawItems = [];
-    const toolMap = new Map();
-    const outboundCollabHints = [];
-    const seenOutRefs = new Set();
+    const state = createClaudeState({ filePath: f.full, sessionId, needFull, collabCtx });
     let resolvedMtime = Number(f.mtimeMs) || 0;
     let resolvedSize = Number(f.size) || 0;
 
-    const processLine = (line, isTailOrFull = true) => {
-      if (!line) return;
-      let obj;
-      try { obj = JSON.parse(line); } catch { return; }
-      if (!cwd && obj.cwd) cwd = String(obj.cwd);
-      if (obj.type === "custom-title" && obj.customTitle) customTitle = String(obj.customTitle);
-      if (!firstPrompt && obj.type === "user" && obj.message?.content) {
-        const txt = extractContentText(obj.message.content);
-        if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(txt);
-        const clean = summarizeTitle(txt);
-        if (clean) firstPrompt = clean;
-      }
-      if (!isTailOrFull) return;
-
-      const time = obj.timestamp || "";
-      if (obj.type === "user" && obj.message) {
-        const content = obj.message.content;
-        if (Array.isArray(content) && needFull) {
-          for (const c of content) {
-            if (c?.type === "tool_result" && c.tool_use_id) {
-              const target = toolMap.get(String(c.tool_use_id));
-              if (target) {
-                const outStr = extractContentText(c.content) || String(c.content || "");
-                enrichToolStepWithOutput(target, outStr, {
-                  isError: Boolean(c.is_error),
-                  sanitize: sanitizeSensitiveText,
-                });
-              }
-            }
-          }
-        }
-        const isToolResultOnly =
-          Array.isArray(content) && content.length > 0 && content.every((c) => c?.type === "tool_result");
-        if (!isToolResultOnly) {
-          const txt = stripInjectedXml(extractContentText(content));
-          if (txt) {
-            lastTurnRole = "user";
-            preview = txt.replace(/\s+/g, " ").slice(0, 140);
-            if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(txt);
-            if (needFull) rawItems.push({ kind: "user", text: txt, time });
-          }
-        }
-      } else if (obj.type === "assistant" && obj.message) {
-        if (obj.message.model) model = String(obj.message.model);
-        const u = obj.message.usage;
-        if (u && typeof u === "object") {
-          const inTok =
-            Number(u.input_tokens || 0) +
-            Number(u.cache_read_input_tokens || 0) +
-            Number(u.cache_creation_input_tokens || 0);
-          if (inTok > 0) contextTokens = inTok;
-          if (Number(u.output_tokens || 0) > 0) outputTokens = Number(u.output_tokens);
-        }
-        const content = obj.message.content;
-        if (Array.isArray(content)) {
-          const hasToolUse = content.some((b) => b?.type === "tool_use");
-          for (const block of content) {
-            if (block?.type === "thinking" && block.thinking && needFull) {
-              rawItems.push({ kind: "thinking", text: block.thinking, time });
-            } else if (block?.type === "tool_use") {
-              lastTurnRole = "tool_use";
-              if (outboundCollabHints.length < 6) {
-                const cHint = extractCollabHintFromCall(block.name, block.input);
-                if (cHint && !seenOutRefs.has(cHint.targetRef)) {
-                  seenOutRefs.add(cHint.targetRef);
-                  outboundCollabHints.push(cHint);
-                }
-              }
-              if (needFull) {
-                const step = normalizeToolStep(
-                  {
-                    id: block.id || "",
-                    name: block.name || "tool",
-                    arguments: block.input || {},
-                    time,
-                  },
-                  cwd
-                );
-                const toolItem = { kind: "tool", ...step };
-                rawItems.push(toolItem);
-                if (toolItem.id) toolMap.set(toolItem.id, toolItem);
-              }
-            } else if (block?.type === "text" && block.text) {
-              const clean = stripInjectedXml(block.text);
-              if (clean) {
-                lastTurnRole = "assistant";
-                preview = clean.replace(/\s+/g, " ").slice(0, 140);
-                if (needFull) {
-                  rawItems.push({
-                    kind: "assistant",
-                    text: clean,
-                    isStageReply: hasToolUse,
-                    time,
-                  });
-                }
-              }
-            }
-          }
-        } else if (typeof content === "string") {
-          const clean = stripInjectedXml(content);
-          if (clean) {
-            lastTurnRole = "assistant";
-            preview = clean.replace(/\s+/g, " ").slice(0, 140);
-            if (needFull) rawItems.push({ kind: "assistant", text: clean, time });
-          }
-        }
-      }
-    };
-
     if (needFull) {
-      const st = streamJsonLines(f.full, (line) => processLine(line, true));
+      const st = streamJsonLines(f.full, (line) => processClaudeLine(line, state, true));
       if (st.mtimeMs) resolvedMtime = st.mtimeMs;
       if (st.size >= 0) resolvedSize = st.size;
     } else {
@@ -161,65 +239,20 @@ export function parseSingleClaudeJsonl(f, { sessionId, needFull = false, collabC
       });
       if (win.mtimeMs) resolvedMtime = win.mtimeMs;
       if (win.size >= 0) resolvedSize = win.size;
-      for (const line of win.headLines) processLine(line, false);
-      for (const line of win.tailLines) processLine(line, true);
+      for (const line of win.headLines) processClaudeLine(line, state, false);
+      for (const line of win.tailLines) processClaudeLine(line, state, true);
     }
 
-    const ageMs = Date.now() - resolvedMtime;
-    const claudeTerminalDone = lastTurnRole === "assistant";
-    const status =
-      ageMs < ACTIVE_MTIME_WINDOW_MS && (lastTurnRole === "user" || lastTurnRole === "tool_use")
-        ? "running"
-        : "ready";
-
-    const title =
-      summarizeTitle(customTitle) ||
-      firstPrompt ||
-      (cwd ? `${path.basename(cwd)} · ${sessionId.slice(0, 8)}` : `Claude ${sessionId.slice(0, 8)}`);
-
-    const usage =
-      model || contextTokens > 0 || outputTokens > 0
-        ? {
-            ...(model ? { model } : {}),
-            ...(contextTokens > 0 ? { contextTokens } : {}),
-            ...(contextTokens > 0 ? { contextWindow: 200000 } : {}),
-            ...(outputTokens > 0 ? { outputTokens } : {}),
-          }
-        : undefined;
-
-    return buildSessionSummary({
-      engine: "claude",
-      sessionId,
-      title,
-      cwd,
-      status,
-      mtimeMs: resolvedMtime,
-      sourcePath: f.full,
-      sourceMtimeMs: resolvedMtime,
-      sourceSize: resolvedSize,
-      preview,
-      usage,
-      canReply: true,
-      canStop: false,
-      timeline: needFull
-        ? foldTimelineItems(rawItems, {
-            maxItems: 0,
-            sessionStatus: status,
-            cwd,
-            collabCtx,
-            currentSessionId: fullId,
-          })
-        : undefined,
-      extra: {
-        ...(claudeTerminalDone ? { _logTerminalDone: true } : {}),
-        ...(inboundCollabHint?.fromRef ? { inboundCollabHint } : {}),
-        ...(outboundCollabHints.length > 0 ? { outboundCollabHints } : {}),
-      },
-    });
+    return finalizeClaudeState(state, { mtimeMs: resolvedMtime, size: resolvedSize });
   });
 }
 
-export function loadClaudeSessionDetail(homeDir, sessionId, existingMeta = null, { collabCtx = null } = {}) {
+export function loadClaudeSessionDetail(
+  homeDir,
+  sessionId,
+  existingMeta = null,
+  { collabCtx = null, tailOnly = false, tailLimit = DEFAULT_DETAIL_PAGE_LIMIT, allowIncremental = true } = {}
+) {
   let filePath = existingMeta?.sourcePath || "";
   if (filePath && !existsSync(filePath)) filePath = "";
   if (!filePath) {
@@ -238,8 +271,48 @@ export function loadClaudeSessionDetail(homeDir, sessionId, existingMeta = null,
   }
   if (!filePath) return null;
   try {
-    const st = statSync(filePath);
-    const base = parseSingleClaudeJsonl({ full: filePath, name: path.basename(filePath), mtimeMs: st.mtimeMs, size: st.size }, { sessionId, needFull: true, collabCtx });
+    const base = loadJsonlSessionOptimized({
+      cacheKey: `claude:${filePath}`,
+      filePath,
+      tailOnly,
+      tailLimit,
+      allowIncremental,
+      headBytes: 65536,
+      createHeadMeta: () => ({
+        cwd: existingMeta?.cwd || "",
+        customTitle: "",
+        firstPrompt: "",
+        inboundCollabHint: null,
+        done: false,
+      }),
+      extractHeadLine: (line, headMeta) => {
+        try {
+          const obj = JSON.parse(line);
+          if (!headMeta.cwd && obj.cwd) headMeta.cwd = String(obj.cwd);
+          if (obj.type === "custom-title" && obj.customTitle) headMeta.customTitle = String(obj.customTitle);
+          if (!headMeta.firstPrompt && obj.type === "user" && obj.message?.content) {
+            const txt = extractContentText(obj.message.content);
+            if (!headMeta.inboundCollabHint) headMeta.inboundCollabHint = parseInboundCollabHeader(txt);
+            const clean = summarizeTitle(txt);
+            if (clean) headMeta.firstPrompt = clean;
+          }
+          if (headMeta.cwd && (headMeta.customTitle || headMeta.firstPrompt)) headMeta.done = true;
+        } catch {}
+      },
+      createParserState: (headMeta) =>
+        createClaudeState({ filePath, sessionId, needFull: true, collabCtx, headMeta, existingMeta }),
+      processLine: (line, state) => processClaudeLine(line, state, true),
+      resolveStatus: (state, st) => resolveClaudeStatus(state, st.mtimeMs).status,
+      getFoldOptions: (state, status) => ({
+        sessionStatus: status,
+        cwd: state.cwd,
+        collabCtx,
+        currentSessionId: `claude:${sessionId}`,
+      }),
+      finalizeSession: (state, { st, foldedTimeline }) =>
+        finalizeClaudeState(state, { mtimeMs: st.mtimeMs, size: st.size, foldedTimeline }),
+    });
+    if (!base) return null;
     const claudeInboxRoot = path.join(homeDir, ".local-mcp", "mesh-inbox", "claude");
     const armed = readArmedEngineSession("claude", sessionId, { inboxRoot: claudeInboxRoot });
     return {

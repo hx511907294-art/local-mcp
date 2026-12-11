@@ -1,7 +1,7 @@
 import { existsSync, statSync, watch } from "node:fs";
 import path from "node:path";
 
-import { readByteSlice } from "./sessions/io-cache.js";
+import { DEFAULT_DETAIL_PAGE_LIMIT, readByteSlice } from "./sessions/io-cache.js";
 
 const APPEND_TAIL_RE = /\.(?:jsonl|log|txt)$/i;
 
@@ -49,7 +49,9 @@ export function buildSessionDeltaEvent(session, reason = "delta") {
     oldestSeq: Number(session.oldestSeq || (timeline[0]?.seq ?? 0)),
     newestSeq: Number(session.newestSeq || (timeline[timeline.length - 1]?.seq ?? 0)),
     hasOlder: Boolean(session.hasOlder),
+    hasMore: Boolean(session.hasMore ?? session.hasOlder),
     olderCount: Number(session.olderCount || 0),
+    ...(session.partialTail ? { partialTail: true } : {}),
     tailItems,
     reason,
     time: new Date().toISOString(),
@@ -204,7 +206,7 @@ export function createSessionStreamManager({
         fileChanged || forceBypassCache || !w.lastSentSig || Boolean(sourceInfo?.activeTaskId);
       if (shouldQueryDetail) {
         const detailRes = sessionCtl.getSessionDetail(w.sessionId, {
-          limit: 30,
+          limit: DEFAULT_DETAIL_PAGE_LIMIT,
           bypassTurnCache: Boolean(fileChanged || forceBypassCache),
           version: fileChanged || forceBypassCache ? "" : w.lastVersion,
         });

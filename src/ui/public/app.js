@@ -35,6 +35,17 @@ import {
   TOAST_EXIT_ANIM_MS,
 } from "/assets/toast-queue.js";
 import {
+  captureTimelineReadingAnchor,
+  getReadingAnchor as getStoredReadingAnchor,
+  getWorkspaceProjectContext as getStoredWorkspaceProjectContext,
+  loadReadingAnchorsMap,
+  loadWorkspaceContextsMap,
+  resolveWorkspaceContextKey,
+  restoreTimelineReadingPosition,
+  setReadingAnchor as setStoredReadingAnchor,
+  updateWorkspaceProjectContext as updateStoredWorkspaceProjectContext,
+} from "/assets/session-context-helpers.js";
+import {
   formatAskReplyText,
   renderInboundCollabMarkup,
   renderPendingAskCardMarkup,
@@ -226,7 +237,8 @@ function applyEffectivePaneWidths() {
   bodyEl.style.setProperty("--right-w", `${right}px`);
 }
 
-const MAX_DETAIL_CACHE = 40;
+const MAX_DETAIL_CACHE = 120;
+const DEFAULT_DETAIL_LIMIT = 15;
 const MAX_MD_CACHE = 800;
 const MODEL_PREFS_KEY = "lmcp_ui_model_prefs";
 const EFFORT_PREFS_KEY = "lmcp_ui_effort_prefs";
@@ -255,6 +267,26 @@ function loadHiddenSessionSet() {
 }
 
 const TOGGLED_GROUPS_STORAGE_KEY = "lmcp_ui_toggled_groups";
+
+function normalizeRightTab(raw) {
+  return raw === "diff" || raw === "shell" ? raw : "files";
+}
+
+function getSafeSessionStorage() {
+  try {
+    return typeof sessionStorage !== "undefined" ? sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function getSafeLocalStorage() {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
 
 function loadUserToggledGroups() {
   const map = new Map();
@@ -327,7 +359,7 @@ const state = {
   leftWidth: readStoredWidth(LEFT_W_STORAGE_KEY),
   rightWidth: readStoredWidth(RIGHT_W_STORAGE_KEY),
   rightPanelOpen: localStorage.getItem("lmcp_ui_right_open") === "1",
-  rightTab: localStorage.getItem("lmcp_ui_right_tab") || "files",
+  rightTab: normalizeRightTab(localStorage.getItem("lmcp_ui_right_tab") || "files"),
   openCombo: "",
   openComboFromPlus: false,
   comboQuery: "",
@@ -359,12 +391,14 @@ const state = {
   stopping: false,
   filesCwd: "",
   filesSub: "",
+  filesProjectKey: "",
   filesEntries: [],
   filesLoading: false,
   filesError: "",
   openFile: null,
   fileViewMode: "preview",
   openFileHighlight: null,
+  pendingRightScroll: null,
   fileEditing: false,
   fileDraft: "",
   fileSaving: false,
@@ -414,6 +448,9 @@ const state = {
 const detailCache = new Map();
 const markdownHtmlCache = new Map();
 const inflightPrefetch = new Set();
+const prefetchCooldown = new Map();
+const readingAnchorMemMap = loadReadingAnchorsMap(getSafeSessionStorage());
+const workspaceContextMemMap = loadWorkspaceContextsMap(getSafeLocalStorage());
 
 let sseSource = null;
 let sseSubscribedSessionId = "";
@@ -421,8 +458,12 @@ let pendingSelectionDeltaDetail = null;
 let loadSeq = 0;
 let detailAbort = null;
 let olderAbort = null;
+let activePrefetchCtl = null;
+let activePrefetchId = "";
 let detailSkeletonTimer = null;
 let prefetchTimer = null;
+let anchorPersistTimer = null;
+let rightScrollPersistTimer = null;
 let filterRefreshTimer = null;
 let quoteDebounceTimer = null;
 let searchDebounceTimer = null;
@@ -449,11 +490,20 @@ function getDetailCache(sessionId) {
 
 function putDetailCache(sessionId, patch = {}) {
   if (!sessionId) return null;
-  const prev = detailCache.get(sessionId) || { session: null, scrollTop: null, stickyBottom: true };
+  const savedAnchor = getStoredReadingAnchor(getSafeSessionStorage(), readingAnchorMemMap, sessionId);
+  const prev = detailCache.get(sessionId) || {
+    session: null,
+    scrollTop: savedAnchor?.scrollTop ?? null,
+    stickyBottom: savedAnchor ? savedAnchor.stickyBottom !== false : true,
+    anchorKey: savedAnchor?.anchorKey || "",
+    anchorOffset: savedAnchor?.anchorOffset || 0,
+  };
   const next = {
     session: patch.session !== undefined ? patch.session : prev.session,
     scrollTop: patch.scrollTop !== undefined ? patch.scrollTop : prev.scrollTop,
     stickyBottom: patch.stickyBottom !== undefined ? patch.stickyBottom : prev.stickyBottom,
+    anchorKey: patch.anchorKey !== undefined ? patch.anchorKey : prev.anchorKey,
+    anchorOffset: patch.anchorOffset !== undefined ? patch.anchorOffset : prev.anchorOffset,
   };
   detailCache.delete(sessionId);
   detailCache.set(sessionId, next);
@@ -463,6 +513,51 @@ function putDetailCache(sessionId, patch = {}) {
     else break;
   }
   return next;
+}
+
+function getSessionReadingAnchor(sessionId) {
+  if (!sessionId) return null;
+  const stored = getStoredReadingAnchor(getSafeSessionStorage(), readingAnchorMemMap, sessionId);
+  const cached = detailCache.get(sessionId);
+  if (cached && (cached.scrollTop !== null || cached.anchorKey || cached.stickyBottom === false)) {
+    return {
+      scrollTop: Number(cached.scrollTop ?? stored?.scrollTop ?? 0) || 0,
+      stickyBottom: cached.stickyBottom !== false,
+      anchorKey: cached.anchorKey || stored?.anchorKey || "",
+      anchorOffset: Number(cached.anchorOffset ?? stored?.anchorOffset ?? 0) || 0,
+    };
+  }
+  return stored;
+}
+
+function persistSessionReadingAnchor(sessionId, anchorPatch = {}) {
+  if (!sessionId) return null;
+  const saved = setStoredReadingAnchor(getSafeSessionStorage(), readingAnchorMemMap, sessionId, anchorPatch);
+  if (saved) {
+    putDetailCache(sessionId, {
+      scrollTop: saved.scrollTop,
+      stickyBottom: saved.stickyBottom,
+      anchorKey: saved.anchorKey,
+      anchorOffset: saved.anchorOffset,
+    });
+  }
+  return saved;
+}
+
+function hasRenderedTimelineItems(tl, sessionId) {
+  if (!tl || !sessionId) return false;
+  if (state.activeDetail?.id !== sessionId) return false;
+  if (!Array.isArray(state.activeDetail.timeline) || state.activeDetail.timeline.length === 0) return false;
+  const inner = tl.querySelector(".timeline-inner");
+  return Boolean(inner && inner.dataset.sessionId === sessionId);
+}
+
+function captureAndPersistActiveTimelineAnchor() {
+  const sid = state.selectedId;
+  const tl = document.getElementById("timeline-region");
+  if (!hasRenderedTimelineItems(tl, sid)) return null;
+  const anchor = captureTimelineReadingAnchor(tl, { stickyBottom: state.stickyBottom });
+  return persistSessionReadingAnchor(sid, anchor);
 }
 
 function renderTurnMarkdownCached(detailId, item) {
@@ -1505,14 +1600,17 @@ function bindMobileViewportEngine() {
     if (parsed) {
       const matched = matchSessionForRoute(parsed, state.sessions);
       if (matched && matched.id !== state.selectedId) {
+        captureAndPersistActiveTimelineAnchor();
+        persistActiveRightWorkspaceState();
+        const savedAnchor = getSessionReadingAnchor(matched.id);
         state.selectedId = matched.id;
-        state.stickyBottom = true;
+        state.stickyBottom = savedAnchor ? savedAnchor.stickyBottom !== false : true;
         state.mobileDetailOpen = true;
         state.activeDetail = { ...matched, timeline: [] };
         render();
         await fetchSessionDetail(matched.id);
         render();
-        syncRightPanelForSession();
+        if (state.rightPanelOpen) void syncRightPanelForSession();
         return;
       }
     }
@@ -1583,10 +1681,17 @@ async function bootstrap() {
   state.booting = false;
   render();
   if (state.rightPanelOpen) {
-    void syncRightPanelForSession({ force: true });
+    void syncRightPanelForSession();
   }
   if (!state.quotaData) {
     void loadQuotaOverview({ refresh: false });
+  }
+  if (document.documentElement.dataset.pagehideBound !== "1") {
+    document.documentElement.dataset.pagehideBound = "1";
+    window.addEventListener("pagehide", () => {
+      captureAndPersistActiveTimelineAnchor();
+      persistActiveRightWorkspaceState();
+    });
   }
   startSse();
 }
@@ -1834,6 +1939,8 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   }
 
   if (effectiveTargetId) {
+    const savedAnchor = getSessionReadingAnchor(effectiveTargetId);
+    state.stickyBottom = savedAnchor ? savedAnchor.stickyBottom !== false : true;
     await fetchSessionDetail(effectiveTargetId, { parentSeq: seq, silent: keepExtra });
   }
   return true;
@@ -1929,7 +2036,7 @@ function abortOlderLoad() {
 async function fetchSessionDetail(sessionId, opts = {}) {
   const parentSeq = typeof opts === "number" ? opts : opts.parentSeq ?? loadSeq;
   const silent = typeof opts === "object" ? Boolean(opts.silent) : false;
-  const limit = typeof opts === "object" && opts.limit > 0 ? opts.limit : 30;
+  const limit = typeof opts === "object" && opts.limit > 0 ? opts.limit : DEFAULT_DETAIL_LIMIT;
   if (!sessionId) return { unchanged: false };
 
   if (detailAbort) {
@@ -1997,14 +2104,29 @@ async function fetchSessionDetail(sessionId, opts = {}) {
 
 async function prefetchSessionDetail(sessionId) {
   if (!sessionId || getDetailCache(sessionId)?.session || inflightPrefetch.has(sessionId)) return;
+  const lastTry = prefetchCooldown.get(sessionId) || 0;
+  if (Date.now() - lastTry < 10_000) return;
+  if (activePrefetchCtl && activePrefetchId !== sessionId) {
+    try { activePrefetchCtl.abort(); } catch {}
+  }
+  const ctl = new AbortController();
+  activePrefetchCtl = ctl;
+  activePrefetchId = sessionId;
   inflightPrefetch.add(sessionId);
+  prefetchCooldown.set(sessionId, Date.now());
   try {
-    const res = await apiFetch(`/api/ui/sessions?detail=${encodeURIComponent(sessionId)}&limit=30`);
+    const res = await apiFetch(`/api/ui/sessions?detail=${encodeURIComponent(sessionId)}&limit=${DEFAULT_DETAIL_LIMIT}`, {
+      signal: ctl.signal,
+    });
     if (res.ok && res.data?.session && !getDetailCache(sessionId)?.session) {
-      putDetailCache(sessionId, { session: res.data.session, stickyBottom: true });
+      putDetailCache(sessionId, { session: res.data.session });
     }
   } catch {} finally {
     inflightPrefetch.delete(sessionId);
+    if (activePrefetchCtl === ctl) {
+      activePrefetchCtl = null;
+      activePrefetchId = "";
+    }
   }
 }
 
@@ -2035,7 +2157,7 @@ async function loadOlderTurns(sessionId, { manual = false } = {}) {
     const qs = new URLSearchParams({
       detail: sessionId,
       before: String(beforeSeq),
-      limit: "30",
+      limit: String(DEFAULT_DETAIL_LIMIT),
     });
     const res = await apiFetch(`/api/ui/sessions?${qs.toString()}`, { signal: ctl.signal });
     if (ctl.signal.aborted || state.selectedId !== sessionId || state.activeDetail?.id !== sessionId) {
@@ -2065,7 +2187,9 @@ async function loadOlderTurns(sessionId, { manual = false } = {}) {
       timeline: [...uniqueOlder, ...(state.activeDetail.timeline || [])],
       oldestSeq: nextOldest,
       hasOlder: nextHasOlder,
+      hasMore: nextHasOlder,
       olderCount: nextOlderCount,
+      partialTail: Boolean(incoming.partialTail),
       totalTurns: Number(incoming.totalTurns || state.activeDetail.totalTurns || 0),
     };
     putDetailCache(sessionId, { session: state.activeDetail });
@@ -2091,7 +2215,8 @@ async function loadOlderTurns(sessionId, { manual = false } = {}) {
       const nextTop = manual && delta > 0 ? Math.max(0, prevTop + delta - 12) : prevTop + Math.max(0, delta);
       tl.scrollTop = nextTop;
       if (typeof tl.__setLastTop === "function") tl.__setLastTop(nextTop);
-      putDetailCache(sessionId, { scrollTop: nextTop, stickyBottom: state.stickyBottom });
+      const savedAnchor = captureTimelineReadingAnchor(tl, { stickyBottom: state.stickyBottom });
+      persistSessionReadingAnchor(sessionId, savedAnchor);
     }
   } catch (err) {
     if (ctl.signal.aborted && err?.message !== "timeout") return;
@@ -2135,9 +2260,9 @@ async function fetchStepDetail(sessionId, stepId, { force = false } = {}) {
 
 async function selectSessionById(id) {
   if (!id) return;
-  const prevTl = document.getElementById("timeline-region");
-  if (prevTl && state.selectedId) {
-    putDetailCache(state.selectedId, { scrollTop: prevTl.scrollTop, stickyBottom: state.stickyBottom });
+  if (state.selectedId && state.selectedId !== id) {
+    captureAndPersistActiveTimelineAnchor();
+    persistActiveRightWorkspaceState();
   }
   abortOlderLoad();
   clearTimeout(detailSkeletonTimer);
@@ -2155,10 +2280,11 @@ async function selectSessionById(id) {
     startSse();
   }
 
+  const savedAnchor = getSessionReadingAnchor(id);
   const cached = getDetailCache(id);
   if (cached?.session) {
     state.activeDetail = cached.session;
-    state.stickyBottom = cached.stickyBottom !== false;
+    state.stickyBottom = savedAnchor ? savedAnchor.stickyBottom !== false : cached.stickyBottom !== false;
     syncSessionUrl(cached.session);
     render();
     if (state.rightPanelOpen) void syncRightPanelForSession();
@@ -2170,7 +2296,7 @@ async function selectSessionById(id) {
     return;
   }
 
-  state.stickyBottom = true;
+  state.stickyBottom = savedAnchor ? savedAnchor.stickyBottom !== false : true;
   const summaryMatch = state.sessions.find((s) => s.id === id);
   if (summaryMatch) {
     syncSessionUrl(summaryMatch);
@@ -2178,6 +2304,9 @@ async function selectSessionById(id) {
       state.activeDetail = { ...summaryMatch, timeline: [] };
       render();
     }
+  }
+  if (state.rightPanelOpen && summaryMatch) {
+    void syncRightPanelForSession();
   }
   const res = await fetchSessionDetail(id);
   if (res?.aborted || state.selectedId !== id) return;
@@ -2213,7 +2342,41 @@ function getActiveWorkspaceCwd() {
   return state.activeDetail?.cwd || state.allowedRoots[0] || "";
 }
 
-async function loadWorkspaceFiles(cwd, sub = "") {
+function getActiveWorkspaceProjectContextKey() {
+  const detail = state.activeDetail || state.sessions.find((s) => s.id === state.selectedId) || null;
+  const cwd = detail?.cwd || state.allowedRoots[0] || "";
+  return resolveWorkspaceContextKey({
+    cwd,
+    projectKey: detail?.projectKey || "",
+    projectName: detail?.projectName || "",
+  });
+}
+
+function getRightPaneScrollEl() {
+  const pane = document.getElementById("right-pane-region");
+  if (!pane) return null;
+  return pane.querySelector(".wb-file-preview, .wb-md-preview, .wb-csv-wrap, .wb-svg-wrap, .wb-scroll");
+}
+
+function persistActiveRightWorkspaceState({ projectKeyOverride = "" } = {}) {
+  const projKey = projectKeyOverride || state.filesProjectKey || getActiveWorkspaceProjectContextKey();
+  if (!projKey) return null;
+  const scrollEl = getRightPaneScrollEl();
+  const curScrollTop = scrollEl ? Number(scrollEl.scrollTop || 0) : undefined;
+  const curScrollLeft = scrollEl ? Number(scrollEl.scrollLeft || 0) : undefined;
+  const existing = getStoredWorkspaceProjectContext(getSafeLocalStorage(), workspaceContextMemMap, projKey);
+  return updateStoredWorkspaceProjectContext(getSafeLocalStorage(), workspaceContextMemMap, projKey, {
+    cwd: state.filesCwd || getActiveWorkspaceCwd() || existing?.cwd || "",
+    filesSub: state.filesSub || "",
+    openFilePath: state.openFile?.path || "",
+    openFileRelPath: state.openFile?.relPath || "",
+    fileViewMode: state.fileViewMode || "preview",
+    previewScrollTop: curScrollTop !== undefined ? curScrollTop : existing?.previewScrollTop || 0,
+    previewScrollLeft: curScrollLeft !== undefined ? curScrollLeft : existing?.previewScrollLeft || 0,
+  });
+}
+
+async function loadWorkspaceFiles(cwd, sub = "", { preserveScroll = false } = {}) {
   if (!cwd) {
     state.filesCwd = "";
     state.filesSub = "";
@@ -2221,6 +2384,10 @@ async function loadWorkspaceFiles(cwd, sub = "") {
     state.filesError = wbCopy().filesNoCwd || "No workspace directory";
     patchRightPane();
     return;
+  }
+  const projKey = state.filesProjectKey || getActiveWorkspaceProjectContextKey();
+  if (!preserveScroll) {
+    state.pendingRightScroll = null;
   }
   state.filesLoading = true;
   state.filesError = "";
@@ -2236,6 +2403,15 @@ async function loadWorkspaceFiles(cwd, sub = "") {
     state.filesSub = res.data.relPath || "";
     state.filesEntries = Array.isArray(res.data.entries) ? res.data.entries : [];
     state.filesError = "";
+    if (projKey && !state.openFile) {
+      updateStoredWorkspaceProjectContext(getSafeLocalStorage(), workspaceContextMemMap, projKey, {
+        cwd: state.filesCwd,
+        filesSub: state.filesSub,
+        openFilePath: "",
+        openFileRelPath: "",
+        ...(preserveScroll ? {} : { previewScrollTop: 0, previewScrollLeft: 0 }),
+      });
+    }
   } else {
     state.filesEntries = [];
     state.filesError = res.data?.error || wbCopy().filesOutsideRoots || "Access denied";
@@ -2543,7 +2719,11 @@ function scrollHighlightedFileLineIntoView() {
   }
 }
 
-async function openWorkspaceFile(filePath, relPath = "", { line = 0, endLine = 0, openRightPanel = false } = {}) {
+async function openWorkspaceFile(
+  filePath,
+  relPath = "",
+  { line = 0, endLine = 0, openRightPanel = false, preferredMode = "", preserveScroll = false, silentOnError = false } = {}
+) {
   disposeWorkspaceMediaState(state.openFile);
   if (openRightPanel) {
     const wasOpen = state.rightPanelOpen;
@@ -2553,7 +2733,11 @@ async function openWorkspaceFile(filePath, relPath = "", { line = 0, endLine = 0
     localStorage.setItem("lmcp_ui_right_open", "1");
     if (isTabletViewport()) state.tabletDrawerOpen = false;
     if (!state.filesCwd) state.filesCwd = getActiveWorkspaceCwd();
+    if (!state.filesProjectKey) state.filesProjectKey = getActiveWorkspaceProjectContextKey();
     if (!wasOpen) render();
+  }
+  if (!preserveScroll) {
+    state.pendingRightScroll = null;
   }
   state.filesLoading = true;
   state.fileEditing = false;
@@ -2565,20 +2749,46 @@ async function openWorkspaceFile(filePath, relPath = "", { line = 0, endLine = 0
   if (activeCwd) params.set("cwd", activeCwd);
   const res = await apiFetch(`/api/ui/workspace/file?${params.toString()}`);
   state.filesLoading = false;
+  const projKey = state.filesProjectKey || getActiveWorkspaceProjectContextKey();
   if (res.ok) {
     const routeKind = resolvePreviewRouteKind(res.data.name || filePath, res.data);
     const derivedRel = relPath || deriveRelativeWorkspacePath(res.data.path, activeCwd) || res.data.name;
-    state.fileViewMode = isVisualPreviewRouteKind(routeKind) ? "preview" : "source";
+    const defaultMode = isVisualPreviewRouteKind(routeKind) ? "preview" : "source";
+    state.fileViewMode =
+      preferredMode === "source" || (preferredMode === "preview" && isVisualPreviewRouteKind(routeKind))
+        ? preferredMode
+        : defaultMode;
     state.openFileHighlight = line > 0 ? { line, endLine: endLine >= line ? endLine : line } : null;
     state.openFile = { ...res.data, routeKind, relPath: derivedRel };
     state.fileDraft = res.data.kind === "text" ? String(res.data.content || "") : "";
+    if (projKey) {
+      state.filesProjectKey = projKey;
+      updateStoredWorkspaceProjectContext(getSafeLocalStorage(), workspaceContextMemMap, projKey, {
+        cwd: activeCwd || state.filesCwd || "",
+        filesSub: state.filesSub || "",
+        openFilePath: state.openFile.path || String(filePath || ""),
+        openFileRelPath: derivedRel || "",
+        fileViewMode: state.fileViewMode,
+        ...(preserveScroll ? {} : { previewScrollTop: 0, previewScrollLeft: 0 }),
+      });
+    }
     initWorkspaceMediaPreview(state.openFile, {
       onUpdate: () => patchRightPane(),
     });
   } else {
-    pushToast(resolveFriendlyFileError(res.data), true);
-    if (openRightPanel && !state.openFile && state.filesEntries.length === 0 && activeCwd) {
-      void loadWorkspaceFiles(activeCwd, "");
+    if (projKey && silentOnError) {
+      updateStoredWorkspaceProjectContext(getSafeLocalStorage(), workspaceContextMemMap, projKey, {
+        openFilePath: "",
+        openFileRelPath: "",
+        previewScrollTop: 0,
+        previewScrollLeft: 0,
+      });
+    }
+    if (!silentOnError) {
+      pushToast(resolveFriendlyFileError(res.data), true);
+    }
+    if ((openRightPanel || silentOnError) && !state.openFile && state.filesEntries.length === 0 && activeCwd) {
+      void loadWorkspaceFiles(activeCwd, state.filesSub || "");
       return;
     }
   }
@@ -2695,16 +2905,45 @@ async function openNewShell() {
   }
 }
 
-async function syncRightPanelForSession({ force = false } = {}) {
+async function syncRightPanelForSession({ force = false, reloadFiles = false } = {}) {
   if (!state.rightPanelOpen) return;
   const cwd = getActiveWorkspaceCwd();
+  const projKey = getActiveWorkspaceProjectContextKey();
   if (state.rightTab === "files") {
-    if (force || state.filesCwd !== cwd) {
-      disposeWorkspaceMediaState(state.openFile);
-      state.openFile = null;
-      state.fileEditing = false;
-      await loadWorkspaceFiles(cwd, "");
+    const sameProject = Boolean(projKey && state.filesProjectKey === projKey);
+    const hasLoadedContext = Boolean(state.openFile || state.filesEntries.length > 0 || state.filesCwd);
+    if (!reloadFiles && sameProject && hasLoadedContext) {
+      return;
     }
+    if (state.filesProjectKey && state.filesProjectKey !== projKey) {
+      persistActiveRightWorkspaceState({ projectKeyOverride: state.filesProjectKey });
+    }
+    state.filesProjectKey = projKey;
+    const saved = projKey
+      ? getStoredWorkspaceProjectContext(getSafeLocalStorage(), workspaceContextMemMap, projKey)
+      : null;
+    if (!reloadFiles && saved?.openFilePath) {
+      state.filesCwd = cwd || saved.cwd || "";
+      state.filesSub = saved.filesSub || "";
+      state.pendingRightScroll = {
+        top: Number(saved.previewScrollTop || 0),
+        left: Number(saved.previewScrollLeft || 0),
+      };
+      await openWorkspaceFile(saved.openFilePath, saved.openFileRelPath || "", {
+        preferredMode: saved.fileViewMode || "",
+        preserveScroll: true,
+        silentOnError: true,
+      });
+      return;
+    }
+    disposeWorkspaceMediaState(state.openFile);
+    state.openFile = null;
+    state.openFileHighlight = null;
+    state.fileEditing = false;
+    state.pendingRightScroll = saved
+      ? { top: Number(saved.previewScrollTop || 0), left: Number(saved.previewScrollLeft || 0) }
+      : null;
+    await loadWorkspaceFiles(cwd, saved?.filesSub || "", { preserveScroll: Boolean(saved) });
   } else if (state.rightTab === "diff") {
     if (force || state.diffCwd !== cwd) {
       await loadWorkspaceDiff(cwd);
@@ -2917,6 +3156,8 @@ function bindVisibilitySyncEngine() {
   document.documentElement.dataset.visBound = "1";
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
+      captureAndPersistActiveTimelineAnchor();
+      persistActiveRightWorkspaceState();
       stopSse();
       return;
     }
@@ -4000,13 +4241,15 @@ function renderTimelineHistoryBarContent(detail) {
   const isLoading = state.loadingOlderFor === detail.id;
   const isErr = state.olderErrorFor === detail.id;
   if (hasOlder) {
-    const rem = Math.max(1, Number(detail.olderCount || Number(detail.oldestSeq || 1) - 1));
-    const nextBatch = Math.min(30, rem);
+    const rem = Number(detail.olderCount || 0);
+    const nextBatch = rem > 0 ? Math.min(DEFAULT_DETAIL_LIMIT, rem) : DEFAULT_DETAIL_LIMIT;
     let label = "";
     if (isLoading) {
       label = UI_COPY.session.loadingOlderTurns || "Loading older history...";
     } else if (isErr) {
       label = UI_COPY.session.retryOlderTurns || "Failed to load older history · Retry";
+    } else if (detail.partialTail || rem <= 0) {
+      label = UI_COPY.session.loadEarlierHistory || "Load earlier history";
     } else {
       const base = (UI_COPY.session.loadOlderTurns || "Load {count} older turns").replace("{count}", String(nextBatch));
       label = rem > nextBatch ? `${base} (${rem})` : base;
@@ -4019,7 +4262,7 @@ function renderTimelineHistoryBarContent(detail) {
     `;
   }
   const totalTurns = Number(detail.totalTurns || (detail.timeline || []).length || 0);
-  if (state.pagedSessions.has(detail.id) || totalTurns > 30) {
+  if (state.pagedSessions.has(detail.id) || totalTurns > DEFAULT_DETAIL_LIMIT) {
     const label = (UI_COPY.session.reachedHistoryStart || "Beginning of session · {total} turns").replace(
       "{total}",
       String(totalTurns)
@@ -5445,10 +5688,40 @@ function bindRightPanePostRender() {
     }
     syncCodeEditorScroll(editorInput);
   }
-  scrollHighlightedFileLineIntoView();
+  if (state.openFileHighlight?.line > 0) {
+    scrollHighlightedFileLineIntoView();
+  } else if (state.pendingRightScroll && state.rightTab === "files") {
+    const scrollEl = getRightPaneScrollEl();
+    if (scrollEl) {
+      const pending = state.pendingRightScroll;
+      state.pendingRightScroll = null;
+      scrollEl.scrollTop = Math.max(0, Number(pending.top || 0));
+      scrollEl.scrollLeft = Math.max(0, Number(pending.left || 0));
+    }
+  }
+  const rightScrollEl = getRightPaneScrollEl();
+  if (rightScrollEl && rightScrollEl.dataset.ctxScrollBound !== "1" && state.rightTab === "files") {
+    rightScrollEl.dataset.ctxScrollBound = "1";
+    rightScrollEl.addEventListener(
+      "scroll",
+      () => {
+        clearTimeout(rightScrollPersistTimer);
+        rightScrollPersistTimer = setTimeout(() => {
+          persistActiveRightWorkspaceState();
+        }, 100);
+      },
+      { passive: true }
+    );
+  }
 }
 
 function patchRightPane() {
+  if (state.rightTab === "files") {
+    const curScroll = getRightPaneScrollEl();
+    if (curScroll && !state.pendingRightScroll) {
+      persistActiveRightWorkspaceState();
+    }
+  }
   const pane = document.getElementById("right-pane-region");
   if (!pane) return;
   pane.innerHTML = renderRightPaneMarkup();
@@ -5480,10 +5753,10 @@ function updateScrollBottomPill() {
   const pill = document.getElementById("scroll-bottom-pill");
   if (!tl || !pill) return;
   const dist = tl.scrollHeight - tl.scrollTop - tl.clientHeight;
-  pill.hidden = state.stickyBottom || dist < 120;
+  pill.hidden = state.stickyBottom || dist < STICKY_BOTTOM_THRESHOLD;
 }
 
-function scrollTimelineToBottom() {
+function scrollTimelineToBottom({ persist = true } = {}) {
   const tl = document.getElementById("timeline-region");
   if (!tl) return;
   tl.scrollTop = tl.scrollHeight;
@@ -5491,8 +5764,13 @@ function scrollTimelineToBottom() {
   state.stickyBottom = true;
   const pill = document.getElementById("scroll-bottom-pill");
   if (pill) pill.hidden = true;
-  if (state.selectedId) {
-    putDetailCache(state.selectedId, { scrollTop: tl.scrollTop, stickyBottom: true });
+  if (persist && state.selectedId) {
+    persistSessionReadingAnchor(state.selectedId, {
+      scrollTop: tl.scrollTop,
+      stickyBottom: true,
+      anchorKey: "",
+      anchorOffset: 0,
+    });
   }
 }
 
@@ -5532,8 +5810,13 @@ function bindTimelineScrollTracker() {
       const scrolledUp = curTop < lastTop - 1;
       lastTop = curTop;
       updateScrollBottomPill();
-      if (state.selectedId && getDetailCache(state.selectedId)) {
-        putDetailCache(state.selectedId, { scrollTop: curTop, stickyBottom: state.stickyBottom });
+      if (state.selectedId && hasRenderedTimelineItems(tl, state.selectedId)) {
+        const snapshotAnchor = captureTimelineReadingAnchor(tl, { stickyBottom: state.stickyBottom });
+        putDetailCache(state.selectedId, snapshotAnchor);
+        clearTimeout(anchorPersistTimer);
+        anchorPersistTimer = setTimeout(() => {
+          captureAndPersistActiveTimelineAnchor();
+        }, 120);
       }
       maybeLoadOlder(scrolledUp);
     },
@@ -5892,23 +6175,28 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
     inner.dataset.sessionId !== detail.id ||
     items.length === 0
   ) {
-    const prevTop = timelineEl.scrollTop;
     const wasSticky = state.stickyBottom;
+    const preAnchor =
+      !wasSticky && inner && inner.dataset.sessionId === detail.id
+        ? captureTimelineReadingAnchor(timelineEl, { stickyBottom: false })
+        : !wasSticky
+        ? getSessionReadingAnchor(detail.id)
+        : null;
     timelineEl.innerHTML = renderTimelineMarkup(detail);
     timelineEl.dataset.renderedSig = computeTimelineSignature(detail);
     timelineEl.dataset.turnsSig = computeTurnsSignature(detail);
     if (wasSticky) {
       timelineEl.scrollTop = timelineEl.scrollHeight;
-    } else {
-      timelineEl.scrollTop = prevTop;
+    } else if (preAnchor) {
+      restoreTimelineReadingPosition(timelineEl, preAnchor);
     }
     if (typeof timelineEl.__setLastTop === "function") timelineEl.__setLastTop(timelineEl.scrollTop);
     updateScrollBottomPill();
     return;
   }
 
-  const distBefore = timelineEl.scrollHeight - timelineEl.scrollTop - timelineEl.clientHeight;
-  const shouldFollow = state.stickyBottom || distBefore <= 100;
+  const shouldFollow = Boolean(state.stickyBottom);
+  const prePatchAnchor = !shouldFollow ? captureTimelineReadingAnchor(timelineEl, { stickyBottom: false }) : null;
 
   patchTimelineHistoryBar();
   inner.dataset.oldestSeq = String(detail.oldestSeq ?? 1);
@@ -6004,6 +6292,10 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
     if (typeof timelineEl.__setLastTop === "function") timelineEl.__setLastTop(targetTop);
     updateScrollBottomPill();
   } else {
+    if (prePatchAnchor) {
+      restoreTimelineReadingPosition(timelineEl, prePatchAnchor);
+      if (typeof timelineEl.__setLastTop === "function") timelineEl.__setLastTop(timelineEl.scrollTop);
+    }
     updateScrollBottomPill();
   }
 }
@@ -7021,13 +7313,14 @@ function render() {
   }
   const tl = document.getElementById("timeline-region");
   if (state.stickyBottom) {
-    scrollTimelineToBottom();
+    scrollTimelineToBottom({ persist: false });
   } else if (tl) {
-    const cached = getDetailCache(state.selectedId);
-    if (cached && cached.scrollTop !== null && cached.scrollTop !== undefined) {
-      tl.scrollTop = cached.scrollTop;
+    const anchor = getSessionReadingAnchor(state.selectedId);
+    if (anchor) {
+      restoreTimelineReadingPosition(tl, anchor);
       if (typeof tl.__setLastTop === "function") tl.__setLastTop(tl.scrollTop);
     }
+    updateScrollBottomPill();
   }
   const composerEl = document.getElementById("composer-input");
   if (composerEl) autoResizeComposer(composerEl);
@@ -7193,22 +7486,28 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "toggle-right-panel") {
+    if (state.rightPanelOpen) {
+      persistActiveRightWorkspaceState();
+    }
     state.rightPanelOpen = !state.rightPanelOpen;
     localStorage.setItem("lmcp_ui_right_open", state.rightPanelOpen ? "1" : "0");
     if (state.rightPanelOpen && isTabletViewport()) state.tabletDrawerOpen = false;
     render();
     if (state.rightPanelOpen) {
-      await syncRightPanelForSession({ force: true });
+      await syncRightPanelForSession();
     }
     return;
   }
 
   if (action === "set-right-tab") {
-    const tab = actionEl.dataset.tab || "files";
+    const tab = normalizeRightTab(actionEl.dataset.tab || "files");
+    if (state.rightTab === "files" && tab !== "files") {
+      persistActiveRightWorkspaceState();
+    }
     state.rightTab = tab;
     localStorage.setItem("lmcp_ui_right_tab", tab);
     patchRightPane();
-    await syncRightPanelForSession({ force: true });
+    await syncRightPanelForSession();
     return;
   }
 
@@ -7773,6 +8072,7 @@ document.addEventListener("click", async (e) => {
     if (state.openFile) {
       state.fileEditing = false;
       state.fileViewMode = mode;
+      persistActiveRightWorkspaceState();
       patchRightPane();
     }
     return;
@@ -7789,7 +8089,17 @@ document.addEventListener("click", async (e) => {
     disposeWorkspaceMediaState(state.openFile);
     state.openFile = null;
     state.openFileHighlight = null;
+    state.pendingRightScroll = null;
     state.fileEditing = false;
+    const projKey = state.filesProjectKey || getActiveWorkspaceProjectContextKey();
+    if (projKey) {
+      updateStoredWorkspaceProjectContext(getSafeLocalStorage(), workspaceContextMemMap, projKey, {
+        openFilePath: "",
+        openFileRelPath: "",
+        previewScrollTop: 0,
+        previewScrollLeft: 0,
+      });
+    }
     if (state.filesEntries.length === 0 && !state.filesLoading) {
       const targetCwd = state.filesCwd || getActiveWorkspaceCwd();
       if (targetCwd) {
@@ -8438,6 +8748,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
 
   state.sending = true;
   state.stickyBottom = true;
+  persistSessionReadingAnchor(sid, { stickyBottom: true, anchorKey: "", anchorOffset: 0 });
   state.openCombo = "";
   state.openComboFromPlus = false;
   state.ringPopoverOpen = false;
@@ -8581,6 +8892,7 @@ document.addEventListener("submit", async (e) => {
       if (res.data?.sessionKey) {
         state.selectedId = res.data.sessionKey;
         state.stickyBottom = true;
+        persistSessionReadingAnchor(res.data.sessionKey, { stickyBottom: true, anchorKey: "", anchorOffset: 0 });
         state.mobileDetailOpen = true;
         state.tabletDrawerOpen = false;
       }

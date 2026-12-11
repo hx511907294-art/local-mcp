@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -848,4 +849,390 @@ test("Antigravity waiting ask_question parses stringified questions JSON, sets c
   assert.equal(answeredList.sessions[0].status, "ready");
   assert.equal(answeredList.sessions[0].canStop, false);
   assert.equal(answeredList.sessions[0].pendingQuestion, null);
+});
+
+test("large JSONL (>2MB) tail fast-path, byte-offset incremental append, and before>0 full-history pagination", async (t) => {
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const { createRuntimeConfig } = await import("../../src/core/config.js");
+  const { clearTailHotCache, TAIL_SEQ_BASE } = await import("../../src/ui/sessions/io-cache.js");
+  clearSummaryCache();
+  clearTailHotCache();
+
+  const home = await realpath(await makeTempDir(t));
+  const repoA = path.join(home, "workspace", "tail-repo");
+  await mkdir(repoA, { recursive: true });
+
+  // 1. > 2.2 MB Antigravity transcript + conversation_summaries.db workspace binding
+  const agSid = "44445555-6666-4777-8888-999900001111";
+  const agLog = path.join(home, ".gemini", "antigravity", "brain", agSid, ".system_generated", "logs", "transcript.jsonl");
+  await mkdir(path.dirname(agLog), { recursive: true });
+  const sumDb = new DatabaseSync(path.join(home, ".gemini", "antigravity", "conversation_summaries.db"));
+  sumDb.exec("CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, workspace_uris TEXT, last_modified_time TEXT);");
+  sumDb
+    .prepare("INSERT OR REPLACE INTO conversation_summaries (conversation_id, workspace_uris, last_modified_time) VALUES (?, ?, ?)")
+    .run(agSid, JSON.stringify([`file:///${repoA.replaceAll("\\", "/").replace(/^\/+/, "")}`]), new Date().toISOString());
+  sumDb.close();
+
+  const bigPad = "X".repeat(3200);
+  const agLines = [];
+  const totalAgPairs = 340;
+  for (let i = 1; i <= totalAgPairs; i += 1) {
+    const tUser = new Date(Date.now() - (totalAgPairs * 2 - i * 2 + 20) * 1000).toISOString();
+    const tDone = new Date(Date.now() - (totalAgPairs * 2 - i * 2 + 19) * 1000).toISOString();
+    agLines.push(
+      JSON.stringify({
+        source: "USER",
+        type: "USER_INPUT",
+        content: i === 1 ? "Head title preserved on tail read" : `Turn ${i} user prompt`,
+        created_at: tUser,
+      })
+    );
+    agLines.push(
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        model: "gemini-3.5-pro",
+        content: `Checking ${i}`,
+        tool_calls: [{ id: `ag_tc_${i}`, name: "read_file", args: { Path: path.join(repoA, "app.js") }, status: "DONE" }],
+        created_at: tDone,
+      })
+    );
+    agLines.push(JSON.stringify({ type: "TOOL_RESPONSE", tool_call_id: `ag_tc_${i}`, content: `file body ${i} ${bigPad}` }));
+    agLines.push(
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        model: "gemini-3.5-pro",
+        input_tokens: 12000 + i,
+        output_tokens: 300,
+        content: `Turn ${i} answer\n${bigPad}`,
+        tool_calls: [],
+        created_at: tDone,
+      })
+    );
+  }
+  await writeFile(agLog, agLines.join("\n") + "\n", "utf8");
+
+  // 2. > 2.2 MB Codex rollout
+  const cxSid = "55556666-7777-4888-9999-000011112222";
+  const cxFile = path.join(home, ".codex", "sessions", "2026", "12", "11", `rollout-2026-12-11-${cxSid}.jsonl`);
+  await mkdir(path.dirname(cxFile), { recursive: true });
+  const cxLines = [
+    JSON.stringify({ type: "session_meta", payload: { id: cxSid, cwd: repoA } }),
+    JSON.stringify({ type: "turn_context", payload: { model: "gpt-5.3-codex" } }),
+  ];
+  const totalCxPairs = 340;
+  for (let i = 1; i <= totalCxPairs; i += 1) {
+    cxLines.push(
+      JSON.stringify({
+        type: "response_item",
+        payload: { type: "message", role: "user", content: [{ type: "input_text", text: i === 1 ? "Codex head title preserved" : `Codex turn ${i}` }] },
+      })
+    );
+    cxLines.push(
+      JSON.stringify({
+        type: "response_item",
+        payload: { type: "function_call", call_id: `cx_c_${i}`, name: "run_shell", arguments: '{"command":"echo ok"}' },
+      })
+    );
+    cxLines.push(
+      JSON.stringify({
+        type: "response_item",
+        payload: { type: "function_call_output", call_id: `cx_c_${i}`, output: `out-${i}-${bigPad}` },
+      })
+    );
+    cxLines.push(
+      JSON.stringify({
+        type: "response_item",
+        payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: `Codex answer ${i}\n${bigPad}` }] },
+      })
+    );
+  }
+  await writeFile(cxFile, cxLines.join("\n") + "\n", "utf8");
+
+  const config = createRuntimeConfig({ cwd: repoA, env: { ALLOW_AGENTS: "1", LOCAL_CONTROL_ROOTS: home } });
+  const agentHub = {
+    events: new EventEmitter(),
+    providers: new Map(),
+    probeEngines: () => [
+      { engine: "antigravity", installed: true, available: true, supportsPush: true },
+      { engine: "codex", installed: true, available: true, cliInstalled: true, supportsPush: true },
+    ],
+    store: { baseDir: path.join(home, "hub"), listTasks: () => [], listRegistered: () => [], getTask: () => null },
+  };
+  const ctl = sessionsEntry.createSessionController({
+    config,
+    agentHub,
+    homeDir: home,
+    dbPath: path.join(home, ".local-mcp", "ui-cache.sqlite"),
+  });
+  t.after(() => ctl.close());
+
+  ctl.listSessions({ force: true });
+  clearTailHotCache();
+
+  // Tail fast-path on AG > 2MB
+  const agPage1 = ctl.getSessionDetail(`antigravity:${agSid}`);
+  assert.equal(agPage1.unchanged, false);
+  assert.equal(agPage1.session.timeline.length, 15, "Default detail page limit should be 15");
+  assert.equal(agPage1.session.hasMore, true);
+  assert.equal(agPage1.session.hasOlder, true);
+  assert.equal(agPage1.session.partialTail, true);
+  assert.equal(agPage1.session.title, "Head title preserved on tail read");
+  assert.equal(agPage1.session.cwd, repoA);
+  assert.ok(agPage1.session.oldestSeq >= TAIL_SEQ_BASE);
+  assert.match(agPage1.session.timeline[agPage1.session.timeline.length - 1].text, new RegExp(`Turn ${totalAgPairs} answer`));
+
+  // Byte-offset incremental append (< 1ms path): append 1 new turn and verify seq stability + instant arrival
+  const prevNewestSeq = agPage1.session.newestSeq;
+  await appendFile(
+    agLog,
+    [
+      JSON.stringify({ source: "USER", type: "USER_INPUT", content: "Incremental follow-up question", created_at: new Date().toISOString() }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "Incremental follow-up answer", tool_calls: [], created_at: new Date().toISOString() }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  const agInc = ctl.getSessionDetail(`antigravity:${agSid}`, { bypassTurnCache: true });
+  assert.equal(agInc.session.timeline.length, 15);
+  assert.equal(agInc.session.timeline[agInc.session.timeline.length - 2].text, "Incremental follow-up question");
+  assert.equal(agInc.session.timeline[agInc.session.timeline.length - 1].text, "Incremental follow-up answer");
+  assert.ok(agInc.session.newestSeq > prevNewestSeq, "Appended items must advance newestSeq monotonically");
+
+  // Explicit upward pagination (before > 0) triggers full parse & joins seamlessly with tail page
+  const agPage2 = ctl.getSessionDetail(`antigravity:${agSid}`, { before: agInc.session.oldestSeq, limit: 15 });
+  assert.equal(agPage2.session.partialTail, undefined);
+  assert.equal(agPage2.session.timeline.length, 15);
+  assert.equal(agPage2.session.hasMore, true);
+  assert.ok(agPage2.session.newestSeq < agPage2.session.totalTurns);
+  const page2LastText = agPage2.session.timeline[agPage2.session.timeline.length - 1].text || "";
+  const incFirstText = agInc.session.timeline[0].text || "";
+  assert.notEqual(page2LastText, incFirstText, "before > 0 page must precede tail page without duplicate");
+
+  // Tail fast-path on Codex > 2MB
+  const cxPage1 = ctl.getSessionDetail(`codex:${cxSid}`);
+  assert.equal(cxPage1.session.timeline.length, 15);
+  assert.equal(cxPage1.session.hasMore, true);
+  assert.equal(cxPage1.session.partialTail, true);
+  assert.equal(cxPage1.session.title, "Codex head title preserved");
+  assert.equal(cxPage1.session.cwd, repoA);
+  assert.match(cxPage1.session.timeline[cxPage1.session.timeline.length - 1].text, new RegExp(`Codex answer ${totalCxPairs}`));
+
+  const cxPage2 = ctl.getSessionDetail(`codex:${cxSid}`, { before: cxPage1.session.oldestSeq, limit: 15 });
+  assert.equal(cxPage2.session.timeline.length, 15);
+  assert.equal(cxPage2.session.totalTurns, totalCxPairs * 3);
+  assert.equal(cxPage2.session.newestSeq, totalCxPairs * 3 - 15);
+});
+
+test("HTTP /api/ui/sessions and ?detail=... compress payloads > 2048 bytes with gzip and Vary: Accept-Encoding", async (t) => {
+  const { createAgentHub } = await import("../../src/agents/hub.js");
+  const { createAuditLogger } = await import("../../src/core/audit.js");
+  const { createAuthService } = await import("../../src/core/auth.js");
+  const { createRuntimeConfig } = await import("../../src/core/config.js");
+  const { createUiRouter } = await import("../../src/ui/api.js");
+  const { clearTailHotCache } = await import("../../src/ui/sessions/io-cache.js");
+  clearSummaryCache();
+  clearTailHotCache();
+
+  const home = await makeTempDir(t);
+  const repo = path.join(home, "repo");
+  await mkdir(repo, { recursive: true });
+  const codexSid = "66667777-8888-4999-8000-111122223333";
+  const codexFile = path.join(home, ".codex", "sessions", "2026", "12", "11", `rollout-2026-12-11-${codexSid}.jsonl`);
+  await mkdir(path.dirname(codexFile), { recursive: true });
+  const lines = [JSON.stringify({ type: "session_meta", payload: { id: codexSid, cwd: repo } })];
+  for (let i = 1; i <= 20; i += 1) {
+    lines.push(JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: `Prompt ${i}` }] } }));
+    lines.push(JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: `Reply ${i}: ${"gzip-payload-".repeat(40)}` }] } }));
+  }
+  await writeFile(codexFile, lines.join("\n") + "\n", "utf8");
+  const extraSessions = Array.from({ length: 24 }, (_, idx) => {
+    const sid = `77778888-0000-4000-8000-${String(idx).padStart(12, "0")}`;
+    return writeFile(
+      path.join(home, ".codex", "sessions", "2026", "12", "11", `rollout-2026-12-11-${sid}.jsonl`),
+      JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: repo } }) +
+        "\n" +
+        JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: `Session list item ${idx} ${"details-".repeat(12)}` } }) +
+        "\n",
+      "utf8"
+    );
+  });
+  await Promise.all(extraSessions);
+
+  const config = createRuntimeConfig({
+    cwd: repo,
+    env: { SECRET_KEY: "gzip-test-secret", CONNECTION_MODE: "local", LOCAL_CONTROL_ROOTS: home, ALLOW_AGENTS: "1" },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: repo,
+    getAllowedRoots: () => config.state.allowedRoots,
+    resolveAllowedCwd: async (c) => c || repo,
+    audit: async () => {},
+    providers: new Map(),
+  });
+  const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath: "" });
+  const srv = http.createServer((req, res) => {
+    void router.handle(req, res, new URL(req.url || "/", "http://127.0.0.1"));
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(async () => {
+    router.close();
+    await hub.close();
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(() => r()));
+  });
+
+  const port = srv.address().port;
+  const rawGet = (reqPath, headers = {}) =>
+    new Promise((resolve, reject) => {
+      const req = http.request({ host: "127.0.0.1", port, path: reqPath, method: "GET", headers }, (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+
+  // 1. Detail > 2048 bytes with Accept-Encoding: gzip -> compressed
+  const gzDetail = await rawGet(`/api/ui/sessions?detail=${encodeURIComponent(`codex:${codexSid}`)}`, {
+    "Accept-Encoding": "gzip, deflate",
+  });
+  assert.equal(gzDetail.status, 200);
+  assert.equal(gzDetail.headers["content-encoding"], "gzip");
+  assert.match(String(gzDetail.headers["vary"] || ""), /Accept-Encoding/i);
+  const parsedDetail = JSON.parse(zlib.gunzipSync(gzDetail.body).toString("utf8"));
+  assert.equal(parsedDetail.ok, true);
+  assert.equal(parsedDetail.session.timeline.length, 15);
+  assert.ok(gzDetail.body.length < 2500, `Expected high gzip compression ratio, got ${gzDetail.body.length} bytes`);
+
+  // 2. Detail without Accept-Encoding -> uncompressed JSON
+  const plainDetail = await rawGet(`/api/ui/sessions?detail=${encodeURIComponent(`codex:${codexSid}`)}`, {
+    "Accept-Encoding": "identity",
+  });
+  assert.equal(plainDetail.status, 200);
+  assert.equal(plainDetail.headers["content-encoding"], undefined);
+  assert.ok(plainDetail.body.length > gzDetail.body.length * 3);
+
+  // 3. List endpoint (> 2048 bytes when populated) with gzip
+  const gzList = await rawGet("/api/ui/sessions?view=recent&limit=30", { "Accept-Encoding": "gzip" });
+  assert.equal(gzList.status, 200);
+  assert.equal(gzList.headers["content-encoding"], "gzip");
+  assert.match(String(gzList.headers["vary"] || ""), /Accept-Encoding/i);
+  const parsedList = JSON.parse(zlib.gunzipSync(gzList.body).toString("utf8"));
+  assert.equal(parsedList.ok, true);
+  assert.ok(parsedList.sessions.length >= 20);
+
+  // 4. Small payload <= 2048 bytes (/api/ui/session-check) is NOT gzipped
+  const smallRes = await rawGet("/api/ui/session-check", { "Accept-Encoding": "gzip" });
+  assert.equal(smallRes.status, 200);
+  assert.equal(smallRes.headers["content-encoding"], undefined);
+});
+
+test("session-context-helpers persists reading anchors (LRU 30), restores viewport anchor without jumping, and isolates per-project workspace context", async () => {
+  const {
+    MAX_READING_ANCHORS,
+    captureTimelineReadingAnchor,
+    getReadingAnchor,
+    getWorkspaceProjectContext,
+    loadReadingAnchorsMap,
+    resolveWorkspaceContextKey,
+    restoreTimelineReadingPosition,
+    setReadingAnchor,
+    updateWorkspaceProjectContext,
+  } = await import("../../src/ui/public/session-context-helpers.js");
+
+  const makeMockStorage = () => {
+    const store = new Map();
+    return {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+    };
+  };
+
+  // 1. Reading anchor persistence & 30-session LRU cap
+  const sessStorage = makeMockStorage();
+  const anchorMem = new Map();
+  for (let i = 1; i <= 35; i += 1) {
+    setReadingAnchor(sessStorage, anchorMem, `codex:s${i}`, {
+      scrollTop: i * 100,
+      stickyBottom: i % 2 === 0,
+      anchorKey: `seq:${i}`,
+      anchorOffset: -14,
+    });
+  }
+  const reloadedMap = loadReadingAnchorsMap(sessStorage);
+  assert.equal(reloadedMap.size, MAX_READING_ANCHORS);
+  assert.equal(getReadingAnchor(sessStorage, new Map(), "codex:s1"), null, "Oldest sessions beyond 30 must be evicted");
+  const s35 = getReadingAnchor(sessStorage, new Map(), "codex:s35");
+  assert.equal(s35.stickyBottom, false);
+  assert.equal(s35.anchorKey, "seq:35");
+  assert.equal(s35.scrollTop, 3500);
+
+  // 2. Capture & restore visible turn anchor across DOM height shifts when stickyBottom=false
+  let topShift = 0;
+  const makeChild = (seq, baseTop, height) => ({
+    dataset: { turnSeq: String(seq) },
+    getBoundingClientRect: () => ({ top: baseTop + topShift - tl.scrollTop, bottom: baseTop + height + topShift - tl.scrollTop }),
+  });
+  const children = [makeChild(10, 0, 200), makeChild(11, 200, 300), makeChild(12, 500, 300)];
+  const tl = {
+    scrollTop: 220,
+    scrollHeight: 1000,
+    clientHeight: 400,
+    getBoundingClientRect: () => ({ top: 0 }),
+    querySelector: () => ({ children }),
+  };
+  const captured = captureTimelineReadingAnchor(tl, { stickyBottom: false });
+  assert.equal(captured.stickyBottom, false);
+  assert.equal(captured.anchorKey, "seq:11");
+  assert.equal(captured.anchorOffset, -20);
+
+  // Simulate earlier turn #10 growing by +120px while user is reading turn #11
+  topShift = 120;
+  tl.scrollHeight = 1120;
+  restoreTimelineReadingPosition(tl, captured);
+  assert.equal(tl.scrollTop, 340, "Viewport scrollTop must adjust by +120px so turn #11 stays pinned at -20px");
+
+  // 3. Per-project workspace context isolation & preservation
+  const localStore = makeMockStorage();
+  const wsMem = new Map();
+  const kA1 = resolveWorkspaceContextKey({ cwd: "C:\\Repo\\Alpha\\", projectKey: "C:/Repo/Alpha", projectName: "Alpha" });
+  const kA2 = resolveWorkspaceContextKey({ cwd: "c:/repo/alpha", projectKey: "C:/Repo/Alpha", projectName: "Alpha" });
+  const kB = resolveWorkspaceContextKey({ cwd: "C:\\Repo\\Beta", projectKey: "C:/Repo/Beta", projectName: "Beta" });
+  assert.equal(kA1, kA2, "Same project with different casing/slashes must resolve to identical context key");
+  assert.notEqual(kA1, kB);
+
+  updateWorkspaceProjectContext(localStore, wsMem, kA1, {
+    cwd: "C:\\Repo\\Alpha",
+    filesSub: "src/ui",
+    openFilePath: "C:\\Repo\\Alpha\\src\\ui\\api.js",
+    openFileRelPath: "src/ui/api.js",
+    fileViewMode: "source",
+    previewScrollTop: 480,
+  });
+  updateWorkspaceProjectContext(localStore, wsMem, kB, {
+    cwd: "C:\\Repo\\Beta",
+    filesSub: "docs",
+    openFilePath: "",
+    previewScrollTop: 90,
+  });
+
+  const restoredA = getWorkspaceProjectContext(localStore, new Map(), kA2);
+  const restoredB = getWorkspaceProjectContext(localStore, new Map(), kB);
+  assert.equal(restoredA.openFileRelPath, "src/ui/api.js");
+  assert.equal(restoredA.previewScrollTop, 480);
+  assert.equal(restoredB.filesSub, "docs");
+  assert.equal(restoredB.openFilePath, "");
+
+  // 4. Verify app.js integration invariants
+  const appSrc = await readFile(new URL("../../src/ui/public/app.js", import.meta.url), "utf8");
+  assert.match(appSrc, /const DEFAULT_DETAIL_LIMIT = 15;/);
+  assert.match(appSrc, /const MAX_DETAIL_CACHE = 120;/);
+  assert.match(appSrc, /const shouldFollow = Boolean\(state\.stickyBottom\);/);
+  assert.doesNotMatch(appSrc, /state\.stickyBottom \|\| distBefore <= 100/);
+  assert.match(appSrc, /pill\.hidden = state\.stickyBottom \|\| dist < STICKY_BOTTOM_THRESHOLD;/);
 });
