@@ -90,19 +90,19 @@ function injectWixUninstallCleanup(wxsXml, options = {}) {
     if (actionDecls.length > 0) {
       next = next.replace(
         /(<InstallExecuteSequence\b[^>]*>)/,
-        `${actionDecls.join("\n")}\n      $1`
+        (_m, g1) => `${actionDecls.join("\n")}\n      ${g1}`
       );
     }
     if (!hasCloseExecSeq) {
       next = next.replace(
         /(<InstallExecuteSequence\b[^>]*>)/,
-        `$1\n          ${WIX_CLOSE_APP_SEQUENCE_ITEM}`
+        (_m, g1) => `${g1}\n          ${WIX_CLOSE_APP_SEQUENCE_ITEM}`
       );
     }
     if (!hasCleanupSeq) {
       next = next.replace(
         "</InstallExecuteSequence>",
-        `  ${WIX_UNINSTALL_SEQUENCE_ITEM}\n        </InstallExecuteSequence>`
+        () => `  ${WIX_UNINSTALL_SEQUENCE_ITEM}\n        </InstallExecuteSequence>`
       );
     }
   } else if (next.includes("</Product>")) {
@@ -114,7 +114,7 @@ function injectWixUninstallCleanup(wxsXml, options = {}) {
       "    </InstallExecuteSequence>",
       "  </Product>",
     ].join("\n");
-    next = next.replace("</Product>", snippet);
+    next = next.replace("</Product>", () => snippet);
   } else {
     throw new Error("Unable to locate <InstallExecuteSequence> or </Product> in WiX XML.");
   }
@@ -123,13 +123,13 @@ function injectWixUninstallCleanup(wxsXml, options = {}) {
   if (options.dialogBmpPath && !next.includes('Id="WixUIDialogBmp"')) {
     next = next.replace(
       "</Product>",
-      `    <WixVariable Id="WixUIDialogBmp" Value="${xmlAttrEscape(options.dialogBmpPath)}"/>\n  </Product>`
+      () => `    <WixVariable Id="WixUIDialogBmp" Value="${xmlAttrEscape(options.dialogBmpPath)}"/>\n  </Product>`
     );
   }
   if (options.bannerBmpPath && !next.includes('Id="WixUIBannerBmp"')) {
     next = next.replace(
       "</Product>",
-      `    <WixVariable Id="WixUIBannerBmp" Value="${xmlAttrEscape(options.bannerBmpPath)}"/>\n  </Product>`
+      () => `    <WixVariable Id="WixUIBannerBmp" Value="${xmlAttrEscape(options.bannerBmpPath)}"/>\n  </Product>`
     );
   }
 
