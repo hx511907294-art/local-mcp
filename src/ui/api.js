@@ -1107,6 +1107,7 @@ export function createUiRouter({
           if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
           return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
         });
+        const totalEntries = entries.length;
         const visibleEntries = entries.slice(0, 500);
         await Promise.all(
           visibleEntries.map(async (ent) => {
@@ -1140,7 +1141,15 @@ export function createUiRouter({
         sendJson(
           res,
           200,
-          { ok: true, cwd: rootDir, currentDir: targetDir, relPath, entries: visibleEntries },
+          {
+            ok: true,
+            cwd: rootDir,
+            currentDir: targetDir,
+            relPath,
+            entries: visibleEntries,
+            totalEntries,
+            truncated: totalEntries > visibleEntries.length,
+          },
           SECURITY_HEADERS
         );
       } catch (err) {
@@ -1470,14 +1479,16 @@ export function createUiRouter({
           runGitReadOnly(rootDir, ["diff", "--no-color"]),
           runGitReadOnly(rootDir, ["diff", "--cached", "--no-color"]),
         ]);
-        const files = statusRes.stdout
+        const allStatusLines = statusRes.stdout
           .split(/\r?\n/)
-          .filter((l) => l.length >= 4)
+          .filter((l) => l.length >= 4);
+        const files = allStatusLines
           .slice(0, 200)
           .map((line) => ({
             code: line.slice(0, 2).trim() || "M",
             path: line.slice(3).trim(),
           }));
+        const filesTruncated = allStatusLines.length > files.length;
         sendJson(
           res,
           200,
@@ -1486,6 +1497,8 @@ export function createUiRouter({
             isGit: true,
             cwd: rootDir,
             files,
+            totalFiles: allStatusLines.length,
+            filesTruncated,
             unstaged: unstagedRes.stdout.slice(0, MAX_DIFF_CHARS),
             staged: stagedRes.stdout.slice(0, MAX_DIFF_CHARS),
             truncated: unstagedRes.stdout.length > MAX_DIFF_CHARS || stagedRes.stdout.length > MAX_DIFF_CHARS,

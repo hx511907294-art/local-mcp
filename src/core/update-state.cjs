@@ -184,7 +184,14 @@ function writeUpdatePreferences({
   const statePath = getUpdateStateFilePath(resolvedArt);
   if (!statePath) return null;
 
-  const existing = readJsonSafe(statePath) || {};
+  let existing = readJsonSafe(statePath);
+  if (!existing && fs.existsSync(statePath)) {
+    try {
+      fs.copyFileSync(statePath, `${statePath}.corrupt-${Date.now()}`);
+    } catch {}
+    existing = {};
+  }
+  existing = existing || {};
   const next = { ...existing };
 
   if (policy !== undefined || typeof autoUpdate === "boolean") {
@@ -472,7 +479,7 @@ function countActiveAgentTasks({
 
   if (agentHub?.store && typeof agentHub.store.listTasks === "function") {
     try {
-      const tasks = agentHub.store.listTasks({ limit: 200 });
+      const tasks = agentHub.store.listTasks({ limit: 500 });
       for (const task of tasks) {
         if (isTaskRecordActive(task, 0, nowMs, staleTaskMaxAgeMs)) {
           const key = String(task.taskId || `mem-${activeMap.size}`);

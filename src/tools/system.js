@@ -73,18 +73,24 @@ function spawnCollected(bin, args, { cwd, env, timeoutMs, maxOutputChars, platfo
     const errChunks = [];
     let outLen = 0;
     let errLen = 0;
+    let totalOutBytes = 0;
+    let totalErrBytes = 0;
     let timedOut = false;
 
     child.stdout?.on("data", (chunk) => {
+      totalOutBytes += chunk.length;
       if (outLen < maxBytes) {
-        outChunks.push(chunk);
-        outLen += chunk.length;
+        const take = Math.min(chunk.length, maxBytes - outLen);
+        outChunks.push(take === chunk.length ? chunk : chunk.subarray(0, take));
+        outLen += take;
       }
     });
     child.stderr?.on("data", (chunk) => {
+      totalErrBytes += chunk.length;
       if (errLen < maxBytes) {
-        errChunks.push(chunk);
-        errLen += chunk.length;
+        const take = Math.min(chunk.length, maxBytes - errLen);
+        errChunks.push(take === chunk.length ? chunk : chunk.subarray(0, take));
+        errLen += take;
       }
     });
 
@@ -102,14 +108,25 @@ function spawnCollected(bin, args, { cwd, env, timeoutMs, maxOutputChars, platfo
       clearTimeout(timer);
       const stdoutRaw = Buffer.concat(outChunks).toString("utf8");
       const stderrRaw = Buffer.concat(errChunks).toString("utf8");
+      const outTrunc = truncateText(stdoutRaw, maxOutputChars);
+      if (totalOutBytes > outLen) {
+        outTrunc.truncated = true;
+        outTrunc.bytesDropped = totalOutBytes - outLen;
+      }
+      const errTrunc = truncateText(
+        timedOut && !stderrRaw ? `Command timed out after ${timeoutMs}ms.` : stderrRaw,
+        maxOutputChars
+      );
+      if (totalErrBytes > errLen) {
+        errTrunc.truncated = true;
+        errTrunc.bytesDropped = totalErrBytes - errLen;
+      }
       resolve({
         exitCode: timedOut ? 124 : typeof code === "number" ? code : 1,
         timedOut,
-        stdout: truncateText(stdoutRaw, maxOutputChars),
-        stderr: truncateText(
-          timedOut && !stderrRaw ? `Command timed out after ${timeoutMs}ms.` : stderrRaw,
-          maxOutputChars
-        ),
+        ...(totalOutBytes > outLen || totalErrBytes > errLen ? { bufferTruncated: true } : {}),
+        stdout: outTrunc,
+        stderr: errTrunc,
       });
     });
   });
@@ -360,6 +377,9 @@ export function createSystemTools({ config, auth, agentHub = null, getToolMeta =
             path: guide.path,
             exists: guide.exists,
             rules: guide.rules,
+            ...(Number.isFinite(guide.totalRules) ? { totalRules: guide.totalRules } : {}),
+            ...(guide.truncated ? { truncated: true } : {}),
+            ...(guide.error ? { error: guide.error } : {}),
           },
           localSkills,
           mcpRuntime,
@@ -607,12 +627,19 @@ export function createSystemTools({ config, auth, agentHub = null, getToolMeta =
           };
         } catch (error) {
           if (error && typeof error === "object" && "stdout" in error) {
+            const timedOut = Boolean(error.killed || error.code === "ETIMEDOUT");
+            const bufferTruncated = error.code === "ERR_CHILD_PROCESS_MAXBUFFER_EXCEEDED";
+            const fallbackStderr =
+              error.stderr ||
+              (timedOut ? `Command timed out after ${timeoutMs}ms.` : String(error.message ?? ""));
             result = {
               command: args.command,
               cwd: workDir,
-              exitCode: typeof error.code === "number" ? error.code : 1,
+              exitCode: timedOut ? 124 : typeof error.code === "number" ? error.code : 1,
+              ...(timedOut ? { timedOut: true } : {}),
+              ...(bufferTruncated ? { bufferTruncated: true } : {}),
               stdout: truncateText(error.stdout ?? "", config.state.maxCommandOutputChars),
-              stderr: truncateText(error.stderr ?? String(error.message ?? ""), config.state.maxCommandOutputChars),
+              stderr: truncateText(fallbackStderr, config.state.maxCommandOutputChars),
             };
           } else {
             throw error;

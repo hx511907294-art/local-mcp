@@ -424,24 +424,26 @@ export function discoverLocalSkills({
 
 export function parseGuideRaw(rawText, guideFilePath = "") {
   const raw = String(rawText ?? "");
-  const rules = raw
+  const allRules = raw
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith("#") && !line.startsWith(">"))
     .map((line) => (line.startsWith("- ") ? line.slice(2).trim() : line))
-    .filter(Boolean)
-    .slice(0, 30);
+    .filter(Boolean);
+  const rules = allRules.slice(0, 30);
   return {
     path: guideFilePath || "",
-    exists: rules.length > 0 || raw.trim().length > 0,
+    exists: allRules.length > 0 || raw.trim().length > 0,
     rules,
+    totalRules: allRules.length,
+    truncated: allRules.length > 30,
     raw: raw.trim(),
   };
 }
 
 export function loadGuideState(guideFilePath) {
   if (!guideFilePath || !existsSync(guideFilePath)) {
-    return { path: guideFilePath || "", exists: false, rules: [], raw: "" };
+    return { path: guideFilePath || "", exists: false, rules: [], totalRules: 0, truncated: false, raw: "" };
   }
   try {
     const mtimeMs = statSync(guideFilePath).mtimeMs;
@@ -450,8 +452,16 @@ export function loadGuideState(guideFilePath) {
     const parsed = parseGuideRaw(readFileSync(guideFilePath, "utf8"), guideFilePath);
     guideCache.set(guideFilePath, { mtimeMs, value: parsed });
     return parsed;
-  } catch {
-    return { path: guideFilePath, exists: false, rules: [], raw: "" };
+  } catch (err) {
+    return {
+      path: guideFilePath,
+      exists: true,
+      rules: [],
+      totalRules: 0,
+      truncated: false,
+      raw: "",
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 
@@ -695,14 +705,15 @@ export function resolveGlobalInstructionSource({ mode = "auto", filePath = "", h
       activeFile,
       raw,
     };
-  } catch {
+  } catch (err) {
     return {
       mode: cleanMode,
       filePath: cleanFile,
       files: discovered.files,
       missing: discovered.missing,
-      activeFile: null,
+      activeFile,
       raw: "",
+      error: err instanceof Error ? err.message : String(err),
     };
   }
 }
@@ -737,16 +748,23 @@ export function buildServerInstructions({ config, guideRawOverride } = {}) {
     `Connected to ${config.state.serverName} (${osName}, v${config.state.version}). Roots: ${roots}.`,
   ];
 
-  if (globalSource.activeFile && globalSource.raw) {
+  if (globalSource.error) {
+    lines.push("", `Warning: failed to read global instruction (${globalSource.activeFile?.path || globalSource.filePath}): ${globalSource.error}`);
+  } else if (globalSource.activeFile && globalSource.raw) {
     lines.push("", `Priority global instruction (${globalSource.activeFile.path}):`, globalSource.raw);
   }
 
-  if (guide.rules.length > 0) {
+  if (guide.error) {
+    lines.push("", `Warning: failed to read user guide (${guide.path}): ${guide.error}`);
+  } else if (guide.rules.length > 0) {
     const header =
       globalSource.activeFile && globalSource.raw
         ? `Appended user guide (${guide.path}):`
         : `Priority user guide (${guide.path}):`;
     lines.push("", header, ...guide.rules.map((r) => `- ${r}`));
+    if (guide.truncated) {
+      lines.push(`... (${guide.totalRules - guide.rules.length} additional rule(s) omitted; read ${guide.path} for full list)`);
+    }
   } else if (guide.path && !globalSource.raw) {
     lines.push("", `User guide (${guide.path}): empty.`);
   }

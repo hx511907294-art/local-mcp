@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -53,11 +54,17 @@ function atomicWriteJson(filePath, data) {
   renameSync(tmp, filePath);
 }
 
-function safeReadJson(filePath, fallback) {
+function safeReadJson(filePath, fallback, { backupCorrupt = false } = {}) {
   try {
     if (!existsSync(filePath)) return fallback;
     return JSON.parse(readFileSync(filePath, "utf8"));
-  } catch {
+  } catch (err) {
+    if (backupCorrupt && existsSync(filePath)) {
+      try {
+        copyFileSync(filePath, `${filePath}.corrupt-${Date.now()}`);
+      } catch {}
+    }
+    console.error(`[AgentStore] Failed to parse JSON at ${filePath}:`, err instanceof Error ? err.message : String(err));
     return fallback;
   }
 }
@@ -80,7 +87,7 @@ export class AgentStore {
   }
 
   _loadRegistry() {
-    const raw = safeReadJson(this.registryPath, { agents: {} });
+    const raw = safeReadJson(this.registryPath, { agents: {} }, { backupCorrupt: true });
     const agents = raw && typeof raw.agents === "object" && raw.agents ? raw.agents : {};
     const now = Date.now();
     let changed = false;
@@ -101,7 +108,7 @@ export class AgentStore {
   }
 
   _loadInbox() {
-    const raw = safeReadJson(this.inboxPath, { mailboxes: {} });
+    const raw = safeReadJson(this.inboxPath, { mailboxes: {} }, { backupCorrupt: true });
     if (raw && typeof raw.mailboxes === "object" && raw.mailboxes) {
       return Object.assign(Object.create(null), raw.mailboxes);
     }
@@ -113,7 +120,7 @@ export class AgentStore {
   }
 
   _loadTasksIndex() {
-    const raw = safeReadJson(this.tasksIndexPath, { order: [] });
+    const raw = safeReadJson(this.tasksIndexPath, { order: [] }, { backupCorrupt: true });
     return Array.isArray(raw?.order) ? raw.order : [];
   }
 
@@ -419,8 +426,13 @@ export class AgentStore {
     const now = Date.now();
     for (const id of order) {
       const dir = this._taskDir(id);
-      const meta = safeReadJson(path.join(dir, "meta.json"), null);
-      if (!meta) continue;
+      const metaPath = path.join(dir, "meta.json");
+      if (!existsSync(metaPath)) continue;
+      const meta = safeReadJson(metaPath, null);
+      if (!meta) {
+        kept.push(id);
+        continue;
+      }
       const expired =
         meta.ttlMs !== null &&
         typeof meta.ttlMs === "number" &&
@@ -499,7 +511,8 @@ export class AgentStore {
     const bucketKey = reg ? reg.agentId : cleanId;
     const mailboxes = this._loadInbox();
     const list = Array.isArray(mailboxes[bucketKey]) ? mailboxes[bucketKey] : [];
-    const selected = (includeRead ? list : list.filter((m) => !m.readAt)).slice(-Math.max(1, limit));
+    const allFiltered = includeRead ? list : list.filter((m) => !m.readAt);
+    const selected = allFiltered.slice(-Math.max(1, limit));
     const nowIso = new Date().toISOString();
 
     if (markRead && selected.length > 0) {
@@ -518,10 +531,14 @@ export class AgentStore {
     }
 
     const remainingUnread = list.filter((m) => !m.readAt).length;
+    const truncated = allFiltered.length > selected.length;
     return {
       agentId: bucketKey,
       messages: selected,
       returnedCount: selected.length,
+      totalCount: allFiltered.length,
+      hasOlder: truncated,
+      truncated,
       remainingUnread,
     };
   }

@@ -13,7 +13,7 @@ import {
 } from "./controller-helpers.js";
 import { scanDshSessions } from "./dsh.js";
 import { scanGeminiSessions } from "./gemini.js";
-import { ACTIVE_MTIME_WINDOW_MS, DAY_MS, summarizeTitle } from "./io-cache.js";
+import { ACTIVE_MTIME_WINDOW_MS, DAY_MS, MAX_SESSIONS_PER_ENGINE, summarizeTitle } from "./io-cache.js";
 import { scanOpenCodeSessions } from "./opencode.js";
 import { scanWorkBuddySessions } from "./workbuddy.js";
 import { scanZCodeSessions } from "./zcode.js";
@@ -179,15 +179,22 @@ export function createSnapshotStore({
     const probeMap = new Map(probes.map((p) => [p.engine, p]));
     const registered = agentHub.store.listRegistered({});
 
+    const engineBuckets = [
+      ["antigravity", disabledSet.has("antigravity") ? [] : scanAntigravitySessions(homeDir, "")],
+      ["codex", disabledSet.has("codex") ? [] : scanCodexSessions(homeDir, "")],
+      ["claude", disabledSet.has("claude") ? [] : scanClaudeSessions(homeDir, "")],
+      ["dsh", disabledSet.has("dsh") ? [] : scanDshSessions(homeDir, "")],
+      ["opencode", disabledSet.has("opencode") ? [] : scanOpenCodeSessions(homeDir, "")],
+      ["zcode", disabledSet.has("zcode") ? [] : scanZCodeSessions(homeDir, "")],
+      ["workbuddy", disabledSet.has("workbuddy") ? [] : scanWorkBuddySessions(homeDir)],
+      ["gemini", disabledSet.has("gemini") ? [] : scanGeminiSessions(homeDir)],
+    ];
+    const truncatedEngines = engineBuckets
+      .filter(([, list]) => list.length >= MAX_SESSIONS_PER_ENGINE)
+      .map(([eng]) => eng);
+
     const rawList = [
-      ...(disabledSet.has("antigravity") ? [] : scanAntigravitySessions(homeDir, "")),
-      ...(disabledSet.has("codex") ? [] : scanCodexSessions(homeDir, "")),
-      ...(disabledSet.has("claude") ? [] : scanClaudeSessions(homeDir, "")),
-      ...(disabledSet.has("dsh") ? [] : scanDshSessions(homeDir, "")),
-      ...(disabledSet.has("opencode") ? [] : scanOpenCodeSessions(homeDir, "")),
-      ...(disabledSet.has("zcode") ? [] : scanZCodeSessions(homeDir, "")),
-      ...(disabledSet.has("workbuddy") ? [] : scanWorkBuddySessions(homeDir)),
-      ...(disabledSet.has("gemini") ? [] : scanGeminiSessions(homeDir)),
+      ...engineBuckets.flatMap(([, list]) => list),
       ...(agentHub.acpManager?.listKnownSessions?.() || []).filter(
         (s) => !disabledSet.has(String(s.engine || "").toLowerCase())
       ),
@@ -250,6 +257,7 @@ export function createSnapshotStore({
         byKey,
         sortedList,
         collabCtx,
+        truncatedEngines,
         changedDuringSync: changed,
       };
       return snapshotCache;
@@ -265,6 +273,7 @@ export function createSnapshotStore({
       byKey,
       sortedList,
       collabCtx,
+      truncatedEngines,
       changedDuringSync: true,
     };
     return snapshotCache;

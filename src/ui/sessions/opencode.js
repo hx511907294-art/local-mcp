@@ -21,11 +21,20 @@ export function loadOpenCodeSessionDetail(homeDir, sessionId, existingMeta = nul
   let contextTokens = 0;
   const rawItems = [];
 
+  let parseWarnings = 0;
   if (existsSync(msgDir)) {
     try {
       const msgFiles = readdirSync(msgDir)
         .filter((x) => x.endsWith(".json"))
-        .map((x) => JSON.parse(readFileSync(path.join(msgDir, x), "utf8")))
+        .map((x) => {
+          try {
+            return JSON.parse(readFileSync(path.join(msgDir, x), "utf8"));
+          } catch {
+            parseWarnings += 1;
+            return null;
+          }
+        })
+        .filter(Boolean)
         .sort((a, b) => (Number(a.time?.created) || 0) - (Number(b.time?.created) || 0));
       for (const msg of msgFiles) {
         if (msg.modelID || msg.model?.modelID) model = String(msg.modelID || msg.model?.modelID);
@@ -35,9 +44,23 @@ export function loadOpenCodeSessionDetail(homeDir, sessionId, existingMeta = nul
         const t = msg.time?.created ? new Date(msg.time.created).toISOString() : "";
         const partDir = path.join(storageRoot, "part", String(msg.id || ""));
         if (!existsSync(partDir)) continue;
-        const parts = readdirSync(partDir)
-          .filter((x) => x.endsWith(".json"))
-          .map((x) => JSON.parse(readFileSync(path.join(partDir, x), "utf8")));
+        let partNames = [];
+        try {
+          partNames = readdirSync(partDir).filter((x) => x.endsWith(".json"));
+        } catch {
+          parseWarnings += 1;
+          continue;
+        }
+        const parts = partNames
+          .map((x) => {
+            try {
+              return JSON.parse(readFileSync(path.join(partDir, x), "utf8"));
+            } catch {
+              parseWarnings += 1;
+              return null;
+            }
+          })
+          .filter(Boolean);
         for (const part of parts) {
           if (part.type === "text" && part.text) {
             const clean = stripInjectedXml(part.text);
@@ -65,7 +88,10 @@ export function loadOpenCodeSessionDetail(homeDir, sessionId, existingMeta = nul
           }
         }
       }
-    } catch {}
+    } catch (err) {
+      parseWarnings += 1;
+      console.error(`[OpenCode] Failed reading ${msgDir}:`, err instanceof Error ? err.message : String(err));
+    }
   }
 
   const usage =
@@ -87,6 +113,7 @@ export function loadOpenCodeSessionDetail(homeDir, sessionId, existingMeta = nul
     sourceMtimeMs: mtimeMs,
     preview: preview || existingMeta?.preview || "",
     ...(usage ? { usage } : {}),
+    ...(parseWarnings > 0 ? { parseWarnings } : {}),
     canReply: false,
     canStop: false,
     timeline: foldTimelineItems(rawItems, {

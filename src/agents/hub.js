@@ -299,7 +299,7 @@ export class AgentHub {
     for (const item of this._sessionIndex.values()) {
       addCandidate(item.engine, item.sessionId, item);
     }
-    for (const t of this.store.listTasks({ limit: 200 })) {
+    for (const t of this.store.listTasks({ limit: 500 })) {
       if (t?.sessionId) {
         addCandidate(t.engine, t.sessionId, {
           cwd: t.cwd,
@@ -323,15 +323,15 @@ export class AgentHub {
       const provider = this.providers.get(eng);
       if (!provider) continue;
       if (typeof provider.listSessionIds === "function") {
-        for (const item of provider.listSessionIds({ limit: 200 }) || []) {
+        for (const item of provider.listSessionIds({ limit: 500 }) || []) {
           addCandidate(eng, item?.sessionId || item, item);
         }
       } else if (typeof provider.listSessions === "function") {
-        for (const item of provider.listSessions({ limit: 200 }) || []) {
+        for (const item of provider.listSessions({ limit: 500 }) || []) {
           addCandidate(item?.engine || eng, item?.sessionId, item);
         }
       } else {
-        for (const item of scanSessionIdsByEngine(eng, this.homeDir, { limit: 200 })) {
+        for (const item of scanSessionIdsByEngine(eng, this.homeDir, { limit: 500 })) {
           addCandidate(item.engine || eng, item.sessionId, item);
         }
       }
@@ -540,7 +540,7 @@ export class AgentHub {
   }
 
   reconcileStaleTasks({ atStartup = true } = {}) {
-    const tasks = this.store.listTasks({ limit: 200 });
+    const tasks = this.store.listTasks({ limit: 500 });
     const latestBySession = new Map();
     const nowMs = Date.now();
     for (const task of tasks) {
@@ -820,6 +820,7 @@ export class AgentHub {
           })()
         : collected;
 
+      const totalSessions = filteredCollected.length;
       discoveredSessions = filteredCollected
         .sort((a, b) => (Date.parse(b.updatedAt || 0) || 0) - (Date.parse(a.updatedAt || 0) || 0))
         .slice(0, maxLimit);
@@ -834,6 +835,42 @@ export class AgentHub {
           });
         }
       }
+
+      const projects = discoverAgentProjects({
+        homeDir: this.homeDir,
+        allowedRoots: this.getAllowedRoots(),
+        sessions: discoveredSessions,
+        registryDir: this.store.baseDir,
+      });
+      const taskCap = Math.min(maxLimit, 20);
+      const allRecentTasks = this.store.listTasks({ limit: 500 });
+      const recentTasks = allRecentTasks.slice(0, taskCap).map((t) => ({
+        taskId: t.taskId,
+        status: t.status,
+        engine: t.engine,
+        targetAgent: t.targetAgent || undefined,
+        sessionId: t.sessionId || undefined,
+        title: t.title || undefined,
+        transport: t.transport || undefined,
+        foregroundVisible: typeof t.foregroundVisible === "boolean" ? t.foregroundVisible : undefined,
+        lastUpdatedAt: t.lastUpdatedAt,
+      }));
+
+      return this._withPiggyback(
+        {
+          ok: true,
+          engines,
+          projects,
+          registered,
+          discoveredSessions,
+          totalSessions,
+          sessionsTruncated: totalSessions > discoveredSessions.length,
+          recentTasks,
+          totalTasks: allRecentTasks.length,
+          tasksTruncated: allRecentTasks.length > recentTasks.length,
+        },
+        resolvedFromAgent
+      );
     }
 
     const projects = discoverAgentProjects({
@@ -842,7 +879,9 @@ export class AgentHub {
       sessions: discoveredSessions,
       registryDir: this.store.baseDir,
     });
-    const recentTasks = this.store.listTasks({ limit: Math.min(maxLimit, 20) }).map((t) => ({
+    const taskCap = Math.min(maxLimit, 20);
+    const allRecentTasks = this.store.listTasks({ limit: 500 });
+    const recentTasks = allRecentTasks.slice(0, taskCap).map((t) => ({
       taskId: t.taskId,
       status: t.status,
       engine: t.engine,
@@ -861,7 +900,11 @@ export class AgentHub {
         projects,
         registered,
         discoveredSessions,
+        totalSessions: discoveredSessions.length,
+        sessionsTruncated: false,
         recentTasks,
+        totalTasks: allRecentTasks.length,
+        tasksTruncated: allRecentTasks.length > recentTasks.length,
       },
       resolvedFromAgent
     );
@@ -1054,6 +1097,8 @@ export class AgentHub {
           ok: true,
           action: "list",
           count: capped.length,
+          totalCount: projects.length,
+          truncated: projects.length > capped.length,
           projects: capped,
         },
         resolvedFromAgent
@@ -1613,7 +1658,10 @@ export class AgentHub {
     const prevStatus = task.status;
     const provider = this.providers.get(task.engine);
     if (provider?.inspect) {
-      const inspected = await provider.inspect(task).catch(() => null);
+      const inspected = await provider.inspect(task).catch((err) => {
+        console.error(`[AgentHub] provider.inspect failed for ${task.taskId}:`, err instanceof Error ? err.message : String(err));
+        return null;
+      });
       if (inspected) {
         task = this.store.updateTask(task.taskId, inspected) || task;
         if (TERMINAL_TASK_STATUSES.has(task.status) && task.targetAgent) {
@@ -1687,11 +1735,18 @@ export class AgentHub {
     if (action === "cancel") {
       const provider = this.providers.get(task.engine);
       let cancelMeta = { processKilled: false, remoteStopSupported: Boolean(task.remoteStopSupported) };
+      let cancelError = null;
       if (!TERMINAL_TASK_STATUSES.has(task.status) && (task.transport === "acp" || this.acpManager.hasTask(task.taskId))) {
-        const stopped = await this.acpManager.cancelTask(task.taskId).catch(() => false);
+        const stopped = await this.acpManager.cancelTask(task.taskId).catch((err) => {
+          cancelError = err instanceof Error ? err.message : String(err);
+          return false;
+        });
         cancelMeta = { processKilled: Boolean(stopped), remoteStopSupported: true };
       } else if (!TERMINAL_TASK_STATUSES.has(task.status) && provider?.cancel) {
-        cancelMeta = await provider.cancel(task, message).catch(() => cancelMeta);
+        cancelMeta = await provider.cancel(task, message).catch((err) => {
+          cancelError = err instanceof Error ? err.message : String(err);
+          return cancelMeta;
+        });
       }
       task = this.store.updateTask(task.taskId, {
         status: "cancelled",
@@ -1709,6 +1764,7 @@ export class AgentHub {
           action: "cancel",
           processKilled: cancelMeta.processKilled,
           remoteStopSupported: cancelMeta.remoteStopSupported,
+          ...(cancelError ? { warnings: [`Cancel hook failed: ${cancelError}`] } : {}),
           task: this._formatTaskView(task),
         },
         resolvedFromAgent
@@ -1747,11 +1803,13 @@ export class AgentHub {
         this.store.setAgentStatus(task.targetAgent, "idle");
       }
       if (task.fromAgent && task.fromAgent !== resolvedFromAgent) {
+        const rawInboxText = result_text || message || task.statusMessage || "";
+        const inboxText = rawInboxText.length > 1000 ? `${rawInboxText.slice(0, 980)}... (truncated)` : rawInboxText;
         this.store.enqueueMessage({
           toAgent: task.fromAgent,
           fromAgent: resolvedFromAgent || task.targetAgent || "agent",
           title: `Task ${task.taskId} ${task.status}`,
-          content: (result_text || message || task.statusMessage || "").slice(0, 1000),
+          content: inboxText,
           taskId: task.taskId,
           delivery: "inbox",
         });

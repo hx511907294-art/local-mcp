@@ -361,8 +361,11 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
           } catch {}
         }
       }
+      state.lastReloadError = null;
       return true;
-    } catch {
+    } catch (err) {
+      state.lastReloadError = err instanceof Error ? err.message : String(err);
+      console.error("[local-mcp] Failed to reload .env:", state.lastReloadError);
       return false;
     }
   }

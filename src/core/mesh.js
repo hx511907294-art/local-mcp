@@ -1237,6 +1237,9 @@ async function main() {
               endpoint: target.url,
               count: Array.isArray(rawPayload?.projects) ? rawPayload.projects.length : 0,
               projects: Array.isArray(rawPayload?.projects) ? rawPayload.projects : [],
+              ...(Number.isFinite(rawPayload?.totalCount) ? { totalCount: rawPayload.totalCount } : {}),
+              ...(rawPayload?.truncated ? { truncated: true } : {}),
+              ...(Array.isArray(rawPayload?.warnings) && rawPayload.warnings.length > 0 ? { warnings: rawPayload.warnings } : {}),
             }
           : rawPayload;
       const output = JSON.stringify(outputObj, null, 2);
@@ -1465,6 +1468,7 @@ export function uninstallMesh(dir, home = os.homedir()) {
 export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = new Set(), locale = "auto", runtimeSummary = null) {
   const dest = primary(dir, home);
   const linkedIds = [];
+  const errors = [];
   try {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     if (!fs.existsSync(dest)) {
@@ -1527,12 +1531,24 @@ export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = ne
         }
         fs.symlinkSync(realDest, link, process.platform === "win32" ? "junction" : "dir");
         linkedIds.push(entry.id);
-      } catch {}
+      } catch (err) {
+        errors.push({ id: entry.id, error: err instanceof Error ? err.message : String(err) });
+      }
     }
 
-    return { ok: true, primarySkillPath: realDest, linkedIds };
-  } catch {
-    return { ok: false, linkedIds };
+    return {
+      ok: true,
+      primarySkillPath: realDest,
+      linkedIds,
+      ...(errors.length > 0 ? { errors } : {}),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      linkedIds,
+      error: err instanceof Error ? err.message : String(err),
+      ...(errors.length > 0 ? { errors } : {}),
+    };
   }
 }
 
@@ -1552,6 +1568,7 @@ export function cleanupOwnedMeshEverywhere(dir = "", home = os.homedir()) {
   })();
 
   let removed = 0;
+  const errors = [];
   for (const skillDir of candidateSkillDirs) {
     const target = path.join(skillDir, name);
     const st = stat(target);
@@ -1564,7 +1581,9 @@ export function cleanupOwnedMeshEverywhere(dir = "", home = os.homedir()) {
           removed += 1;
         }
       }
-    } catch {}
+    } catch (err) {
+      errors.push({ path: target, error: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   for (const skillDir of candidateSkillDirs) {
@@ -1576,10 +1595,12 @@ export function cleanupOwnedMeshEverywhere(dir = "", home = os.homedir()) {
         removeOwnedMeshFiles(target);
         removed += 1;
       }
-    } catch {}
+    } catch (err) {
+      errors.push({ path: target, error: err instanceof Error ? err.message : String(err) });
+    }
   }
 
-  return { removed };
+  return { removed, ...(errors.length > 0 ? { errors } : {}) };
 }
 
 const COMMON_SKILL_REL_DIRS = [
@@ -1676,6 +1697,7 @@ export function cleanupAllManagedSkillsEverywhere(primarySkillDir = "", homedir 
 
   const candidateSkillDirs = Array.from(candidateMap.values());
   const removedPaths = [];
+  const errors = [];
   const removedKeys = new Set();
   const recordRemoved = (targetPath) => {
     const key = normalizeDedupKey(targetPath);
@@ -1690,7 +1712,8 @@ export function cleanupAllManagedSkillsEverywhere(primarySkillDir = "", homedir 
     try {
       if (!fs.existsSync(skillDir)) continue;
       entries = fs.readdirSync(skillDir);
-    } catch {
+    } catch (err) {
+      errors.push({ path: skillDir, error: err instanceof Error ? err.message : String(err) });
       continue;
     }
     for (const entryName of entries) {
@@ -1700,7 +1723,9 @@ export function cleanupAllManagedSkillsEverywhere(primarySkillDir = "", homedir 
           removeSymlinkOrJunction(target);
           recordRemoved(target);
         }
-      } catch {}
+      } catch (err) {
+        errors.push({ path: target, error: err instanceof Error ? err.message : String(err) });
+      }
     }
   }
 
@@ -1709,7 +1734,8 @@ export function cleanupAllManagedSkillsEverywhere(primarySkillDir = "", homedir 
     try {
       if (!fs.existsSync(skillDir)) continue;
       entries = fs.readdirSync(skillDir);
-    } catch {
+    } catch (err) {
+      errors.push({ path: skillDir, error: err instanceof Error ? err.message : String(err) });
       continue;
     }
     for (const entryName of entries) {
@@ -1719,12 +1745,15 @@ export function cleanupAllManagedSkillsEverywhere(primarySkillDir = "", homedir 
           fs.rmSync(target, { recursive: true, force: true });
           recordRemoved(target);
         }
-      } catch {}
+      } catch (err) {
+        errors.push({ path: target, error: err instanceof Error ? err.message : String(err) });
+      }
     }
   }
 
   return {
     removedCount: removedPaths.length,
     removedPaths,
+    ...(errors.length > 0 ? { errors } : {}),
   };
 }

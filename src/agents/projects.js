@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -466,18 +466,36 @@ function readClaudeProjectEntries(homeDir) {
       for (const projDirName of readdirSync(projectsDir)) {
         const fullProj = path.join(projectsDir, projDirName);
         if (!safeStatDir(fullProj)) continue;
-        const jsonlFiles = readdirSync(fullProj).filter((f) => f.endsWith(".jsonl")).slice(0, 3);
-        for (const jf of jsonlFiles) {
-          const fullFile = path.join(fullProj, jf);
+        const jsonlFiles = readdirSync(fullProj)
+          .filter((f) => f.endsWith(".jsonl"))
+          .map((f) => {
+            const fullFile = path.join(fullProj, f);
+            try {
+              return { fullFile, mtimeMs: statSync(fullFile).mtimeMs };
+            } catch {
+              return null;
+            }
+          })
+          .filter(Boolean)
+          .sort((a, b) => b.mtimeMs - a.mtimeMs)
+          .slice(0, 3);
+        for (const { fullFile, mtimeMs } of jsonlFiles) {
+          let fd = -1;
           try {
-            const st = statSync(fullFile);
-            const firstLine = readFileSync(fullFile, "utf8").split(/\r?\n/, 1)[0];
+            fd = openSync(fullFile, "r");
+            const buf = Buffer.alloc(4096);
+            const n = readSync(fd, buf, 0, buf.length, 0);
+            const firstLine = buf.subarray(0, n).toString("utf8").split(/\r?\n/, 1)[0];
             if (!firstLine) continue;
             const parsed = JSON.parse(firstLine);
             if (parsed?.cwd) {
-              entries.push({ path: String(parsed.cwd), updatedAtMs: st.mtimeMs, isSession: true });
+              entries.push({ path: String(parsed.cwd), updatedAtMs: mtimeMs, isSession: true });
             }
-          } catch {}
+          } catch {} finally {
+            if (fd >= 0) {
+              try { closeSync(fd); } catch {}
+            }
+          }
         }
       }
     } catch {}
@@ -517,7 +535,7 @@ function readWorkBuddyProjectEntries(homeDir) {
   let db = null;
   try {
     db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
-    for (const row of db.prepare("SELECT path, last_opened_at FROM workspaces LIMIT 100").all()) {
+    for (const row of db.prepare("SELECT path, last_opened_at FROM workspaces ORDER BY last_opened_at DESC LIMIT 100").all()) {
       if (row.path) {
         entries.push({ path: String(row.path), updatedAtMs: Number(row.last_opened_at) || 0, isSession: false });
       }
@@ -675,7 +693,12 @@ export function recordProjectInLocalRegistry(
       if (parsed && typeof parsed === "object" && parsed.projects && typeof parsed.projects === "object") {
         doc = { version: 1, projects: { ...parsed.projects } };
       }
-    } catch {}
+    } catch (err) {
+      try {
+        copyFileSync(filePath, `${filePath}.corrupt-${Date.now()}`);
+      } catch {}
+      console.error(`[Projects] Failed to read registry at ${filePath}:`, err instanceof Error ? err.message : String(err));
+    }
   }
   const key = normalizeProjectPathKey(resolved);
   const existing = doc.projects[key] || null;

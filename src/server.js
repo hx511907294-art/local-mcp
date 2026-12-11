@@ -532,7 +532,8 @@ async function route(req, res) {
 }
 
 const httpServer = createServer((req, res) => {
-  route(req, res).catch(() => {
+  route(req, res).catch((err) => {
+    console.error("[local-mcp] Unhandled HTTP route error:", err);
     if (res.headersSent) res.end();
     else sendJson(res, 500, { error: "Internal server error" });
   });

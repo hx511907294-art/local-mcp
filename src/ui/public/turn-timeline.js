@@ -477,6 +477,11 @@ export function renderProcessGroupMarkup(detailId, group, idx, stateCtx) {
       ${
         open && bodyEntries.length > 0
           ? `<div class="process-steps">
+              ${
+                (Number(group.omittedStepsCount) || Math.max(0, Number(group.stepCount || 0) - steps.length)) > 0
+                  ? `<div class="tool-row-omitted" style="padding:4px 10px;font-size:12px;color:var(--muted);">+${esc(Number(group.omittedStepsCount) || Math.max(0, Number(group.stepCount || 0) - steps.length))} earlier step(s) omitted (${esc(steps.length)}/${esc(group.stepCount || steps.length)})</div>`
+                  : ""
+              }
               ${bodyEntries
                 .map(({ st, stepKey }) => {
                   const stepId = st.stepId || st.id || "";

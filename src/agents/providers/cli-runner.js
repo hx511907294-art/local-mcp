@@ -209,7 +209,8 @@ export function spawnAsyncCli({
     if (code === 0) {
       flushLiveFinalMessage({ trimEnd: true });
       const message = sanitizeSensitiveText(state.finalMessage || "").trim();
-      const summary = message.slice(-2000);
+      const summaryTruncated = message.length > 2000;
+      const summary = summaryTruncated ? `... (truncated) ${message.slice(-1980)}` : message;
       store.updateTask(taskId, {
         status: "completed",
         statusMessage: "CLI agent completed",
@@ -217,6 +218,7 @@ export function spawnAsyncCli({
         pid: null,
         result: {
           summary,
+          ...(summaryTruncated ? { summaryTruncated: true } : {}),
           exitCode: 0,
           sessionId: state.sessionId || latest.sessionId || undefined,
         },

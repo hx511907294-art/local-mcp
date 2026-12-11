@@ -16,13 +16,17 @@ async function execTool(argv, cwd, timeoutMs) {
       maxBuffer: 16 * 1024 * 1024,
       env: childEnvironment(),
     });
-    return { exitCode: 0, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+    return { exitCode: 0, timedOut: false, maxBufferExceeded: false, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
   } catch (error) {
     if (error && typeof error === "object" && "stdout" in error) {
+      const timedOut = Boolean(error.killed || error.code === "ETIMEDOUT");
+      const maxBufferExceeded = error.code === "ERR_CHILD_PROCESS_MAXBUFFER_EXCEEDED";
       return {
-        exitCode: typeof error.code === "number" ? error.code : 1,
+        exitCode: timedOut ? 124 : (typeof error.code === "number" ? error.code : 1),
+        timedOut,
+        maxBufferExceeded,
         stdout: error.stdout ?? "",
-        stderr: error.stderr ?? String(error.message ?? ""),
+        stderr: error.stderr || String(error.message ?? ""),
       };
     }
     throw error;
@@ -50,37 +54,51 @@ function parseTsc(output) {
 }
 
 function parseEslint(text) {
+  const trimmed = String(text || "").trim();
+  if (!trimmed) return [];
+  let parsed;
   try {
-    return JSON.parse(text).flatMap((entry) =>
-      (entry.messages || []).map((msg) => ({
-        file: entry.filePath,
-        line: msg.line ?? 1,
-        column: msg.column ?? 1,
-        severity: msg.severity === 2 ? "error" : "warning",
-        code: String(msg.ruleId ?? ""),
-        message: msg.message,
-        source: "eslint",
-      }))
-    );
-  } catch {
-    return [];
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    throw new Error(`ESLint JSON parse failed: ${err instanceof Error ? err.message : String(err)}`);
   }
+  if (!Array.isArray(parsed)) {
+    throw new Error("ESLint output is not a JSON array.");
+  }
+  return parsed.flatMap((entry) =>
+    (entry.messages || []).map((msg) => ({
+      file: entry.filePath,
+      line: msg.line ?? 1,
+      column: msg.column ?? 1,
+      severity: msg.severity === 2 ? "error" : "warning",
+      code: String(msg.ruleId ?? ""),
+      message: msg.message,
+      source: "eslint",
+    }))
+  );
 }
 
 function parseRuff(text) {
+  const trimmed = String(text || "").trim();
+  if (!trimmed) return [];
+  let parsed;
   try {
-    return JSON.parse(text).map((item) => ({
-      file: item.filename ?? "",
-      line: item.location?.row ?? item.row ?? 1,
-      column: item.location?.column ?? item.column ?? 1,
-      severity: String(item.code ?? "").startsWith("E") ? "error" : "warning",
-      code: String(item.code ?? ""),
-      message: item.message ?? "",
-      source: "ruff",
-    }));
-  } catch {
-    return [];
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    throw new Error(`Ruff JSON parse failed: ${err instanceof Error ? err.message : String(err)}`);
   }
+  if (!Array.isArray(parsed)) {
+    throw new Error("Ruff output is not a JSON array.");
+  }
+  return parsed.map((item) => ({
+    file: item.filename ?? "",
+    line: item.location?.row ?? item.row ?? 1,
+    column: item.location?.column ?? item.column ?? 1,
+    severity: String(item.code ?? "").startsWith("E") ? "error" : "warning",
+    code: String(item.code ?? ""),
+    message: item.message ?? "",
+    source: "ruff",
+  }));
 }
 
 export function createDiagnosticsTools({ config, auth }) {
@@ -88,7 +106,7 @@ export function createDiagnosticsTools({ config, auth }) {
     {
       name: "code_diagnostics",
       title: "Code diagnostics",
-      description: "Run local project checkers (tsc, ESLint, ruff) and return structured diagnostics.",
+      description: "Run tsc, ESLint, and ruff diagnostics.",
       inputSchema: {
         type: "object",
         properties: {
@@ -105,11 +123,29 @@ export function createDiagnosticsTools({ config, auth }) {
         const timeoutMs = Math.min(Math.max(Number(args.timeoutMs ?? 60000) || 60000, 1000), 120000);
         const checks = [];
         const diagnostics = [];
+        let totalFindings = 0;
 
         const runOne = async (name, argv, parser) => {
           try {
             const res = await execTool(argv, projectPath, timeoutMs);
+            if (res.timedOut) {
+              checks.push({ name, ran: false, detail: `Timed out after ${timeoutMs}ms` });
+              return;
+            }
+            if (res.maxBufferExceeded) {
+              checks.push({ name, ran: false, detail: "Output exceeded maxBuffer (16 MB)" });
+              return;
+            }
             const parsed = parser(res.stdout);
+            if (res.exitCode !== 0 && parsed.length === 0 && !String(res.stdout || "").trim() && String(res.stderr || "").trim()) {
+              checks.push({
+                name,
+                ran: false,
+                detail: `exit code ${res.exitCode}: ${String(res.stderr).trim().slice(0, 400)}`,
+              });
+              return;
+            }
+            totalFindings += parsed.length;
             checks.push({ name, ran: true, detail: `${parsed.length} finding(s), exit code ${res.exitCode}` });
             for (const item of parsed) {
               if (diagnostics.length >= MAX_DIAGNOSTICS) break;
@@ -144,11 +180,14 @@ export function createDiagnosticsTools({ config, auth }) {
           checks.push({ name: "ruff", ran: false, detail: "No ruff.toml or pyproject.toml found." });
         }
 
+        const omittedCount = Math.max(0, totalFindings - diagnostics.length);
         const payload = {
           path: projectPath,
           checks,
           diagnostics,
-          truncated: diagnostics.length >= MAX_DIAGNOSTICS,
+          totalFindings,
+          omittedCount,
+          truncated: totalFindings > MAX_DIAGNOSTICS,
         };
         return okResult(JSON.stringify(payload), payload);
       },

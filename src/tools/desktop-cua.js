@@ -101,7 +101,7 @@ class CuaDriverClient {
     this.idleTimer.unref?.();
   }
 
-  dispose() {
+  dispose(reason = "") {
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
@@ -113,9 +113,10 @@ class CuaDriverClient {
       try { this.rl.close(); } catch {}
       this.rl = null;
     }
+    const errSuffix = reason ? `: ${reason}` : "";
     for (const [, entry] of this.pending) {
       clearTimeout(entry.timer);
-      entry.reject(new Error("Cua Driver process closed"));
+      entry.reject(new Error(`Cua Driver process closed${errSuffix}`));
     }
     this.pending.clear();
     if (child && !child.killed) {
@@ -178,9 +179,17 @@ class CuaDriverClient {
       }
     });
 
-    child.stderr.on("data", () => {});
-    child.once("error", () => this.dispose());
-    child.once("exit", () => this.dispose());
+    let stderrTail = "";
+    child.stderr.on("data", (chunk) => {
+      const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk || "");
+      stderrTail = (stderrTail + text).slice(-2048);
+    });
+    child.once("error", (err) => this.dispose(err?.message || stderrTail.trim()));
+    child.once("exit", (code, signal) => {
+      const exitInfo = signal ? `signal ${signal}` : `code ${code}`;
+      const detail = stderrTail.trim() ? `${exitInfo}; stderr: ${stderrTail.trim()}` : exitInfo;
+      this.dispose(detail);
+    });
 
     this.readyPromise = (async () => {
       await this.request("initialize", {

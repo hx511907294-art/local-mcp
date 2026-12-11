@@ -6,7 +6,7 @@ import { randomUUID, createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
 import { get as httpGet, createServer as createHttpServer } from "node:http";
 import { existsSync, writeFileSync } from "node:fs";
-import { chmod, cp, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import os from "node:os";
@@ -14380,4 +14380,267 @@ test("Linux locate search reports truncation so pattern matches past the cap fal
   const complete = await searchViaLocate({ rootDir: dir, fetchLimit: 50, bin: fakeBin });
   assert.ok(complete, "locate result expected");
   assert.equal(complete.rawTotal, complete.rawFetchedCount);
+});
+
+test("fast-search internal batch paging, post-filter truncation, authoritativeZero, and search_files/list_directory/read_file/apply_patch regression", async t => {
+  const { buildEverythingSearchQuery, extractMdfindSpec, fastSearchCandidateFiles } = await import("../src/core/fast-search.js");
+
+  // 1. Everything query builder avoids self-excluding root inside skipDirs and normalizes slash paths
+  const distQuery = buildEverythingSearchQuery("C:\\repo\\dist", "src/foo");
+  assert.ok(!distQuery.includes("!\\dist\\"), "must not exclude rootDir's own dist segment");
+  assert.ok(distQuery.includes('path:"src\\foo"'), "must normalize / to \\ for Everything path query");
+
+  // 2. extractMdfindSpec clears authoritativeZero when pattern cannot be pushed down
+  const unpushedMd = extractMdfindSpec("file?.txt", { extensions: ["txt"] });
+  assert.equal(unpushedMd.authoritativeZero, false);
+
+  // 3. Windows Everything internal paging finds valid hits past 550 filtered-out items and avoids false authoritativeZero
+  if (process.platform === "win32") {
+    const dir = await realpath(await temporary(t));
+    const nmDir = path.join(dir, "node_modules", "pkg");
+    const srcDir = path.join(dir, "src");
+    await mkdir(nmDir, { recursive: true });
+    await mkdir(srcDir, { recursive: true });
+    const validFiles = [];
+    for (let i = 1; i <= 4; i += 1) {
+      const f = path.join(srcDir, `hit-${i}.txt`);
+      validFiles.push(f);
+      await writeFile(f, `line-${i}\n`, "utf8");
+    }
+
+    const totalRaw = 554;
+    const allMockItems = [];
+    for (let i = 0; i < 550; i += 1) {
+      allMockItems.push({ type: "file", path: nmDir, name: `noise-${i}.txt` });
+    }
+    for (let i = 1; i <= 4; i += 1) {
+      allMockItems.push({ type: "file", path: srcDir, name: `hit-${i}.txt` });
+    }
+
+    let mode = "paged";
+    const srv = createHttpServer((req, res) => {
+      const u = new URL(req.url, "http://127.0.0.1");
+      const s = u.searchParams.get("search") || "";
+      res.writeHead(200, { "content-type": "application/json" });
+      if (!s) {
+        res.end(JSON.stringify({ totalResults: 1000, results: [] }));
+        return;
+      }
+      if (mode === "paged") {
+        const off = Number(u.searchParams.get("offset") || 0);
+        const cnt = Number(u.searchParams.get("count") || 500);
+        res.end(JSON.stringify({ totalResults: totalRaw, results: allMockItems.slice(off, off + cnt) }));
+        return;
+      }
+      if (mode === "capped_false_zero") {
+        // Simulates capped server returning 1 filtered-out item with totalResults=9999
+        res.end(JSON.stringify({ totalResults: 9999, results: [allMockItems[0]] }));
+      }
+    });
+    await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    t.after(() => { srv.closeAllConnections?.(); srv.close(); });
+
+    const prevHttp = process.env.EVERYTHING_HTTP_URL;
+    const prevForce = process.env.LOCAL_MCP_FORCE_FAST_SEARCH;
+    process.env.EVERYTHING_HTTP_URL = `http://127.0.0.1:${srv.address().port}`;
+    process.env.LOCAL_MCP_FORCE_FAST_SEARCH = "1";
+    t.after(() => {
+      if (prevHttp === undefined) delete process.env.EVERYTHING_HTTP_URL;
+      else process.env.EVERYTHING_HTTP_URL = prevHttp;
+      if (prevForce === undefined) delete process.env.LOCAL_MCP_FORCE_FAST_SEARCH;
+      else process.env.LOCAL_MCP_FORCE_FAST_SEARCH = prevForce;
+    });
+
+    const pagedRes = await fastSearchCandidateFiles({
+      rootDir: dir,
+      pattern: "src/*.txt",
+      maxResults: 20,
+      assertPublicPath: () => {},
+      matchesFilePattern: (rel) => rel.startsWith("src/") && rel.endsWith(".txt"),
+      skipDirs: new Set(["node_modules", ".git"]),
+      artifactDir: dir,
+      allowedRoots: [dir],
+    });
+    assert.ok(pagedRes);
+    assert.equal(pagedRes.truncated, false);
+    assert.deepEqual(
+      pagedRes.matches.map((m) => m.path),
+      ["src/hit-1.txt", "src/hit-2.txt", "src/hit-3.txt", "src/hit-4.txt"]
+    );
+
+    // When server is capped and filtered results are 0, must degrade to null (walk) instead of false authoritativeZero
+    mode = "capped_false_zero";
+    const degraded = await fastSearchCandidateFiles({
+      rootDir: dir,
+      pattern: "src/*.txt",
+      maxResults: 20,
+      assertPublicPath: () => {},
+      matchesFilePattern: (rel) => rel.startsWith("src/") && rel.endsWith(".txt"),
+      skipDirs: new Set(["node_modules", ".git"]),
+      artifactDir: dir,
+      allowedRoots: [dir],
+    });
+    assert.equal(degraded, null);
+  }
+
+  // 4. End-to-end search_files offset pagination (file + content), list_directory pagination + .env boundary, read_file & apply_patch
+  const workDir = await realpath(await temporary(t));
+  for (let i = 1; i <= 7; i += 1) {
+    await writeFile(path.join(workDir, `doc-${i}.txt`), i <= 5 ? `alpha-token line ${i}\n` : `other ${i}\n`, "utf8");
+  }
+  await writeFile(path.join(workDir, ".env"), "SECRET=1\n", "utf8");
+  await writeFile(path.join(workDir, "longline.dat"), "A".repeat(400) + "\nsecond\n", "utf8");
+  await writeFile(path.join(workDir, "blankpatch.txt"), "top\n\nold\nbottom\n", "utf8");
+
+  const stateDir = await realpath(await temporary(t));
+  const cfg = createRuntimeConfig({
+    cwd: workDir,
+    env: { SECRET_KEY: randomUUID(), ALLOW_WRITES: "1", LOCAL_MCP_DISABLE_FAST_SEARCH: "1" },
+  });
+  const registry = createToolRegistry({
+    config: cfg,
+    auth: createAuthService({ config: cfg }),
+    audit: createAuditLogger({ auditDir: path.join(stateDir, "audit") }),
+    agentHub: createAgentHub({ baseDir: path.join(stateDir, "tasks"), defaultCwd: workDir, providers: new Map() }),
+  });
+  const callOk = async (name, args) => {
+    const res = await registry.callTool({ params: { name, arguments: args } }, { kind: "secret-key" });
+    assert.ok(!res.isError, `${name} failed: ${res.content[0].text}`);
+    return res.structuredContent;
+  };
+
+  // search_files file-mode pagination
+  const sp1 = await callOk("search_files", { path: workDir, pattern: "doc-*.txt", maxResults: 3, offset: 0 });
+  const sp2 = await callOk("search_files", { path: workDir, pattern: "doc-*.txt", maxResults: 3, offset: sp1.nextOffset });
+  const sp3 = await callOk("search_files", { path: workDir, pattern: "doc-*.txt", maxResults: 3, offset: sp2.nextOffset });
+  assert.equal(sp1.hasMore, true);
+  assert.equal(sp1.nextOffset, 3);
+  assert.equal(sp2.hasMore, true);
+  assert.equal(sp2.nextOffset, 6);
+  assert.equal(sp3.hasMore, false);
+  assert.equal(sp3.nextOffset, null);
+  assert.equal(sp3.count, 1);
+  assert.equal(new Set([...sp1.matches, ...sp2.matches, ...sp3.matches].map((m) => m.path)).size, 7);
+
+  // search_files content-mode pagination
+  const cp1 = await callOk("search_files", { path: workDir, query: "alpha-token", maxResults: 2, offset: 0 });
+  const cp2 = await callOk("search_files", { path: workDir, query: "alpha-token", maxResults: 2, offset: cp1.nextOffset });
+  const cp3 = await callOk("search_files", { path: workDir, query: "alpha-token", maxResults: 2, offset: cp2.nextOffset });
+  assert.equal(cp1.hasMore, true);
+  assert.equal(cp2.hasMore, true);
+  assert.equal(cp3.hasMore, false);
+  assert.equal(cp3.count, 1);
+
+  // list_directory pagination & .env boundary (9 visible files: doc-1..7 + longline.dat + blankpatch.txt)
+  const ld1 = await callOk("list_directory", { path: workDir, limit: 5, offset: 0 });
+  const ld2 = await callOk("list_directory", { path: workDir, limit: 5, offset: ld1.nextOffset });
+  assert.equal(ld1.hasMore, true);
+  assert.equal(ld1.entries.length, 5);
+  assert.equal(ld2.hasMore, false);
+  assert.equal(ld2.entries.length, 4);
+  assert.ok(!ld2.entries.some((e) => e.name === ".env"));
+
+  // read_file single-line byteLimit & startLine > totalLines
+  const singleLineRead = await callOk("read_file", { path: "longline.dat", startLine: 1, maxBytes: 100 });
+  assert.ok(singleLineRead.bytesRead <= 100);
+  assert.equal(singleLineRead.truncated, true);
+  assert.equal(singleLineRead.lineTruncated, true);
+  assert.equal(singleLineRead.nextLine, 1);
+
+  const pastEof = await callOk("read_file", { path: "longline.dat", startLine: 99 });
+  assert.equal(pastEof.linesRead, 0);
+  assert.equal(pastEof.startLine, 0);
+  assert.equal(pastEof.endLine, 0);
+  assert.equal(pastEof.eof, true);
+  assert.equal(pastEof.truncated, false);
+
+  // apply_patch unified diff with bare blank context line & malformed line rejection
+  const blankDiff = [
+    "--- a/blankpatch.txt",
+    "+++ b/blankpatch.txt",
+    "@@ -1,4 +1,4 @@",
+    " top",
+    "",
+    "-old",
+    "+new",
+    " bottom",
+  ].join("\n");
+  await callOk("apply_patch", { patch: blankDiff });
+  assert.equal(await readFile(path.join(workDir, "blankpatch.txt"), "utf8"), "top\n\nnew\nbottom\n");
+
+  const badDiffRes = await registry.callTool(
+    {
+      params: {
+        name: "apply_patch",
+        arguments: { patch: "--- a/blankpatch.txt\n+++ b/blankpatch.txt\n@@ -1,2 +1,2 @@\n top\nbad-unprefixed\n" },
+      },
+    },
+    { kind: "secret-key" }
+  );
+  assert.equal(badDiffRes.isError, true);
+});
+
+test("truncation metadata and error visibility in context-discovery, AgentStore, RuntimeManager.readLogsPage, and run_command", async t => {
+  const { parseGuideRaw } = await import("../src/core/context-discovery.js");
+  const { AgentStore } = await import("../src/agents/store.js");
+
+  // 1. parseGuideRaw reports totalRules and truncated when > 30 rules
+  const manyRules = Array.from({ length: 35 }, (_, i) => `- Rule ${i + 1}`).join("\n");
+  const guideState = parseGuideRaw(manyRules, "GUIDE.md");
+  assert.equal(guideState.rules.length, 30);
+  assert.equal(guideState.totalRules, 35);
+  assert.equal(guideState.truncated, true);
+
+  // 2. AgentStore backs up corrupt inbox.json before writing and readInbox reports totalCount/hasOlder/truncated
+  const baseDir = await realpath(await temporary(t));
+  const store = new AgentStore(baseDir);
+  await writeFile(store.inboxPath, "{corrupt-json", "utf8");
+  store.enqueueMessage({ toAgent: "worker-a", fromAgent: "coord", title: "m1", content: "c1" });
+  const hubEntries = await readdir(store.hubDir);
+  assert.ok(hubEntries.some((f) => f.startsWith("inbox.json.corrupt-")), "corrupt inbox.json must be backed up");
+  store.enqueueMessage({ toAgent: "worker-a", fromAgent: "coord", title: "m2", content: "c2" });
+  store.enqueueMessage({ toAgent: "worker-a", fromAgent: "coord", title: "m3", content: "c3" });
+  const inboxPage = store.readInbox("worker-a", { markRead: false, limit: 2 });
+  assert.equal(inboxPage.returnedCount, 2);
+  assert.equal(inboxPage.totalCount, 3);
+  assert.equal(inboxPage.hasOlder, true);
+  assert.equal(inboxPage.truncated, true);
+
+  // 3. RuntimeManager.readLogsPage exposes truncation metadata while readLogs stays array
+  const rmDir = await realpath(await temporary(t));
+  const rm = new RuntimeManager(path.resolve("."), { dataDir: rmDir });
+  const auditLines = Array.from({ length: 5 }, (_, i) => JSON.stringify({ time: `2026-12-12T00:00:0${i}Z`, tool: "read_file", ok: true }));
+  await mkdir(rm.auditDir, { recursive: true });
+  await writeFile(path.join(rm.auditDir, "actions.jsonl"), auditLines.join("\n") + "\n", "utf8");
+  const logsPage = rm.readLogsPage("audit", 3);
+  assert.equal(logsPage.records.length, 3);
+  assert.equal(logsPage.totalCount, 5);
+  assert.equal(logsPage.truncated, true);
+  assert.equal(logsPage.omittedCount, 2);
+  assert.equal(rm.readLogs("audit", 3).length, 3);
+
+  // 4. run_command timeout sets exitCode=124, timedOut=true, and non-empty stderr
+  const cfg = createRuntimeConfig({
+    cwd: baseDir,
+    env: { SECRET_KEY: randomUUID(), ALLOW_SHELL: "1", ALLOW_UNSAFE_SHELL: "1" },
+  });
+  const registry = createToolRegistry({
+    config: cfg,
+    auth: createAuthService({ config: cfg }),
+    audit: createAuditLogger({ auditDir: cfg.state.auditDir }),
+    agentHub: createAgentHub({ baseDir: path.join(baseDir, "tasks"), defaultCwd: baseDir, providers: new Map() }),
+  });
+  const timeoutRes = await registry.callTool(
+    {
+      params: {
+        name: "run_command",
+        arguments: { command: [process.execPath, "-e", "setTimeout(() => {}, 5000)"], timeoutMs: 1000 },
+      },
+    },
+    { kind: "secret-key" }
+  );
+  assert.equal(timeoutRes.isError, undefined);
+  assert.equal(timeoutRes.structuredContent.exitCode, 124);
+  assert.equal(timeoutRes.structuredContent.timedOut, true);
+  assert.ok(timeoutRes.structuredContent.stderr.text.includes("timed out"));
 });

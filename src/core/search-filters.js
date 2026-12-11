@@ -309,7 +309,7 @@ export async function enrichEntryMetadata(entry) {
       isDirectory: Boolean(entry.isDirectory),
       mtimeMs: Number.isFinite(entry.mtimeMs) ? entry.mtimeMs : null,
       birthtimeMs: Number.isFinite(entry.birthtimeMs) ? entry.birthtimeMs : null,
-      size: Number.isFinite(entry.size) ? entry.size : 0,
+      size: Number.isFinite(entry.size) ? entry.size : (entry.isDirectory ? 0 : null),
     };
   }
 }
@@ -345,7 +345,7 @@ export function formatSearchMatchMeta(entry) {
   return {
     mtime: toIsoOrNull(entry?.mtimeMs),
     birthtime: toIsoOrNull(entry?.birthtimeMs),
-    size: Number.isFinite(entry?.size) ? entry.size : 0,
+    size: Number.isFinite(entry?.size) ? entry.size : (entry?.isDirectory ? 0 : null),
     isDirectory: Boolean(entry?.isDirectory),
   };
 }

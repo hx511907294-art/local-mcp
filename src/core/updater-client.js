@@ -412,7 +412,10 @@ export async function checkRemoteVersion(
         downloadUrl = pickStandaloneDownloadUrl(assetDownloads, releasePage, platform);
       }
 
-      if (!latestVersion) continue;
+      if (!latestVersion) {
+        lastErr = "release metadata missing version";
+        continue;
+      }
       const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
       const probe = await probeStandaloneModeAndBytes({
         hasUpdate,
@@ -683,17 +686,22 @@ export async function invokeSelfUpdate(
       configReloaded = Boolean(config.reload({ force: true }));
     }
     invalidateDiscoveryCache();
+    const warnings = [];
     let skillsRefreshed = false;
     if (typeof onMeshRefresh === "function") {
       try {
         skillsRefreshed = Boolean(await onMeshRefresh());
-      } catch {}
+      } catch (err) {
+        warnings.push(`onMeshRefresh failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
     let notifiedSessions = 0;
     if (typeof onToolsChanged === "function") {
       try {
         notifiedSessions = Number(onToolsChanged({ reason: "standalone_reload" }) || 0);
-      } catch {}
+      } catch (err) {
+        warnings.push(`onToolsChanged failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
     const unified = getUnifiedUpdateStatus({ config, agentHub });
     return {
@@ -703,6 +711,7 @@ export async function invokeSelfUpdate(
       configReloaded,
       skillsRefreshed,
       notifiedSessions,
+      ...(warnings.length > 0 ? { warnings } : {}),
       liveRestartSupported: false,
       mode: "standalone",
       state: unified.state,

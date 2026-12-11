@@ -41,9 +41,17 @@ function loadLedger(storageDir) {
   if (!fs.existsSync(file)) return [];
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+    if (!Array.isArray(parsed)) {
+      throw new Error("Calendar ledger root must be a JSON array.");
+    }
+    return parsed;
+  } catch (err) {
+    if (err && err.code === "ENOENT") return [];
+    try {
+      const backupPath = file + ".corrupt-" + Date.now();
+      fs.copyFileSync(file, backupPath);
+    } catch {}
+    throw new Error("Failed to load calendar ledger (" + file + "): " + (err instanceof Error ? err.message : String(err)));
   }
 }
 
@@ -313,6 +321,7 @@ if (command === "add") {
 
   fs.writeFileSync(icsPath, buildIcsContent(record), "utf8");
 
+  const warnings = [];
   if (!isMock) {
     if (process.platform === "darwin") {
       try {
@@ -320,7 +329,8 @@ if (command === "add") {
         record.provider = "macos-calendar";
         record.nativeId = res.uid || "";
         if (res.calendar) record.calendar = res.calendar;
-      } catch {
+      } catch (err) {
+        warnings.push("macOS Calendar sync failed: " + (err instanceof Error ? err.message : String(err)));
         if (flags.open) {
           try { record.openedInApp = openSystemCalendarFile(icsPath); } catch {}
         }
@@ -330,8 +340,9 @@ if (command === "add") {
         const res = syncWindowsOutlookComAdd(record);
         record.provider = "windows-outlook-com";
         record.nativeId = res.entryId || "";
-      } catch {
+      } catch (err) {
         record.provider = "windows-ics";
+        warnings.push("Windows Outlook sync failed (saved ICS instead): " + (err instanceof Error ? err.message : String(err)));
       }
       if (flags.open) {
         try { record.openedInApp = openSystemCalendarFile(icsPath); } catch {}
@@ -344,7 +355,9 @@ if (command === "add") {
   events.sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
   saveLedger(storageDir, events);
 
-  console.log(JSON.stringify({ ok: true, action: "add", event: record }, null, 2));
+  const addOut = { ok: true, action: "add", event: record };
+  if (warnings.length > 0) addOut.warnings = warnings;
+  console.log(JSON.stringify(addOut, null, 2));
 } else if (command === "list") {
   const days = Math.min(Math.max(Number(flags.days || 7) || 7, 1), 365);
   const fromDate = flags.from ? parseDateInput(String(flags.from), "from") : new Date();
@@ -357,6 +370,7 @@ if (command === "add") {
   });
 
   const merged = [...ledger];
+  const warnings = [];
   if (!isMock && process.platform === "darwin") {
     try {
       const macEvents = queryMacCalendarEvents(fromDate, toDate);
@@ -364,24 +378,22 @@ if (command === "add") {
       for (const me of macEvents) {
         if (!knownNativeIds.has(me.id)) merged.push(me);
       }
-    } catch {}
+    } catch (err) {
+      warnings.push("macOS Calendar query failed: " + (err instanceof Error ? err.message : String(err)));
+    }
   }
 
   merged.sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
-  console.log(
-    JSON.stringify(
-      {
-        ok: true,
-        action: "list",
-        from: fromDate.toISOString(),
-        to: toDate.toISOString(),
-        count: merged.length,
-        events: merged,
-      },
-      null,
-      2
-    )
-  );
+  const listOut = {
+    ok: true,
+    action: "list",
+    ...(warnings.length > 0 ? { warnings } : {}),
+    from: fromDate.toISOString(),
+    to: toDate.toISOString(),
+    count: merged.length,
+    events: merged,
+  };
+  console.log(JSON.stringify(listOut, null, 2));
 } else if (command === "remove" || command === "delete") {
   const targetId = String(flags.id || "").trim();
   if (!targetId) throw new Error("Missing required --id <EVENT_ID>");
@@ -629,6 +641,7 @@ export function installSkillPack(
 
   const realDestParent = path.dirname(realDest);
   const linkedIds = [];
+  const warnings = [];
   for (const entry of TOOL_CATALOG) {
     if (!entry.meshTarget) continue;
     const parentDir = resolveCatalogParentDir(entry, homedir);
@@ -662,10 +675,19 @@ export function installSkillPack(
       }
       fs.symlinkSync(realDest, link, process.platform === "win32" ? "junction" : "dir");
       linkedIds.push(entry.id);
-    } catch {}
+    } catch (err) {
+      warnings.push({ id: entry.id, error: err instanceof Error ? err.message : String(err) });
+    }
   }
 
-  return { ok: true, id: pack.id, skillName: pack.skillName, skillPath: realDest, linkedIds };
+  return {
+    ok: true,
+    id: pack.id,
+    skillName: pack.skillName,
+    skillPath: realDest,
+    linkedIds,
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
 }
 
 export function uninstallSkillPack(packId, { primarySkillDir = "", homedir = os.homedir() } = {}) {
@@ -720,15 +742,19 @@ export function syncEnabledSkillPacks({
   detectedEngines = new Set(),
 } = {}) {
   const enabledSet = new Set(Array.isArray(enabledPackIds) ? enabledPackIds : []);
+  const errors = [];
   for (const pack of BUILTIN_SKILL_PACKS) {
     if (enabledSet.has(pack.id) || isSkillPackInstalled(pack.id, { primarySkillDir, homedir })) {
       if (enabledSet.has(pack.id)) {
         try {
           installSkillPack(pack.id, { primarySkillDir, homedir, locale, detectedEngines });
-        } catch {}
+        } catch (err) {
+          errors.push({ id: pack.id, error: err instanceof Error ? err.message : String(err) });
+        }
       }
     }
   }
+  return { ok: errors.length === 0, ...(errors.length > 0 ? { errors } : {}) };
 }
 
 export function listSkillPacks({

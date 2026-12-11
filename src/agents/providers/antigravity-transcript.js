@@ -113,6 +113,7 @@ export function readTranscriptTail(conversationId, maxLines = 12, brainDir = res
     const entries = [];
     let plannerLineIndex = -1;
     let plannerEntry = null;
+    let skippedLines = 0;
     for (let i = 0; i < lines.length; i += 1) {
       try {
         const parsed = JSON.parse(lines[i]);
@@ -122,6 +123,7 @@ export function readTranscriptTail(conversationId, maxLines = 12, brainDir = res
           plannerEntry = parsed;
         }
       } catch {
+        skippedLines += 1;
         continue;
       }
     }
@@ -131,19 +133,25 @@ export function readTranscriptTail(conversationId, maxLines = 12, brainDir = res
       mtimeMs: st.mtimeMs,
       size: st.size,
       lineCount,
+      skippedLines,
       tailFingerprint: fingerprintTranscriptEntry(lastEntry),
       plannerLineIndex,
       plannerFingerprint: fingerprintTranscriptEntry(plannerEntry),
     };
-  } catch {
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      console.error(`[AntigravityTranscript] Failed to read ${transcriptPath}:`, err instanceof Error ? err.message : String(err));
+    }
     return {
       entries: [],
       mtimeMs: 0,
       size: 0,
       lineCount: 0,
+      skippedLines: 0,
       tailFingerprint: "",
       plannerLineIndex: -1,
       plannerFingerprint: "",
+      ...(err?.code !== "ENOENT" ? { error: err instanceof Error ? err.message : String(err) } : {}),
     };
   }
 }

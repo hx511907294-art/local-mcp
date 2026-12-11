@@ -44,6 +44,8 @@ export function createAuditLogger({ auditDir, maxMemoryEvents = 200 }) {
     }
   }
 
+  let lastAuditWriteErrAt = 0;
+
   async function record(entry) {
     const safeEntry = auditFields({
       time: new Date().toISOString(),
@@ -51,7 +53,13 @@ export function createAuditLogger({ auditDir, maxMemoryEvents = 200 }) {
     });
     try {
       appendLog(actionsFile, `${JSON.stringify(safeEntry)}\n`, { wholeRecord: true });
-    } catch {}
+    } catch (err) {
+      const now = Date.now();
+      if (now - lastAuditWriteErrAt > 30000) {
+        lastAuditWriteErrAt = now;
+        console.error("[local-mcp] Failed to write audit log:", err instanceof Error ? err.message : String(err));
+      }
+    }
     pushToMemory(safeEntry);
   }
 

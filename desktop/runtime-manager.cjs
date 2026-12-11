@@ -2715,7 +2715,9 @@ class RuntimeManager extends EventEmitter {
           allowedRoots: effectiveRoots,
         };
       }
-    } catch {}
+    } catch (err) {
+      this.writeAppLog("error", `loadSettings normalization failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
     return defaults;
   }
 
@@ -2764,7 +2766,8 @@ class RuntimeManager extends EventEmitter {
         return false;
       }
       diskObj = parsed;
-    } catch {
+    } catch (err) {
+      this.writeAppLog("warn", `syncSettingsFromDiskIfChanged failed: ${err instanceof Error ? err.message : String(err)}`);
       return false;
     }
 
@@ -6915,12 +6918,13 @@ class RuntimeManager extends EventEmitter {
   }
 
   readGuideContent() {
+    if (!fs.existsSync(this.guidePath)) return "";
     try {
-      if (fs.existsSync(this.guidePath)) {
-        return fs.readFileSync(this.guidePath, "utf8");
-      }
-    } catch {}
-    return "";
+      return fs.readFileSync(this.guidePath, "utf8");
+    } catch (err) {
+      this.writeAppLog("error", `readGuideContent failed (${this.guidePath}): ${err instanceof Error ? err.message : String(err)}`);
+      throw err;
+    }
   }
 
   saveGuideContent(content) {
@@ -7374,19 +7378,21 @@ class RuntimeManager extends EventEmitter {
     return { ok: true, ...overview };
   }
 
-  readLogs(source = "audit", limit = 300) {
+  readLogsPage(source = "audit", limit = 300) {
+    const safeLimit = Math.max(1, Number(limit) || 300);
     const redact = (text) =>
       String(text || "").replace(/(secret-key=|x-secret-key[=: ]+)[^\s&"']+/gi, "$1[REDACTED]");
 
     if (source === "audit") {
       const file = path.join(this.auditDir, "actions.jsonl");
-      if (!fs.existsSync(file)) return [];
-      const lines = fs
+      if (!fs.existsSync(file)) return { records: [], totalCount: 0, truncated: false, omittedCount: 0 };
+      const allLines = fs
         .readFileSync(file, "utf8")
         .split(/\r?\n/)
-        .filter(Boolean)
-        .slice(-limit);
-      return lines.map((line, idx) => {
+        .filter(Boolean);
+      const totalCount = allLines.length;
+      const lines = allLines.slice(-safeLimit);
+      const records = lines.map((line, idx) => {
         try {
           const obj = JSON.parse(line);
           const isError =
@@ -7424,6 +7430,12 @@ class RuntimeManager extends EventEmitter {
           return { id: `raw-${idx}`, time: "", level: "info", tool: "call", message: redact(line), raw: redact(line) };
         }
       });
+      return {
+        records,
+        totalCount,
+        truncated: totalCount > records.length,
+        omittedCount: Math.max(0, totalCount - records.length),
+      };
     }
 
     const file =
@@ -7433,14 +7445,15 @@ class RuntimeManager extends EventEmitter {
         ? this.serverLogPath
         : this.mainLogPath;
 
-    if (!fs.existsSync(file)) return [];
-    const lines = fs
+    if (!fs.existsSync(file)) return { records: [], totalCount: 0, truncated: false, omittedCount: 0 };
+    const allLines = fs
       .readFileSync(file, "utf8")
       .split(/\r?\n/)
-      .filter(Boolean)
-      .slice(-limit);
+      .filter(Boolean);
+    const totalCount = allLines.length;
+    const lines = allLines.slice(-safeLimit);
 
-    return lines.map((rawLine, idx) => {
+    const records = lines.map((rawLine, idx) => {
       const clean = redact(rawLine);
       let level = "info";
       if (/\b(ERR|ERROR|FTL|FATAL)\b/i.test(clean)) level = "error";
@@ -7454,6 +7467,16 @@ class RuntimeManager extends EventEmitter {
         raw: clean,
       };
     });
+    return {
+      records,
+      totalCount,
+      truncated: totalCount > records.length,
+      omittedCount: Math.max(0, totalCount - records.length),
+    };
+  }
+
+  readLogs(source = "audit", limit = 300) {
+    return this.readLogsPage(source, limit).records;
   }
 
   async clearLog(source = "audit") {

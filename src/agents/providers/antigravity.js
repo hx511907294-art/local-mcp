@@ -117,7 +117,19 @@ export function createAntigravityAdapter({
         const errBody = await res.text().catch(() => "");
         throw new Error(`${errorPrefix} ${method} HTTP ${res.status}: ${errBody.slice(0, 200)}`);
       }
-      return await res.json().catch(() => ({}));
+      if (typeof res.text === "function") {
+        const rawText = await res.text();
+        if (!rawText || !rawText.trim()) return {};
+        try {
+          return JSON.parse(rawText);
+        } catch (err) {
+          throw new Error(`${errorPrefix} ${method} returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      if (typeof res.json === "function") {
+        return await res.json();
+      }
+      return {};
     } finally {
       clearTimeout(timer);
     }

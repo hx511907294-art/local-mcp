@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -35,7 +35,11 @@ function atomicWriteJson(filePath, data) {
   try {
     renameSync(tmpPath, filePath);
   } catch {
-    writeFileSync(filePath, JSON.stringify(data, null, 2), "utf8");
+    try {
+      writeFileSync(filePath, JSON.stringify(data, null, 2), "utf8");
+    } finally {
+      try { rmSync(tmpPath, { force: true }); } catch {}
+    }
   }
 }
 
@@ -524,11 +528,15 @@ export class AcpTaskManager {
       if (modelOpt && typeof client.setConfigOption === "function") {
         try {
           await client.setConfigOption(effectiveSessionId, modelOpt.id, cleanModel);
-        } catch {}
+        } catch (err) {
+          console.warn(`[AcpManager] Failed to set model '${cleanModel}':`, err instanceof Error ? err.message : String(err));
+        }
       } else if (typeof client._sendRequest === "function" && sessionState?.models) {
         try {
           await client._sendRequest("session/set_model", { sessionId: effectiveSessionId, modelId: cleanModel });
-        } catch {}
+        } catch (err) {
+          console.warn(`[AcpManager] session/set_model '${cleanModel}' failed:`, err instanceof Error ? err.message : String(err));
+        }
       }
     }
 
@@ -541,7 +549,9 @@ export class AcpTaskManager {
       if (effOpt && typeof client.setConfigOption === "function") {
         try {
           await client.setConfigOption(effectiveSessionId, effOpt.id, cleanEffort);
-        } catch {}
+        } catch (err) {
+          console.warn(`[AcpManager] Failed to set effort '${cleanEffort}':`, err instanceof Error ? err.message : String(err));
+        }
       }
     }
 
@@ -578,7 +588,9 @@ export class AcpTaskManager {
     try {
       const taskDir = this.hub.store._taskDir(run.taskId);
       atomicWriteJson(path.join(taskDir, "acp-events.json"), snapshot);
-    } catch {}
+    } catch (err) {
+      console.error(`[AcpManager] Failed to persist timeline for ${run.taskId}:`, err instanceof Error ? err.message : String(err));
+    }
     const sessionCacheKey = `${run.engine}::${run.sessionId}`;
     this.sessionTimelines.set(sessionCacheKey, [...run.items]);
   }
@@ -626,7 +638,8 @@ export class AcpTaskManager {
     if (!existsSync(eventsPath)) return null;
     try {
       return JSON.parse(readFileSync(eventsPath, "utf8"));
-    } catch {
+    } catch (err) {
+      console.error(`[AcpManager] Failed to parse timeline at ${eventsPath}:`, err instanceof Error ? err.message : String(err));
       return null;
     }
   }

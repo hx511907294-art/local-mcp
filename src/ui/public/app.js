@@ -3751,6 +3751,10 @@ function renderComboListMarkup(kind) {
         </div>
       `);
     }
+    const skillOverflowHtml =
+      skills.length > 80
+        ? `<div class="combo-empty" style="padding:6px 10px;font-size:12px;">+${skills.length - 80} more (type to filter)</div>`
+        : "";
     const skillRows =
       skills.length > 0
         ? skills
@@ -3766,7 +3770,7 @@ function renderComboListMarkup(kind) {
                 </button>
               `
             )
-            .join("")
+            .join("") + skillOverflowHtml
         : `<div class="combo-empty">${esc(w.skillEmpty || "No local skills")}</div>`;
     parts.push(`
       <div class="composer-popover-section">
@@ -3823,7 +3827,11 @@ function renderComboListMarkup(kind) {
         `
       )
       .join("");
-    return `${upHtml}${rowsHtml}`;
+    const mentionOverflowHtml =
+      entries.length > 120
+        ? `<div class="combo-empty" style="padding:6px 10px;font-size:12px;">+${entries.length - 120} more (type to filter)</div>`
+        : "";
+    return `${upHtml}${rowsHtml}${mentionOverflowHtml}`;
   }
   return "";
 }
@@ -5503,8 +5511,15 @@ function renderRightDiffMarkup() {
         `
       )
       .join("");
+    const truncationNotice =
+      d.filesTruncated || d.truncated
+        ? `<div class="empty-hint" style="padding:6px 10px;font-size:12px;border-bottom:1px solid var(--border);">${
+            d.filesTruncated ? `Showing ${(d.files || []).length} of ${d.totalFiles || (d.files || []).length} changed files. ` : ""
+          }${d.truncated ? "Diff output truncated." : ""}</div>`
+        : "";
     body = `
       <div class="wb-scroll">
+        ${truncationNotice}
         <div class="wb-file-list">${filesHtml}</div>
         ${
           d.staged

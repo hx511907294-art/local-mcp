@@ -520,10 +520,14 @@ export function openUiDb(dbPath) {
         : stmtTurnsDescFirst.all(id, pageLimit);
 
     rawRows.reverse();
+    let corruptTurnsSkipped = 0;
     const timeline = rawRows
       .map((r) => {
         const parsed = safeJsonParse(r.turn_json, null);
-        if (!parsed) return null;
+        if (!parsed) {
+          corruptTurnsSkipped += 1;
+          return null;
+        }
         parsed.seq = Number(r.seq);
         return parsed;
       })
@@ -541,6 +545,7 @@ export function openUiDb(dbPath) {
       hasOlder: olderCount > 0,
       hasMore: olderCount > 0,
       olderCount,
+      ...(corruptTurnsSkipped > 0 ? { corruptTurnsSkipped } : {}),
     };
   }
 

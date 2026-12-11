@@ -1805,6 +1805,7 @@ export default function App() {
 
   const [logSource, setLogSource] = useState("audit");
   const [logRecords, setLogRecords] = useState([]);
+  const [logMeta, setLogMeta] = useState({ totalCount: 0, truncated: false, omittedCount: 0 });
   const [logKeyword, setLogKeyword] = useState("");
   const [logNewestFirst, setLogNewestFirst] = useState(true);
   const [followTail, setFollowTail] = useState(true);
@@ -2360,16 +2361,25 @@ export default function App() {
 
     const offLog = api.onLogLine((entry) => {
       if (view === "logs" && entry.source === logSource) {
-        setLogRecords((prev) => [
-          ...prev.slice(-399),
-          {
-            id: `${Date.now()}-${Math.random()}`,
-            time: new Date().toISOString(),
-            level: /\b(ERR|ERROR|FTL)\b/i.test(entry.line) ? "error" : "info",
-            message: entry.line,
-            raw: entry.line,
-          },
-        ]);
+        setLogRecords((prev) => {
+          const next = [
+            ...prev.slice(-399),
+            {
+              id: `${Date.now()}-${Math.random()}`,
+              time: new Date().toISOString(),
+              level: /\b(ERR|ERROR|FTL)\b/i.test(entry.line) ? "error" : "info",
+              message: entry.line,
+              raw: entry.line,
+            },
+          ];
+          if (prev.length >= 400) {
+            setLogMeta((m) => {
+              const totalCount = Math.max((m.totalCount || prev.length) + 1, 401);
+              return { totalCount, truncated: true, omittedCount: Math.max(0, totalCount - next.length) };
+            });
+          }
+          return next;
+        });
       }
     });
 
@@ -2394,14 +2404,19 @@ export default function App() {
 
   const loadLogs = async (src = logSource) => {
     try {
-      const { records } = await api.invoke("getLogs", { source: src, limit: 300 });
-      const list = Array.isArray(records) ? records : [];
+      const res = await api.invoke("getLogs", { source: src, limit: 300 });
+      const list = Array.isArray(res?.records) ? res.records : [];
       const seenCounts = new Map();
       const withStableIds = list.map((r) => {
         const sig = `${r?.time || ""}|${r?.raw || r?.message || ""}`;
         const occ = (seenCounts.get(sig) || 0) + 1;
         seenCounts.set(sig, occ);
         return { ...r, id: `${sig}#${occ}` };
+      });
+      setLogMeta({
+        totalCount: Number(res?.totalCount ?? list.length) || list.length,
+        truncated: Boolean(res?.truncated),
+        omittedCount: Number(res?.omittedCount ?? 0) || 0,
       });
       setLogRecords(
         src === "audit"
@@ -2428,7 +2443,7 @@ export default function App() {
       .then((res) => {
         if (res) setGuidePreview(res);
       })
-      .catch(() => {});
+      .catch((err) => pushToast(err?.message || String(err), true));
   };
 
   useEffect(() => {
@@ -2440,7 +2455,9 @@ export default function App() {
         .then((res) => {
           if (active && res) setGuidePreview(res);
         })
-        .catch(() => {});
+        .catch((err) => {
+          if (active) pushToast(err?.message || String(err), true);
+        });
     }, 180);
     return () => {
       active = false;
@@ -2472,7 +2489,9 @@ export default function App() {
     }
     const lastTs = state.updateInfo?.checkedAt ? Date.parse(state.updateInfo.checkedAt) : 0;
     if (!lastTs || Date.now() - lastTs > 60_000) {
-      void api.invoke("checkUpdates", { silent: true });
+      void api.invoke("checkUpdates", { silent: true }).catch((err) => {
+        pushToast(err?.message || String(err), true);
+      });
     }
   }, [view]);
 
@@ -4448,6 +4467,11 @@ export default function App() {
                       onChange={(e) => setLogKeyword(e.target.value)}
                     />
                     <div className="ml-auto flex items-center gap-1">
+                      {logMeta.truncated && (
+                        <span className="mr-1 font-mono text-[13px] text-muted-foreground">
+                          {logRecords.length}/{logMeta.totalCount}
+                        </span>
+                      )}
                       <Button
                         type="button"
                         variant="ghost"
@@ -4477,10 +4501,14 @@ export default function App() {
                         size="xs"
                         className="h-8"
                         onClick={async () => {
-                          await api.invoke("copyText", {
-                            text: displayedLogs.map((r) => r.raw || r.message).join("\n"),
-                          });
-                          pushToast(dCopy.logs.copiedToast);
+                          try {
+                            await api.invoke("copyText", {
+                              text: displayedLogs.map((r) => r.raw || r.message).join("\n"),
+                            });
+                            pushToast(dCopy.logs.copiedToast);
+                          } catch (err) {
+                            pushToast(err?.message || String(err), true);
+                          }
                         }}
                       >
                         {dCopy.logs.copyBtn}
@@ -4491,9 +4519,13 @@ export default function App() {
                         size="xs"
                         className="h-8"
                         onClick={async () => {
-                          await api.invoke("clearLogs", { source: logSource });
-                          await loadLogs(logSource);
-                          pushToast(dCopy.logs.clearedToast);
+                          try {
+                            await api.invoke("clearLogs", { source: logSource });
+                            await loadLogs(logSource);
+                            pushToast(dCopy.logs.clearedToast);
+                          } catch (err) {
+                            pushToast(err?.message || String(err), true);
+                          }
                         }}
                       >
                         {dCopy.logs.clearBtn}
@@ -4504,9 +4536,11 @@ export default function App() {
                         size="xs"
                         className="h-8"
                         onClick={() =>
-                          api.invoke("openPath", {
-                            which: logSource === "audit" ? "audit" : "logs",
-                          })
+                          api
+                            .invoke("openPath", {
+                              which: logSource === "audit" ? "audit" : "logs",
+                            })
+                            .catch((err) => pushToast(err?.message || String(err), true))
                         }
                       >
                         {dCopy.logs.dirBtn}

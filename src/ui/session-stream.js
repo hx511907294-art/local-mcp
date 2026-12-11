@@ -232,8 +232,11 @@ export function createSessionStreamManager({
           }
         }
       }
-    } catch {
+    } catch (err) {
       // Keep watcher alive across transient parse/IO races while another process writes.
+      if (err?.code && err.code !== "ENOENT") {
+        console.warn(`[SessionStream] Watcher poll error for ${w.sessionId}:`, err.message || String(err));
+      }
     } finally {
       w.checking = false;
       if (!closed && w.subscribers.size > 0) {
@@ -301,7 +304,9 @@ export function createSessionStreamManager({
             } catch {}
           }
         }
-      } catch {}
+      } catch (err) {
+        console.warn(`[SessionStream] Initial subscribe setup failed for ${cleanId}:`, err instanceof Error ? err.message : String(err));
+      }
       scheduleNextPoll(w, true);
     } else if (sinceVersion && w.lastVersion && sinceVersion !== w.lastVersion) {
       void evaluateWatcher(w, { forceBypassCache: false, reason: "catchup", targetRes: res });

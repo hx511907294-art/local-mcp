@@ -1194,10 +1194,13 @@ class McpDesktopApplication {
       if (backendLogs.length > 0) {
         lines.push("", "--- Recent Backend Logs ---");
         for (const item of backendLogs.slice(-25)) {
-          lines.push(`[${item.time || ""}] ${item.title || ""} ${item.detail || ""}`.trim());
+          const msg = item.message || item.raw || [item.title, item.detail].filter(Boolean).join(" ");
+          lines.push(`[${item.time || ""}] ${msg}`.trim());
         }
       }
-    } catch {}
+    } catch (err) {
+      lines.push("", `--- Backend Logs Error: ${err instanceof Error ? err.message : String(err)} ---`);
+    }
     return lines.join("\n");
   }
 
@@ -2342,7 +2345,7 @@ async function doOpenDir(){
           return { ok: true };
         }
         case "getLogs":
-          return { records: this.runtime.readLogs(payload.source || "audit", payload.limit || 300) };
+          return this.runtime.readLogsPage(payload.source || "audit", payload.limit || 300);
         case "clearLogs":
           return await this.runtime.clearLog(payload.source || "audit");
         case "openPath": {

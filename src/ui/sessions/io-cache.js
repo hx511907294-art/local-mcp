@@ -66,6 +66,7 @@ export function streamJsonLines(filePath, onLine, { chunkSize = 262144, maxLineB
     const buf = Buffer.allocUnsafe(chunkSize);
     let carry = Buffer.alloc(0);
     let skippingLongLine = false;
+    let skippedLongLines = 0;
     while (true) {
       const bytesRead = readSync(fd, buf, 0, chunkSize, null);
       if (bytesRead <= 0) break;
@@ -87,6 +88,8 @@ export function streamJsonLines(filePath, onLine, { chunkSize = 262144, maxLineB
         const len = end - start;
         if (len > 0 && len <= maxLineBytes) {
           onLine(chunk.toString("utf8", start, end));
+        } else if (len > maxLineBytes) {
+          skippedLongLines += 1;
         }
         start = nl + 1;
       }
@@ -96,6 +99,7 @@ export function streamJsonLines(filePath, onLine, { chunkSize = 262144, maxLineB
         } else {
           carry = Buffer.alloc(0);
           skippingLongLine = true;
+          skippedLongLines += 1;
         }
       } else {
         carry = Buffer.alloc(0);
@@ -105,10 +109,12 @@ export function streamJsonLines(filePath, onLine, { chunkSize = 262144, maxLineB
       let end = carry.length;
       if (end > 0 && carry[end - 1] === 13) end -= 1;
       if (end > 0) onLine(carry.toString("utf8", 0, end));
+    } else if (!skippingLongLine && carry.length > maxLineBytes) {
+      skippedLongLines += 1;
     }
-    return { mtimeMs: st.mtimeMs, size: st.size };
+    return { mtimeMs: st.mtimeMs, size: st.size, skippedLongLines };
   } catch {
-    return { mtimeMs: 0, size: 0 };
+    return { mtimeMs: 0, size: 0, skippedLongLines: 0 };
   } finally {
     if (fd >= 0) {
       try { closeSync(fd); } catch {}

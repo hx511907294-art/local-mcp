@@ -152,10 +152,12 @@ export function createDetailLoader({
           (!liveTimeline || liveTimeline.length === 0) &&
           (mergedLive.status === "running" || mergedLive.status === "waiting")
         ) {
-          const out = agentHub.store.readTaskOutput(task.taskId, { cursor: 0, maxChars: 8000 });
+          const out = agentHub.store.readTaskOutput(task.taskId, { cursor: null, maxChars: 8000 });
           const items = [];
           if (task.prompt) items.push({ kind: "user", text: task.prompt, time: task.createdAt });
-          const outText = out?.text || out?.chunk || task.result?.summary || "";
+          const rawOut = out?.text || out?.chunk || task.result?.summary || "";
+          const headTruncated = Boolean(out?.truncated && Number(out?.cursor || 0) > 0);
+          const outText = headTruncated ? `... (earlier output omitted; showing latest)\n\n${rawOut}` : rawOut;
           if (outText) items.push({ kind: "assistant", text: outText, time: task.lastUpdatedAt || "" });
           liveTimeline = foldTimelineItems(items, {
             maxItems: 0,

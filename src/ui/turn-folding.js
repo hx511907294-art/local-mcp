@@ -154,9 +154,11 @@ export function foldTimelineItems(rawItems, opts = {}) {
         const inboundCollab = parsedInbound ? resolveInboundCollab(parsedInbound, collabCtx) : null;
         const prev = folded[folded.length - 1];
         if (!prev || prev.kind !== "user" || prev.text !== displayText) {
+          const userTruncated = displayText.length > 8000;
           folded.push({
             kind: "user",
-            text: displayText.slice(0, 8000),
+            text: userTruncated ? displayText.slice(0, 8000) : displayText,
+            ...(userTruncated ? { truncated: true, originalChars: displayText.length } : {}),
             ...(inboundCollab ? { inboundCollab } : {}),
             time: turn.user.time || "",
           });
@@ -219,12 +221,12 @@ export function foldTimelineItems(rawItems, opts = {}) {
       if (pItem.kind === "thinking") {
         const prevStep = rawSteps[rawSteps.length - 1];
         if (prevStep && prevStep.stepKind === "thinking") {
-          prevStep.text = `${prevStep.text}\n\n${pItem.text}`.slice(0, 6000);
+          prevStep.text = `${prevStep.text}\n\n${pItem.text}`.slice(0, 64000);
           prevStep.preview = summarizeThinkingPreview(prevStep.text, stripXml);
           prevStep.hasDetail = prevStep.text.length > 180;
           prevStep.payloadBytes = Buffer.byteLength(prevStep.text, "utf8");
         } else {
-          const textVal = pItem.text.slice(0, 6000);
+          const textVal = pItem.text.slice(0, 64000);
           rawSteps.push({
             stepKind: "thinking",
             text: textVal,
@@ -237,10 +239,10 @@ export function foldTimelineItems(rawItems, opts = {}) {
       } else if (pItem.kind === "commentary") {
         const prevStep = rawSteps[rawSteps.length - 1];
         if (prevStep && prevStep.stepKind === "commentary") {
-          prevStep.text = `${prevStep.text}\n\n${pItem.text}`.slice(0, 4000);
+          prevStep.text = `${prevStep.text}\n\n${pItem.text}`.slice(0, 64000);
           prevStep.preview = summarizeCommentaryPreview(prevStep.text);
         } else {
-          const textVal = pItem.text.slice(0, 4000);
+          const textVal = pItem.text.slice(0, 64000);
           rawSteps.push({
             stepKind: "commentary",
             text: textVal,
@@ -327,6 +329,7 @@ export function foldTimelineItems(rawItems, opts = {}) {
 
       const slicedSteps = sliceStepsPreservingCollab(mergedSteps, 48);
       const slicedOps = sliceStepsPreservingCollab(opSteps, 48);
+      const omittedStepsCount = Math.max(0, mergedSteps.length - slicedSteps.length);
 
       folded.push({
         kind: "process_group",
@@ -343,6 +346,7 @@ export function foldTimelineItems(rawItems, opts = {}) {
         hasFinalOutput,
         unrecoveredError,
         latestSummary,
+        ...(omittedStepsCount > 0 ? { stepsTruncated: true, omittedStepsCount } : {}),
         steps: slicedSteps,
         tools: slicedOps,
         time: groupEndTime || groupStartTime || "",
@@ -352,9 +356,11 @@ export function foldTimelineItems(rawItems, opts = {}) {
     for (const ans of finalReplies) {
       const prev = folded[folded.length - 1];
       if (prev && prev.kind === "assistant" && prev.text === ans.text) continue;
+      const ansTruncated = ans.text.length > 8000;
       folded.push({
         kind: "assistant",
-        text: ans.text.slice(0, 8000),
+        text: ansTruncated ? ans.text.slice(0, 8000) : ans.text,
+        ...(ansTruncated ? { truncated: true, originalChars: ans.text.length } : {}),
         isStageReply: false,
         time: ans.time || "",
       });

@@ -208,11 +208,15 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       return exact !== undefined ? { ...p, sessionCount: exact } : p;
     });
 
+    const stats = snap.truncatedEngines?.length
+      ? { ...(paged.stats || {}), truncatedEngines: snap.truncatedEngines }
+      : paged.stats;
     return {
       projects,
       sessions,
       engines: formatEngineViews(snap.probes),
-      stats: paged.stats,
+      stats,
+      ...(snap.truncatedEngines?.length ? { truncatedEngines: snap.truncatedEngines } : {}),
       totalMatching: paged.totalMatching,
       offset: paged.offset,
       hasMore: paged.hasMore,

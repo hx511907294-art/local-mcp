@@ -62,7 +62,11 @@ export function parseSingleDshZstd(homeDir, candidate, { needFull = false, colla
     let currentTurnStartMs = 0;
 
     const sizeLimit = needFull ? 64 * 1024 * 1024 : 3 * 1024 * 1024;
-    if (canDecompress && candidate.size > 0 && candidate.size <= sizeLimit) {
+    let sizeLimitExceeded = false;
+    let parseError = null;
+    if (canDecompress && candidate.size > sizeLimit) {
+      sizeLimitExceeded = true;
+    } else if (canDecompress && candidate.size > 0 && candidate.size <= sizeLimit) {
       try {
         const rawBuf = zlib.zstdDecompressSync(readFileSync(candidate.zstdFile), {
           maxOutputLength: needFull ? 128 * 1024 * 1024 : 8 * 1024 * 1024,
@@ -202,7 +206,9 @@ export function parseSingleDshZstd(homeDir, candidate, { needFull = false, colla
             }
           } catch {}
         });
-      } catch {}
+      } catch (err) {
+        parseError = err instanceof Error ? err.message : String(err);
+      }
     }
 
     const ageMs = Date.now() - candidate.mtimeMs;
@@ -244,7 +250,11 @@ export function parseSingleDshZstd(homeDir, candidate, { needFull = false, colla
       timeline: needFull
         ? foldTimelineItems(rawItems, { maxItems: 0, sessionStatus: status, cwd, collabCtx, currentSessionId: fullId })
         : undefined,
-      extra: dshTerminalDone ? { _logTerminalDone: true } : undefined,
+      extra: {
+        ...(dshTerminalDone ? { _logTerminalDone: true } : {}),
+        ...(sizeLimitExceeded ? { sizeLimitExceeded: true } : {}),
+        ...(parseError ? { parseError } : {}),
+      },
     });
   });
 }

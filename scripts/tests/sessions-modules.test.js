@@ -1236,3 +1236,55 @@ test("session-context-helpers persists reading anchors (LRU 30), restores viewpo
   assert.doesNotMatch(appSrc, /state\.stickyBottom \|\| distBefore <= 100/);
   assert.match(appSrc, /pill\.hidden = state\.stickyBottom \|\| dist < STICKY_BOTTOM_THRESHOLD;/);
 });
+
+test("turn-folding, opencode, and zcode preserve truncation metadata and partial recovery", async t => {
+  // 1. foldTimelineItems flags >48 steps and >8000-char messages and retains >6000 thinking text
+  const manySteps = Array.from({ length: 55 }, (_, i) => ({
+    kind: "tool",
+    id: `tool-${i}`,
+    name: "read_file",
+    arguments: { path: `f-${i}.txt` },
+    output: "ok",
+    time: `2026-12-12T00:00:${String(i % 60).padStart(2, "0")}Z`,
+  }));
+  const longThink = "T".repeat(9000);
+  const longReply = "R".repeat(8500);
+  const folded = foldTimelineItems([
+    { kind: "user", text: "U".repeat(8200), time: "2026-12-12T00:00:00Z" },
+    ...manySteps,
+    { kind: "thinking", text: longThink, time: "2026-12-12T00:00:59Z" },
+    { kind: "assistant", text: longReply, isStageReply: false, time: "2026-12-12T00:01:00Z" },
+  ]);
+  const userItem = folded.find((x) => x.kind === "user");
+  const groupItem = folded.find((x) => x.kind === "process_group");
+  const assistantItem = folded.find((x) => x.kind === "assistant");
+  assert.equal(userItem.truncated, true);
+  assert.equal(userItem.originalChars, 8200);
+  assert.equal(groupItem.stepsTruncated, true);
+  assert.equal(groupItem.omittedStepsCount, 8);
+  const thinkStep = groupItem.steps.find((s) => s.stepKind === "thinking");
+  assert.ok(thinkStep);
+  assert.equal(thinkStep.text.length, 9000);
+  assert.equal(assistantItem.truncated, true);
+  assert.equal(assistantItem.originalChars, 8500);
+
+  // 2. loadOpenCodeSessionDetail survives a corrupt message JSON file and reports parseWarnings
+  const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "local-mcp-oc-")));
+  t.after(async () => { await rm(home, { recursive: true, force: true }); });
+  const sid = "oc-sess-1";
+  const storageRoot = path.join(home, ".local", "share", "opencode", "storage");
+  const msgDir = path.join(storageRoot, "message", sid);
+  const partDir = path.join(storageRoot, "part", "msg-ok");
+  await mkdir(msgDir, { recursive: true });
+  await mkdir(partDir, { recursive: true });
+  await writeFile(path.join(msgDir, "01-bad.json"), "{broken-json", "utf8");
+  await writeFile(
+    path.join(msgDir, "02-ok.json"),
+    JSON.stringify({ id: "msg-ok", role: "user", time: { created: Date.now() } }),
+    "utf8"
+  );
+  await writeFile(path.join(partDir, "p1.json"), JSON.stringify({ type: "text", text: "hello opencode" }), "utf8");
+  const ocDetail = loadOpenCodeSessionDetail(home, sid, { cwd: home });
+  assert.equal(ocDetail.parseWarnings, 1);
+  assert.ok(ocDetail.timeline.some((item) => item.kind === "user" && item.text === "hello opencode"));
+});
