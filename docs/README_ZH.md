@@ -10,6 +10,7 @@
   <a href="https://github.com/ssesweb/local-mcp/releases/latest"><img src="badges/version.svg" alt="version" /></a>
   <img src="badges/platform.svg" alt="platform" />
   <a href="https://www.npmjs.com/package/localmcp-cli"><img src="https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli" alt="npx localmcp-cli" /></a>
+  <a href="https://skillhub.cn/skills/localmcp"><img src="https://img.shields.io/badge/SkillHub.cn-localmcp-151412?labelColor=dfb053" alt="SkillHub.cn" /></a>
   <a href="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml"><img src="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="../LICENSE"><img src="badges/license.svg" alt="Apache-2.0 License" /></a>
   <a href="https://github.com/ssesweb/local-mcp/stargazers"><img src="https://img.shields.io/github/stars/ssesweb/local-mcp?style=flat&color=dfb053" alt="GitHub Stars" /></a>
@@ -20,7 +21,7 @@
 </p>
 
 <p>
-  <a href="#下载">立即下载</a> · <a href="#核心能力">核心能力</a> · <a href="#快速使用">快速使用</a> · <a href="#内置工具与技能">内置工具</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">版本发布</a> · <a href="https://github.com/ssesweb/local-mcp/issues">问题反馈</a>
+  <a href="#下载">立即下载</a> · <a href="#核心能力">核心能力</a> · <a href="#快速使用">快速使用</a> · <a href="#内置工具与技能">内置工具</a> · <a href="https://skillhub.cn/skills/localmcp">SkillHub.cn</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">版本发布</a> · <a href="https://github.com/ssesweb/local-mcp/issues">问题反馈</a>
 </p>
 
 </div>

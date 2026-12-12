@@ -10,6 +10,8 @@
   <a href="https://github.com/ssesweb/local-mcp/releases/latest"><img src="badges/version.svg" alt="version" /></a>
   <img src="badges/platform.svg" alt="platform" />
   <a href="https://www.npmjs.com/package/localmcp-cli"><img src="https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli" alt="npx localmcp-cli" /></a>
+  <a href="https://skillhub.cn/skills/localmcp"><img src="https://img.shields.io/badge/SkillHub-localmcp-151412?labelColor=dfb053" alt="SkillHub" /></a>
+  <a href="https://clawhub.ai/skills/localmcp"><img src="https://img.shields.io/badge/ClawHub-localmcp-151412" alt="ClawHub" /></a>
   <a href="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml"><img src="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="../LICENSE"><img src="badges/license.svg" alt="Apache-2.0 License" /></a>
   <a href="https://github.com/ssesweb/local-mcp/stargazers"><img src="https://img.shields.io/github/stars/ssesweb/local-mcp?style=flat&color=dfb053" alt="GitHub Stars" /></a>
@@ -20,7 +22,7 @@
 </p>
 
 <p>
-  <a href="#ダウンロード">ダウンロード</a> · <a href="#コア機能">コア機能</a> · <a href="#使い方">使い方</a> · <a href="#内蔵ツールとスキル">内蔵ツール</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">リリース一覧</a> · <a href="https://github.com/ssesweb/local-mcp/issues">不具合報告</a>
+  <a href="#ダウンロード">ダウンロード</a> · <a href="#コア機能">コア機能</a> · <a href="#使い方">使い方</a> · <a href="#内蔵ツールとスキル">内蔵ツール</a> · <a href="https://skillhub.cn/skills/localmcp">SkillHub</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">リリース一覧</a> · <a href="https://github.com/ssesweb/local-mcp/issues">不具合報告</a>
 </p>
 
 </div>

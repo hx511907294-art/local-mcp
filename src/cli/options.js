@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { createInterface } from "node:readline";
 import { TUNNEL_PROVIDERS } from "./tunnel.js";
 
-const flags = ["resume", "daemon", "foreground", "full-control", "read-only", "help"];
+const flags = ["resume", "daemon", "foreground", "full-control", "read-only", "local-only", "help"];
 const strings = ["port", "lang", "root", "tunnel", "cf-token", "cf-hostname", "frp-server", "frp-port", "frp-token", "frp-domain"];
 export const translate = lang => (en, zh, ja = en) => lang === "zh" ? zh : lang === "ja" ? ja : en;
 function detectLang(locale) {
@@ -28,6 +28,7 @@ export function options(args, env = process.env) {
   if (!["start", "status", "url", "ui", "stop", "mesh install", "mesh uninstall", "service install", "service uninstall"].includes(command))
     throw Error(t("Unknown command", "未知命令", "不明なコマンド"));
   const overrides = {};
+  if (values["local-only"]) overrides.tunnel = "local";
   if (values.tunnel) overrides.tunnel = values.tunnel;
   if (values["cf-token"]) overrides.cfToken = values["cf-token"];
   if (values["cf-hostname"]) overrides.cfHostname = values["cf-hostname"];
@@ -68,6 +69,7 @@ export function helpText(t) {
       "トンネル: auto|local|tunnl_gg|localhost_run|cloudflare_quick|cloudflare_auth|frp_custom"
     ),
     "  --port N                    " + t("Listening port", "监听端口", "待ち受けポート"),
+    "  --local-only                " + t("Local loopback only (alias for --tunnel local)", "仅本机回环运行（--tunnel local 别名）", "ローカルのみ起動（--tunnel local の別名）"),
     "  --daemon | --foreground",
     "  --resume                    " + t("Use saved settings", "使用保存的配置", "保存済み設定で起動"),
     "  --lang zh|en|ja",
