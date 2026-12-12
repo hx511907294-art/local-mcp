@@ -1,3 +1,5 @@
+import { buildServerIcons } from "./favicon.js";
+
 export function corsHeaders() {
   return {
     "Access-Control-Allow-Origin": "*",
@@ -129,7 +131,14 @@ export async function handleModernRpc(req, res, body, registry, authContext, sta
     default:
       return fail(200, -32601, "Method not found");
   }
-  result._meta = { ...result._meta, "io.modelcontextprotocol/serverInfo": { name: state.serverName, version: state.version } };
+  result._meta = {
+    ...result._meta,
+    "io.modelcontextprotocol/serverInfo": {
+      name: state.serverName,
+      version: state.version,
+      icons: buildServerIcons(state),
+    },
+  };
   sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result });
   return true;
 }
@@ -167,7 +176,11 @@ export async function handleClassicStatelessRpc(req, res, body, registry, authCo
           result: {
             protocolVersion,
             capabilities: { tools: { listChanged: true } },
-            serverInfo: { name: state.serverName, version: state.version },
+            serverInfo: {
+              name: state.serverName,
+              version: state.version,
+              icons: buildServerIcons(state),
+            },
             instructions: registry.getInstructions(),
           },
         },

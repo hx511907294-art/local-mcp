@@ -24,6 +24,8 @@ export const UI_STATIC_ASSET_DEFS = Object.freeze([
   { routePath: "/assets/copy.js", relFile: "copy.js", root: "ui", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/manifest.json", relFile: "manifest.json", root: "public", contentType: "application/manifest+json; charset=utf-8", kind: "manifest" },
   { routePath: "/assets/icon.svg", relFile: "icon.svg", root: "public", contentType: "image/svg+xml; charset=utf-8", kind: "binary" },
+  { routePath: "/assets/favicon.png", relFile: "favicon.png", root: "public", contentType: "image/png", kind: "binary" },
+  { routePath: "/assets/favicon.ico", relFile: "favicon.ico", root: "public", contentType: "image/x-icon", kind: "binary" },
   { routePath: "/assets/fonts/chakra-petch-500.woff2", relFile: "fonts/chakra-petch-500.woff2", root: "public", contentType: "font/woff2", kind: "binary" },
   { routePath: "/assets/fonts/chakra-petch-600.woff2", relFile: "fonts/chakra-petch-600.woff2", root: "public", contentType: "font/woff2", kind: "binary" },
   { routePath: "/assets/fonts/chakra-petch-700.woff2", relFile: "fonts/chakra-petch-700.woff2", root: "public", contentType: "font/woff2", kind: "binary" },

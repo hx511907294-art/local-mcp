@@ -14644,3 +14644,119 @@ test("truncation metadata and error visibility in context-discovery, AgentStore,
   assert.equal(timeoutRes.structuredContent.timedOut, true);
   assert.ok(timeoutRes.structuredContent.stderr.text.includes("timed out"));
 });
+
+test("root favicon routes, custom icon override, and MCP serverInfo.icons", async (t) => {
+  const { resolveFaviconPayload, buildServerIcons } = await import("../src/core/favicon.js");
+  const { handleClassicStatelessRpc } = await import("../src/core/protocol.js");
+
+  // 1. Default bundled black-gold >_ assets have valid magic bytes
+  const defIco = resolveFaviconPayload("/favicon.ico", {});
+  assert.equal(defIco.contentType, "image/x-icon");
+  assert.equal(defIco.body[0], 0x00);
+  assert.equal(defIco.body[1], 0x00);
+  assert.equal(defIco.body[2], 0x01);
+  assert.equal(defIco.body[3], 0x00);
+
+  const defPng = resolveFaviconPayload("/favicon.png", {});
+  assert.equal(defPng.contentType, "image/png");
+  assert.deepEqual([...defPng.body.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+
+  const defSvg = resolveFaviconPayload("/favicon.svg", {});
+  assert.equal(defSvg.contentType, "image/svg+xml; charset=utf-8");
+  assert.ok(defSvg.body.toString("utf8").includes("<svg"));
+
+  // 2. Custom PNG override via state.customIconPath wraps into valid ICO
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "localmcp-favicon-"));
+  t.after(async () => rm(tmpDir, { recursive: true, force: true }));
+  const customPngPath = path.join(tmpDir, "device.png");
+  const fakePng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("custom-device-icon")]);
+  await writeFile(customPngPath, fakePng);
+
+  const customPng = resolveFaviconPayload("/favicon.png", { customIconPath: customPngPath });
+  assert.equal(customPng.contentType, "image/png");
+  assert.deepEqual(customPng.body, fakePng);
+
+  const customIco = resolveFaviconPayload("/favicon.ico", { customIconPath: customPngPath });
+  assert.equal(customIco.contentType, "image/x-icon");
+  assert.deepEqual([...customIco.body.subarray(0, 4)], [0x00, 0x00, 0x01, 0x00]);
+  assert.ok(customIco.body.includes(fakePng));
+
+  // 3. buildServerIcons & MCP initialize serverInfo.icons
+  const icons = buildServerIcons({ publicMcpUrl: "https://mcp-win.example.com/mcp" });
+  assert.equal(icons[0].src, "https://mcp-win.example.com/favicon.png");
+  assert.equal(icons[1].src, "https://mcp-win.example.com/favicon.svg");
+
+  let initPayload = null;
+  const mockRes = {
+    writeHead() {},
+    end(body) {
+      initPayload = JSON.parse(String(body));
+    },
+  };
+  const handled = await handleClassicStatelessRpc(
+    { headers: { accept: "application/json" } },
+    mockRes,
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } },
+    { getInstructions: () => "" },
+    { kind: "secret-key" },
+    { serverName: "LocalMCP-Test", version: "0.2.7", publicMcpUrl: "https://mcp-win.example.com/mcp" }
+  );
+  assert.equal(handled, true);
+  assert.equal(initPayload.result.serverInfo.icons[0].src, "https://mcp-win.example.com/favicon.png");
+
+  // 4. End-to-end HTTP check against live src/server.js
+  const secretKey = randomUUID();
+  const port = 34000 + Math.floor(Math.random() * 10000);
+  const child = spawn(process.execPath, [path.resolve("src/server.js")], {
+    env: {
+      ...process.env,
+      PORT: String(port),
+      HOST: "127.0.0.1",
+      SECRET_KEY: secretKey,
+      CONNECTION_MODE: "local",
+      LOCAL_CONTROL_ROOTS: tmpDir,
+      LOCAL_MCP_CUSTOM_ICON: "",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => {
+    try {
+      child.kill();
+    } catch {}
+  });
+
+  const baseUrl = `http://127.0.0.1:${port}`;
+  let ready = false;
+  for (let i = 0; i < 40; i++) {
+    try {
+      const r = await fetch(`${baseUrl}/health`);
+      if (r.ok) {
+        ready = true;
+        break;
+      }
+    } catch {}
+    await delay(100);
+  }
+  assert.equal(ready, true, "server did not become healthy in time");
+
+  const icoRes = await fetch(`${baseUrl}/favicon.ico`);
+  assert.equal(icoRes.status, 200);
+  assert.equal(icoRes.headers.get("content-type"), "image/x-icon");
+  const icoBuf = Buffer.from(await icoRes.arrayBuffer());
+  assert.deepEqual([...icoBuf.subarray(0, 4)], [0x00, 0x00, 0x01, 0x00]);
+  const etag = icoRes.headers.get("etag");
+  assert.ok(etag);
+
+  const notModRes = await fetch(`${baseUrl}/favicon.ico`, { headers: { "if-none-match": etag } });
+  assert.equal(notModRes.status, 304);
+
+  const headRes = await fetch(`${baseUrl}/apple-touch-icon.png`, { method: "HEAD" });
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.headers.get("content-type"), "image/png");
+
+  const pngRes = await fetch(`${baseUrl}/favicon.png`);
+  assert.equal(pngRes.status, 200);
+  const pngBuf = Buffer.from(await pngRes.arrayBuffer());
+  assert.deepEqual([...pngBuf.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+});
+

@@ -9,6 +9,7 @@ import { detectAuthPageLanguage } from "./core/auth-page.js";
 import { createRuntimeConfig } from "./core/config.js";
 import { invalidateDiscoveryCache } from "./core/context-discovery.js";
 import { warmFastSearchIndex } from "./core/fast-search.js";
+import { FAVICON_ROUTE_PATHS, handleFaviconRequest } from "./core/favicon.js";
 import { renderNotFoundPageHtml } from "./core/not-found-page.js";
 import { createPortProxy } from "./core/port-proxy.js";
 import { corsHeaders, handleClassicStatelessRpc, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
@@ -96,6 +97,7 @@ function isExcludedProtocolOrApiPath(pathname, mcpPath) {
   if (
     pathname === "/" ||
     pathname === "/health" ||
+    FAVICON_ROUTE_PATHS.has(pathname) ||
     pathname === "/api" ||
     pathname.startsWith("/api/") ||
     pathname.startsWith("/assets/") ||
@@ -282,6 +284,7 @@ async function route(req, res) {
     if (req.headers.origin !== undefined) {
       const isUiRoute =
         url.pathname === "/" ||
+        FAVICON_ROUTE_PATHS.has(url.pathname) ||
         url.pathname === "/remote/chat" ||
         url.pathname.startsWith("/remote/chat/") ||
         url.pathname === "/assets" ||
@@ -307,6 +310,8 @@ async function route(req, res) {
   if (url.pathname.startsWith("/p/") || url.pathname.startsWith("/r/")) {
     if (portProxy.handleHttp(req, res, url)) return;
   }
+
+  if (handleFaviconRequest(req, res, url, config.state)) return;
 
   const isRootPortalBrowserRequest =
     (req.method === "GET" || req.method === "HEAD") &&

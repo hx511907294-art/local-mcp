@@ -167,7 +167,10 @@ export function renderPortalPageHtml({
   <meta name="referrer" content="no-referrer" />
   <meta name="theme-color" content="#151412" />
   <title>${htmlEscape(t.pageTitle)}</title>
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" href="/favicon.png" type="image/png" sizes="192x192" />
   <link rel="icon" href="${htmlEscape(assetUrl("/assets/icon.svg"))}" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="preload" as="font" type="font/woff2" href="${htmlEscape(assetUrl("/assets/fonts/chakra-petch-600.woff2"))}" crossorigin />
   <script>
     (function () {
