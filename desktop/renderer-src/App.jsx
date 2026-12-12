@@ -43,6 +43,7 @@ import { cn } from "@/lib/utils";
 import qqGroupQr from "./assets/qq-group-qr.webp";
 import wechatQr from "./assets/wechat-qr.webp";
 import { CopySecurityModal, QuickGuideModal } from "./QuickGuideModal.jsx";
+import { DeviceIconPicker } from "./components/DeviceIconPicker.jsx";
 import { QuotaRing } from "./components/QuotaRing.jsx";
 import { formatResetCompact, formatTokensCompact, mapEngineQuotaToRingModel } from "./lib/quota-rings.js";
 import {
@@ -4744,6 +4745,7 @@ export default function App() {
                           ))}
                         </div>
                       </div>
+                      <DeviceIconPicker lang={state.settings.uiLanguage || "auto"} />
                     </div>
                   </div>
 

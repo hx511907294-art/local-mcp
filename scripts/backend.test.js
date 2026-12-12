@@ -14760,3 +14760,75 @@ test("root favicon routes, custom icon override, and MCP serverInfo.icons", asyn
   assert.deepEqual([...pngBuf.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
 });
 
+test("desktop device-icon presets, center-crop compression, and multi-size ICO", async (t) => {
+  const deviceIcon = await import("../desktop/device-icon.cjs");
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "localmcp-devicon-"));
+  t.after(async () => rm(tmpDir, { recursive: true, force: true }));
+
+  // 1. Default state lists all 5 presets
+  const init = deviceIcon.getDeviceIconState({ baseDir: tmpDir });
+  assert.equal(init.mode, "default");
+  assert.equal(init.presetId, "default");
+  assert.equal(init.presets.length, 5);
+  assert.ok(init.previewDataUrl.startsWith("data:image/png;base64,"));
+
+  // 2. Preset switch writes custom-icon.png + custom-icon.ico + metadata
+  const winState = deviceIcon.setDeviceIconPreset("windows", { baseDir: tmpDir });
+  assert.equal(winState.mode, "preset");
+  assert.equal(winState.presetId, "windows");
+  assert.equal(existsSync(path.join(tmpDir, "custom-icon.png")), true);
+  assert.equal(existsSync(path.join(tmpDir, "custom-icon.ico")), true);
+
+  // 3. Custom import performs square center-crop + 128px PNG + 32/48px multi-size ICO
+  const fakeInputPath = path.join(tmpDir, "wide-avatar.png");
+  await writeFile(fakeInputPath, Buffer.from("wide-source"));
+  const cropCalls = [];
+  const resizeCalls = [];
+  const fakePngFor = (tag) =>
+    Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(tag)]);
+  const makeMockImage = (w, h) => ({
+    isEmpty: () => false,
+    getSize: () => ({ width: w, height: h }),
+    crop(rect) {
+      cropCalls.push(rect);
+      return makeMockImage(rect.width, rect.height);
+    },
+    resize(opts) {
+      resizeCalls.push(opts);
+      return {
+        toPNG: () => fakePngFor(`png-${opts.width}x${opts.height}`),
+      };
+    },
+  });
+  const mockNativeImage = {
+    createFromPath: () => makeMockImage(800, 400),
+  };
+
+  const customState = deviceIcon.importCustomDeviceIcon(fakeInputPath, {
+    nativeImage: mockNativeImage,
+    baseDir: tmpDir,
+  });
+  assert.equal(customState.mode, "custom");
+  assert.equal(customState.presetId, "custom");
+  // 800x400 centered square crop => x=200, y=0, 400x400
+  assert.deepEqual(cropCalls, [{ x: 200, y: 0, width: 400, height: 400 }]);
+  assert.deepEqual(
+    resizeCalls.map((r) => r.width),
+    [128, 32, 48]
+  );
+  const icoBuf = await readFile(path.join(tmpDir, "custom-icon.ico"));
+  // ICO header: reserved=0, type=1, count=2 (32px + 48px)
+  assert.equal(icoBuf.readUInt16LE(0), 0);
+  assert.equal(icoBuf.readUInt16LE(2), 1);
+  assert.equal(icoBuf.readUInt16LE(4), 2);
+  assert.equal(icoBuf[6], 32);
+  assert.equal(icoBuf[22], 48);
+
+  // 4. Resetting back to default cleans up custom files
+  const resetState = deviceIcon.setDeviceIconPreset("default", { baseDir: tmpDir });
+  assert.equal(resetState.mode, "default");
+  assert.equal(existsSync(path.join(tmpDir, "custom-icon.png")), false);
+  assert.equal(existsSync(path.join(tmpDir, "custom-icon.ico")), false);
+});
+
+

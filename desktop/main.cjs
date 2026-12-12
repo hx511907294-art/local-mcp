@@ -20,6 +20,11 @@ const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const {
+  getDeviceIconState,
+  setDeviceIconPreset,
+  importCustomDeviceIcon,
+} = require("./device-icon.cjs");
 
 function isSafeExternalUrl(rawUrl) {
   const trimmed = String(rawUrl || "").trim();
@@ -2062,6 +2067,24 @@ async function doOpenDir(){
           return await this.runtime.setAutoScanDrives(Boolean(payload.enabled));
         case "rescanDrives":
           return await this.runtime.rescanDrives();
+        case "getDeviceIcon":
+          return getDeviceIconState();
+        case "setDeviceIconPreset":
+          return setDeviceIconPreset(payload?.presetId, { nativeImage });
+        case "pickCustomDeviceIcon": {
+          const picked = await dialog.showOpenDialog(this.win, {
+            title: "选择设备图标（自动居中裁切并压缩）",
+            properties: ["openFile"],
+            filters: [
+              { name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "ico"] },
+            ],
+          });
+          if (picked.canceled || !picked.filePaths?.[0]) return { canceled: true };
+          return {
+            canceled: false,
+            icon: importCustomDeviceIcon(picked.filePaths[0], { nativeImage }),
+          };
+        }
         case "updateDesktopSettings": {
           const updated = this.runtime.saveSettings(payload);
           await this.runtime.waitForPendingReload();

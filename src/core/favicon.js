@@ -60,17 +60,32 @@ function detectMimeByExtOrMagic(filePath, buf) {
   return "image/png";
 }
 
-function resolveCustomIcon(state = {}) {
+function resolveCustomIcon(state = {}, pathname = "/favicon.png") {
   const candidates = [];
   const configured = String(state?.customIconPath || process.env.LOCAL_MCP_CUSTOM_ICON || "").trim();
   if (configured) candidates.push(configured);
   const homeDir = os.homedir();
   if (homeDir) {
-    candidates.push(
-      path.join(homeDir, ".local-mcp", "custom-icon.png"),
-      path.join(homeDir, ".local-mcp", "custom-icon.ico"),
-      path.join(homeDir, ".local-mcp", "custom-icon.svg")
-    );
+    const iconDir = path.join(homeDir, ".local-mcp");
+    if (pathname === "/favicon.ico") {
+      candidates.push(
+        path.join(iconDir, "custom-icon.ico"),
+        path.join(iconDir, "custom-icon.png"),
+        path.join(iconDir, "custom-icon.svg")
+      );
+    } else if (pathname === "/favicon.svg") {
+      candidates.push(
+        path.join(iconDir, "custom-icon.svg"),
+        path.join(iconDir, "custom-icon.png"),
+        path.join(iconDir, "custom-icon.ico")
+      );
+    } else {
+      candidates.push(
+        path.join(iconDir, "custom-icon.png"),
+        path.join(iconDir, "custom-icon.ico"),
+        path.join(iconDir, "custom-icon.svg")
+      );
+    }
   }
   for (const filePath of candidates) {
     try {
@@ -87,7 +102,7 @@ function resolveCustomIcon(state = {}) {
 }
 
 export function resolveFaviconPayload(pathname, state = {}) {
-  const custom = resolveCustomIcon(state);
+  const custom = resolveCustomIcon(state, pathname);
   const defaults = loadDefaultAssets();
 
   if (pathname === "/favicon.svg") {
