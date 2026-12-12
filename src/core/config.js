@@ -275,7 +275,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     oauthTokenTtlSeconds: Number(env.OAUTH_TOKEN_TTL_SECONDS ?? 2592000),
     maxCommandOutputChars: Number(env.MAX_COMMAND_OUTPUT_CHARS ?? 20000),
     maxReadBytes: Number(env.MAX_READ_BYTES ?? 262144),
-    maxDirectoryEntries: Number(env.MAX_DIRECTORY_ENTRIES ?? 300),
+    maxDirectoryEntries: Number(env.MAX_DIRECTORY_ENTRIES ?? 500),
     commandTimeoutMs: Number(env.COMMAND_TIMEOUT_MS ?? 15000),
     safeExecutables: parseSafeExecutables(env.SAFE_EXECUTABLES),
   };

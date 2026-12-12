@@ -223,7 +223,7 @@ export function createFilesystemTools({ config, auth }) {
           depth: { type: "integer", minimum: 1, maximum: 3 },
           includeHidden: { type: "boolean" },
           offset: { type: "integer", minimum: 0 },
-          limit: { type: "integer", minimum: 1, maximum: 1000 },
+          limit: { type: "integer", minimum: 1, maximum: 2000 },
         },
         additionalProperties: false,
       },
@@ -237,7 +237,7 @@ export function createFilesystemTools({ config, auth }) {
         const offset = Math.max(0, Math.trunc(Number(args.offset ?? 0) || 0));
         const maxEntries = Math.min(
           Math.max(Math.trunc(Number(args.limit ?? config.state.maxDirectoryEntries) || config.state.maxDirectoryEntries), 1),
-          1000
+          2000
         );
         const { entries, truncated, unreadableDirs } = await walkDirectory(dirPath, {
           maxDepth: depth,
@@ -345,7 +345,7 @@ export function createFilesystemTools({ config, auth }) {
           }
 
           const requestedMaxLines = args.limit ?? args.maxLines;
-          const defaultLineCount = requestedMaxLines !== undefined ? Number(requestedMaxLines) : 400;
+          const defaultLineCount = requestedMaxLines !== undefined ? Number(requestedMaxLines) : 600;
           const defaultEnd =
             args.endLine !== undefined
               ? Number(args.endLine)
@@ -1070,7 +1070,7 @@ export function createFilesystemTools({ config, auth }) {
           isRegex: { type: "boolean" },
           caseSensitive: { type: "boolean" },
           includeHidden: { type: "boolean" },
-          maxResults: { type: "integer", minimum: 1, maximum: 200 },
+          maxResults: { type: "integer", minimum: 1, maximum: 500 },
           offset: { type: "integer", minimum: 0 },
           extensions: {
             type: "array",
@@ -1093,7 +1093,7 @@ export function createFilesystemTools({ config, auth }) {
         auth.requireReadAuth(authContext);
         const searchOpts = normalizeSearchOptions(args);
         const rootDir = await config.resolveAllowedPath(args.path || ".", { mustExist: true, accessMode: "read" });
-        const maxResults = Math.min(Math.max(Number(args.maxResults ?? 50) || 50, 1), 200);
+        const maxResults = Math.min(Math.max(Number(args.maxResults ?? 150) || 150, 1), 500);
         const offset = Math.max(0, Math.trunc(Number(args.offset ?? 0) || 0));
         const includeHidden = Boolean(args.includeHidden);
         const caseSensitive = Boolean(args.caseSensitive);

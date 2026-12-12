@@ -1126,7 +1126,7 @@ export async function fastSearchCandidateFiles({
   rootDir,
   pattern,
   includeHidden = false,
-  maxResults = 50,
+  maxResults = 150,
   offset = 0,
   forContentScan = false,
   fileType = "file",
