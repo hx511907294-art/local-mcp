@@ -6139,6 +6139,8 @@ async function doOpenDir(){
           return await this.runtime.testFrpConnection(payload || {});
         case "respondCommunityPrompt":
           return this.runtime.respondCommunityPrompt(payload?.action);
+        case "respondStarPrompt":
+          return this.runtime.respondStarPrompt(payload?.action);
         case "checkUpdates":
           return await this.runtime.checkForUpdates({
             silent: Boolean(payload?.silent),

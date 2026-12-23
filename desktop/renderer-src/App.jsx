@@ -4499,6 +4499,37 @@ export default function App() {
   }, []);
 
   const communityModalOpen = Boolean(manualCommunityOpen || state?.communityPrompt?.shouldShow);
+  const starModalOpen = Boolean(!communityModalOpen && state?.starPrompt?.shouldShow);
+  const starPromptBusyRef = useRef(false);
+
+  const handleStarPromptAction = async (action, { openRepo = false, openCommunity = false, toast = "" } = {}) => {
+    if (starPromptBusyRef.current) return;
+    starPromptBusyRef.current = true;
+    try {
+      if (openRepo) {
+        await api.invoke("openExternalUrl", { url: "https://github.com/ssesweb/local-mcp" });
+      }
+      const next = await api.invoke("respondStarPrompt", { action });
+      if (next) setState(next);
+      if (toast) pushToast(toast);
+      if (openCommunity) setManualCommunityOpen(true);
+    } finally {
+      starPromptBusyRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (!starModalOpen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        void handleStarPromptAction("snooze");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [starModalOpen]);
+
   const useLiveWechatGroupQr =
     communityQrTab === "wechat" && !wechatGroupExpired && wechatQrSourceIdx < WECHAT_GROUP_QR_URLS.length;
   const activeWechatGroupQrUrl = useLiveWechatGroupQr
@@ -9796,10 +9827,13 @@ export default function App() {
                               actionTitle: dCopy.about.githubRepoTitle,
                               actionStar: true,
                               actionExternal: true,
-                              onAction: () =>
-                                api.invoke("openExternalUrl", {
+                              onAction: async () => {
+                                await api.invoke("openExternalUrl", {
                                   url: "https://github.com/ssesweb/local-mcp",
-                                }),
+                                });
+                                const next = await api.invoke("respondStarPrompt", { action: "star" });
+                                if (next) setState(next);
+                              },
                               copyText: "https://github.com/ssesweb/local-mcp",
                               copyToast: dCopy.connect.copiedUrl,
                             },
@@ -11223,6 +11257,125 @@ export default function App() {
         </div>
       )}
 
+      {/* GitHub Star Prompt Modal */}
+      {starModalOpen && (
+        <div
+          className="hg-modal-backdrop fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4"
+          onClick={() => void handleStarPromptAction("snooze")}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={dCopy.starPrompt.ariaLabel}
+            className="hg-modal-card w-full max-w-[440px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="block h-[2px] w-full bg-[var(--hg-accent)]" />
+            <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-5 py-3">
+              <div className="flex min-w-0 items-baseline gap-2.5">
+                <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
+                  [ GITHUB ]
+                </span>
+                <span className="truncate text-[15px] font-semibold text-foreground">
+                  {dCopy.starPrompt.title}
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label={dCopy.starPrompt.close}
+                title={dCopy.starPrompt.snoozeTitle}
+                className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                onClick={() => void handleStarPromptAction("snooze")}
+              >
+                <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
+              </button>
+            </div>
+
+            <div className="flex items-start gap-4 p-5">
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-[3px] border border-[var(--hg-accent)]/50 bg-[var(--hg-accent)]/12 text-[var(--hg-accent-text)]">
+                <Star size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} className={ICON_CLS.lg} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[15px] font-semibold tracking-tight text-foreground">
+                  {state.starPrompt?.totalToolCalls > 0 ? (
+                    <>
+                      {dCopy.starPrompt.callsPrefix}
+                      <span className="font-mono text-[var(--hg-accent-text)]">
+                        {state.starPrompt.totalToolCalls.toLocaleString()}
+                      </span>
+                      {dCopy.starPrompt.callsSuffix}
+                    </>
+                  ) : (
+                    dCopy.starPrompt.welcomeTitle
+                  )}
+                </div>
+                <p className="mt-1.5 text-[13.5px] leading-relaxed text-muted-foreground">
+                  {dCopy.starPrompt.desc}
+                </p>
+                <div className="mt-3 flex h-8 items-center justify-between gap-2 rounded-[3px] border border-border bg-muted/25 px-3 text-[13px]">
+                  <span className="text-muted-foreground">GitHub</span>
+                  <span className="truncate font-mono font-medium text-foreground">
+                    ssesweb/local-mcp
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-border bg-muted/25 px-5 py-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="min-w-[128px] gap-1.5"
+                  onClick={() =>
+                    void handleStarPromptAction("star", {
+                      openRepo: true,
+                      toast: dCopy.starPrompt.starredToast,
+                    })
+                  }
+                >
+                  <Star size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
+                  <span>{dCopy.starPrompt.starBtn}</span>
+                  <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleStarPromptAction("snooze")}
+                >
+                  {dCopy.starPrompt.snoozeBtn}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon-sm"
+                  className="size-8"
+                  aria-label={dCopy.starPrompt.contactTitle}
+                  title={dCopy.starPrompt.contactTitle}
+                  onClick={() =>
+                    void handleStarPromptAction("snooze", { openCommunity: true })
+                  }
+                >
+                  <Users size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+                </Button>
+              </div>
+              <button
+                type="button"
+                className="hg-community-dismiss-btn"
+                onClick={() =>
+                  void handleStarPromptAction("dismiss", {
+                    toast: dCopy.starPrompt.dismissedToast,
+                  })
+                }
+              >
+                {dCopy.starPrompt.dismissBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Community Group QR Modal */}
       {(manualCommunityOpen || state.communityPrompt?.shouldShow) && (
         <div
@@ -11514,11 +11667,14 @@ export default function App() {
                     variant="outline"
                     size="sm"
                     className="gap-1.5"
-                    onClick={() =>
-                      api.invoke("openExternalUrl", {
+                    onClick={async () => {
+                      await api.invoke("openExternalUrl", {
                         url: "https://github.com/ssesweb/local-mcp",
-                      })
-                    }
+                      });
+                      const next = await api.invoke("respondStarPrompt", { action: "star" });
+                      if (next) setState(next);
+                      pushToast(dCopy.starPrompt.starredToast);
+                    }}
                   >
                     <Star
                       size={ICON_SIZE.xs}
