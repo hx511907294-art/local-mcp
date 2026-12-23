@@ -5,7 +5,7 @@ import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSy
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { openPrivateBotAuthority, openPrivateBotAuthorityTestSandbox } from "../../src/bots/private-store.js";
+import { openPrivateBotAuthority, openPrivateBotAuthorityAsync, openPrivateBotAuthorityTestSandbox } from "../../src/bots/private-store.js";
 import { createExternalBotAuthority } from "../../src/bots/external-authority.js";
 import { createPrivateExternalBotAdapter } from "../../src/bots/private-external-adapter.js";
 import { createExternalBotHttpHandler } from "../../src/bots/external-router.js";
@@ -191,5 +191,20 @@ test("private authority encrypts secrets, isolates credentials, and detects perm
     renameSync(original, moved);
     try { assert.throws(() => authority.verify(), { code: "BOT_PRIVATE_AUTHORITY_UNAVAILABLE" }); }
     finally { renameSync(moved, original); }
+  }
+});
+
+test("openPrivateBotAuthorityAsync enforces the same path boundary without freezing the event loop", async () => {
+  let ticks = 0;
+  const timer = setInterval(() => { ticks += 1; }, 10);
+  try {
+    await assert.rejects(() => openPrivateBotAuthorityAsync({ homeDir: os.tmpdir() }), {
+      code: "BOT_PRIVATE_AUTHORITY_UNAVAILABLE",
+    });
+  } finally {
+    clearInterval(timer);
+  }
+  if (process.platform === "win32") {
+    assert.ok(ticks > 0, "Expected event loop timers to keep firing while Windows bridge initializes");
   }
 });

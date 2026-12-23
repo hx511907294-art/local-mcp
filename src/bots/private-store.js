@@ -232,21 +232,51 @@ function createWindowsBridge() {
   const ctrl = new Int32Array(sab, 0, 8);
   const payload = new Uint8Array(sab, 32);
   let closed = false;
+  let readyState = "pending";
+  const readyWaiters = new Set();
+  const settleReady = (ok) => {
+    if (readyState !== "pending") return;
+    readyState = ok ? "ready" : "failed";
+    for (const waiter of readyWaiters) waiter(ok);
+    readyWaiters.clear();
+  };
   const worker = new Worker(new URL("./win-ps-bridge.worker.mjs", import.meta.url), {
     workerData: { sab, systemRoot, scriptEncoded, diag },
     execArgv: [],
   });
   const wakeFailed = () => {
     closed = true;
+    settleReady(false);
     Atomics.store(ctrl, 1, 0);
     Atomics.store(ctrl, 0, 3);
     Atomics.notify(ctrl, 0, 1);
   };
   worker.unref();
+  worker.on("message", (msg) => {
+    if (msg?.type === "ready") settleReady(true);
+    else if (msg?.type === "ready-failed") settleReady(false);
+  });
   worker.on("error", wakeFailed);
   worker.on("exit", wakeFailed);
   let warmed = false;
   return {
+    waitReady(timeoutMs = 30000) {
+      if (readyState === "ready") return Promise.resolve(true);
+      if (closed || readyState === "failed") return Promise.resolve(false);
+      return new Promise((resolve) => {
+        let done = false;
+        const finish = (ok) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          readyWaiters.delete(finish);
+          resolve(Boolean(ok));
+        };
+        const timer = setTimeout(() => finish(false), Math.max(100, Number(timeoutMs) || 30000));
+        timer.unref?.();
+        readyWaiters.add(finish);
+      });
+    },
     call(input, waitMs = 15000) {
       if (closed) throw unavailable();
       const line = JSON.stringify(input);
@@ -274,6 +304,7 @@ function createWindowsBridge() {
     close() {
       if (closed) return;
       closed = true;
+      settleReady(false);
       const childPid = Atomics.load(ctrl, 4);
       try { worker.postMessage(null); } catch {}
       if (childPid > 0) {
@@ -395,10 +426,13 @@ function loadPrivateFileKey(directory) {
   return key;
 }
 
+let pendingPreWarmedBridge = null;
+
 function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "", testSandboxRoot = "" } = {}) {
   let db;
   let fileKey;
-  let winBridge = null;
+  let winBridge = pendingPreWarmedBridge;
+  if (winBridge) pendingPreWarmedBridge = null;
   const runWindows = (input) => {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (!winBridge) winBridge = createWindowsBridge();
@@ -563,6 +597,35 @@ function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "", te
 /** Open only a per-user, local authority database. Never accept a data directory from callers. */
 export function openPrivateBotAuthority(options = {}) {
   return openAuthority({ homeDir: options.homeDir });
+}
+
+/**
+ * Open the local private Bot authority without blocking the event loop on Windows
+ * PowerShell cold start. Pre-warms the worker bridge asynchronously, then reuses
+ * the exact same synchronous security checks in openPrivateBotAuthority().
+ */
+export async function openPrivateBotAuthorityAsync(options = {}) {
+  if (process.platform === "win32") {
+    const bridge = createWindowsBridge();
+    const ready = await bridge.waitReady(30000);
+    if (!ready) {
+      bridge.close();
+      throw unavailable();
+    }
+    const prev = pendingPreWarmedBridge;
+    pendingPreWarmedBridge = bridge;
+    try {
+      return openPrivateBotAuthority(options);
+    } finally {
+      if (pendingPreWarmedBridge === bridge) {
+        pendingPreWarmedBridge = prev;
+        bridge.close();
+      } else {
+        pendingPreWarmedBridge = prev;
+      }
+    }
+  }
+  return openPrivateBotAuthority(options);
 }
 
 export function hasPrivateBotAuthority() {

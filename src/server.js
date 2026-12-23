@@ -34,8 +34,10 @@ let externalAuthorityPromise = null;
 async function getExternalAuthority() {
   if (externalAuthority) return externalAuthority;
   if (!externalAuthorityPromise) {
-    externalAuthorityPromise = Promise.all([import("./bots/private-store.js"), import("./bots/external-authority.js")]).then(([storeModule, authorityModule]) => {
-      const store = storeModule.openPrivateBotAuthority();
+    externalAuthorityPromise = Promise.all([import("./bots/private-store.js"), import("./bots/external-authority.js")]).then(async ([storeModule, authorityModule]) => {
+      const store = typeof storeModule.openPrivateBotAuthorityAsync === "function"
+        ? await storeModule.openPrivateBotAuthorityAsync()
+        : storeModule.openPrivateBotAuthority();
       try {
         const authority = authorityModule.createExternalBotAuthority(store);
         externalPrivateStore = store;
@@ -45,6 +47,20 @@ async function getExternalAuthority() {
     }).catch((error) => { externalAuthorityPromise = null; throw error; });
   }
   return externalAuthorityPromise;
+}
+let shuttingDown = false;
+let externalBotWarmupStarted = false;
+let externalBotWarmupTimer = null;
+function triggerExternalBotWarmup() {
+  if (shuttingDown || externalBotWarmupStarted) return;
+  externalBotWarmupStarted = true;
+  if (externalBotWarmupTimer) {
+    clearTimeout(externalBotWarmupTimer);
+    externalBotWarmupTimer = null;
+  }
+  if (config.state.allowAgents !== false) {
+    void getExistingExternalAuthority().then((authority) => authority ? ensureUiRouter().then((router) => router.getExternalBotAdapter()) : null).catch(() => {});
+  }
 }
 async function getExistingExternalAuthority() {
   if (externalAuthority || externalAuthorityPromise) return getExternalAuthority();
@@ -881,6 +897,12 @@ async function route(req, res) {
       quickTunnelProtected: quickTunnel,
       oauth: config.state.connectionMode !== "local" && !quickTunnel,
     });
+    if (!externalBotWarmupStarted && !shuttingDown && config.state.allowAgents !== false) {
+      res.once("finish", () => {
+        const t = setTimeout(triggerExternalBotWarmup, 50);
+        t.unref?.();
+      });
+    }
     return;
   }
 
@@ -1178,7 +1200,8 @@ httpServer.listen(config.state.port, config.state.host, async () => {
   console.log("LocalMCP ready.");
   void peerTransport.start().catch(() => {});
   if (config.state.allowAgents !== false) {
-    void getExistingExternalAuthority().then((authority) => authority ? ensureUiRouter().then((router) => router.getExternalBotAdapter()) : null).catch(() => {});
+    externalBotWarmupTimer = setTimeout(triggerExternalBotWarmup, 1500);
+    externalBotWarmupTimer.unref?.();
   }
   const warmTimer = setTimeout(() => {
     warmFastSearchIndex({
@@ -1190,6 +1213,11 @@ httpServer.listen(config.state.port, config.state.host, async () => {
 });
 
 const shutdown = () => {
+  shuttingDown = true;
+  if (externalBotWarmupTimer) {
+    clearTimeout(externalBotWarmupTimer);
+    externalBotWarmupTimer = null;
+  }
   stopMcpSseKeepAlive();
   for (const client of mcpSseClients) {
     try { client.res.end(); } catch {}
