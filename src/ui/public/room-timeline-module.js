@@ -778,28 +778,37 @@ export function renderRoomPopoverMarkup({
   return "";
 }
 
-export function renderVideoAttachmentChip(att, copy, icons, action) {
-  const phase = att.uploading ? att.phase : "done";
+export function renderVideoAttachmentChip(att, copy, icons, action, retryAction = "") {
+  const phase = att.uploading ? att.phase : att.failed ? "error" : "done";
   const label = phase === "compress" ? copy.videoCompressing
     : phase === "prepare" ? copy.filePreparing
+    : phase === "retrying" ? (copy.fileRetrying || copy.fileUploading)
+    : phase === "error" ? (copy.filePausedRetry || copy.uploadFailed)
     : phase === "done" ? copy.fileUploaded : copy.fileUploading;
   const percent = Math.max(0, Math.min(100, Number(att.uploadProgress) || 0));
-  const measured = phase === "compress" || phase === "upload";
+  const measured = phase === "compress" || phase === "upload" || phase === "retrying";
   const size = formatBytesCompact(att.size);
   const poster = /^data:image\/jpeg;base64,/.test(att.poster || "")
     ? `<img alt="" src="${esc(att.poster)}">` : icons.fileVideo;
+  const statusIcon = att.uploading ? icons.loader : att.failed ? (icons.refresh || icons.close) : icons.check;
+  const resolvedRetryAction = retryAction || (action === "room-remove-attachment" ? "room-retry-attachment" : "retry-attachment");
+  const retryBtn = att.failed
+    ? `<button type="button" class="composer-chip-remove transfer-retry" data-action="${esc(resolvedRetryAction)}" data-local-id="${esc(att.localId)}" title="${esc(copy.retryUpload || label)}" aria-label="${esc(copy.retryUpload || label)}">${icons.refresh || "↻"}</button>`
+    : "";
+  const titleAttr = att.failed && att.errorMessage ? `${att.name} · ${att.errorMessage}` : att.name;
   return `<span id="transfer-${esc(att.localId)}" data-phase="${phase}" class="composer-chip composer-att-chip video-transfer">
     <span class="transfer-poster" aria-hidden="true">${poster}</span>
     <span class="transfer-body">
-      <span class="composer-att-name" title="${esc(att.name)}">${esc(att.name)}</span>
+      <span class="composer-att-name" title="${esc(titleAttr)}">${esc(att.name)}</span>
       <span class="transfer-info">
-        <span class="transfer-icon" aria-hidden="true">${att.uploading ? icons.loader : icons.check}</span>
-        <span>${esc(label)}</span>
+        <span class="transfer-icon" aria-hidden="true">${statusIcon}</span>
+        <span class="transfer-label">${esc(label)}</span>
         ${measured ? `<span class="transfer-percent">${percent}%</span>` : ""}
         <span class="transfer-size">${esc(size)}</span>
       </span>
       ${att.uploading ? `<progress aria-label="${esc(label)}" max="100" ${measured ? `value="${percent}"` : ""}></progress>` : ""}
     </span>
+    ${retryBtn}
     <button type="button" class="composer-chip-remove" data-action="${action}" data-local-id="${esc(att.localId)}" aria-label="${esc(copy.removeFileAttachment)}">${icons.close}</button>
   </span>`;
 }
@@ -840,15 +849,23 @@ export function renderRoomComposerChipsMarkup({
 
   const metaItemsHtml = [
     ...fileAtts.map((att) => {
-      if (att.isVideo) return renderVideoAttachmentChip(att, wbCopy, icons, "room-remove-attachment");
+      if (att.isVideo) return renderVideoAttachmentChip(att, wbCopy, icons, "room-remove-attachment", "room-retry-attachment");
       const sizeText = att.uploading
-        ? Number.isFinite(att.uploadProgress) ? `${att.uploadProgress}%` : wbCopy.uploadingFile || "Uploading..."
-        : formatBytesCompact(att.size);
+        ? att.phase === "retrying"
+          ? `${wbCopy.fileRetrying || "Retrying"} ${Number.isFinite(att.uploadProgress) ? `${att.uploadProgress}%` : ""}`.trim()
+          : Number.isFinite(att.uploadProgress) ? `${att.uploadProgress}%` : wbCopy.uploadingFile || "Uploading..."
+        : att.failed
+          ? wbCopy.filePausedRetry || wbCopy.uploadFailed || "Retry"
+          : formatBytesCompact(att.size);
+      const retryBtn = att.failed
+        ? `<button type="button" class="composer-chip-remove transfer-retry" data-action="room-retry-attachment" data-local-id="${esc(att.localId)}" title="${esc(wbCopy.retryUpload || sizeText)}" aria-label="${esc(wbCopy.retryUpload || sizeText)}">${icons.refresh || "↻"}</button>`
+        : "";
       return `
-        <span class="composer-chip composer-att-chip${att.uploading ? " is-uploading" : ""}" title="${esc(att.name)}${sizeText ? ` · ${esc(sizeText)}` : ""}">
+        <span class="composer-chip composer-att-chip${att.uploading ? " is-uploading" : ""}${att.failed ? " is-upload-error" : ""}" title="${esc(att.name)}${att.errorMessage ? ` · ${esc(att.errorMessage)}` : sizeText ? ` · ${esc(sizeText)}` : ""}">
           <span class="composer-att-icon">${icons.paperclip || ""}</span>
           <span class="composer-att-name">${esc(att.name)}</span>
           ${sizeText ? `<span class="composer-att-meta">${esc(sizeText)}</span>` : ""}
+          ${retryBtn}
           <button type="button" class="composer-chip-remove" data-action="room-remove-attachment" data-local-id="${esc(att.localId)}" aria-label="Remove attachment">${icons.close || ""}</button>
         </span>
       `;

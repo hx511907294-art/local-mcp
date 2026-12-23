@@ -212,3 +212,76 @@ test("Chunk failure preserves the first error and never requests a partial merge
   }), { message: "Upload denied", statusCode: 403 });
   assert.deepEqual(calls, ["init", "chunk"]);
 });
+
+test("completeChunkUpload is idempotent across retries and concurrent calls", async (t) => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-att-idem-"));
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+  const store = createAttachmentStore({ homeDir: tmpRoot });
+  const payload = Buffer.from("0123456789abcdef".repeat(16));
+  const init = await store.initChunkUpload({
+    sessionId: "codex:idem",
+    name: "clip.mp4",
+    mimeType: "video/mp4",
+    totalSize: payload.length,
+    chunkSize: 128,
+    fingerprint: "clip.mp4:idem",
+  });
+  await store.saveUploadChunk({
+    uploadId: init.uploadId,
+    chunkIndex: 0,
+    stream: Readable.from([payload.subarray(0, 128)]),
+    contentLength: 128,
+  });
+  await store.saveUploadChunk({
+    uploadId: init.uploadId,
+    chunkIndex: 1,
+    stream: Readable.from([payload.subarray(128)]),
+    contentLength: payload.length - 128,
+  });
+  const [first, second] = await Promise.all([
+    store.completeChunkUpload({ uploadId: init.uploadId, sessionId: "codex:idem" }),
+    store.completeChunkUpload({ uploadId: init.uploadId, sessionId: "codex:idem" }),
+  ]);
+  const third = await store.completeChunkUpload({ uploadId: init.uploadId, sessionId: "codex:idem" });
+  assert.equal(first.id, second.id);
+  assert.equal(first.id, third.id);
+  assert.equal(existsSync(path.join(store.rootDir, "_chunks", init.uploadId)), false);
+});
+
+test("uploadFileWithChunks retries transient init and complete failures with raw fingerprint", async () => {
+  const bytes = new Uint8Array(600);
+  const fakeFile = new File([bytes], "clip.mp4", { type: "video/mp4", lastModified: 42 });
+  let initCalls = 0;
+  let completeCalls = 0;
+  const seenFingerprints = [];
+  const statuses = [];
+  const att = await uploadFileWithChunks({
+    file: fakeFile,
+    fingerprintOverride: "raw-clip.mp4:1024:100:video/mp4:c",
+    chunkSizeOverride: 600,
+    onStatus: (st) => statuses.push(st),
+    fetchFn: async (url, opts) => {
+      const { pathname } = new URL(url, "http://localhost");
+      if (pathname.endsWith("/init")) {
+        seenFingerprints.push(JSON.parse(opts.body).fingerprint);
+        initCalls += 1;
+        if (initCalls === 1) return Response.json({ error: "busy" }, { status: 503 });
+        return Response.json({ ok: true, uploadId: "up_retry1234567890", chunkSize: 600, totalChunks: 1, totalSize: 600, receivedChunks: [] });
+      }
+      if (pathname.endsWith("/chunk")) {
+        return Response.json({ ok: true, chunkIndex: 0 });
+      }
+      if (pathname.endsWith("/complete")) {
+        completeCalls += 1;
+        if (completeCalls === 1) return Response.json({ error: "jitter" }, { status: 502 });
+        return Response.json({ ok: true, attachment: { id: "att_done", name: "clip.mp4", size: 600 } });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+  assert.equal(att.id, "att_done");
+  assert.equal(initCalls, 2);
+  assert.equal(completeCalls, 2);
+  assert.ok(seenFingerprints.every((fp) => fp === "raw-clip.mp4:1024:100:video/mp4:c"));
+  assert.ok(statuses.some((s) => s.state === "retrying" && s.percent === 99));
+});
