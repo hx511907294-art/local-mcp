@@ -250,7 +250,8 @@ test("pwsh probe timeout does not poison cache, gitbash avoids System32 WSL stub
   const darwinCfg = createRuntimeConfig({ cwd: dir, env: { SECRET_KEY: randomUUID(), DEFAULT_SHELL: "pwsh" } });
   darwinCfg.state.platform = "darwin";
   const darwinInstr = buildServerInstructions({ config: darwinCfg });
-  assert.ok(!darwinInstr.includes("powershell-windows"));
+  const darwinRulesOnly = darwinInstr.split("\n\nLocal skills (")[0];
+  assert.ok(!darwinRulesOnly.includes("powershell-windows"));
 
   // Check UI copy locales for defaultShell
   for (const lang of ["zh", "en", "ja"]) {
@@ -409,7 +410,8 @@ test("Windows multi-shell execution (auto/pwsh/powershell/cmd/gitbash), PS 5.1 U
   assert.equal(statusCmd.defaultShell, "cmd");
   assert.equal(statusCmd.activeShell, "cmd");
   assert.ok(!statusCmd.hints.join("\n").includes("powershell-windows"));
-  assert.ok(!registry.getInstructions().includes("powershell-windows"));
+  const cmdRulesOnly = registry.getInstructions().split("\n\nLocal skills (")[0];
+  assert.ok(!cmdRulesOnly.includes("powershell-windows"));
 
   // 8. RuntimeManager persists defaultShell to desktop-settings.json and session.env
   const dataDir = await temporary(t);

@@ -3588,3 +3588,137 @@ test("relaxed annotations are opt-in and owner-only", async t => {
   assert.equal(baseline.config.state.relaxToolAnnotations, false);
   assert.equal({ ...annotationDefaults, ...baseline.registry.descriptorsFor({ kind: "secret-key" }).find((tool) => tool.name === "write_file").annotations }.destructiveHint, true);
 });
+
+test("buildServerInstructions skill catalog enforces global dedup, 60-char truncation, 100-item cap, and 8000-char budget", async t => {
+  const {
+    MAX_INSTRUCTIONS_SKILLS,
+    MAX_INSTRUCTIONS_SKILL_DESC_CHARS,
+    MAX_INSTRUCTIONS_SKILLS_CHARS,
+    truncateSkillDescription,
+    formatInstructionsSkillsSection,
+    buildServerInstructions,
+    invalidateDiscoveryCache,
+  } = await import("../../src/core/context-discovery.js");
+
+  assert.equal(MAX_INSTRUCTIONS_SKILLS, 100);
+  assert.equal(MAX_INSTRUCTIONS_SKILL_DESC_CHARS, 60);
+  assert.equal(MAX_INSTRUCTIONS_SKILLS_CHARS, 8000);
+
+  // 1. Whitespace collapse and ASCII ... truncation
+  const collapsed = truncateSkillDescription("  line one\n\tline   two  ");
+  assert.equal(collapsed, "line one line two");
+  const longDesc = "A".repeat(45) + "   " + "B".repeat(40);
+  const cut = truncateSkillDescription(longDesc, 60);
+  assert.ok(cut.length <= 60);
+  assert.ok(cut.endsWith("..."));
+  assert.equal(cut.includes("…"), false);
+
+  // 2. Global dedup across primary + secondary directories, pinned-first + alphabetical order, tail placement
+  const sandbox = await temporary(t);
+  const fakeHome = path.join(sandbox, "home");
+  const primaryDir = path.join(fakeHome, ".agents", "skills");
+  const secondaryDir = path.join(fakeHome, ".claude", "skills");
+  const writeSkill = async (base, name, desc) => {
+    const dir = path.join(base, name);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: ${desc}\n---\n`, "utf8");
+  };
+  await writeSkill(primaryDir, "beta-skill", "Beta primary description");
+  await writeSkill(primaryDir, "alpha-skill", "Alpha primary description " + "x".repeat(80));
+  await writeSkill(primaryDir, "zeta-skill", "Zeta pinned description");
+  await writeSkill(secondaryDir, "gamma-extra", "Gamma secondary-only skill");
+  await writeSkill(secondaryDir, "alpha-skill", "Duplicate in secondary should be ignored");
+
+  const guidePath = path.join(sandbox, "GUIDE.md");
+  await writeFile(guidePath, "- Keep core rule in the first window\n", "utf8");
+  invalidateDiscoveryCache();
+
+  const instrZh = buildServerInstructions({
+    config: {
+      state: {
+        platform: process.platform,
+        serverName: "CatalogBox",
+        version: "0.3.1",
+        allowedRoots: [sandbox],
+        guideFilePath: guidePath,
+        guideSourceMode: "none",
+        homedir: fakeHome,
+        primarySkillDir: primaryDir,
+        disabledSkills: [],
+        pinnedSkills: ["zeta-skill"],
+        uiLanguage: "zh",
+        allowAgents: true,
+      },
+    },
+  });
+  const guideIdx = instrZh.indexOf("Keep core rule in the first window");
+  const skillsIdx = instrZh.indexOf("Local skills (4 total, primary:");
+  assert.ok(guideIdx > 0 && guideIdx < 512, "core guide rule must stay inside firstWindowChars=512");
+  assert.ok(skillsIdx > guideIdx, "Local skills section must stay at the end after GUIDE/core rules");
+  assert.ok(instrZh.includes("read_file"));
+  assert.ok(instrZh.includes("computer_status(includeSkillDetails=true)"));
+
+  const skillSection = instrZh.slice(skillsIdx);
+  const zetaPos = skillSection.indexOf("- zeta-skill: Zeta pinned description");
+  const alphaPos = skillSection.indexOf("- alpha-skill: Alpha primary description");
+  const betaPos = skillSection.indexOf("- beta-skill: Beta primary description");
+  const gammaPos = skillSection.indexOf("- gamma-extra: Gamma secondary-only skill");
+  assert.ok(zetaPos > 0 && alphaPos > zetaPos && betaPos > alphaPos && gammaPos > betaPos);
+  assert.equal(skillSection.includes("Duplicate in secondary"), false);
+  const alphaLine = skillSection.split("\n").find((l) => l.startsWith("- alpha-skill: "));
+  assert.ok(alphaLine && alphaLine.endsWith("..."));
+  assert.ok(alphaLine.length - "- alpha-skill: ".length <= 60);
+
+  // 3. Three-locale hint line check (en / ja)
+  const enSection = formatInstructionsSkillsSection({
+    skills: { skills: [{ name: "one", description: "One desc" }], activeDirectory: { path: primaryDir } },
+    instrLocale: "en",
+  });
+  assert.match(enSection, /Read a matching skill's SKILL\.md via read_file/);
+  const jaSection = formatInstructionsSkillsSection({
+    skills: { skills: [{ name: "one", description: "One desc" }], activeDirectory: { path: primaryDir } },
+    instrLocale: "ja",
+  });
+  assert.match(jaSection, /read_file で SKILL\.md/);
+
+  // 4. 100-skill cap + overflow footer
+  const skills105 = Array.from({ length: 105 }, (_, i) => ({
+    name: `sk-${String(i + 1).padStart(3, "0")}`,
+    description: `Short desc ${i + 1}`,
+  }));
+  const cappedSection = formatInstructionsSkillsSection({
+    skills: { skills: skills105, activeDirectory: { path: primaryDir } },
+    instrLocale: "en",
+  });
+  assert.ok(cappedSection.length <= MAX_INSTRUCTIONS_SKILLS_CHARS);
+  assert.ok(cappedSection.includes("- sk-001: Short desc 1"));
+  assert.ok(cappedSection.includes("- sk-100: Short desc 100"));
+  assert.equal(cappedSection.includes("sk-101"), false);
+  assert.ok(cappedSection.includes("... (+5 more; call computer_status(includeSkillDetails=true) for full list)"));
+
+  // 5. 8000-char budget downgrade to names-only with omitted-description count
+  const longSkills100 = Array.from({ length: 100 }, (_, i) => ({
+    name: `long-skill-name-${String(i + 1).padStart(3, "0")}`,
+    description: `Detailed description for skill ${i + 1} `.repeat(3),
+  }));
+  const budgeted = formatInstructionsSkillsSection({
+    skills: { skills: longSkills100, activeDirectory: { path: primaryDir } },
+    instrLocale: "en",
+  });
+  assert.ok(budgeted.length <= MAX_INSTRUCTIONS_SKILLS_CHARS, `Expected <= 8000, got ${budgeted.length}`);
+  assert.ok(budgeted.includes("More skills (names only):"));
+  assert.ok(budgeted.includes("long-skill-name-100"));
+  assert.match(budgeted, /\(\d+ description\(s\) omitted for budget; call computer_status\(includeSkillDetails=true\) for full list\)/);
+
+  // 6. Extreme long skill names still stay within maxSectionChars
+  const extremeSkills = Array.from({ length: 100 }, (_, i) => ({
+    name: `very-long-skill-identifier-${"z".repeat(80)}-${String(i + 1).padStart(3, "0")}`,
+    description: "x".repeat(60),
+  }));
+  const extremeSection = formatInstructionsSkillsSection({
+    skills: { skills: extremeSkills, activeDirectory: { path: primaryDir } },
+    instrLocale: "en",
+  });
+  assert.ok(extremeSection.length <= MAX_INSTRUCTIONS_SKILLS_CHARS);
+  assert.match(extremeSection, /\.\.\. \(\+\d+ more; call computer_status\(includeSkillDetails=true\) for full list\)/);
+});
