@@ -2304,6 +2304,18 @@ button {
   word-break: break-word;
 }
 
+.turn-user-code {
+  display: inline;
+  padding: 1px 5px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 56%, var(--elevated));
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
 .turn-user-bubble.is-collapsed .turn-user-body-wrap {
   max-height: 184px;
   overflow: hidden;
@@ -11054,10 +11066,14 @@ html.dark .toast-item.is-error {
 }
 
 .stage-commentary-row {
-  padding: 4px 6px;
+  margin: 4px 0;
+  padding: 8px 12px;
+  border-left: 2px solid var(--gold-border);
+  border-radius: 0 2px 2px 0;
+  background: color-mix(in srgb, var(--rail) 72%, transparent);
   color: var(--fg);
   font-size: 13.5px;
-  line-height: 1.6;
+  line-height: 1.62;
 }
 
 .stage-commentary-wrap {
@@ -11076,7 +11092,7 @@ html.dark .toast-item.is-error {
   bottom: 0;
   height: 34px;
   pointer-events: none;
-  background: linear-gradient(to top, var(--bg), transparent);
+  background: linear-gradient(to top, var(--rail), transparent);
 }
 
 .stage-commentary-body > :first-child {

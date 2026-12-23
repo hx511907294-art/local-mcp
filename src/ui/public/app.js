@@ -94,6 +94,7 @@ import {
   matchInlineSlashTrigger,
   mergeUserMessageSkills,
   parseUserMessageSkillReferences,
+  renderUserBubbleInlineCodeHtml,
   renderUserMessageSkillsMarkup,
   shouldCollapseUserMessage,
 } from "/assets/user-message-collapse.js";
@@ -16423,7 +16424,15 @@ function reconcileOptimisticWithServer(sid, detail) {
       continue;
     }
     if (serverStatus === "running" || serverStatus === "waiting") {
-      remaining.push(opt);
+      if (!opt.answeredQuestion) {
+        remaining.push(opt);
+        continue;
+      }
+      // Answered ask_question replies resolve inside structured tool steps rather than USER_INPUT;
+      // keep only a brief grace window so they never get pinned as "Sending..." forever.
+      if (now - Number(opt.createdAtMs || 0) < 10_000) {
+        remaining.push(opt);
+      }
       continue;
     }
     // Keep optimistic handoff bubble alive through cold engine startup (up to 50s); regular sends keep 20s grace window.
@@ -16486,6 +16495,7 @@ function reconcileOptimisticWithServer(sid, detail) {
       _optimisticError: opt.errorMessage || "",
       _optimisticHandoff: Boolean(opt.handoff && !opt.handoff.dividerConfirmed),
       _optimisticStage: opt.handoff?.stage || "",
+      ...(opt.answeredQuestion ? { _optimisticAnswered: true } : {}),
     });
   }
   return {
@@ -20342,6 +20352,7 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       : "";
     const isOpt = Boolean(item._optimistic);
     const isOptFailed = Boolean(isOpt && item._optimisticStatus === "failed");
+    const isOptAnswered = Boolean(isOpt && item._optimisticAnswered);
     const optId = String(item._optimisticId || "");
     const optErr = String(item._optimisticError || "").trim();
     const canQuotaRescue = Boolean(
@@ -20351,7 +20362,7 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     );
     const sendStatusHtml = isOptFailed
       ? `<span class="turn-optimistic-badge is-failed">${esc(wbCopy().sendFailedStatus || UI_COPY.session.sendFailed || "Failed")}</span>`
-      : isOpt
+      : isOpt && !isOptAnswered
       ? `<span class="turn-optimistic-badge">${esc(
           item._optimisticHandoff
             ? roomCopy().handoffSwitchingStatus || "Switching…"
@@ -20400,15 +20411,16 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       ? UI_COPY.session.collapseUserMessage || "Show less"
       : UI_COPY.session.expandUserMessage || "Show more";
     const hasBubbleContent = Boolean(userBodyText || skillsBlockHtml);
+    const userBodyHtml = renderUserBubbleInlineCodeHtml(userBodyText, esc);
     const bubbleHtml = !hasBubbleContent && (attachments.length > 0 || quotes.length > 0)
       ? ""
       : collapsible
-      ? `<div class="turn-user-bubble is-collapsible${isCollapsed ? " is-collapsed" : " is-expanded"}${skillsBlockHtml ? " has-skills" : ""}" data-user-msg-key="${esc(userMsgKey)}" data-user-sig="${esc(userSig)}" data-collapsed="${isCollapsed ? "true" : "false"}"><div class="turn-user-body-wrap"><div class="turn-user-body">${esc(userBodyText)}</div></div><div class="turn-user-toggle-row"><button type="button" class="turn-user-toggle" data-action="toggle-user-msg" data-user-msg-key="${esc(userMsgKey)}" aria-expanded="${isExpanded ? "true" : "false"}"><span>${esc(toggleLabel)}</span>${isExpanded ? ICONS.chevronUp : ICONS.chevronDown}</button></div>${skillsBlockHtml}</div>`
+      ? `<div class="turn-user-bubble is-collapsible${isCollapsed ? " is-collapsed" : " is-expanded"}${skillsBlockHtml ? " has-skills" : ""}" data-user-msg-key="${esc(userMsgKey)}" data-user-sig="${esc(userSig)}" data-collapsed="${isCollapsed ? "true" : "false"}"><div class="turn-user-body-wrap"><div class="turn-user-body">${userBodyHtml}</div></div><div class="turn-user-toggle-row"><button type="button" class="turn-user-toggle" data-action="toggle-user-msg" data-user-msg-key="${esc(userMsgKey)}" aria-expanded="${isExpanded ? "true" : "false"}"><span>${esc(toggleLabel)}</span>${isExpanded ? ICONS.chevronUp : ICONS.chevronDown}</button></div>${skillsBlockHtml}</div>`
       : skillsBlockHtml
-      ? `<div class="turn-user-bubble has-skills${userBodyText ? "" : " is-skills-only"}" data-user-sig="${esc(userSig)}">${userBodyText ? `<div class="turn-user-body">${esc(userBodyText)}</div>` : ""}${skillsBlockHtml}</div>`
-      : `<div class="turn-user-bubble" data-user-sig="${esc(userSig)}">${esc(userBodyText)}</div>`;
+      ? `<div class="turn-user-bubble has-skills${userBodyText ? "" : " is-skills-only"}" data-user-sig="${esc(userSig)}">${userBodyText ? `<div class="turn-user-body">${userBodyHtml}</div>` : ""}${skillsBlockHtml}</div>`
+      : `<div class="turn-user-bubble" data-user-sig="${esc(userSig)}">${userBodyHtml}</div>`;
     return `
-      <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${replyEnv.matched ? " has-reply-ticket" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}">
+      <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${replyEnv.matched ? " has-reply-ticket" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}${isOptAnswered ? " is-optimistic-answered" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}">
         ${inboundHtml}
         ${replyBadgeHtml}
         ${handoffTagHtml}
@@ -27075,6 +27087,7 @@ function patchTimelineIncremental(
       );
       const optStateChanged =
         existingEl.classList.contains("is-optimistic") !== Boolean(item._optimistic) ||
+        existingEl.classList.contains("is-optimistic-answered") !== Boolean(item._optimisticAnswered) ||
         (existingEl.dataset.optStatus || "") !== desiredOptStatus ||
         handoffTagChanged;
       const nextAfterHandoff = stripLeadingHandoffShortcutUi(item.text).text || String(item.text || "");
@@ -39084,6 +39097,36 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
               : UI_COPY.session.steerQueueFailedToast || "Live steer unavailable right now; message kept in queue";
           pushToast(fallbackMsg, false);
         }
+      } else if (ack.answeredQuestion) {
+        if (createdOptId) {
+          const existingOpts = [...getSessionOptimisticMessages(sid)];
+          const matchedOpt = existingOpts.find((o) => o && o.id === createdOptId);
+          if (matchedOpt) {
+            matchedOpt.answeredQuestion = true;
+            setSessionOptimisticMessages(sid, existingOpts);
+          }
+        }
+        state.selectedAskOptionsBySession.delete(sid);
+        state.askCustomDraftsBySession?.delete(sid);
+        state.activeDetail = reconcileOptimisticWithServer(sid, {
+          ...state.activeDetail,
+          status: "running",
+          pendingQuestion: null,
+        });
+        putDetailCache(sid, { session: state.activeDetail });
+        patchLiveRegions({ timelineChanged: true });
+        void fetchSessionDetail(sid, { silent: true, forceFresh: true }).then((dRes) => {
+          if (createdOptId && dRes && !dRes.aborted && !dRes.error) {
+            removeOptimisticMessage(sid, createdOptId);
+            if (state.activeDetail?.id === sid) {
+              state.activeDetail = reconcileOptimisticWithServer(sid, state.activeDetail);
+              putDetailCache(sid, { session: state.activeDetail });
+            }
+          }
+          if (dRes && !dRes.aborted && state.selectedId === sid) {
+            patchLiveRegions({ timelineChanged: true });
+          }
+        });
       } else {
         if (likelyQueue && state.activeDetail) {
           state.activeDetail = {

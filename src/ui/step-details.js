@@ -19,6 +19,13 @@ const THINKING_INLINE_LIMIT = 180;
 const COMMENTARY_INLINE_LIMIT = 1200;
 const COMMENTARY_ACTIVE_INLINE_LIMIT = 1600;
 
+function measureVisibleMarkdownLength(text) {
+  return String(text || "")
+    .replace(/\[([^\]]+)\]\([^)\n]+\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim().length;
+}
+
 /**
  * Strip heavyweight input/output/diff/events payloads from a timeline while extracting
  * a stepId -> full-detail map for lazy on-demand fetching.
@@ -66,7 +73,7 @@ export function stripTimelineStepPayloads(timeline) {
         const inlineLimit = isSettledGroup ? COMMENTARY_INLINE_LIMIT : COMMENTARY_ACTIVE_INLINE_LIMIT;
         const previewCap = 520;
         const minNlBreak = 180;
-        const isLarge = fullText.length > inlineLimit;
+        const isLarge = measureVisibleMarkdownLength(fullText) > inlineLimit;
         let excerpt = fullText.slice(0, previewCap);
         if (fullText.length > previewCap) {
           const lastNl = excerpt.lastIndexOf("\n");

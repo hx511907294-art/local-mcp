@@ -30,6 +30,13 @@ function summarizeCommentaryPreview(text) {
   return clean.length > 140 ? `${clean.slice(0, 137)}...` : clean;
 }
 
+function measureVisibleMarkdownLength(text) {
+  return String(text || "")
+    .replace(/\[([^\]]+)\]\([^)\n]+\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim().length;
+}
+
 function cleanStepIdToken(raw) {
   return String(raw || "")
     .trim()
@@ -286,7 +293,7 @@ export function foldTimelineItems(rawItems, opts = {}) {
           prevStep.text = `${prevStep.text}\n\n${pItem.text}`.slice(0, 64000);
           prevStep.preview = prevStep.text.slice(0, 520);
           prevStep.headline = summarizeCommentaryPreview(prevStep.text);
-          prevStep.hasDetail = prevStep.text.length > 220;
+          prevStep.hasDetail = measureVisibleMarkdownLength(prevStep.text) > 220;
           prevStep.payloadBytes = Buffer.byteLength(prevStep.text, "utf8");
         } else {
           const textVal = pItem.text.slice(0, 64000);
@@ -295,7 +302,7 @@ export function foldTimelineItems(rawItems, opts = {}) {
             text: textVal,
             preview: textVal.slice(0, 520),
             headline: summarizeCommentaryPreview(textVal),
-            hasDetail: textVal.length > 220,
+            hasDetail: measureVisibleMarkdownLength(textVal) > 220,
             payloadBytes: Buffer.byteLength(textVal, "utf8"),
             time: itemTime,
           });

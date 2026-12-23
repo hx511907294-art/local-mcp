@@ -268,3 +268,26 @@ export function extractInlineSkillNames(text, availableSkills = []) {
   }
   return out;
 }
+
+export function renderUserBubbleInlineCodeHtml(text, esc = (v) => String(v ?? "")) {
+  const src = String(text ?? "");
+  if (!src) return "";
+  if (!src.includes("`")) return esc(src);
+  const parts = src.split(/(```[\s\S]*?```)/g);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return esc(part);
+      let out = "";
+      let last = 0;
+      const re = /`([^`\r\n]+)`/g;
+      let match;
+      while ((match = re.exec(part)) !== null) {
+        if (match.index > last) out += esc(part.slice(last, match.index));
+        out += `<code class="turn-user-code">${esc(match[1])}</code>`;
+        last = match.index + match[0].length;
+      }
+      if (last < part.length) out += esc(part.slice(last));
+      return out;
+    })
+    .join("");
+}

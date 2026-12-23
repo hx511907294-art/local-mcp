@@ -5,6 +5,13 @@ const FOLD_LINE_LIMIT = 14;
 const COMMENTARY_MD_CACHE = new Map();
 const MAX_COMMENTARY_MD_CACHE = 240;
 
+function measureVisibleMarkdownLength(text) {
+  return String(text || "")
+    .replace(/\[([^\]]+)\]\([^)\n]+\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim().length;
+}
+
 function renderCommentaryMarkdownCached(text, copyCodeLabel) {
   const src = String(text || "");
   if (!src) return "";
@@ -844,7 +851,8 @@ export function renderProcessGroupMarkup(detailId, group, idx, stateCtx) {
                     const hasFullText = Boolean(st.text || detailEntry?.data?.text);
                     const body = detailEntry?.data?.text || st.text || st.preview || "";
                     const needsFetch = Boolean(st.hasDetail && !hasFullText);
-                    const isFolded = Boolean((st.hasDetail || body.length > 520) && !cOpen);
+                    const shouldFoldCommentary = Boolean(st.hasDetail || measureVisibleMarkdownLength(body) > 520);
+                    const isFolded = Boolean(shouldFoldCommentary && !cOpen);
                     const loadFailed = Boolean(cOpen && !hasFullText && detailEntry?.error && !detailEntry?.loading);
                     return `
                       <div class="stage-commentary-row${isFolded ? " is-folded" : ""}" data-step-key="${esc(stepKey)}">
@@ -858,7 +866,7 @@ export function renderProcessGroupMarkup(detailId, group, idx, stateCtx) {
                             : ""
                         }
                         ${
-                          st.hasDetail || body.length > 520
+                          shouldFoldCommentary
                             ? `<button type="button" class="tool-code-fold-btn" data-action="toggle-step" data-key="${esc(stepKey)}" data-session-id="${esc(detailId)}" data-step-id="${esc(stepId)}" data-needs-fetch="${needsFetch ? "1" : "0"}">${
                                 detailEntry?.loading
                                   ? esc(sessCopy.loadingDetail || "Loading...")
@@ -1023,7 +1031,10 @@ export function resolveRunningPhaseInfo(detail, { UI_COPY, localizeToolMeta } = 
       toolDescription: "",
     };
   }
-  const lastItem = items[items.length - 1];
+  let lastItem = items[items.length - 1];
+  if (lastItem && lastItem.kind === "user" && lastItem._optimisticAnswered) {
+    lastItem = [...items].reverse().find((it) => !(it && it.kind === "user" && it._optimisticAnswered)) || null;
+  }
   if (!lastItem || lastItem.kind === "user") {
     return {
       phase: "waiting",
