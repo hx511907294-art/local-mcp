@@ -14,11 +14,13 @@ import {
   getTasksGroupedBySession,
   isFallbackSessionTitle,
   loadFullParsedDetailByEngine,
+  mapTaskStatusToUi,
   mergeCollabSummaries,
   normalizeSessionLookupId,
   resolveSessionStopCapability,
   resolveSessionTaskCalibration,
   resolveSourceFingerprint,
+  resolveTaskSessionAlias,
   sanitizeTaskTimelineOutput,
   stripInternalSession,
 } from "./controller-helpers.js";
@@ -253,9 +255,43 @@ export function createDetailLoader({
       forceFullParse = false,
     } = {}
   ) {
-    const cleanId = normalizeSessionLookupId(id);
+    let cleanId = normalizeSessionLookupId(id);
     if (!cleanId) return { session: null, unchanged: false };
-    const existing = snap.byKey.get(cleanId) || uiDb?.getSession(cleanId) || null;
+    let existing = snap.byKey.get(cleanId) || uiDb?.getSession(cleanId) || null;
+    if (!existing) {
+      const taskAlias = resolveTaskSessionAlias(agentHub, cleanId);
+      if (taskAlias) {
+        const aliasExisting = snap.byKey.get(taskAlias.resolvedKey) || uiDb?.getSession(taskAlias.resolvedKey) || null;
+        if (aliasExisting) {
+          cleanId = taskAlias.resolvedKey;
+          existing = aliasExisting;
+        } else if (taskAlias.resolvedKey && taskAlias.resolvedKey !== cleanId && !taskAlias.resolvedKey.startsWith("task:")) {
+          cleanId = taskAlias.resolvedKey;
+        } else if (taskAlias.task) {
+          const t = taskAlias.task;
+          const effStatus = mapTaskStatusToUi(t);
+          const ts = Date.parse(t.lastUpdatedAt || t.createdAt || "") || Date.now();
+          const errText = effStatus === "error" ? String(t.error?.message || t.statusMessage || "").trim() : "";
+          cleanId = taskAlias.resolvedKey || cleanId;
+          existing = {
+            id: cleanId,
+            sessionId: t.sessionId || t.taskId,
+            activeTaskId: t.taskId,
+            engine: taskAlias.engine || t.engine || "custom",
+            title: String(t.title || t.prompt || t.taskId).slice(0, 120),
+            cwd: t.cwd || "",
+            status: effStatus,
+            transport: t.transport || "",
+            updatedAt: new Date(ts).toISOString(),
+            mtimeMs: ts,
+            preview: String(errText || t.result?.summary || t.statusMessage || "").slice(0, 140),
+            ...(errText ? { lastError: errText, lastErrorTaskId: t.taskId, lastErrorAt: t.lastUpdatedAt || t.createdAt || "" } : {}),
+            canReply: false,
+            canStop: false,
+          };
+        }
+      }
+    }
     const colonIdx = cleanId.indexOf(":");
     const engine = existing?.engine || (colonIdx > 0 ? cleanId.slice(0, colonIdx) : "");
     const sid = existing?.sessionId || (colonIdx > 0 ? cleanId.slice(colonIdx + 1) : cleanId);
@@ -336,7 +372,7 @@ export function createDetailLoader({
         if (
           (!liveTimeline || liveTimeline.length === 0) &&
           !hasDiskTranscript &&
-          (mergedLive.status === "running" || mergedLive.status === "waiting")
+          (mergedLive.status === "running" || mergedLive.status === "waiting" || mergedLive.status === "error")
         ) {
           const out = agentHub.store.readTaskOutput(task.taskId, { cursor: null, maxChars: 8000 });
           const items = [];
@@ -345,7 +381,12 @@ export function createDetailLoader({
           const rawOut = sanitizeTaskTimelineOutput(out?.text || out?.chunk || task.result?.summary || "");
           const headTruncated = Boolean(rawOut && out?.truncated && Number(out?.cursor || 0) > 0);
           const outText = headTruncated ? `... (earlier output omitted; showing latest)\n\n${rawOut}` : rawOut;
-          if (outText) items.push({ kind: "assistant", text: outText, time: task.lastUpdatedAt || "" });
+          if (outText) {
+            items.push({ kind: "assistant", text: outText, time: task.lastUpdatedAt || "" });
+          } else if (mergedLive.status === "error") {
+            const errText = String(mergedLive.lastError || task.error?.message || task.statusMessage || "").trim();
+            if (errText) items.push({ kind: "assistant", text: `[error] ${errText}`, isError: true, time: task.lastUpdatedAt || "" });
+          }
           if (Number(out?.mtimeMs) > liveSourceMtimeMs) {
             liveSourceMtimeMs = Number(out.mtimeMs);
           }

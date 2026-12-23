@@ -397,6 +397,28 @@ export async function resolveAndReadSession({
     }
   }
 
+  // Task-ID alias path: deep links like /remote/chat/<dev>/dsh/session/tsk_<16hex>
+  if (!detailRes?.session && /^tsk_[a-f0-9]{16}$/i.test(parsed.sessionId) && typeof agentHub?.store?.getTask === "function") {
+    try {
+      const task = agentHub.store.getTask(parsed.sessionId);
+      if (task?.sessionId && task.sessionId !== task.taskId) {
+        const taskEngine = normalizeSessionReadEngine(task.engine || parsed.engine || "");
+        const aliasKey = taskEngine ? `${taskEngine}:${task.sessionId}` : task.sessionId;
+        const aliased = sessionCtl.getSessionDetail(aliasKey, {
+          before: beforeFromAnchor,
+          limit: detailFetchLimit,
+          includeStepDetails: false,
+        });
+        if (aliased?.session) {
+          resolvedKey = aliasKey;
+          detailRes = aliased;
+        }
+      }
+    } catch {
+      // fall through
+    }
+  }
+
   // Fallback path: resolve bare UUID or short prefix via sessionController list / agentHub discovery
   if (!detailRes?.session) {
     const candidatePool = [];

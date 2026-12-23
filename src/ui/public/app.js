@@ -12889,8 +12889,14 @@ async function fetchSessionDetail(sessionId, opts = {}) {
           ? state.activeDetail
           : cachedEntry?.session || null;
       const merged = mergeDetailPreservingPrefix(prev, taggedSession);
+      const canonicalId = merged?.id && merged.id !== sessionId ? merged.id : sessionId;
       putDetailCache(sessionId, { session: merged }, deviceAtStart);
+      if (canonicalId !== sessionId) putDetailCache(canonicalId, { session: merged }, deviceAtStart);
       if (isTargetStillSelected()) {
+        if (canonicalId !== sessionId) {
+          state.selectedId = canonicalId;
+          syncSessionUrl(merged, { replace: true });
+        }
         state.activeDetail = merged;
         clearColdDeepLinkRetry();
       }

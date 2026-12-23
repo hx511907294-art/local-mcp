@@ -88,6 +88,7 @@ export function parseSingleDshZstd(homeDir, candidate, { needFull = false, colla
     let contextWindow = 0;
     let waitingApproval = false;
     let sawAssistantMessage = false;
+    let lastErrorText = "";
     let isSubagent = false;
     let parentSessionId = "";
     const rawItems = [];
@@ -124,6 +125,7 @@ export function parseSingleDshZstd(homeDir, candidate, { needFull = false, colla
               title = summarizeTitle(obj.data.title);
             } else if (obj.type === "turn/start") {
               openTurn = true;
+              lastErrorText = "";
               currentTurnStartMs = Number(obj.time) || 0;
             } else if (obj.type === "turn/end") {
               openTurn = false;
@@ -135,6 +137,20 @@ export function parseSingleDshZstd(homeDir, candidate, { needFull = false, colla
                 if (tok > 0) contextTokens = tok;
                 const cw = Number(tu.contextWindow || tu.context_window || 0);
                 if (cw > 0) contextWindow = cw;
+              }
+              const reason = obj.data?.reason;
+              if (reason && typeof reason === "object" && reason.kind === "error") {
+                const errObj = reason.error && typeof reason.error === "object" ? reason.error : reason;
+                const errCode = typeof errObj.code === "string" ? errObj.code.trim() : "";
+                const errMsg = typeof errObj.message === "string" ? errObj.message.trim() : "";
+                const combined = errCode && errMsg ? `${errCode}: ${errMsg}` : errMsg || errCode || "DSH turn failed";
+                lastErrorText = sanitizeSensitiveText(combined).slice(0, 400);
+                if (!preview && lastErrorText) preview = lastErrorText.replace(/\s+/g, " ").slice(0, 140);
+                if (needFull && lastErrorText) {
+                  rawItems.push({ kind: "assistant", text: `[error] ${lastErrorText}`, isError: true, time: t });
+                }
+              } else {
+                lastErrorText = "";
               }
               if (needFull && currentTurnStartMs > 0 && Number(obj.time) > currentTurnStartMs) {
                 rawItems.push({
@@ -294,12 +310,14 @@ export function parseSingleDshZstd(homeDir, candidate, { needFull = false, colla
     }
 
     const ageMs = Date.now() - candidate.mtimeMs;
-    const dshTerminalDone = !openTurn && !waitingApproval && Boolean(preview || sawAssistantMessage);
+    const dshTerminalDone = !openTurn && !waitingApproval && Boolean(preview || sawAssistantMessage || lastErrorText);
     const status =
       waitingApproval && ageMs < DAY_MS
         ? "waiting"
         : openTurn && ageMs < ACTIVE_MTIME_WINDOW_MS
         ? "running"
+        : !openTurn && lastErrorText
+        ? "error"
         : "ready";
     if (!title) {
       const shortId = (candidate.sessionId.startsWith("session-") ? candidate.sessionId.slice("session-".length) : candidate.sessionId).slice(0, 8);
@@ -334,6 +352,7 @@ export function parseSingleDshZstd(homeDir, candidate, { needFull = false, colla
         : undefined,
       extra: {
         ...(dshTerminalDone ? { _logTerminalDone: true } : {}),
+        ...(lastErrorText && status === "error" ? { lastError: lastErrorText } : {}),
         ...(isSubagent ? { isSubagent: true } : {}),
         ...(parentSessionId ? { parentSessionId, parentEngine: "dsh" } : {}),
         ...(sizeLimitExceeded ? { sizeLimitExceeded: true } : {}),
@@ -347,9 +366,13 @@ export function loadDshSessionDetail(homeDir, sessionId, existingMeta = null, { 
   let zstdFile = existingMeta?._dshMeta?.zstdFile || existingMeta?.sourcePath || "";
   let size = existingMeta?._dshMeta?.size || existingMeta?.sourceSize || 0;
   let mtimeMs = existingMeta?.mtimeMs || 0;
+  let resolvedSid = sessionId;
   if (!zstdFile || !existsSync(zstdFile)) {
-    const found = buildFastDshIndexEntries(homeDir, { limit: MAX_SESSIONS_PER_ENGINE }).find((x) => x.sessionId === sessionId);
+    const found = buildFastDshIndexEntries(homeDir, { limit: MAX_SESSIONS_PER_ENGINE }).find(
+      (x) => x.sessionId === sessionId || x.sessionId === `session-${sessionId}` || `session-${x.sessionId}` === sessionId
+    );
     if (!found?._dshMeta?.zstdFile) return existingMeta || null;
+    resolvedSid = found.sessionId;
     zstdFile = found._dshMeta.zstdFile;
     size = found._dshMeta.size;
     mtimeMs = found.mtimeMs;
@@ -360,7 +383,7 @@ export function loadDshSessionDetail(homeDir, sessionId, existingMeta = null, { 
       mtimeMs = st.mtimeMs;
     } catch {}
   }
-  return parseSingleDshZstd(homeDir, { sessionId, dirName: sessionId, zstdFile, size, mtimeMs }, { needFull: true, collabCtx });
+  return parseSingleDshZstd(homeDir, { sessionId: resolvedSid, dirName: resolvedSid, zstdFile, size, mtimeMs }, { needFull: true, collabCtx });
 }
 
 export function scanDshSessions(homeDir, detailTargetId = "", { collabCtx = null } = {}) {

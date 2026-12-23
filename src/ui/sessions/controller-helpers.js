@@ -108,6 +108,47 @@ export function mapTaskStatusToUi(task) {
   return "ready";
 }
 
+const TASK_ID_ALIAS_RE = /^tsk_[a-f0-9]{16}$/i;
+
+export function resolveTaskSessionAlias(agentHub, rawId) {
+  const clean = String(rawId || "").trim();
+  if (!clean || typeof agentHub?.store?.getTask !== "function") return null;
+  let enginePrefix = "";
+  let taskId = "";
+  const colonIdx = clean.indexOf(":");
+  if (colonIdx > 0) {
+    enginePrefix = clean.slice(0, colonIdx).trim().toLowerCase();
+    const rest = clean.slice(colonIdx + 1).trim();
+    if (TASK_ID_ALIAS_RE.test(rest)) taskId = rest;
+  } else if (TASK_ID_ALIAS_RE.test(clean)) {
+    taskId = clean;
+  }
+  if (!taskId) return null;
+  let task = null;
+  try {
+    task = agentHub.store.getTask(taskId);
+  } catch {
+    return null;
+  }
+  if (!task?.taskId) return null;
+  const resolvedEngine = String(task.engine || (enginePrefix && enginePrefix !== "task" ? enginePrefix : "")).trim();
+  const realSid = String(task.sessionId || "").trim();
+  if (realSid && realSid !== task.taskId) {
+    return {
+      task,
+      engine: resolvedEngine,
+      sessionId: realSid,
+      resolvedKey: resolvedEngine ? `${resolvedEngine}:${realSid}` : realSid,
+    };
+  }
+  return {
+    task,
+    engine: resolvedEngine,
+    sessionId: task.taskId,
+    resolvedKey: `task:${task.taskId}`,
+  };
+}
+
 export const SQLITE_FILE_RE = /\.(?:sqlite|sqlite3|db|vscdb)$/i;
 
 const SESSION_LOOKUP_ENGINE_ALIASES = Object.freeze({
