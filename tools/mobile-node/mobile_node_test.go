@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func TestNormalizeDNSAddrAndPublicIPv4(t *testing.T) {
@@ -121,5 +125,37 @@ func TestMCPServerAuthAndReadonlyBridgeForward(t *testing.T) {
 	bRes := blockedOut["result"].(map[string]any)
 	if bRes["isError"] != true {
 		t.Fatalf("expected phone_click blocked in readonly mode, got %v", bRes)
+	}
+}
+
+func TestTOFUHostKeyCallbackPinsAndRejectsChanges(t *testing.T) {
+	dir := t.TempDir()
+	cb := buildTOFUHostKeyCallback(dir)
+
+	pub1, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key1, err := ssh.NewPublicKey(pub1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key2, err := ssh.NewPublicKey(pub2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cb("proxy.tunnl.gg:22", nil, key1); err != nil {
+		t.Fatalf("first TOFU connection should succeed: %v", err)
+	}
+	if err := cb("proxy.tunnl.gg:22", nil, key1); err != nil {
+		t.Fatalf("matching pinned host key should succeed: %v", err)
+	}
+	if err := cb("proxy.tunnl.gg:22", nil, key2); err == nil {
+		t.Fatalf("changed host key must be rejected")
 	}
 }

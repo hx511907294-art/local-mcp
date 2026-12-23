@@ -330,7 +330,7 @@ func (m *tunnelManager) runLoop(ctx context.Context, mode string) {
 
 func (m *tunnelManager) runSingleAttempt(ctx context.Context, stateMode, provider string) error {
 	if spec, ok := getSSHTunnelSpec(provider); ok {
-		return runSSHTunnelOnce(ctx, spec, m.localPort, func(u string) {
+		return runSSHTunnelOnce(ctx, m.artifactDir, spec, m.localPort, func(u string) {
 			m.mu.Lock()
 			already := m.st.PublicURL == u && m.st.State == "connected"
 			m.st.PublicURL = u
