@@ -446,6 +446,7 @@ function restartInstalledDesktopApp(targetAppDir) {
       "    <Exec>",
       `      <Command>${xmlEscape(exePath)}</Command>`,
       "      <Arguments>--show-window --reconnect-once</Arguments>",
+      `      <WorkingDirectory>${xmlEscape(path.dirname(exePath))}</WorkingDirectory>`,
       "    </Exec>",
       "  </Actions>",
       "</Task>",

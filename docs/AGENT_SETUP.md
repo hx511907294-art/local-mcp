@@ -84,6 +84,15 @@ CLI state and logs directory: `~/.local-mcp/` (`cli.json`, `cli.pid.json`, `cli.
    - When `CONNECTION_MODE=tunnel`, authenticate requests using header `x-secret-key: <SECRET_KEY>` (or query `?secret-key=<SECRET_KEY>`). When `CONNECTION_MODE=local`, loopback requires no secret key.
 4. Register LocalMCP in the user's local MCP client config (e.g., Claude Code `~/.claude.json`, Cursor `~/.cursor/mcp.json`, or Codex `~/.codex/config.toml`) pointing to the local endpoint (or `PUBLIC_MCP_URL` for remote access), and optionally run `npx localmcp-cli mesh install` to sync multi-agent skill bridges.
 
+### 1.5 Detached Start / Restart & Post-Exit Verification (All Platforms)
+
+Never spawn the LocalMCP desktop binary directly inside a short-lived agent shell command (`Start-Process` on Windows, bare `.app/Contents/MacOS/LocalMCP &` on macOS, or bare `LocalMCP &` on Linux). When the shell command exits, the host Job Object / process group / cgroup terminates the entire child tree (including `cloudflared`) even if `/health` returned `200` inside the same command.
+
+- **Windows**: Use `npm run desktop:sync -- --restart` (from a clean synced repo) or a one-shot interactive `schtasks /IT` task with `<WorkingDirectory>` set to `%LOCALAPPDATA%\Programs\LocalMCP` and arguments `--show-window --reconnect-once`.
+- **macOS**: Use `npm run desktop:sync -- --restart` or `open -a /Applications/LocalMCP.app --args --show-window --reconnect-once` (hands execution to `launchd`).
+- **Linux**: `desktop:sync -- --restart` is not yet implemented for Linux; use `systemd --user` (`npx localmcp-cli service install` / `systemctl --user restart ...`) or the desktop launcher instead of a bare background binary.
+- **Mandatory follow-up check**: After the launch/restart command returns, run a **separate** command to confirm the main process is still alive (parent is Task Scheduler / `launchd` / `systemd`, not the shell), `http://127.0.0.1:<PORT>/health` still returns `200`, and `boot-health.json` shows no unexpected `consecutiveCrashes` increase (and never touch an isolated standby instance such as `.local-mcp-stable` / port `35039`).
+
 ---
 
 ## 2. Auto-Configure Custom FRP Public Tunnel
