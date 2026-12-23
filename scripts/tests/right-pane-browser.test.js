@@ -5,7 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import {
   buildBrowserIframeSandbox,
+  buildHtmlPreviewPickerScript,
   formatBrowserTabTitle,
+  formatPickedElementSnippet,
   isAllowedBrowserUrl,
   parseBrowserUrlInput,
   renderRightBrowserMarkup,
@@ -244,5 +246,106 @@ test("ui_open_preview SSE broadcast delivers only to Owner clients and blocks pe
   assert.match(ownerText, /"url":"https:\/\/x\.com\/home"/);
   assert.doesNotMatch(ownerText, /"ownerOnly"/);
   assert.doesNotMatch(peerText, /ui_open_preview/);
+});
+
+test("formatPickedElementSnippet, buildHtmlPreviewPickerScript, and html-preview picker injection preserve CSP", async (t) => {
+  const snippet = formatPickedElementSnippet({
+    url: "https://example.com/login",
+    selector: "form > button.btn-primary",
+    text: "Sign in",
+    comment: "Increase button height",
+  });
+  assert.match(snippet, /\[Web\] https:\/\/example\.com\/login/);
+  assert.match(snippet, /form > button\.btn-primary/);
+  assert.match(snippet, /> Sign in/);
+  assert.match(snippet, /Comment: Increase button height/);
+
+  assert.equal(buildHtmlPreviewPickerScript("bad-token"), "");
+  const validTok = "0123456789abcdef01234567";
+  const scriptTag = buildHtmlPreviewPickerScript(validTok, { comment: "Comment", addToChat: "Add to Chat" });
+  assert.match(scriptTag, /data-lmcp-picker="1"/);
+  assert.match(scriptTag, /lmcp-html-element-picked/);
+
+  const icons = { back: "<", chevronRight: ">", refresh: "R", externalLink: "E", globe: "G", inspect: "I", camera: "C", arrowUp: "^" };
+  const tab = { id: "browser:1", url: "https://x.com/home", title: "x.com", h: ["https://x.com/home"], hi: 0 };
+  const desktopExpanded = renderRightBrowserMarkup({
+    tab,
+    isDesktopNative: true,
+    locOrigin: "http://127.0.0.1:35011",
+    wb: {},
+    icons,
+    picking: true,
+    expanded: true,
+    canReply: true,
+  });
+  assert.match(desktopExpanded, /data-action="b-pick"/);
+  assert.match(desktopExpanded, /data-action="b-shot"/);
+  assert.match(desktopExpanded, /is-active-tool/);
+  assert.match(desktopExpanded, /id="wb-b-quick-form"/);
+
+  const webFallback = renderRightBrowserMarkup({
+    tab,
+    isDesktopNative: false,
+    locOrigin: "http://127.0.0.1:35011",
+    wb: {},
+    icons,
+    expanded: false,
+  });
+  assert.match(webFallback, /data-action="b-pick" disabled/);
+  assert.doesNotMatch(webFallback, /data-action="b-shot"/);
+  assert.doesNotMatch(webFallback, /id="wb-b-quick-form"/);
+  const webCollapsedCanReply = renderRightBrowserMarkup({
+    tab,
+    isDesktopNative: false,
+    locOrigin: "http://127.0.0.1:35011",
+    wb: {},
+    icons,
+    expanded: false,
+    canReply: true,
+  });
+  assert.match(webCollapsedCanReply, /id="wb-b-quick-form" class="wb-b-quick" hidden/);
+
+  // Verify /api/ui/workspace/html-preview injects dormant picker only with valid token and keeps sandbox CSP intact
+  const { createUiRouter } = await import("../../src/ui/api.js");
+  const http = await import("node:http");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lmcp-html-pick-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const htmlPath = path.join(tmpDir, "demo.html");
+  fs.writeFileSync(htmlPath, "<!doctype html><html><body><button id=\"go\">Go</button></body></html>", "utf8");
+
+  const secret = "test-html-pick-secret-9876543210";
+  const cfg = createRuntimeConfig({ env: { SECRET_KEY: secret, LOCAL_CONTROL_ROOTS: tmpDir, CONNECTION_MODE: "tunnel" } });
+  const auth = createAuthService({ config: cfg });
+  const router = createUiRouter({ config: cfg, auth, audit: { async record() {} } });
+  t.after(() => router.close?.());
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    void router.handle(req, res, u).then((handled) => {
+      if (!handled) { res.writeHead(404); res.end(); }
+    });
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  t.after(() => srv.close());
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  const loginRes = await fetch(`${origin}/api/ui/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin },
+    body: JSON.stringify({ key: secret }),
+  });
+  const cookie = (loginRes.headers.get("set-cookie") || "").split(";", 1)[0];
+
+  const plainRes = await fetch(`${origin}/api/ui/workspace/html-preview?path=${encodeURIComponent(htmlPath)}`, { headers: { cookie } });
+  const plainBody = await plainRes.text();
+  assert.equal(plainRes.status, 200);
+  assert.doesNotMatch(plainBody, /data-lmcp-picker/);
+
+  const pickRes = await fetch(`${origin}/api/ui/workspace/html-preview?path=${encodeURIComponent(htmlPath)}&picker=1&tok=${validTok}`, { headers: { cookie } });
+  const pickBody = await pickRes.text();
+  const csp = pickRes.headers.get("content-security-policy") || "";
+  assert.equal(pickRes.status, 200);
+  assert.match(csp, /sandbox allow-scripts/);
+  assert.ok(!csp.includes("allow-same-origin"));
+  assert.match(pickBody, /data-lmcp-picker="1"/);
+  assert.match(pickBody, new RegExp(validTok));
 });
 

@@ -6431,7 +6431,17 @@ export function createUiRouter({
           sendJson(res, 413, { ok: false, error: "HTML file exceeds preview size limit" }, SECURITY_HEADERS);
           return true;
         }
-        const htmlContent = await readFile(realPath, "utf8");
+        let htmlContent = await readFile(realPath, "utf8");
+        const pickerTok = String(url.searchParams.get("tok") || "").trim();
+        if (url.searchParams.get("picker") === "1" && /^[a-f0-9]{16,64}$/.test(pickerTok)) {
+          const { buildHtmlPreviewPickerScript } = await import("./public/browser-pane.js");
+          const scriptTag = buildHtmlPreviewPickerScript(pickerTok);
+          if (scriptTag) {
+            htmlContent = /<\/body>/i.test(htmlContent)
+              ? htmlContent.replace(/<\/body>/i, `${scriptTag}</body>`)
+              : `${htmlContent}${scriptTag}`;
+          }
+        }
         res.writeHead(200, {
           ...(res._lmcpUiHeaders || {}),
           "Referrer-Policy": "no-referrer",

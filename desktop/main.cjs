@@ -3616,6 +3616,11 @@ class McpDesktopApplication {
           win.webContents.send("mcp-desktop:state", this.decorateSnapshotForUi(this.runtime.getSnapshot()));
         } catch {}
       }
+      if (!win.isDestroyed()) {
+        try {
+          win.webContents.send("mcp-desktop:browser-state", { type: "resync" });
+        } catch {}
+      }
     });
 
     win.on("closed", () => {

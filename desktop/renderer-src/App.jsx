@@ -3583,13 +3583,38 @@ export default function App() {
             .catch(() => {});
           return;
         }
-        void api.invoke("browserView", { action, tabId: msg.tabId, url: msg.url }).catch(() => {});
+        const targetOrigin = isLocalAppProtocol ? window.location.origin : "*";
+        void api
+          .invoke("browserView", {
+            action,
+            tabId: msg.tabId,
+            url: msg.url,
+            labels: msg.labels,
+          })
+          .then((res) => {
+            const win = workbenchFrameRef.current?.contentWindow;
+            if (!win || !res || typeof res !== "object") return;
+            if (action === "screenshot") {
+              win.postMessage({ type: "lmcp-browser-screenshot", ...res, tabId: msg.tabId }, targetOrigin);
+            } else if (action === "pick-start" && res.element) {
+              win.postMessage({ type: "lmcp-browser-picked", tabId: msg.tabId, element: res.element }, targetOrigin);
+            }
+          })
+          .catch((err) => {
+            if (action === "screenshot") {
+              workbenchFrameRef.current?.contentWindow?.postMessage(
+                { type: "lmcp-browser-screenshot", ok: false, tabId: msg.tabId, error: String(err?.message || "Screenshot failed") },
+                targetOrigin
+              );
+            }
+          });
       }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, [
     view,
+    isLocalAppProtocol,
     syncEmbeddedWorkbench,
     themeDrawerOpen,
     peerModalOpen,
@@ -3628,9 +3653,17 @@ export default function App() {
       tsDownloadModalOpen;
     if (blocked) {
       void api?.invoke?.("browserView", { action: "hide" }).catch(() => {});
+    } else {
+      try {
+        workbenchFrameRef.current?.contentWindow?.postMessage(
+          { type: "lmcp-browser-resync" },
+          isLocalAppProtocol ? window.location.origin : "*"
+        );
+      } catch {}
     }
   }, [
     view,
+    isLocalAppProtocol,
     themeDrawerOpen,
     peerModalOpen,
     peerTelemetryOpen,
@@ -3641,6 +3674,21 @@ export default function App() {
     restartConfirmModal,
     tsDownloadModalOpen,
   ]);
+
+  useEffect(() => {
+    const frame = workbenchFrameRef.current;
+    if (!frame || typeof ResizeObserver !== "function" || view !== "messages") return;
+    const ro = new ResizeObserver(() => {
+      try {
+        frame.contentWindow?.postMessage(
+          { type: "lmcp-browser-resync" },
+          isLocalAppProtocol ? window.location.origin : "*"
+        );
+      } catch {}
+    });
+    ro.observe(frame);
+    return () => ro.disconnect();
+  }, [view, isLocalAppProtocol]);
 
   useEffect(() => {
     if (view === "policy") {

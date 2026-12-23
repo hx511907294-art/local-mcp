@@ -148,6 +148,7 @@ import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown, renderM
 import { handleA2uiButtonClick } from "/assets/a2ui-renderer.js";
 import {
   formatBrowserTabTitle,
+  formatPickedElementSnippet,
   isAllowedBrowserUrl,
   loadSavedBrowserTabs,
   parseBrowserUrlInput,
@@ -501,6 +502,9 @@ const ICONS = {
   user: `<svg width="15" height="15" ${ICON_ATTR}><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>`,
   share: `<svg width="15" height="15" ${ICON_ATTR}><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path><polyline points="16 6 12 2 8 6"></polyline><line x1="12" y1="2" x2="12" y2="15"></line></svg>`,
   externalLink: `<svg width="14" height="14" ${ICON_ATTR}><path d="M15 3h6v6"></path><path d="M10 14 21 3"></path><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path></svg>`,
+  maximize: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>`,
+  minimize: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="4 14 10 14 10 20"></polyline><polyline points="20 10 14 10 14 4"></polyline><line x1="14" y1="10" x2="21" y2="3"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>`,
+  inspect: `<svg width="14" height="14" ${ICON_ATTR}><path d="M21 11V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h6"></path><path d="m12 12 4 10 1.7-4.3L22 16Z"></path></svg>`,
   presentation: `<svg width="14" height="14" ${ICON_ATTR}><path d="M2 3h20"></path><path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3"></path><path d="m7 21 5-5 5 5"></path></svg>`,
   filePdf: `<svg width="14" height="14" ${ICON_ATTR}><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path><path d="M8 7h6"></path><path d="M8 11h8"></path></svg>`,
   fileSpreadsheet: `<svg width="14" height="14" ${ICON_ATTR}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><path d="M8 13h2"></path><path d="M14 13h2"></path><path d="M8 17h2"></path><path d="M14 17h2"></path></svg>`,
@@ -1301,10 +1305,17 @@ const state = {
   leftWidth: readStoredWidth(LEFT_W_STORAGE_KEY),
   rightWidth: readStoredWidth(RIGHT_W_STORAGE_KEY),
   rightPanelOpen: localStorage.getItem("lmcp_ui_right_open") === "1",
+  rightPaneExpanded: false,
   rightTab: normalizePersistedRightTab(localStorage.getItem("lmcp_ui_right_tab") || "launcher"),
   rightTabs: loadSavedBrowserTabs(readJsonStorage("lmcp_bt", [])),
   activeRightTabId: "",
   desktopBrowserNativeReady: false,
+  browserPickingTabId: "",
+  browserShotBusy: false,
+  browserQuickAskDraft: "",
+  browserTabByOwner: new Map(),
+  htmlPreviewPicking: false,
+  htmlPreviewPickToken: "",
   launcherQuery: "",
   openCombo: "",
   openComboFromPlus: false,
@@ -7253,6 +7264,7 @@ function closeActiveDrawer({ patch = true } = {}) {
       restoreLockedTimelinePosition({ releaseLock: true });
     }
   }
+  syncBv();
   return changed;
 }
 
@@ -7427,6 +7439,7 @@ function patchDrawerClassesOnly({ skipHistorySync = false } = {}) {
   bodyEl.classList.toggle("mobile-detail-open", Boolean(state.mobileDetailOpen));
   bodyEl.classList.toggle("tablet-drawer-open", Boolean(state.tabletDrawerOpen));
   bodyEl.classList.toggle("right-panel-open", Boolean(state.rightPanelOpen));
+  bodyEl.classList.toggle("right-pane-expanded", Boolean(state.rightPanelOpen && state.rightPaneExpanded));
   const backdrop = bodyEl.querySelector(".drawer-backdrop");
   if (backdrop) {
     backdrop.style.removeProperty("--drawer-backdrop-alpha");
@@ -7446,6 +7459,7 @@ function patchDrawerClassesOnly({ skipHistorySync = false } = {}) {
     wsBtn.setAttribute("aria-label", wsLabel);
   }
   applyEffectivePaneWidths();
+  syncBv();
   if (state.tabletDrawerOpen) {
     const listEl = document.getElementById("session-list-region");
     if (listEl && state.sessionListScrollTop > 0 && Math.abs(listEl.scrollTop - state.sessionListScrollTop) > 1) {
@@ -7470,6 +7484,8 @@ function patchMasterDetailClassesOnly({ skipHistorySync = false } = {}) {
   bodyEl.classList.toggle("mobile-detail-open", Boolean(state.mobileDetailOpen));
   bodyEl.classList.toggle("tablet-drawer-open", Boolean(state.tabletDrawerOpen));
   bodyEl.classList.toggle("right-panel-open", Boolean(state.rightPanelOpen));
+  bodyEl.classList.toggle("right-pane-expanded", Boolean(state.rightPanelOpen && state.rightPaneExpanded));
+  syncBv();
   if (!state.mobileDetailOpen) {
     const listEl = document.getElementById("session-list-region");
     if (listEl && state.sessionListScrollTop > 0 && Math.abs(listEl.scrollTop - state.sessionListScrollTop) > 1) {
@@ -10572,7 +10588,39 @@ function bindDesktopEmbedBridge() {
       } catch {}
       return;
     }
-    if (msg.type === "lmcp-browser-state" && msg.tabId) {
+    if (msg.type === "lmcp-browser-resync") {
+      syncBv();
+      return;
+    }
+    if (msg.type === "lmcp-browser-picked" && msg.element) {
+      if (state.browserPickingTabId) state.browserPickingTabId = "";
+      const snippet = formatPickedElementSnippet(msg.element, { isLocalFile: false });
+      if (snippet) {
+        appendToComposerDraft(snippet);
+        if (state.rightPaneExpanded) {
+          requestAnimationFrame(() => document.getElementById("wb-b-quick-input")?.focus());
+        }
+        pushToast(wbCopy().bPickedToast || "Element added to chat");
+      }
+      if (state.rightTab === "browser") patchRightPane();
+      return;
+    }
+    if (msg.type === "lmcp-browser-screenshot") {
+      state.browserShotBusy = false;
+      if (msg.ok && typeof msg.dataUrl === "string" && msg.dataUrl.startsWith("data:image/")) {
+        void attachBrowserScreenshotDataUrl(msg.dataUrl, msg.title || "");
+      } else {
+        pushToast(msg.error || wbCopy().bShotFail || "Screenshot failed", true);
+      }
+      if (state.rightTab === "browser") patchRightPane();
+      return;
+    }
+    if (msg.type === "lmcp-browser-state") {
+      if (!msg.tabId && !msg.url) {
+        syncBv();
+        return;
+      }
+      if (!msg.tabId) return;
       const tab = (state.rightTabs || []).find((t) => t.kind === "browser" && t.id === msg.tabId);
       if (tab) {
         if (typeof msg.url === "string" && isAllowedBrowserUrl(msg.url)) tab.url = msg.url;
@@ -10580,6 +10628,10 @@ function bindDesktopEmbedBridge() {
         if (typeof msg.canGoBack === "boolean") tab.bk = msg.canGoBack;
         if (typeof msg.canGoForward === "boolean") tab.fw = msg.canGoForward;
         if (typeof msg.error === "string") tab.err = msg.error;
+        if (typeof msg.picking === "boolean") {
+          if (msg.picking) state.browserPickingTabId = tab.id;
+          else if (state.browserPickingTabId === tab.id) state.browserPickingTabId = "";
+        }
         saveBTabs();
         if (state.rightTab === "browser" && state.activeRightTabId === tab.id && document.activeElement?.id !== "wb-b-url") patchRightPane();
       }
@@ -13039,6 +13091,7 @@ async function selectSessionById(id, { deviceId = "" } = {}) {
   stopBotDraftSessionPoll();
   clearColdDeepLinkRetry();
   cancelStickyBottomSettle();
+  const prevBrowserOwner = getCurrentBrowserOwnerKey();
   const prevSelectedId = state.selectedId;
   const prevSelectedDeviceId = activeDetailDeviceId();
   const targetDeviceId = String(deviceId || resolveSessionDeviceId(id) || hostUiDeviceId()).trim();
@@ -13046,6 +13099,12 @@ async function selectSessionById(id, { deviceId = "" } = {}) {
   const isFirstOrDifferentSession = Boolean(
     !prevSelectedId || prevSelectedId !== id || isDifferentDevice || !state.openedSessions.has(id)
   );
+  if ((prevSelectedId && prevSelectedId !== id) || isDifferentDevice) {
+    if (prevBrowserOwner && state.rightTab === "browser" && state.activeRightTabId) {
+      state.browserTabByOwner.set(prevBrowserOwner, state.activeRightTabId);
+    }
+    stopActiveBrowserPicker();
+  }
   const listEl = document.getElementById("session-list-region");
   if (listEl && !state.mobileDetailOpen && isElementLaidOut(listEl)) {
     state.sessionListScrollTop = listEl.scrollTop || 0;
@@ -13137,9 +13196,11 @@ async function selectSessionById(id, { deviceId = "" } = {}) {
       ? savedAnchor.stickyBottom !== false
       : cached.stickyBottom !== false;
     syncSessionUrl(state.activeDetail);
+    syncBrowserTabsForActiveOwner({ patch: true });
     patchDetailPaneOnly();
     patchDeviceSwitcherOnly();
     if (state.rightPanelOpen) void syncRightPanelForSession({ force: isDifferentDevice, reloadFiles: isDifferentDevice });
+    syncBv();
     // Upgrade snapshot-only entry (which cleared version) with lossless IndexedDB copy if available
     // so the background refresh hits HTTP 304 Not Modified without redrawing the timeline.
     if (cached.session._snapshotHydrated) {
@@ -13188,8 +13249,10 @@ async function selectSessionById(id, { deviceId = "" } = {}) {
           : [],
     });
   }
+  syncBrowserTabsForActiveOwner({ patch: true });
   patchDetailPaneOnly();
   patchDeviceSwitcherOnly();
+  syncBv();
 
   // Hydrate from asynchronous IndexedDB in parallel without blocking the 0ms transition or the network request.
   let serverDetailResolved = false;
@@ -14281,10 +14344,206 @@ function ensureRightFileTab({ path, relPath, name, cwd }, { activate = true } = 
   return id;
 }
 
-let browserTabSeq = 0, bvRaf = 0;
+let browserTabSeq = 0, bvRaf = 0, bvObserverBound = false;
 const sendBv = (p) => IS_DESKTOP_EMBED_SHELL && postToDesktopParent({ type: "lmcp-browser-view", ...p });
-const saveBTabs = () => writeJsonStorage("lmcp_bt", (state.rightTabs || []).filter((t) => t?.kind === "browser" && isAllowedBrowserUrl(t.url)).slice(0, 6).map((t) => ({ id: t.id, url: t.url, title: t.title || "" })));
-const getBTab = () => (state.rightTabs || []).find((t) => t.kind === "browser" && t.id === state.activeRightTabId) || (state.rightTabs || []).find((t) => t.kind === "browser") || null;
+const getCurrentBrowserOwnerKey = () => {
+  if (state.activeRoomId) return `room:${state.activeRoomId}`;
+  const sid = String(state.selectedId || state.activeDetail?.id || "").trim();
+  if (!sid) return "";
+  return `${activeDetailDeviceId() || "local"}::${sid}`;
+};
+const isBrowserTabVisibleForOwner = (tab, ownerKey = getCurrentBrowserOwnerKey()) => {
+  if (!tab || tab.kind !== "browser") return true;
+  if (!tab.ownerKey) return true;
+  return Boolean(ownerKey && tab.ownerKey === ownerKey);
+};
+const getVisibleRightTabs = () => {
+  const ownerKey = getCurrentBrowserOwnerKey();
+  return (state.rightTabs || []).filter((t) => isBrowserTabVisibleForOwner(t, ownerKey));
+};
+const saveBTabs = () => writeJsonStorage("lmcp_bt", (state.rightTabs || []).filter((t) => t?.kind === "browser" && isAllowedBrowserUrl(t.url)).slice(0, 6).map((t) => ({ id: t.id, url: t.url, title: t.title || "", ownerKey: t.ownerKey || "" })));
+const getBTab = () => {
+  const visible = getVisibleRightTabs().filter((t) => t.kind === "browser");
+  return visible.find((t) => t.id === state.activeRightTabId) || visible[0] || null;
+};
+function getBrowserPickerLabels() {
+  const wb = wbCopy();
+  return {
+    comment: wb.bPickComment || "Comment",
+    addToChat: wb.bPickAddChat || "Add to Chat",
+    placeholder: wb.bPickPlaceholder || "Add a comment, Enter to attach",
+    send: wb.bPickSend || "Add",
+    cancel: wb.bPickStop || "Cancel",
+  };
+}
+function stopActiveBrowserPicker() {
+  if (state.browserPickingTabId) {
+    const tid = state.browserPickingTabId;
+    state.browserPickingTabId = "";
+    sendBv({ action: "pick-stop", tabId: tid });
+  }
+  if (state.htmlPreviewPicking) {
+    state.htmlPreviewPicking = false;
+    const ifr = document.querySelector(".wb-html-iframe");
+    if (ifr?.contentWindow && state.htmlPreviewPickToken) {
+      try {
+        ifr.contentWindow.postMessage({ type: "lmcp-picker-stop", token: state.htmlPreviewPickToken }, "*");
+      } catch {}
+    }
+  }
+}
+function ensureHtmlPreviewPickToken() {
+  if (!state.htmlPreviewPickToken) {
+    const buf = new Uint8Array(12);
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      crypto.getRandomValues(buf);
+      state.htmlPreviewPickToken = Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
+    } else {
+      state.htmlPreviewPickToken = `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 14)}`.slice(0, 24);
+    }
+  }
+  return state.htmlPreviewPickToken;
+}
+async function attachBrowserScreenshotDataUrl(dataUrl, rawTitle = "") {
+  const sid = state.activeDetail?.id || "";
+  if (!sid || !state.activeDetail?.canReply) {
+    pushToast(wbCopy().bShotFail || "Screenshot failed", true);
+    return;
+  }
+  try {
+    const resp = await fetch(dataUrl);
+    const blob = await resp.blob();
+    const ext = blob.type === "image/jpeg" ? "jpg" : "png";
+    const safeTitle = String(rawTitle || "webpage").replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "webpage";
+    const file = new File([blob], `${safeTitle}-${Date.now()}.${ext}`, { type: blob.type || `image/${ext}` });
+    await handleComposerFiles([file], sid);
+    pushToast(wbCopy().bShotToast || "Screenshot attached to chat");
+  } catch {
+    pushToast(wbCopy().bShotFail || "Screenshot failed", true);
+  }
+}
+function syncBrowserTabsForActiveOwner({ patch = false } = {}) {
+  const ownerKey = getCurrentBrowserOwnerKey();
+  if (ownerKey && Array.isArray(state.rightTabs)) {
+    let adopted = false;
+    for (const t of state.rightTabs) {
+      if (t && t.kind === "browser" && !t.ownerKey) {
+        t.ownerKey = ownerKey;
+        adopted = true;
+      }
+    }
+    if (adopted) saveBTabs();
+  }
+  const visible = getVisibleRightTabs();
+  const visibleBrowsers = visible.filter((t) => t.kind === "browser");
+  const curTab = (state.rightTabs || []).find((t) => t.id === state.activeRightTabId) || null;
+  let changed = false;
+  if (state.rightTab === "browser") {
+    if (!curTab || curTab.kind !== "browser" || !isBrowserTabVisibleForOwner(curTab, ownerKey)) {
+      const rememberedId = ownerKey ? state.browserTabByOwner.get(ownerKey) : "";
+      const nextB = visibleBrowsers.find((t) => t.id === rememberedId) || visibleBrowsers[0] || null;
+      if (nextB) {
+        state.activeRightTabId = nextB.id;
+      } else {
+        const fallback = visible.find((t) => t.kind !== "browser");
+        if (fallback?.kind === "file") {
+          state.activeRightTabId = fallback.id;
+          state.rightTab = "files";
+        } else if (fallback?.kind === "panel") {
+          state.activeRightTabId = fallback.id;
+          state.rightTab = fallback.panel;
+        } else {
+          state.activeRightTabId = "";
+          state.rightTab = "launcher";
+        }
+      }
+      changed = true;
+    }
+  }
+  if (changed && patch && state.rightPanelOpen) {
+    patchRightPane();
+  }
+  return changed;
+}
+function bindBvOverlayObserver() {
+  if (bvObserverBound || typeof MutationObserver !== "function" || typeof document === "undefined") return;
+  bvObserverBound = true;
+  const obs = new MutationObserver(() => {
+    if (IS_DESKTOP_EMBED_SHELL && state.desktopBrowserNativeReady && state.rightPanelOpen && state.rightTab === "browser") {
+      syncBv();
+    }
+  });
+  obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "data-mobile-tab"] });
+}
+function syncHtmlPickButtonDom() {
+  const wb = wbCopy();
+  const btn = document.querySelector('[data-action="html-pick"]');
+  if (!btn) return;
+  const active = Boolean(state.htmlPreviewPicking);
+  const label = active ? wb.bPickStop || "Cancel selection" : wb.bPick || "Select element";
+  btn.classList.toggle("is-active-tool", active);
+  btn.setAttribute("aria-pressed", active ? "true" : "false");
+  btn.title = label;
+  btn.dataset.tip = label;
+}
+function syncBrowserToolButtonsDom() {
+  const wb = wbCopy();
+  const tab = getBTab();
+  const pickBtn = document.querySelector('[data-action="b-pick"]');
+  if (pickBtn && tab) {
+    const picking = Boolean(state.browserPickingTabId && state.browserPickingTabId === tab.id);
+    const label = picking ? wb.bPickStop || "Cancel selection" : wb.bPick || "Select element";
+    pickBtn.classList.toggle("is-active-tool", picking);
+    pickBtn.setAttribute("aria-pressed", picking ? "true" : "false");
+    if (!pickBtn.disabled) {
+      pickBtn.title = label;
+      pickBtn.setAttribute("aria-label", label);
+    }
+  }
+  const shotBtn = document.querySelector('[data-action="b-shot"]');
+  if (shotBtn) {
+    shotBtn.disabled = Boolean(state.browserShotBusy);
+  }
+}
+function syncRightMaximizeDom() {
+  const wb = wbCopy();
+  const expanded = Boolean(state.rightPanelOpen && state.rightPaneExpanded);
+  const btn = document.querySelector('[data-action="toggle-right-maximize"]');
+  if (btn) {
+    const label = expanded ? wb.bRestore || "Restore pane" : wb.bExpand || "Expand pane";
+    btn.classList.toggle("is-active-tool", expanded);
+    btn.setAttribute("aria-pressed", expanded ? "true" : "false");
+    btn.title = `${label} (Ctrl+Shift+M)`;
+    btn.dataset.tip = label;
+    btn.setAttribute("aria-label", label);
+    btn.innerHTML = expanded ? ICONS.minimize : ICONS.maximize;
+  }
+  const qf = document.getElementById("wb-b-quick-form");
+  if (qf) qf.hidden = !expanded;
+}
+if (typeof window !== "undefined" && !window.__lmcpHtmlPickerMsgBound) {
+  window.__lmcpHtmlPickerMsgBound = true;
+  window.addEventListener("message", (ev) => {
+    const d = ev.data;
+    if (!d || typeof d !== "object") return;
+    if (d.type !== "lmcp-html-element-picked" && d.type !== "lmcp-html-picker-cancelled") return;
+    const ifr = document.querySelector(".wb-html-iframe");
+    if (!ifr || ev.source !== ifr.contentWindow) return;
+    if (!state.htmlPreviewPickToken || d.token !== state.htmlPreviewPickToken) return;
+    state.htmlPreviewPicking = false;
+    if (d.type === "lmcp-html-element-picked" && d.element) {
+      const snippet = formatPickedElementSnippet(d.element, {
+        isLocalFile: true,
+        fileLabel: state.openFile?.relPath || state.openFile?.name || "HTML",
+      });
+      if (snippet) {
+        appendToComposerDraft(snippet);
+        pushToast(wbCopy().bPickedToast || "Element added to chat");
+      }
+    }
+    syncHtmlPickButtonDom();
+  });
+}
 
 function openExtUrl(raw) {
   const u = parseBrowserUrlInput(raw, { requireScheme: true });
@@ -14293,36 +14552,48 @@ function openExtUrl(raw) {
   else window.open(u, "_blank", "noopener,noreferrer");
 }
 
-function openBTab(raw, { title = "", openRightPanel = true, tabId = "" } = {}) {
+function openBTab(raw, { title = "", openRightPanel = true, tabId = "", ownerKey = "" } = {}) {
   const u = parseBrowserUrlInput(raw);
   if (!u) return pushToast("http/https only", true), "";
   if (!Array.isArray(state.rightTabs)) state.rightTabs = [];
-  let tab = (tabId && state.rightTabs.find((t) => t.kind === "browser" && t.id === tabId)) || state.rightTabs.find((t) => t.kind === "browser" && t.url === u);
+  const effectiveOwner = ownerKey || getCurrentBrowserOwnerKey();
+  let tab = (tabId && state.rightTabs.find((t) => t.kind === "browser" && t.id === tabId)) ||
+    state.rightTabs.find((t) => t.kind === "browser" && t.url === u && isBrowserTabVisibleForOwner(t, effectiveOwner));
   if (tab) {
+    if (!tab.ownerKey && effectiveOwner) tab.ownerKey = effectiveOwner;
     if (tab.url !== u) { tab.h = [...(tab.h || []).slice(0, (tab.hi || 0) + 1), u]; tab.hi = tab.h.length - 1; tab.url = u; }
     if (title) tab.title = formatBrowserTabTitle(u, title);
     tab.err = ""; tab.n = (tab.n || 0) + 1;
   } else {
     const id = `b:${Date.now().toString(36)}_${++browserTabSeq}`;
-    tab = { id, kind: "browser", url: u, title: formatBrowserTabTitle(u, title), h: [u], hi: 0, bk: false, fw: false, err: "", n: 0 };
+    tab = { id, kind: "browser", url: u, title: formatBrowserTabTitle(u, title), ownerKey: effectiveOwner, h: [u], hi: 0, bk: false, fw: false, err: "", n: 0 };
     state.rightTabs.push(tab);
     const bt = state.rightTabs.filter((t) => t.kind === "browser");
-    if (bt.length > 6) { const v = bt.find((t) => t.id !== id && t.id !== state.activeRightTabId) || bt[0]; if (v) { state.rightTabs.splice(state.rightTabs.indexOf(v), 1); sendBv({ action: "close", tabId: v.id }); } }
+    if (bt.length > 6) {
+      const v = bt.find((t) => t.id !== id && t.id !== state.activeRightTabId) || bt[0];
+      if (v) { state.rightTabs.splice(state.rightTabs.indexOf(v), 1); sendBv({ action: "close", tabId: v.id }); }
+    }
   }
+  if (effectiveOwner) state.browserTabByOwner.set(effectiveOwner, tab.id);
+  stopActiveBrowserPicker();
   state.activeRightTabId = tab.id; state.rightTab = "browser"; localStorage.setItem("lmcp_ui_right_tab", "browser");
-  if (openRightPanel) { state.rightPanelOpen = true; localStorage.setItem("lmcp_ui_right_open", "1"); if (isTabletViewport()) state.tabletDrawerOpen = false; syncRightPanelDom(); }
+  if (openRightPanel) { state.rightPanelOpen = true; localStorage.setItem("lmcp_ui_right_open", "1"); if (isTabletViewport()) state.tabletDrawerOpen = false; patchDrawerClassesOnly(); }
   saveBTabs(); patchRightPane();
-  sendBv({ action: "navigate", tabId: tab.id, url: tab.url }); syncBv();
+  if (IS_DESKTOP_EMBED_SHELL && state.desktopBrowserNativeReady) {
+    sendBv({ action: "navigate", tabId: tab.id, url: tab.url });
+  }
+  syncBv();
   return tab.id;
 }
 
 function syncBv() {
   if (!IS_DESKTOP_EMBED_SHELL) return;
+  bindBvOverlayObserver();
   if (bvRaf) cancelAnimationFrame(bvRaf);
   bvRaf = requestAnimationFrame(() => {
     bvRaf = 0;
     const st = document.getElementById("wb-b-st"), tab = state.rightPanelOpen && state.rightTab === "browser" && !state.activeRoomId ? getBTab() : null;
-    const blk = state.openCombo || state.mobileTopMenuOpen || Boolean(document.querySelector(".modal-backdrop,.sheet-backdrop,.combo-popover,.ctx-menu,.session-action-menu"));
+    const blk = state.openCombo || state.mobileTopMenuOpen || state.sessionPaneMenuOpen || state.detailMoreMenuOpen || state.deviceSelectorOpen || Boolean(document.querySelector(".modal-backdrop,.sheet-backdrop,.combo-popover,.ctx-menu,.session-action-menu"));
     if (!tab || tab.err || !st || blk || state.mobileTab !== "messages" || !isElementLaidOut(st)) return sendBv({ action: "sync", visible: false, tabId: tab?.id || "" });
     const r = st.getBoundingClientRect();
     sendBv({ action: "sync", visible: r.width >= 20 && r.height >= 20, tabId: tab.id, url: tab.url, rect: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) } });
@@ -14338,7 +14609,8 @@ function onPreviewPush(msg) {
   const evS = String(msg.sessionId || "").trim(), curS = String(state.activeDetail?.id || state.selectedId || "").trim();
   const match = !evS || (curS && (curS === evS || curS.endsWith(`:${evS}`) || evS.endsWith(`:${curS}`)));
   const typing = isDrawerRightViewport() && Boolean(document.activeElement?.matches?.("textarea,input,[contenteditable]"));
-  const run = () => { if (state.mobileTab !== "messages") { state.mobileTab = "messages"; render(); } if (k === "url") openBTab(u, { title: ttl, openRightPanel: true }); else void openWorkspaceFile(fp, "", { line: ln, openRightPanel: true }); };
+  const ownerKey = evS ? `${activeDetailDeviceId() || "local"}::${evS}` : getCurrentBrowserOwnerKey();
+  const run = () => { if (state.mobileTab !== "messages") { state.mobileTab = "messages"; render(); } if (k === "url") openBTab(u, { title: ttl, openRightPanel: true, ownerKey }); else void openWorkspaceFile(fp, "", { line: ln, openRightPanel: true }); };
   if (state.mobileTab === "messages" && !state.activeRoomId && match && !typing) return run();
   const lbl = k === "url" ? formatBrowserTabTitle(u, ttl) : (ttl || fp.split(/[\\/]/).pop() || fp);
   pushToast(lbl, false, { durationMs: 6000, actionLabel: wbCopy().bUrl || "Open", onAction: run });
@@ -14673,6 +14945,7 @@ async function openWorkspaceFile(
   }
   const reqSeq = ++openFileReqSeq;
   const requestRoomId = state.activeRoomId || "";
+  const requestSessionId = state.selectedId || "";
   const ctrl = new AbortController();
   openFileAbort = ctrl;
 
@@ -14813,6 +15086,12 @@ async function openWorkspaceFile(
   }
   if (reqSeq !== openFileReqSeq || ctrl.signal.aborted) return;
   if (requestRoomId && state.activeRoomId !== requestRoomId) {
+    if (openFileAbort === ctrl) openFileAbort = null;
+    state.fileLoadingTarget = null;
+    state.filesLoading = false;
+    return;
+  }
+  if (!requestRoomId && requestSessionId && state.selectedId && state.selectedId !== requestSessionId) {
     if (openFileAbort === ctrl) openFileAbort = null;
     state.fileLoadingTarget = null;
     state.filesLoading = false;
@@ -15391,8 +15670,15 @@ function insertTextAtShellCursor(rawInsert) {
 }
 
 async function syncRightPanelForSession({ force = false, reloadFiles = false } = {}) {
-  if (!state.rightPanelOpen) return;
-  if (state.activeRoomId && state.activeRoomDetail) return;
+  if (!state.rightPanelOpen) {
+    syncBv();
+    return;
+  }
+  if (state.activeRoomId && state.activeRoomDetail) {
+    syncBv();
+    return;
+  }
+  syncBrowserTabsForActiveOwner({ patch: false });
   void ensureWorkspaceKit()
     .then(() => {
       if (state.rightPanelOpen) patchRightPane();
@@ -15400,7 +15686,10 @@ async function syncRightPanelForSession({ force = false, reloadFiles = false } =
     .catch(() => {});
   const cwd = getActiveWorkspaceCwd();
   const projKey = getActiveWorkspaceProjectContextKey();
-  if (state.rightTab === "files") {
+  if (state.rightTab === "browser") {
+    patchRightPane();
+    syncBv();
+  } else if (state.rightTab === "files") {
     const sameProject = Boolean(projKey && state.filesProjectKey === projKey);
     const hasLoadedContext = Boolean(state.openFile || state.filesEntries.length > 0 || (state.filesCwd && !state.filesError));
     if (!reloadFiles && sameProject && hasLoadedContext) {
@@ -23310,9 +23599,10 @@ function renderRightFilesMarkup() {
             `
             : `<div class="empty-state"><div class="empty-hint">${esc(wb.svgError || "Invalid SVG markup")}</div></div>`;
         } else if (routeKind === "html") {
+          const pickTok = ensureHtmlPreviewPickToken();
           const previewSrc = resolveApiUrl(
             toActiveDeviceUiUrl(
-              `/api/ui/workspace/html-preview?path=${encodeURIComponent(f.path)}&v=${encodeURIComponent(String(f.mtimeMs || 0))}`
+              `/api/ui/workspace/html-preview?path=${encodeURIComponent(f.path)}&v=${encodeURIComponent(String(f.mtimeMs || 0))}&picker=1&tok=${encodeURIComponent(pickTok)}`
             )
           );
           bodyHtml = `
@@ -23464,6 +23754,11 @@ function renderRightFilesMarkup() {
               : ""
           }
           ${modeSwitchHtml}
+          ${
+            routeKind === "html" && activeMode === "preview" && !state.fileEditing
+              ? `<button type="button" class="btn btn-icon btn-compact${state.htmlPreviewPicking ? " is-active-tool" : ""}" data-action="html-pick" title="${esc(state.htmlPreviewPicking ? wb.bPickStop || "Cancel selection" : wb.bPick || "Select element")}" data-tip="${esc(state.htmlPreviewPicking ? wb.bPickStop || "Cancel selection" : wb.bPick || "Select element")}" aria-label="${esc(wb.bPick || "Select element")}" aria-pressed="${state.htmlPreviewPicking ? "true" : "false"}">${ICONS.inspect}</button>`
+              : ""
+          }
           ${
             state.activeDetail?.canReply && f.relPath
               ? `<button type="button" class="btn btn-icon btn-compact" data-action="insert-file-ref" data-ref="${esc(f.relPath)}" title="${esc(wb.filesInsertRef || "Cite")}" data-tip="${esc(wb.filesInsertRef || "Cite")}" aria-label="${esc(wb.filesInsertRef || "Cite")}">${ICONS.atSign}</button>`
@@ -24757,6 +25052,11 @@ function renderRightPaneMarkup() {
           locOrigin: window.location?.origin || "",
           wb,
           icons: ICONS,
+          picking: Boolean(state.browserPickingTabId && state.browserPickingTabId === getBTab()?.id),
+          shotBusy: Boolean(state.browserShotBusy),
+          expanded: Boolean(state.rightPaneExpanded),
+          canReply: Boolean(state.activeDetail?.canReply),
+          quickAskDraft: state.browserQuickAskDraft || "",
         })
       : state.rightTab === "diff"
       ? renderRightDiffMarkup()
@@ -24782,7 +25082,7 @@ function renderRightPaneMarkup() {
     },
   };
 
-  const tabsHtml = (state.rightTabs || [])
+  const tabsHtml = getVisibleRightTabs()
     .filter((tab) => !(isExternalContactTarget() && tab.kind === "panel" && (tab.panel === "shell" || tab.panel === "diff")))
     .map((tab) => {
       const isActive = state.rightTab !== "launcher" && state.activeRightTabId === tab.id;
@@ -24829,7 +25129,10 @@ function renderRightPaneMarkup() {
         </div>
         <button type="button" class="btn btn-icon btn-compact right-tab-add-btn${state.rightTab === "launcher" ? " is-active" : ""}" data-action="open-right-launcher" title="${esc(wb.launcherNewTab || "New tab")}" data-tip="${esc(wb.launcherNewTab || "New tab")}" aria-label="${esc(wb.launcherNewTab || "New tab")}">${ICONS.plus}</button>
       </div>
-      <button type="button" class="btn btn-icon btn-compact" data-action="toggle-right-panel" aria-label="${esc(wb.toolsClose || "Close")}">${ICONS.close}</button>
+      <div class="right-pane-head-actions">
+        <button type="button" class="btn btn-icon btn-compact${state.rightPaneExpanded ? " is-active-tool" : ""}" data-action="toggle-right-maximize" title="${esc(state.rightPaneExpanded ? wb.bRestore || "Restore pane" : wb.bExpand || "Expand pane")} (Ctrl+Shift+M)" data-tip="${esc(state.rightPaneExpanded ? wb.bRestore || "Restore pane" : wb.bExpand || "Expand pane")}" aria-label="${esc(state.rightPaneExpanded ? wb.bRestore || "Restore pane" : wb.bExpand || "Expand pane")}" aria-pressed="${state.rightPaneExpanded ? "true" : "false"}">${state.rightPaneExpanded ? ICONS.minimize : ICONS.maximize}</button>
+        <button type="button" class="btn btn-icon btn-compact" data-action="toggle-right-panel" aria-label="${esc(wb.toolsClose || "Close")}">${ICONS.close}</button>
+      </div>
     </div>
     <div class="right-pane-body" data-rendered-tab="${esc(state.rightTab)}" data-rendered-scroll-key="${esc(getRightTabScrollKey(state.rightTab))}">${bodyHtml}</div>
   `;
@@ -25101,6 +25404,13 @@ function bindRightPanePostRender() {
     bFrame.addEventListener("error", () => {
       const tab = getBTab();
       if (tab && tab.id === bFrame.dataset.bf) { tab.err = wbCopy().bExt || "External"; patchRightPane(); }
+    });
+  }
+  const bQuickInp = document.getElementById("wb-b-quick-input");
+  if (bQuickInp && !bQuickInp.dataset.qb) {
+    bQuickInp.dataset.qb = "1";
+    bQuickInp.addEventListener("input", () => {
+      state.browserQuickAskDraft = bQuickInp.value;
     });
   }
   syncBv();
@@ -25625,6 +25935,7 @@ function bindPaneResizers() {
         localStorage.removeItem(RIGHT_W_STORAGE_KEY);
       }
       applyEffectivePaneWidths();
+      syncBv();
       if (state.openCombo || state.ringPopoverOpen || state.rttPopoverOpen) positionComposerPopovers();
     });
 
@@ -25677,6 +25988,7 @@ function bindPaneResizers() {
           hidePaneSnapGuide();
         }
         if (state.openCombo || state.ringPopoverOpen || state.rttPopoverOpen) positionComposerPopovers();
+        syncBv();
       };
 
       const cleanup = (ev) => {
@@ -25696,6 +26008,7 @@ function bindPaneResizers() {
         if (side === "right" && state.rightWidth !== null) {
           setLocalStorageIfChanged(RIGHT_W_STORAGE_KEY, String(state.rightWidth));
         }
+        syncBv();
       };
 
       window.addEventListener("pointermove", onMove);
@@ -30696,6 +31009,7 @@ function render({ skipHistorySync = false } = {}) {
     state.tabletDrawerOpen ? "tablet-drawer-open" : "",
     state.pcSidebarCollapsed ? "pc-sidebar-collapsed" : "",
     state.rightPanelOpen ? "right-panel-open" : "",
+    state.rightPanelOpen && state.rightPaneExpanded ? "right-pane-expanded" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -31025,6 +31339,7 @@ function render({ skipHistorySync = false } = {}) {
 
   bindTimelineScrollTracker();
   bindPaneResizers();
+  syncBv();
   syncAllManagedImagesInContainer(root);
   syncBotAvatarHosts(root);
   const sessPaneEl = document.querySelector(".session-pane");
@@ -34198,6 +34513,15 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "toggle-right-maximize") {
+    if (!state.rightPanelOpen) return;
+    state.rightPaneExpanded = !state.rightPaneExpanded;
+    patchDrawerClassesOnly();
+    syncRightMaximizeDom();
+    syncBv();
+    return;
+  }
+
   if (action === "toggle-right-panel") {
     const willOpen = !state.rightPanelOpen;
     const overlayMode = isDrawerRightViewport();
@@ -34205,6 +34529,8 @@ document.addEventListener("click", async (e) => {
     const inlineSnap = captureTimelineLockSnapshot({ force: true, persistLock: willOpen && overlayMode });
     if (!willOpen) {
       persistActiveRightTabScroll();
+      stopActiveBrowserPicker();
+      state.rightPaneExpanded = false;
     }
     state.rightPanelOpen = willOpen;
     localStorage.setItem("lmcp_ui_right_open", state.rightPanelOpen ? "1" : "0");
@@ -34225,6 +34551,7 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "open-right-launcher") {
+    stopActiveBrowserPicker();
     persistActiveRightTabScroll();
     state.rightTab = "launcher";
     state.activeRightTabId = "";
@@ -34310,6 +34637,41 @@ document.addEventListener("click", async (e) => {
     tab.err = ""; saveBTabs(); patchRightPane(); return;
   }
   if (action === "b-ext") { openExtUrl(actionEl.dataset.url || getBTab()?.url || ""); return; }
+  if (action === "b-pick") {
+    const tab = getBTab();
+    if (!tab || !IS_DESKTOP_EMBED_SHELL || !state.desktopBrowserNativeReady) return;
+    if (state.browserPickingTabId === tab.id) {
+      state.browserPickingTabId = "";
+      sendBv({ action: "pick-stop", tabId: tab.id });
+    } else {
+      state.browserPickingTabId = tab.id;
+      sendBv({ action: "pick-start", tabId: tab.id, labels: getBrowserPickerLabels() });
+    }
+    syncBrowserToolButtonsDom();
+    return;
+  }
+  if (action === "b-shot") {
+    const tab = getBTab();
+    if (!tab || !IS_DESKTOP_EMBED_SHELL || !state.desktopBrowserNativeReady || state.browserShotBusy) return;
+    state.browserShotBusy = true;
+    syncBrowserToolButtonsDom();
+    sendBv({ action: "screenshot", tabId: tab.id });
+    return;
+  }
+  if (action === "html-pick") {
+    const ifr = document.querySelector(".wb-html-iframe");
+    if (!ifr?.contentWindow) return;
+    const tok = ensureHtmlPreviewPickToken();
+    if (state.htmlPreviewPicking) {
+      state.htmlPreviewPicking = false;
+      try { ifr.contentWindow.postMessage({ type: "lmcp-picker-stop", token: tok }, "*"); } catch {}
+    } else {
+      state.htmlPreviewPicking = true;
+      try { ifr.contentWindow.postMessage({ type: "lmcp-picker-start", token: tok, labels: getBrowserPickerLabels() }, "*"); } catch {}
+    }
+    syncHtmlPickButtonDom();
+    return;
+  }
 
   if (action === "right-tab-close") {
     const tabId = actionEl.dataset.tabId || "";
@@ -34319,6 +34681,10 @@ document.addEventListener("click", async (e) => {
     const wasActive = state.rightTab !== "launcher" && state.activeRightTabId === tabId;
     state.rightTabs.splice(idx, 1);
     if (closed.kind === "browser") {
+      if (state.browserPickingTabId === tabId) state.browserPickingTabId = "";
+      for (const [ok, tid] of state.browserTabByOwner.entries()) {
+        if (tid === tabId) state.browserTabByOwner.delete(ok);
+      }
       saveBTabs();
       sendBv({ action: "close", tabId });
     }
@@ -34333,7 +34699,8 @@ document.addEventListener("click", async (e) => {
       patchRightPane();
       return;
     }
-    if (state.rightTabs.length === 0) {
+    const visibleAfter = getVisibleRightTabs();
+    if (visibleAfter.length === 0) {
       state.activeRightTabId = "";
       state.rightTab = "launcher";
       state.launcherQuery = "";
@@ -34342,7 +34709,7 @@ document.addEventListener("click", async (e) => {
       requestAnimationFrame(() => document.getElementById("wb-launcher-search")?.focus());
       return;
     }
-    const nextTab = state.rightTabs[Math.min(idx, state.rightTabs.length - 1)];
+    const nextTab = visibleAfter[Math.min(idx, visibleAfter.length - 1)];
     if (nextTab.kind === "file") {
       state.activeRightTabId = nextTab.id;
       state.rightTab = "files";
@@ -34369,6 +34736,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "set-right-tab") {
     const tab = normalizeRightPanelName(actionEl.dataset.tab || "files");
+    stopActiveBrowserPicker();
     if (state.rightTab !== tab) {
       persistActiveRightTabScroll();
     }
@@ -40102,6 +40470,20 @@ document.addEventListener("submit", async (e) => {
     return;
   }
 
+  if (e.target.id === "wb-b-quick-form" && state.activeDetail) {
+    e.preventDefault();
+    const text = String(state.browserQuickAskDraft || document.getElementById("wb-b-quick-input")?.value || "").trim();
+    if (!text) return;
+    const sid = state.activeDetail.id;
+    const prevDraft = String(state.draftBySession.get(sid) || "").trim();
+    const combined = prevDraft ? `${prevDraft}\n\n${text}` : text;
+    state.browserQuickAskDraft = "";
+    const inp = document.getElementById("wb-b-quick-input");
+    if (inp) inp.value = "";
+    await sendSessionPrompt(sid, combined, { includeComposerExtras: true });
+    return;
+  }
+
   if (e.target.id === "composer-form" && state.activeDetail) {
     e.preventDefault();
     const sid = state.activeDetail.id;
@@ -41448,6 +41830,21 @@ document.addEventListener("input", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "m" && state.rightPanelOpen && !isPhoneViewport()) {
+    e.preventDefault();
+    state.rightPaneExpanded = !state.rightPaneExpanded;
+    patchDrawerClassesOnly();
+    syncRightMaximizeDom();
+    syncBv();
+    return;
+  }
+  if (e.key === "Escape" && (state.browserPickingTabId || state.htmlPreviewPicking)) {
+    e.preventDefault();
+    stopActiveBrowserPicker();
+    syncHtmlPickButtonDom();
+    syncBrowserToolButtonsDom();
+    return;
+  }
   if (e.key === "Escape" && state.hostUpdatePromptOpen) {
     e.preventDefault();
     dismissHostUpdatePrompt();
@@ -41478,6 +41875,7 @@ document.addEventListener("keydown", (e) => {
 
 window.addEventListener("resize", () => {
   if (state.sessionMenuId) closeSessionActionMenu();
+  syncBv();
 });
 document.addEventListener(
   "scroll",

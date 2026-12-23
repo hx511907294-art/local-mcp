@@ -8,6 +8,8 @@ const {
   BROWSER_VIEW_PARTITION,
   isAllowedBrowserNavigationUrl,
   sanitizeBounds,
+  sanitizePickedElement,
+  buildElementPickerScript,
   createDesktopBrowserViewHost,
 } = require("../../desktop/browser-view.cjs");
 
@@ -35,6 +37,29 @@ function createFakeEnv() {
     getURL() { return this.url; }
     getTitle() { return this.title; }
     reload() { this.reloaded = true; }
+    executeJavaScript(script) {
+      this.executedScripts = (this.executedScripts || []);
+      this.executedScripts.push(script);
+      if (script.includes("__lmcpPickerCleanup")) {
+        return Promise.resolve({
+          url: this.url || "https://github.com/test",
+          pageTitle: "GitHub Test",
+          tag: "BUTTON",
+          selector: "button.submit",
+          text: "  Sign in  ",
+          comment: "Make bigger",
+          outerHtml: '<button class="submit">Sign in</button>',
+          rect: { x: 10.4, y: 20.6, width: 100.2, height: 36.8 },
+        });
+      }
+      return Promise.resolve(true);
+    }
+    capturePage() {
+      return Promise.resolve({
+        getSize: () => ({ width: 800, height: 600 }),
+        toPNG: () => Buffer.from("fake-png-bytes"),
+      });
+    }
     setWindowOpenHandler(fn) { this.windowOpenHandler = fn; }
     isDestroyed() { return this.destroyed; }
     destroy() { this.destroyed = true; }
@@ -162,4 +187,60 @@ test("createDesktopBrowserViewHost enforces isolated partition, sandbox, protoco
   assert.equal(env.createdViews[0].webContents.isDestroyed(), true);
   assert.equal(host.getViewCount(), 0);
   assert.ok(states.length >= 1);
+});
+
+test("createDesktopBrowserViewHost supports element picker, screenshot, and cancel-on-hide/navigate", async () => {
+  const env = createFakeEnv();
+  const states = [];
+  const host = createDesktopBrowserViewHost({
+    WebContentsView: env.WebContentsView,
+    session: env.session,
+    getWindow: env.getWindow,
+    onState: (s) => states.push(s),
+  });
+
+  // sanitizePickedElement enforces http/https url whitelist and clamping
+  assert.equal(sanitizePickedElement({ cancelled: true }), null);
+  const cleaned = sanitizePickedElement({
+    url: "javascript:alert(1)",
+    tag: "BUTTON",
+    selector: "button.cta",
+    text: "  hello   world  ",
+    comment: "  tweak padding  ",
+    rect: { x: 1.8, y: 2.2, width: 120.4, height: 40.6 },
+  }, "https://example.com/page", "Example");
+  assert.equal(cleaned.url, "https://example.com/page");
+  assert.equal(cleaned.tag, "button");
+  assert.equal(cleaned.text, "hello world");
+  assert.equal(cleaned.comment, "tweak padding");
+  assert.deepEqual(cleaned.rect, { x: 2, y: 2, width: 120, height: 41 });
+
+  const script = buildElementPickerScript({ comment: "批注", addToChat: "添加到对话" });
+  assert.match(script, /__lmcpPickerCleanup/);
+  assert.match(script, /批注/);
+
+  host.handleAction({ action: "navigate", tabId: "b:pick", url: "https://github.com/test" });
+  host.handleAction({ action: "sync", visible: true, tabId: "b:pick", rect: { x: 0, y: 0, width: 640, height: 480 } });
+
+  const pickRes = await host.handleAction({ action: "pick-start", tabId: "b:pick", labels: { comment: "Comment", addToChat: "Add to Chat" } });
+  assert.equal(pickRes.ok, true);
+  assert.equal(pickRes.element.tag, "button");
+  assert.equal(pickRes.element.selector, "button.submit");
+  assert.equal(pickRes.element.comment, "Make bigger");
+  assert.equal(host.getPickingTabId(), "");
+
+  const shotRes = await host.handleAction({ action: "screenshot", tabId: "b:pick" });
+  assert.equal(shotRes.ok, true);
+  assert.match(shotRes.dataUrl, /^data:image\/png;base64,/);
+  assert.equal(shotRes.width, 800);
+  assert.equal(shotRes.height, 600);
+
+  // Sync with visible=false and empty tabId always detaches active view
+  host.handleAction({ action: "sync", visible: false, tabId: "" });
+  assert.equal(env.childViews.size, 0);
+
+  // did-navigate clears picking state
+  env.createdViews[0].webContents.url = "https://github.com/other";
+  env.createdViews[0].webContents.emit("did-navigate", {}, "https://github.com/other");
+  assert.equal(states.some((s) => s.picking === false && s.url === "https://github.com/other"), true);
 });
