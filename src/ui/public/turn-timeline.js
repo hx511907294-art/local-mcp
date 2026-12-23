@@ -1,4 +1,5 @@
 import { escHtml as esc, renderDiffLines, renderMarkdown } from "/assets/markdown.js";
+import { renderA2uiToolOutputHtml } from "/assets/a2ui-renderer.js";
 
 const FOLD_LINE_LIMIT = 14;
 const COMMENTARY_MD_CACHE = new Map();
@@ -439,10 +440,24 @@ function renderStepDetailDrawer({
     `);
   }
   if (outputText) {
+    const a2uiHtml = renderA2uiToolOutputHtml(outputText, {
+      a2uiLabels: sessCopy.a2ui || null,
+      surfaceKey: stepKey,
+    });
+    if (a2uiHtml) {
+      sections.push(`
+      <div class="tool-detail-section">
+        <div class="tool-detail-head">
+          <span>${esc(sessCopy.a2ui?.badge || "A2UI")}</span>
+        </div>
+        ${a2uiHtml}
+      </div>
+    `);
+    }
     sections.push(`
       <div class="tool-detail-section">
         <div class="tool-detail-head">
-          <span>${esc(sessCopy.toolOutputLabel)}</span>
+          <span>${esc(a2uiHtml ? sessCopy.a2ui?.rawJsonLabel || sessCopy.toolOutputLabel : sessCopy.toolOutputLabel)}</span>
           <button type="button" class="md-copy-btn" data-action="copy-raw" data-copy="${esc(outputText)}" title="${esc(sessCopy.copyText)}" aria-label="${esc(sessCopy.copyText)}">${copyIconSvg}</button>
         </div>
         ${renderCollapsibleCodeHtml({

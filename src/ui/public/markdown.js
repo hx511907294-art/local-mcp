@@ -1,6 +1,7 @@
 // Standard CommonMark + GFM + CJK-friendly + file:/// renderer for LocalMCP Remote Chat (/remote/chat).
 import { isExplicitFilePath, normalizeUri, parseFileLink, parseMarkdown } from "./markdown-parser.js";
 import { highlightCode } from "./syntax-highlight.js";
+import { isA2uiFenceLang, renderA2uiSurfaceHtml } from "./a2ui-renderer.js";
 
 export { parseFileLink };
 
@@ -513,6 +514,10 @@ function renderCode(node, ctx) {
     const carouselHtml = renderCarousel(codeText, ctx);
     if (carouselHtml) return carouselHtml;
   }
+  if (!ctx.inCarousel && isA2uiFenceLang(rawLang)) {
+    const a2uiHtml = renderA2uiSurfaceHtml(codeText, { a2uiLabels: ctx.a2uiLabels });
+    if (a2uiHtml) return a2uiHtml;
+  }
   const isDiff = lowerLang === "diff" || lowerLang === "patch";
   const bodyHtml = !codeText
     ? ""
@@ -844,7 +849,7 @@ function renderFootnoteSection(ctx) {
   return `<section class="md-footnotes" data-footnotes="1"><ol class="md-list">${items.join("")}</ol></section>`;
 }
 
-function renderMarkdownInner(source, { copyCodeLabel = "复制代码", resolveLocalImageUrl = null, inCarousel = false } = {}) {
+function renderMarkdownInner(source, { copyCodeLabel = "复制代码", resolveLocalImageUrl = null, inCarousel = false, a2uiLabels = null } = {}) {
   const raw = String(source ?? "").replace(/\r\n?/g, "\n").trim();
   if (!raw) return "";
 
@@ -854,6 +859,7 @@ function renderMarkdownInner(source, { copyCodeLabel = "复制代码", resolveLo
 
   const ctx = {
     copyCodeLabel,
+    a2uiLabels: a2uiLabels && typeof a2uiLabels === "object" ? a2uiLabels : null,
     resolveLocalImageUrl: typeof resolveLocalImageUrl === "function" ? resolveLocalImageUrl : null,
     inBlockquote: false,
     inCarousel: Boolean(inCarousel),
@@ -883,12 +889,12 @@ function renderMarkdownInner(source, { copyCodeLabel = "复制代码", resolveLo
   return `${bodyHtml}${footnotesHtml}`;
 }
 
-export function renderMarkdownInnerHtml(source, { copyCodeLabel = "复制代码", resolveLocalImageUrl = null } = {}) {
-  return renderMarkdownInner(source, { copyCodeLabel, resolveLocalImageUrl, inCarousel: false });
+export function renderMarkdownInnerHtml(source, { copyCodeLabel = "复制代码", resolveLocalImageUrl = null, a2uiLabels = null } = {}) {
+  return renderMarkdownInner(source, { copyCodeLabel, resolveLocalImageUrl, inCarousel: false, a2uiLabels });
 }
 
-export function renderMarkdown(source, { copyCodeLabel = "复制代码", resolveLocalImageUrl = null } = {}) {
-  const innerHtml = renderMarkdownInner(source, { copyCodeLabel, resolveLocalImageUrl, inCarousel: false });
+export function renderMarkdown(source, { copyCodeLabel = "复制代码", resolveLocalImageUrl = null, a2uiLabels = null } = {}) {
+  const innerHtml = renderMarkdownInner(source, { copyCodeLabel, resolveLocalImageUrl, inCarousel: false, a2uiLabels });
   if (!innerHtml) return "";
   return `<div class="md-prose">${innerHtml}</div>`;
 }

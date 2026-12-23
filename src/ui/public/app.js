@@ -144,6 +144,7 @@ import {
   resolveUiLocale,
 } from "/assets/copy.js";
 import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown, renderMarkdownInnerHtml } from "/assets/markdown.js";
+import { handleA2uiButtonClick } from "/assets/a2ui-renderer.js";
 import {
   formatBrowserTabTitle,
   isAllowedBrowserUrl,
@@ -2544,6 +2545,7 @@ function renderTurnMarkdownCached(
       : item?.text || "";
   const mdOpts = {
     copyCodeLabel: copyLbl,
+    a2uiLabels: UI_COPY.session.a2ui || null,
     resolveLocalImageUrl: (filePath) => buildMarkdownLocalImageUrl(filePath, effectiveBase),
   };
   let html = "";
@@ -35429,6 +35431,27 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "a2ui-action") {
+    handleA2uiButtonClick(actionEl, e, {
+      labels: UI_COPY.session.a2ui || {},
+      onDraft: (draftText) => {
+        if (state.activeRoomId) {
+          appendToRoomDraft(draftText);
+        } else {
+          appendToComposerDraft(draftText);
+        }
+        pushToast(UI_COPY.session.a2ui?.draftFilled || "Filled composer draft (not sent)");
+      },
+      onOpenUrl: (safeUrl) => {
+        window.open(safeUrl, "_blank", "noopener,noreferrer");
+      },
+      onBlocked: (res) => {
+        pushToast(res?.message || UI_COPY.session.a2ui?.actionBlocked || "Blocked", true);
+      },
+    });
+    return;
+  }
+
   if (action === "file-set-mode") {
     const mode = actionEl.dataset.mode === "source" ? "source" : "preview";
     if (state.openFile) {
@@ -38992,6 +39015,10 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
 }
 
 document.addEventListener("submit", async (e) => {
+  if (e.target?.classList?.contains?.("a2ui-form")) {
+    e.preventDefault();
+    return;
+  }
   if (e.target.id === "bot-chat-form") {
     e.preventDefault();
     const chat = state.botChat;

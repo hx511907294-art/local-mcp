@@ -1514,10 +1514,42 @@ export function parseInboundCollabHeader(rawText) {
 /**
  * Enrich an existing normalized step when its tool result / response arrives later.
  */
+export function detectMcpA2uiMime(rawObj, rawText = "") {
+  const isMime = (v) => String(v || "").toLowerCase() === "application/a2ui+json";
+  if (rawObj && typeof rawObj === "object" && !Array.isArray(rawObj)) {
+    if (isMime(rawObj.mimeType) || isMime(rawObj._meta?.mimeType) || isMime(rawObj.resource?.mimeType)) {
+      return "application/a2ui+json";
+    }
+    if (Array.isArray(rawObj.content)) {
+      for (const blk of rawObj.content) {
+        if (blk && typeof blk === "object" && (isMime(blk.resource?.mimeType) || isMime(blk.mimeType) || isMime(blk._meta?.mimeType))) {
+          return "application/a2ui+json";
+        }
+      }
+    }
+    if (rawObj.version === "1.0" && (rawObj.createSurface || rawObj.updateComponents || rawObj.updateDataModel)) {
+      return "application/a2ui+json";
+    }
+    if (rawObj.structuredContent && typeof rawObj.structuredContent === "object") {
+      if (detectMcpA2uiMime(rawObj.structuredContent, "")) return "application/a2ui+json";
+    }
+  }
+  const s = String(rawText || "");
+  if (s.includes("application/a2ui+json")) return "application/a2ui+json";
+  return "";
+}
+
 export function enrichToolStepWithOutput(step, rawOutput, { isError = false, exitCode = null, durationMs = 0, metaDetail = "", sanitize = defaultSanitize } = {}) {
   if (!step) return step;
   const unwrapped = unwrapStructuredToolOutput(rawOutput);
-  const cleanedOut = cleanToolOutput(unwrapped.text, sanitize);
+  const a2uiMime = detectMcpA2uiMime(unwrapped.rawObj, unwrapped.text);
+  const rawSanitized = a2uiMime ? sanitize(String(unwrapped.text || "")).trim() : "";
+  const cleanedOut = a2uiMime && rawSanitized && Buffer.byteLength(rawSanitized, "utf8") <= 65536
+    ? rawSanitized
+    : cleanToolOutput(unwrapped.text, sanitize);
+  if (a2uiMime) {
+    step.a2uiMimeType = a2uiMime;
+  }
   if (cleanedOut) {
     step.outputPreview = cleanedOut;
   }
