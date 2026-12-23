@@ -3,6 +3,11 @@ import os from "node:os";
 import path from "node:path";
 
 import { getSqliteSync } from "../core/sqlite.js";
+import {
+  isTempSessionsRootOrChild,
+  resolveTempSessionsRoot,
+  TEMP_SESSION_PROJECT_KEY,
+} from "../core/temp-sessions.js";
 
 const PLATFORM = os.platform();
 
@@ -44,6 +49,7 @@ export function isNoiseProjectPath(dirPath, { isGitRepo = false, isExplicitRegis
   const cleaned = stripExtendedPathPrefix(dirPath);
   if (!cleaned) return true;
   if (isDriveOrFilesystemRoot(cleaned)) return true;
+  if (isTempSessionsRootOrChild(cleaned)) return true;
   if (isExplicitRegistry) return false;
 
   const fwd = cleaned.replaceAll("\\", "/").replace(/\/+$/, "");
@@ -283,7 +289,7 @@ export function resolveCanonicalGitProject(rawDirPath) {
   return result;
 }
 
-export function resolveSessionProjectMeta(rawCwd, knownProjectsByKey = null) {
+export function resolveSessionProjectMeta(rawCwd, knownProjectsByKey = null, tempOpts = {}) {
   const cleaned = stripExtendedPathPrefix(rawCwd);
   if (!cleaned || isDriveOrFilesystemRoot(cleaned)) {
     return {
@@ -293,6 +299,18 @@ export function resolveSessionProjectMeta(rawCwd, knownProjectsByKey = null) {
       isWorktree: false,
       worktreeName: "",
       isNoise: true,
+    };
+  }
+
+  if (isTempSessionsRootOrChild(cleaned, tempOpts)) {
+    return {
+      projectKey: TEMP_SESSION_PROJECT_KEY,
+      projectPath: resolveTempSessionsRoot(tempOpts),
+      projectName: "",
+      isWorktree: false,
+      worktreeName: "",
+      isNoise: false,
+      isTempSessions: true,
     };
   }
 

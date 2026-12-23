@@ -8,6 +8,7 @@ import { Worker } from "node:worker_threads";
 
 import { isUuid } from "../agents/providers/bin-resolve.js";
 import { isPathInside } from "../core/config.js";
+import { resolveAllowedWorkspaceOrTempPath } from "../core/temp-sessions.js";
 import {
   ALL_IMAGE_MIME,
   AUDIO_MEDIA_MIME,
@@ -898,11 +899,19 @@ export async function resolveWorkspaceOrSessionMediaPath(
     process.platform === "win32" && /^\/[a-zA-Z]:[\\/]/.test(raw) ? raw.slice(1) : raw;
   let targetInput = normalizedRawPath;
   if (cwd && !path.isAbsolute(normalizedRawPath)) {
-    const baseDir = await config.resolveAllowedPath(cwd, { mustExist: true, accessMode: "read" });
+    const baseDir = await resolveAllowedWorkspaceOrTempPath(config, cwd, {
+      mustExist: true,
+      accessMode: "read",
+      homeDir,
+    });
     targetInput = path.resolve(baseDir, normalizedRawPath);
   }
   try {
-    return await config.resolveAllowedPath(targetInput, { mustExist: true, accessMode: "read" });
+    return await resolveAllowedWorkspaceOrTempPath(config, targetInput, {
+      mustExist: true,
+      accessMode: "read",
+      homeDir,
+    });
   } catch (workspaceErr) {
     if (!path.isAbsolute(targetInput)) throw workspaceErr;
     const realTarget = await realpath(targetInput).catch(() => "");

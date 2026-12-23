@@ -24,6 +24,11 @@ import {
 } from "../core/auth-page.js";
 import { discoverLocalSkills } from "../core/context-discovery.js";
 import { isPathInside } from "../core/config.js";
+import {
+  resolveAllowedTempSessionPath,
+  resolveAllowedWorkspaceOrTempPath,
+  resolveTempSessionsRoot,
+} from "../core/temp-sessions.js";
 import { renderJoinPageHtml } from "../core/join-page.js";
 import { renderPortalPageHtml } from "../core/portal-page.js";
 import { corsHeaders, readJsonBody } from "../core/protocol.js";
@@ -930,13 +935,22 @@ export function createUiRouter({
       (isValidRoomUpload ? String(config.state?.allowedRoots?.[0] || "").trim() : "");
     if (!candidate) return "";
     try {
-      const resolved = await config.resolveAllowedPath(candidate, { mustExist: true, accessMode: "write" });
+      const resolved = await resolveAllowedWorkspaceOrTempPath(config, candidate, {
+        mustExist: true,
+        accessMode: "write",
+        homeDir,
+      });
       const resolvedReal = await realpath(resolved).catch(() => path.resolve(resolved));
       const roots = Array.isArray(config.state?.allowedRoots) ? config.state.allowedRoots : [];
       if (roots.length > 0) {
         const realRoots = await Promise.all(roots.map((r) => realpath(r).catch(() => path.resolve(r))));
         if (!realRoots.some((r) => isPathInside(r, resolvedReal))) {
-          return "";
+          resolveAllowedTempSessionPath(resolvedReal, {
+            mustExist: true,
+            allowRoot: false,
+            config,
+            homeDir,
+          });
         }
       }
       const st = await stat(resolvedReal).catch(() => null);
@@ -4130,6 +4144,7 @@ export function createUiRouter({
           agentIdleStopMinutes: Number(sessionCtl.getAgentIdleStopMinutes?.() ?? config.state.agentIdleStopMinutes ?? 0) || 0,
           isLoopback: isDirectLoopbackReq,
           allowedRoots: config.state.allowedRoots,
+          tempSessionsRoot: resolveTempSessionsRoot({ botDataDir, config, homeDir }),
           capabilities: effectiveCapabilities,
           ...(peerContext ? { peerPermission: peerContext.permission } : {}),
           updateStatus,
@@ -4896,6 +4911,7 @@ export function createUiRouter({
           createProject: Boolean(body.createProject ?? body.create_project),
           gitInit: body.gitInit !== false && body.git_init !== false,
           newSession: body.newSession,
+          tempSession: Boolean(body.tempSession ?? body.temp_session),
           model: body.model ? String(body.model).trim() : "",
           effort: body.effort ? String(body.effort).trim() : "",
           mode: body.mode ? String(body.mode).trim() : "",
@@ -6094,9 +6110,17 @@ export function createUiRouter({
           sendJson(res, 400, { ok: false, error: "Missing cwd" }, SECURITY_HEADERS);
           return true;
         }
-        const rootDir = await config.resolveAllowedPath(rawCwd, { mustExist: true, accessMode: "read" });
+        const rootDir = await resolveAllowedWorkspaceOrTempPath(config, rawCwd, {
+          mustExist: true,
+          accessMode: "read",
+          homeDir,
+        });
         const targetDir = rawSub
-          ? await config.resolveAllowedPath(path.resolve(rootDir, rawSub), { mustExist: true, accessMode: "read" })
+          ? await resolveAllowedWorkspaceOrTempPath(config, path.resolve(rootDir, rawSub), {
+              mustExist: true,
+              accessMode: "read",
+              homeDir,
+            })
           : rootDir;
         if (!isPathInside(rootDir, targetDir)) {
           sendJson(res, 403, { ok: false, error: "Subpath escapes project root" }, SECURITY_HEADERS);
@@ -6427,7 +6451,11 @@ export function createUiRouter({
           sendJson(res, 400, { ok: false, error: "Missing path" }, SECURITY_HEADERS);
           return true;
         }
-        const realPath = await config.resolveAllowedPath(rawPath, { mustExist: true, accessMode: "read" });
+        const realPath = await resolveAllowedWorkspaceOrTempPath(config, rawPath, {
+          mustExist: true,
+          accessMode: "read",
+          homeDir,
+        });
         const st = await stat(realPath);
         if (!st.isFile()) {
           sendJson(res, 400, { ok: false, error: "Target is not a file" }, SECURITY_HEADERS);
@@ -6487,7 +6515,11 @@ export function createUiRouter({
           sendJson(res, 413, { ok: false, error: "File content exceeds 512 KB edit limit." }, SECURITY_HEADERS);
           return true;
         }
-        const realPath = await config.resolveAllowedPath(rawPath, { mustExist: false, accessMode: "write" });
+        const realPath = await resolveAllowedWorkspaceOrTempPath(config, rawPath, {
+          mustExist: false,
+          accessMode: "write",
+          homeDir,
+        });
         await writeFile(realPath, body.content, "utf8");
         const st = await stat(realPath);
         await audit.record({ tool: "ui_file_write", path: realPath, bytes: byteLen, ok: true, authKind: "ui-session" });

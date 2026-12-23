@@ -191,6 +191,7 @@ export async function startStdio(opts = {}, lang = "en", t = (en) => en, io = {}
     { createAuditLogger },
     { createAuthService },
     { createRuntimeConfig },
+    { resolveAllowedWorkspaceOrTempPath },
     { errorResult },
     { flushUiEngagementForMcp },
     { createToolRegistry },
@@ -201,6 +202,7 @@ export async function startStdio(opts = {}, lang = "en", t = (en) => en, io = {}
     import("../core/audit.js"),
     import("../core/auth.js"),
     import("../core/config.js"),
+    import("../core/temp-sessions.js"),
     import("../core/protocol.js"),
     import("../core/updater-client.js"),
     import("../tools/registry.js"),
@@ -214,8 +216,9 @@ export async function startStdio(opts = {}, lang = "en", t = (en) => en, io = {}
     defaultCwd: config.state.allowedRoots[0] || config.state.cwd,
     getAllowedRoots: () => config.state.allowedRoots,
     resolveAllowedCwd: async (candidate, resolveOpts = {}) =>
-      config.resolveAllowedPath(candidate || config.state.allowedRoots[0] || ".", {
+      resolveAllowedWorkspaceOrTempPath(config, candidate || config.state.allowedRoots[0] || ".", {
         mustExist: resolveOpts.mustExist !== false,
+        env: runtimeEnv,
       }),
     config,
     env: runtimeEnv,

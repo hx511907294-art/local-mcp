@@ -19,6 +19,7 @@ import {
   resolveCanonicalGitProject,
   stripExtendedPathPrefix,
 } from "./project-grouping.js";
+import { isTempSessionsRootOrChild } from "../core/temp-sessions.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -1063,6 +1064,7 @@ export function discoverAgentProjects({
   const addRecord = (rawPath, { engine = "", source = "", updatedAtMs = 0, sessionCountDelta = 0 } = {}) => {
     const cleaned = stripExtendedPathPrefix(rawPath);
     if (!cleaned || isDriveOrFilesystemRoot(cleaned)) return;
+    if (isTempSessionsRootOrChild(cleaned, { homeDir, env })) return;
     const isExplicit = source === "localmcp_registry" || source === "allowed_root_repo";
 
     const canon = resolveCanonicalGitProject(cleaned);

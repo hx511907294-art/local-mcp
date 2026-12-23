@@ -5,6 +5,11 @@ import os from "node:os";
 import path from "node:path";
 
 import { normalizeRunningSendMode } from "../../core/config.js";
+import {
+  createTempSessionDir,
+  isTempSessionSentinel,
+  resolveAllowedWorkspaceOrTempPath,
+} from "../../core/temp-sessions.js";
 import { formatShortAgentId, markTaskResultUnverified } from "../../agents/hub.js";
 import { detectAcpAgent, resolveAcpAgentDefinition } from "../../agents/acp-registry.js";
 import {
@@ -1449,6 +1454,7 @@ export function createSessionController({
     mode = "",
     profile = "",
     botContext = null,
+    tempSession = false,
   }) {
     if (!config.state.allowAgents) {
       throw new Error("电脑端已关闭「智能体调度」权限");
@@ -1456,10 +1462,18 @@ export function createSessionController({
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt) throw new Error("请输入任务内容");
     const cleanProj = String(project || "").trim();
+    const useTempSessionDir =
+      !cleanProj && !shouldCreateProject && (Boolean(tempSession) || isTempSessionSentinel(cwd));
     const resolvedCwd =
       cleanProj || shouldCreateProject
         ? undefined
-        : await config.resolveAllowedPath(cwd || config.state.allowedRoots[0] || ".", { mustExist: true });
+        : useTempSessionDir
+          ? createTempSessionDir({ config, homeDir, env })
+          : await resolveAllowedWorkspaceOrTempPath(config, cwd || config.state.allowedRoots[0] || ".", {
+              mustExist: true,
+              homeDir,
+              env,
+            });
     const rawEngine = String(engine || "auto").trim();
     const rawEngineLower = rawEngine.toLowerCase();
     const cleanProfile = String(profile || "").trim().toLowerCase();
