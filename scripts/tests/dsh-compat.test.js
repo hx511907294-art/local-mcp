@@ -1,0 +1,177 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import zlib from "node:zlib";
+
+import { parseDshLine, resolveDshHeadlessCredsPatchArgs } from "../../src/agents/providers/dsh.js";
+import { resolveAndReadSession } from "../../src/agents/session-read.js";
+import { resolveTaskSessionAlias } from "../../src/ui/sessions/controller-helpers.js";
+import { loadDshSessionDetail, parseSingleDshZstd } from "../../src/ui/sessions/dsh.js";
+
+test("parseDshLine handles headless --json stream events and structured errors", () => {
+  const errState = { sessionId: "", finalMessage: "", errorMessage: "", abortError: "" };
+  parseDshLine(
+    JSON.stringify({ type: "session", sessionId: "session-5e01acd7-b6c9-4f40-a635-7b36cc94a9ea", cwd: "C:\\repo" }),
+    errState
+  );
+  assert.equal(errState.sessionId, "session-5e01acd7-b6c9-4f40-a635-7b36cc94a9ea");
+
+  parseDshLine(
+    JSON.stringify({ type: "tool_result", callId: "c1", status: "completed", result: "intermediate tool output" }),
+    errState
+  );
+  assert.equal(errState.finalMessage, "");
+
+  parseDshLine(
+    JSON.stringify({
+      type: "status",
+      phase: "turn_end",
+      turn: 1,
+      reason: { kind: "error", error: { code: "MISSING_CREDENTIAL", message: "no API key" } },
+    }),
+    errState
+  );
+  assert.equal(errState.errorMessage, "MISSING_CREDENTIAL: no API key");
+
+  parseDshLine(
+    JSON.stringify({
+      type: "final",
+      sessionId: "session-5e01acd7-b6c9-4f40-a635-7b36cc94a9ea",
+      reason: { kind: "error", error: { code: "MISSING_CREDENTIAL", message: "no API key for deepseek-official" } },
+      text: "",
+    }),
+    errState
+  );
+  assert.equal(errState.errorMessage, "MISSING_CREDENTIAL: no API key for deepseek-official");
+  assert.equal(errState.finalMessage, "");
+
+  const okState = { sessionId: "", finalMessage: "", errorMessage: "", abortError: "" };
+  parseDshLine(
+    JSON.stringify({ type: "final", sessionId: "session-ok", reason: { kind: "completed" }, text: "all good" }),
+    okState
+  );
+  assert.equal(okState.sessionId, "session-ok");
+  assert.equal(okState.finalMessage, "all good");
+  assert.equal(okState.errorMessage, "");
+});
+
+test("resolveDshHeadlessCredsPatchArgs emits non-watching credentials patch when .credentials.yaml exists", async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "dsh-creds-patch-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  assert.deepEqual(resolveDshHeadlessCredsPatchArgs(dir), []);
+
+  await writeFile(path.join(dir, ".credentials.yaml"), "version: 1\nrefs:\n  DEEPSEEK_API_KEY: test\n", "utf8");
+  assert.deepEqual(resolveDshHeadlessCredsPatchArgs(dir, { skip: true }), []);
+
+  const args = resolveDshHeadlessCredsPatchArgs(dir);
+  assert.equal(args.length, 2);
+  assert.equal(args[0], "--patch");
+  const patchText = await readFile(args[1], "utf8");
+  assert.equal(patchText.charCodeAt(0) === 0xfeff, false);
+  assert.match(patchText, /id:\s*credentials/);
+  assert.match(patchText, /disabled:\s*false/);
+  assert.match(patchText, /watch:\s*false/);
+});
+
+test("parseSingleDshZstd surfaces turn/end errors and loadDshSessionDetail accepts bare UUID", async (t) => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), "dsh-zstd-err-"));
+  t.after(() => rm(homeDir, { recursive: true, force: true }));
+
+  const uuid = "5e01acd7-b6c9-4f40-a635-7b36cc94a9ea";
+  const sid = `session-${uuid}`;
+  const sessDir = path.join(homeDir, ".dsh", "sessions", "--repo--", sid);
+  await mkdir(sessDir, { recursive: true });
+  const zstdFile = path.join(sessDir, "session.v4.jsonl.zstd");
+  const events = [
+    { type: "session", version: 4, id: sid, cwd: path.join(homeDir, "repo") },
+    { type: "turn/start", seq: 1, time: 1700000001000, data: { turn: 1 } },
+    { type: "user/message", seq: 2, time: 1700000001001, data: { content: [{ type: "text", text: "test dsh" }], source: { kind: "user" } } },
+    {
+      type: "turn/end",
+      seq: 3,
+      time: 1700000002000,
+      data: {
+        turn: 1,
+        reason: { kind: "error", error: { code: "MISSING_CREDENTIAL", message: "no API key" } },
+      },
+    },
+  ];
+  const compressed = zlib.zstdCompressSync(Buffer.from(events.map((e) => JSON.stringify(e)).join("\n"), "utf8"));
+  await writeFile(zstdFile, compressed);
+
+  const parsed = parseSingleDshZstd(
+    homeDir,
+    { sessionId: sid, dirName: sid, zstdFile, size: compressed.byteLength, mtimeMs: Date.now() },
+    { needFull: true }
+  );
+  assert.equal(parsed.status, "error");
+  assert.equal(parsed.lastError, "MISSING_CREDENTIAL: no API key");
+  assert.equal(parsed._logTerminalDone, true);
+  assert.ok(parsed.timeline.some((item) => JSON.stringify(item).includes("MISSING_CREDENTIAL: no API key")));
+
+  const byBareUuid = loadDshSessionDetail(homeDir, uuid, null);
+  assert.equal(byBareUuid?.sessionId, sid);
+  assert.equal(byBareUuid?.status, "error");
+});
+
+test("resolveTaskSessionAlias and resolveAndReadSession map dsh:tsk_<id> deep links to canonical session", async () => {
+  const realSid = "session-5e01acd7-b6c9-4f40-a635-7b36cc94a9ea";
+  const taskId = "tsk_fd2a6798e5ae7506";
+  const tasks = new Map([
+    [
+      taskId,
+      {
+        taskId,
+        engine: "dsh",
+        sessionId: realSid,
+        status: "failed",
+        cwd: "C:\\repo",
+      },
+    ],
+    [
+      "tsk_0000000000000001",
+      {
+        taskId: "tsk_0000000000000001",
+        engine: "dsh",
+        sessionId: "",
+        status: "failed",
+      },
+    ],
+  ]);
+  const fakeHub = { store: { getTask: (id) => tasks.get(id) || null } };
+
+  const aliased = resolveTaskSessionAlias(fakeHub, `dsh:${taskId}`);
+  assert.equal(aliased?.resolvedKey, `dsh:${realSid}`);
+  assert.equal(aliased?.sessionId, realSid);
+
+  const preSession = resolveTaskSessionAlias(fakeHub, "dsh:tsk_0000000000000001");
+  assert.equal(preSession?.resolvedKey, "task:tsk_0000000000000001");
+
+  const readRes = await resolveAndReadSession({
+    target:
+      "localmcp://open?url=https%3A%2F%2Fappassets.androidplatform.net%2Fremote%2Fchat%2Fwin_e3a6qc3wfdi3%2Fdsh%2Fsession%2Ftsk_fd2a6798e5ae7506",
+    agentHub: fakeHub,
+    getSessionController: () => ({
+      getSessionDetail: (key) => {
+        if (key !== `dsh:${realSid}`) return { session: null };
+        return {
+          session: {
+            id: key,
+            engine: "dsh",
+            sessionId: realSid,
+            title: "test dsh",
+            status: "error",
+            timeline: [{ seq: 1, kind: "user", text: "test dsh" }],
+          },
+        };
+      },
+      listSessions: () => ({ sessions: [] }),
+    }),
+  });
+  assert.equal(readRes.ok, true);
+  assert.equal(readRes.session.id, `dsh:${realSid}`);
+  assert.equal(readRes.session.sessionId, realSid);
+});

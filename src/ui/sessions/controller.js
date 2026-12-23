@@ -29,6 +29,7 @@ import {
   normalizeSessionLookupId,
   resolveSessionStopCapability,
   resolveSourceFingerprint,
+  resolveTaskSessionAlias,
   stripInternalSession,
 } from "./controller-helpers.js";
 import { createDetailLoader } from "./detail-loader.js";
@@ -1061,10 +1062,31 @@ export function createSessionController({
   }
 
   function resolveSessionTarget(id) {
-    const cleanId = normalizeSessionLookupId(id);
+    let cleanId = normalizeSessionLookupId(id);
     if (!cleanId) return { session: null, engines: [] };
     const snap = snapshotStore.getSnapshot();
     let session = snap.byKey.get(cleanId) || uiDb?.getSession(cleanId) || null;
+    if (!session) {
+      const taskAlias = resolveTaskSessionAlias(agentHub, cleanId);
+      if (taskAlias) {
+        cleanId = taskAlias.resolvedKey || cleanId;
+        session = snap.byKey.get(cleanId) || uiDb?.getSession(cleanId) || null;
+        if (!session && taskAlias.task) {
+          const matched = taskAlias.task;
+          const probeForEngine = snap.probeMap?.get?.(taskAlias.engine || matched.engine);
+          session = {
+            id: cleanId,
+            sessionId: String(matched.sessionId || matched.taskId || "").trim(),
+            engine: String(taskAlias.engine || matched.engine || "").trim(),
+            cwd: String(matched.cwd || ""),
+            transport: String(matched.transport || probeForEngine?.transport || ""),
+            status: "ready",
+            activeTaskId: "",
+            acpSupported: Boolean(probeForEngine?.acpSupported || matched.transport === "acp"),
+          };
+        }
+      }
+    }
     if (!session && agentHub?.store?.listTasks) {
       const recentTasks = agentHub.store.listTasks({ limit: 80 });
       const matched = recentTasks.find((t) => {

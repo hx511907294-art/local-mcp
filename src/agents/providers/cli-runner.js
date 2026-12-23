@@ -105,7 +105,7 @@ export function spawnAsyncCli({
   let stdoutBuf = "";
   let stderrBuf = "";
   let stderrReceivedAtMs = null;
-  const state = { sessionId: "", finalMessage: "", abortError: "" };
+  const state = { sessionId: "", finalMessage: "", errorMessage: "", abortError: "" };
   let flushedFinalMessage = "";
   let aborted = false;
   let timeoutTimer = null;
@@ -282,7 +282,11 @@ export function spawnAsyncCli({
         },
       });
     } else {
-      const errMsg = `CLI exited with code ${code ?? 1}`;
+      const parsedErr = sanitizeSensitiveText(state.errorMessage || "").trim();
+      const errMsg = parsedErr || `CLI exited with code ${code ?? 1}`;
+      if (parsedErr) {
+        store.appendTaskOutput(taskId, `\n[error] ${parsedErr}\n`);
+      }
       store.updateTask(taskId, {
         status: "failed",
         statusMessage: errMsg,

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -532,11 +532,70 @@ async function resolveOrCreateDshWorkspace(server, targetCwd, dshHome, runFetch)
   return { workspaceId: createdId, alreadyPresent: false, updated: Boolean(createdId) };
 }
 
+const DSH_HEADLESS_CREDS_PATCH_CONTENT = [
+  "- id: credentials",
+  "  disabled: false",
+  "  config:",
+  "    watch: false",
+  "",
+].join("\n");
+
+export function resolveDshHeadlessCredsPatchArgs(dshHome, { skip = false } = {}) {
+  if (skip) return [];
+  const credPath = path.join(resolveDshHome(dshHome), ".credentials.yaml");
+  if (!existsSync(credPath)) return [];
+  try {
+    const patchDir = path.join(os.tmpdir(), "localmcp-dsh-patches");
+    mkdirSync(patchDir, { recursive: true });
+    const patchPath = path.join(patchDir, "headless-creds.patch.yml");
+    let current = "";
+    try {
+      current = readFileSync(patchPath, "utf8");
+    } catch {}
+    if (current !== DSH_HEADLESS_CREDS_PATCH_CONTENT) {
+      writeFileSync(patchPath, DSH_HEADLESS_CREDS_PATCH_CONTENT, "utf8");
+    }
+    return ["--patch", patchPath];
+  } catch {
+    return [];
+  }
+}
+
+function extractDshReasonError(reason) {
+  if (!reason || typeof reason !== "object" || reason.kind !== "error") return "";
+  const errObj = reason.error && typeof reason.error === "object" ? reason.error : reason;
+  const code = typeof errObj.code === "string" ? errObj.code.trim() : "";
+  const msg = typeof errObj.message === "string" ? errObj.message.trim() : "";
+  if (code && msg) return `${code}: ${msg}`;
+  return msg || code || "DSH turn failed";
+}
+
 export function parseDshLine(line, state) {
   try {
     const obj = JSON.parse(line);
     const sid = obj.session_id || obj.sessionId || obj.id;
     if (typeof sid === "string" && sid.trim()) state.sessionId = sid.trim();
+    if (obj.type === "status") {
+      if (obj.phase === "turn_end") {
+        const errText = extractDshReasonError(obj.reason);
+        if (errText) state.errorMessage = errText;
+      }
+      return;
+    }
+    if (obj.type === "final") {
+      const errText = extractDshReasonError(obj.reason);
+      if (errText) {
+        state.errorMessage = errText;
+        return;
+      }
+      if (typeof obj.text === "string" && obj.text) {
+        state.finalMessage = obj.text;
+      }
+      return;
+    }
+    if (obj.type === "tool_call" || obj.type === "tool_result" || obj.type === "thinking" || obj.type === "session") {
+      return;
+    }
     if (typeof obj.result === "string" && obj.result) {
       state.finalMessage = obj.result;
     } else if (typeof obj.content === "string" && obj.content) {
@@ -907,9 +966,13 @@ export function createDshAdapter({
         ensureDshProjectRegistered(targetCwd, { homeDir: effectiveHome });
       }
       const permArgs = resolveDshPermissionArgs(mode);
+      const patchArgs = resolveDshHeadlessCredsPatchArgs(resolvedDshHome, {
+        skip: typeof spawnCliOverride === "function",
+      });
       const args = [
         "--profile",
         "headless",
+        ...patchArgs,
         ...permArgs,
         ...(targetCwd ? ["--add-dir", targetCwd] : []),
         "--json",
@@ -1117,9 +1180,13 @@ export function createDshAdapter({
       const canonicalId = findDshSessionCanonicalId(targetId, resolvedDshHome, []);
       const effectiveCwd = targetCwd || resolveCwdPath(resolveDshSessionCwd(canonicalId, resolvedDshHome)) || cwd;
       const permArgs = resolveDshPermissionArgs(mode);
+      const patchArgs = resolveDshHeadlessCredsPatchArgs(resolvedDshHome, {
+        skip: typeof spawnCliOverride === "function",
+      });
       const args = [
         "--profile",
         "headless",
+        ...patchArgs,
         "--session-id",
         canonicalId,
         ...permArgs,
