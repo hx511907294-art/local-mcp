@@ -5,6 +5,8 @@
 // ChoicePicker, Button), LocalMCP extension primitives (Form, Table), and
 // MCP application/a2ui+json embedded resource passthrough.
 
+import { escHtml as escapeA2uiHtml } from "./html-escape.js";
+
 export const A2UI_PROTOCOL_VERSION = "1.0";
 export const A2UI_MIME_TYPE = "application/a2ui+json";
 export const A2UI_BASIC_CATALOG_ID = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
@@ -69,14 +71,7 @@ export function isA2uiFenceLang(rawLang) {
   return A2UI_FENCE_LANG_RE.test(String(rawLang || "").trim());
 }
 
-export function escapeA2uiHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
+export { escapeA2uiHtml };
 
 function clampText(value, maxLen = A2UI_LIMITS.maxTextLength) {
   const s = String(value ?? "");

@@ -1,4 +1,5 @@
 import { htmlEscape, normalizeSsrLang } from "../core/auth-page.js";
+import { assetWithVersion, renderShareUnavailableDocument } from "./share-page.js";
 
 export const FILE_SHARE_PAGE_I18N = Object.freeze({
   zh: {
@@ -296,11 +297,6 @@ function resolveLang(lang) {
   return FILE_SHARE_PAGE_I18N[hit] ? hit : "zh";
 }
 
-function assetWithVersion(assetPath, version) {
-  const v = String(version || "").trim();
-  return v ? `${assetPath}?v=${encodeURIComponent(v)}` : assetPath;
-}
-
 function safeJsonForHtmlScript(value) {
   return JSON.stringify(value)
     .replaceAll("<", "\\u003c")
@@ -395,37 +391,13 @@ export function renderFileShareUnavailableHtml({
   const l = resolveLang(lang);
   const t = FILE_SHARE_PAGE_I18N[l];
   const isDisabled = reason === "disabled";
-  const kicker = isDisabled ? t.disabledKicker : t.unavailableKicker;
-  const heading = isDisabled ? t.disabledHeading : t.unavailableHeading;
-  const desc = isDisabled ? t.disabledDesc : t.unavailableDesc;
-  const cssUrl = assetWithVersion("/assets/styles.css", assetVersion);
-  const themeUrl = assetWithVersion("/assets/theme-init.js", assetVersion);
-  const faviconUrl = assetWithVersion("/assets/favicon.ico", assetVersion);
-
-  return `<!DOCTYPE html>
-<html lang="${htmlEscape(l)}" data-theme="dark">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="robots" content="noindex, nofollow" />
-  <title>${htmlEscape(heading)} · LocalMCP</title>
-  <link rel="icon" href="${htmlEscape(faviconUrl)}" />
-  <link rel="stylesheet" href="${htmlEscape(cssUrl)}" />
-  <script src="${htmlEscape(themeUrl)}"></script>
-</head>
-<body class="share-page-body file-share-page-body">
-  <main class="share-unavailable-wrap">
-    <section class="share-unavailable-card">
-      <div class="share-unavailable-head">
-        <span class="share-kicker">${htmlEscape(kicker)}</span>
-      </div>
-      <div class="share-unavailable-body">
-        <h1 class="share-unavailable-title">${htmlEscape(heading)}</h1>
-        <p class="share-unavailable-desc">${htmlEscape(desc)}</p>
-        <div class="share-unavailable-foot">${htmlEscape(t.readonlyNote)}</div>
-      </div>
-    </section>
-  </main>
-</body>
-</html>`;
+  return renderShareUnavailableDocument({
+    lang: l,
+    kicker: isDisabled ? t.disabledKicker : t.unavailableKicker,
+    heading: isDisabled ? t.disabledHeading : t.unavailableHeading,
+    desc: isDisabled ? t.disabledDesc : t.unavailableDesc,
+    readonlyNote: t.readonlyNote,
+    assetVersion,
+    bodyClass: "share-page-body file-share-page-body",
+  });
 }

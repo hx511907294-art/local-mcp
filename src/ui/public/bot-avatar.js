@@ -15,6 +15,7 @@ import {
   randomBotAvatar,
   seedBotAvatar,
 } from "./bot-avatar-gallery.js";
+import { escHtml as escAttr } from "./html-escape.js";
 
 const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 const LOCAL_AVATAR_PATH_RE = /^\/api\/ui\/bots\/avatars\/[a-f0-9]{16,64}\.(?:png|webp|jpg|jpeg)$/i;
@@ -180,15 +181,6 @@ export function resolveBotStateLabel(avatarState, copy = {}) {
 
 function resolveRenderMaterial() {
   return "flat";
-}
-
-function escAttr(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
 }
 
 export function renderBotAvatarMarkup({

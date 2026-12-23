@@ -107,7 +107,7 @@ function resolveLang(lang) {
   return SHARE_SHELL_I18N[hit] ? hit : "zh";
 }
 
-function assetWithVersion(assetPath, version) {
+export function assetWithVersion(assetPath, version) {
   const v = String(version || "").trim();
   return v ? `${assetPath}?v=${encodeURIComponent(v)}` : assetPath;
 }
@@ -154,23 +154,21 @@ export function renderShareShellHtml({
 </html>`;
 }
 
-export function renderShareUnavailableHtml({
-  reason = "not_found",
+export function renderShareUnavailableDocument({
   lang = "zh",
+  kicker = "",
+  heading = "",
+  desc = "",
+  readonlyNote = "",
   assetVersion = "",
+  bodyClass = "share-page-body",
 } = {}) {
-  const l = resolveLang(lang);
-  const t = SHARE_SHELL_I18N[l];
-  const isDisabled = reason === "disabled";
-  const kicker = isDisabled ? t.disabledKicker : t.notFoundKicker;
-  const heading = isDisabled ? t.disabledHeading : t.notFoundHeading;
-  const desc = isDisabled ? t.disabledDesc : t.notFoundDesc;
   const cssUrl = assetWithVersion("/assets/styles.css", assetVersion);
   const themeUrl = assetWithVersion("/assets/theme-init.js", assetVersion);
   const faviconUrl = assetWithVersion("/assets/favicon.ico", assetVersion);
 
   return `<!DOCTYPE html>
-<html lang="${htmlEscape(l)}" data-theme="dark">
+<html lang="${htmlEscape(lang)}" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -180,7 +178,7 @@ export function renderShareUnavailableHtml({
   <link rel="stylesheet" href="${htmlEscape(cssUrl)}" />
   <script src="${htmlEscape(themeUrl)}"></script>
 </head>
-<body class="share-page-body">
+<body class="${htmlEscape(bodyClass)}">
   <main class="share-unavailable-wrap">
     <section class="share-unavailable-card">
       <div class="share-unavailable-head">
@@ -189,10 +187,29 @@ export function renderShareUnavailableHtml({
       <div class="share-unavailable-body">
         <h1 class="share-unavailable-title">${htmlEscape(heading)}</h1>
         <p class="share-unavailable-desc">${htmlEscape(desc)}</p>
-        <div class="share-unavailable-foot">${htmlEscape(t.readonlyNote)}</div>
+        <div class="share-unavailable-foot">${htmlEscape(readonlyNote)}</div>
       </div>
     </section>
   </main>
 </body>
 </html>`;
+}
+
+export function renderShareUnavailableHtml({
+  reason = "not_found",
+  lang = "zh",
+  assetVersion = "",
+} = {}) {
+  const l = resolveLang(lang);
+  const t = SHARE_SHELL_I18N[l];
+  const isDisabled = reason === "disabled";
+  return renderShareUnavailableDocument({
+    lang: l,
+    kicker: isDisabled ? t.disabledKicker : t.notFoundKicker,
+    heading: isDisabled ? t.disabledHeading : t.notFoundHeading,
+    desc: isDisabled ? t.disabledDesc : t.notFoundDesc,
+    readonlyNote: t.readonlyNote,
+    assetVersion,
+    bodyClass: "share-page-body",
+  });
 }

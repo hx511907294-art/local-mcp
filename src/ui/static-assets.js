@@ -73,6 +73,7 @@ export const UI_STATIC_ASSET_DEFS = Object.freeze([
   { routePath: "/assets/theme-init.js", relFile: "theme-init.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/app.js", relFile: "app.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/markdown.js", relFile: "markdown.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/html-escape.js", relFile: "html-escape.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/a2ui-renderer.js", relFile: "a2ui-renderer.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/media-preview.js", relFile: "media-preview.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/markdown-parser.js", relFile: "markdown-parser.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },

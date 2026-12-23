@@ -4,15 +4,7 @@
  */
 
 import { getTechnicalDetailsLabel, pickTechnicalDetails, renderReleaseNotesHtml } from "./release-notes.js";
-
-function escHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
+import { escHtml } from "./html-escape.js";
 
 function parseSemverParts(raw) {
   const clean = String(raw || "0.0.0")
