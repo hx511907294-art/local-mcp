@@ -66,7 +66,7 @@ function buildBotDispatchContext(store, id, { engine = "", preamble = "", config
   };
 }
 
-export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdapter = null, sessionCtl, config = null, getTask = () => null, peekTask = null, recoverPrivateMemory = null, summarizeMemory = null, resolveAllowedPath = null, broadcastBotUpdate = null, readJsonBody, sendJson }) {
+export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdapter = null, sessionCtl, config = null, getTask = () => null, peekTask = null, recoverPrivateMemory = null, summarizeMemory = null, resolveAllowedPath = null, listLocalSkills = null, removeBotFromRooms = null, broadcastBotUpdate = null, readJsonBody, sendJson }) {
   const distillers = new WeakMap();
   function reconcileBotDeliveries(store, botId) {
     if (typeof store?.reconcileOpenDeliveries !== "function") return 0;
@@ -469,7 +469,54 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
               listedBot = attachExternalContactProfile(bot, { source: bot.source, transports });
             } catch {}
           }
-          sendJson(res, 200, { ok: true, bot: listedBot, runtime, avatarState, soul: store.readDocument(id, "SOUL.md"), memory: store.readDocument(id, "MEMORY.md"), agents: store.readDocument(id, "AGENTS.md"), automations: store.readAutomations(id), memoryTopics: store.listMemoryTopics(id), connectors: store.connectors.list(id), workers: store.workers.list(id), firstRunGreeting: bot.firstRun ? buildFirstRunGreeting(bot) : null });
+          let localSkills = [];
+          if (typeof listLocalSkills === "function") {
+            try {
+              const rawSkills = listLocalSkills();
+              if (Array.isArray(rawSkills)) {
+                localSkills = rawSkills.slice(0, 200).map((s) => ({
+                  name: String(s?.name || ""),
+                  description: String(s?.description || ""),
+                  sourceLabel: String(s?.sourceLabel || ""),
+                  pinned: Boolean(s?.pinned),
+                })).filter((s) => s.name);
+              }
+            } catch {}
+          }
+          sendJson(res, 200, { ok: true, bot: listedBot, runtime, avatarState, soul: store.readDocument(id, "SOUL.md"), memory: store.readDocument(id, "MEMORY.md"), agents: store.readDocument(id, "AGENTS.md"), automations: store.readAutomations(id), memoryTopics: store.listMemoryTopics(id), connectors: store.connectors.list(id), workers: store.workers.list(id), localSkills, localSkillsCount: localSkills.length, firstRunGreeting: bot.firstRun ? buildFirstRunGreeting(bot) : null });
+          return true;
+        }
+        if (!match[2] && req.method === "DELETE") {
+          reconcileBotDeliveries(store, id);
+          const openDeliveries = typeof store.listOpenDeliveries === "function" ? store.listOpenDeliveries(id) : [];
+          if (openDeliveries.some((d) => d.status === "running")) {
+            sendJson(res, 409, { ok: false, code: "BOT_BUSY", error: "Bot has a running task; stop it before deleting." });
+            return true;
+          }
+          if (bot.runtimeKind === "external") {
+            const adapter = typeof getExternalBotAdapter === "function" ? await getExternalBotAdapter() : null;
+            if (!adapter?.isAuthorityReady?.()) {
+              sendJson(res, 503, { ok: false, code: "EXTERNAL_BOT_AUTHORITY_UNAVAILABLE", error: "External bot private authority is unavailable." });
+              return true;
+            }
+            await adapter.revoke(id);
+          }
+          let removed;
+          try {
+            removed = store.remove(id);
+          } catch (error) {
+            if (error?.code === "BOT_BUSY") {
+              sendJson(res, 409, { ok: false, code: "BOT_BUSY", error: error.message });
+              return true;
+            }
+            throw error;
+          }
+          let removedRooms = 0;
+          if (typeof removeBotFromRooms === "function") {
+            try { removedRooms = Number(await removeBotFromRooms(id)) || 0; } catch {}
+          }
+          try { broadcastBotUpdate?.(); } catch {}
+          sendJson(res, 200, { ok: true, botId: removed.botId, removedRooms });
           return true;
         }
         if (match[2] === "connectors" && req.method === "GET") {

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { normalizeBotAvatar } from "./avatar.js";
@@ -695,8 +695,43 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       return { merged: true, duplicate: false };
     } catch (error) { db.exec("ROLLBACK"); throw error; }
   }
+  function remove(id) {
+    validId(id);
+    return withWriteLock(() => {
+      const bot = get(id);
+      requireHome(bot);
+      const running = db.prepare("SELECT 1 FROM bot_deliveries WHERE bot_id = ? AND status = 'running' LIMIT 1").get(id);
+      if (running) {
+        const err = new Error("Bot has a running task; stop it before deleting.");
+        err.code = "BOT_BUSY";
+        throw err;
+      }
+      const rootResolved = path.resolve(root);
+      const targetDir = path.resolve(root, id);
+      if (path.dirname(targetDir) !== rootResolved) throw new Error("Invalid bot path");
+      const pendingRoot = path.resolve(dataDir, "bot-pending");
+      const pendingDir = path.resolve(pendingRoot, id);
+      if (path.dirname(pendingDir) !== pendingRoot) throw new Error("Invalid bot pending path");
+      for (const table of [
+        "bot_runtime",
+        "bot_switches",
+        "bot_deliveries",
+        "bot_merge_receipts",
+        "bot_shares",
+        "bot_private_sessions",
+        "bot_private_pending",
+        "bot_create_requests",
+        "bot_workers",
+      ]) {
+        db.prepare(`DELETE FROM ${table} WHERE bot_id = ?`).run(id);
+      }
+      rmSync(targetDir, { recursive: true, force: true });
+      rmSync(pendingDir, { recursive: true, force: true });
+      return { botId: id, removed: true };
+    });
+  }
   return {
-    create, findByRequestId, get, update, writeDocument, compareAndSetMemory, migrateHomeDevice, createShare, verifyShare, listShares, revokeShare, cacheSnapshot, queueMemoryProposal, listMemoryProposals, mergeMemoryProposal, runtime, switchPointer, markContextInjected, recordInteraction, recordMemoryStatus, beginPrivateMemory, recordPrivateSession, attachPrivateTask, resolvePrivateTask, beginDelivery, bindCreatedTask, completeDeliveryByTask, reconcileOpenDeliveries, enqueueDelivery, getDelivery, claimDelivery, reserveNextDelivery, attachDeliveryTask, completeDelivery, failUnsentDelivery,
+    create, findByRequestId, get, update, remove, writeDocument, compareAndSetMemory, migrateHomeDevice, createShare, verifyShare, listShares, revokeShare, cacheSnapshot, queueMemoryProposal, listMemoryProposals, mergeMemoryProposal, runtime, switchPointer, markContextInjected, recordInteraction, recordMemoryStatus, beginPrivateMemory, recordPrivateSession, attachPrivateTask, resolvePrivateTask, beginDelivery, bindCreatedTask, completeDeliveryByTask, reconcileOpenDeliveries, enqueueDelivery, getDelivery, claimDelivery, reserveNextDelivery, attachDeliveryTask, completeDelivery, failUnsentDelivery,
     listPendingPrivateTasks() { return db.prepare("SELECT id, bot_id, task_id, created_at FROM bot_private_pending ORDER BY created_at, id").all(); },
     hasPendingMemoryPrivacy() { return Boolean(db.prepare("SELECT 1 FROM bot_private_pending LIMIT 1").get()); },
     isPrivateSession(key) {

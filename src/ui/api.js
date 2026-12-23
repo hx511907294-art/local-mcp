@@ -2381,6 +2381,24 @@ export function createUiRouter({
     recoverPrivateMemory,
     summarizeMemory: botMemorySummarize || createCodexMemorySummarizer({ agentHub, sessionCtl, getBotStore }),
     resolveAllowedPath: async (candidate, opts = {}) => config.resolveAllowedPath(candidate, { mustExist: opts.mustExist !== false }),
+    listLocalSkills: () => listEnabledSkills(),
+    removeBotFromRooms: (botId) => {
+      let removed = 0;
+      const rooms = roomService.listRooms?.() || [];
+      for (const room of rooms) {
+        const members = roomService.repo?.listMembers?.(room.id) || [];
+        const targets = members.filter((m) => m && m.botId === botId);
+        if (!targets.length) continue;
+        const manager = members.find((m) => m && m.kind === "human" && (m.role === "owner" || m.role === "admin"));
+        const actorMemberId = manager?.id || "";
+        for (const target of targets) {
+          try {
+            if (roomService.removeMember(room.id, target.id, { actorMemberId })) removed += 1;
+          } catch {}
+        }
+      }
+      return removed;
+    },
     broadcastBotUpdate: () => broadcastLiveEvent({ type: "bots_updated" }),
     readJsonBody,
     sendJson: (res, status, payload) => sendJson(res, status, payload, SECURITY_HEADERS),
