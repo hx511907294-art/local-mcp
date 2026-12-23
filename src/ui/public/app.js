@@ -7272,6 +7272,9 @@ function bindLightboxGestures() {
         return;
       }
       if (ev.touches.length === 1) {
+        if (lb.kind === "video" && (lb.scale || 1) <= 1.02) {
+          return;
+        }
         const now = Date.now();
         if (now - lastTapAt < 280) {
           ev.preventDefault();
@@ -7411,6 +7414,9 @@ function bindLightboxGestures() {
   stage.addEventListener("dblclick", (ev) => {
     const lb = state.lightboxImage;
     if (!lb) return;
+    if (lb.kind === "video" && (lb.scale || 1) <= 1.02 && ev.target instanceof Element && ev.target.closest("video")) {
+      return;
+    }
     ev.preventDefault();
     if ((lb.scale || 1) > 1.05) {
       resetLightboxTransform();
@@ -7451,13 +7457,15 @@ function bindLightboxGestures() {
   applyLightboxTransform();
 }
 
-function openLightboxImage({ src, rawSrc = "", alt = "", path = "" } = {}) {
+function openLightboxImage({ src, rawSrc = "", alt = "", path = "", kind = "image", poster = "" } = {}) {
   if (!src) return;
   state.lightboxImage = {
+    kind: kind === "video" ? "video" : "image",
     src,
     rawSrc: rawSrc || src,
     alt: String(alt || ""),
     path: String(path || ""),
+    poster: String(poster || ""),
     scale: 1,
     x: 0,
     y: 0,
@@ -7484,13 +7492,26 @@ function inferLightboxFileName(lb, mimeType = "") {
       if (seg && /\.[a-z0-9]{2,5}$/i.test(seg)) return seg;
     } catch {}
   }
-  const extMap = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/svg+xml": "svg" };
-  const ext = extMap[String(mimeType || "").toLowerCase()] || "png";
+  const extMap = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "image/svg+xml": "svg",
+    "video/mp4": "mp4",
+    "video/webm": "webm",
+    "video/quicktime": "mov",
+    "video/x-matroska": "mkv",
+    "video/x-msvideo": "avi",
+    "video/ogg": "ogv",
+  };
+  const fallbackExt = lb?.kind === "video" ? "mp4" : "png";
+  const ext = extMap[String(mimeType || "").toLowerCase()] || fallbackExt;
   const safeAlt = String(lb?.alt || "")
     .trim()
     .replace(/[\\/:*?"<>|]+/g, "_")
     .slice(0, 48);
-  return safeAlt ? (/\.[a-z0-9]{2,5}$/i.test(safeAlt) ? safeAlt : `${safeAlt}.${ext}`) : `image.${ext}`;
+  return safeAlt ? (/\.[a-z0-9]{2,5}$/i.test(safeAlt) ? safeAlt : `${safeAlt}.${ext}`) : `${lb?.kind === "video" ? "video" : "image"}.${ext}`;
 }
 
 async function blobToBase64Payload(blob) {
@@ -7548,7 +7569,7 @@ async function downloadActiveLightboxImage({ preferOriginal = true } = {}) {
   }
   const fallbackDirectUrl = candidates.find((u) => !/^(?:blob:|data:)/i.test(u)) || "";
   try {
-    const mimeType = blob?.type || "image/png";
+    const mimeType = blob?.type || (lb.kind === "video" ? "video/mp4" : "image/png");
     const fileName = inferLightboxFileName(lb, mimeType);
     if (bridge && typeof bridge.saveBase64Download === "function" && blob) {
       const b64 = await blobToBase64Payload(blob);
@@ -13447,6 +13468,7 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
 
 async function selectSessionById(id, { deviceId = "" } = {}) {
   if (!id) return;
+  hideTitleTooltip();
   stopBotDraftSessionPoll();
   clearColdDeepLinkRetry();
   cancelStickyBottomSettle();
@@ -17391,12 +17413,14 @@ function buildOptimisticAttachmentsSnapshot(rawPayload) {
       const url = a.serverPreviewUrl || serverUrl || a.url || a.previewUrl || "";
       const pathVal = String(a.path || "").trim();
       if (!url && !pathVal) return null;
+      const posterVal = /^data:image\//i.test(String(a.poster || "")) ? String(a.poster) : "";
       return {
-        kind: a.kind || (String(a.mimeType || "").startsWith("image/") ? "image" : "file"),
+        kind: a.kind || (String(a.mimeType || "").startsWith("image/") ? "image" : String(a.mimeType || "").startsWith("video/") ? "video" : "file"),
         name: a.name || "attachment",
         mimeType: a.mimeType || "",
         ...(pathVal ? { path: pathVal } : {}),
         ...(url ? { url } : {}),
+        ...(posterVal ? { poster: posterVal } : {}),
       };
     })
     .filter(Boolean);
@@ -25113,20 +25137,55 @@ function renderUserTurnQuotesMarkup(quotes) {
   return cards ? `<div class="turn-user-quotes">${cards}</div>` : "";
 }
 
+function isUserTurnVideoAttachment(att) {
+  if (!att || typeof att !== "object") return false;
+  if (att.kind === "video") return true;
+  if (String(att.mimeType || "").toLowerCase().startsWith("video/")) return true;
+  const ext = extractAttachmentExt(att.name || att.path || "");
+  return /^\.(?:mp4|mov|webm|mkv|avi|m4v|ogv|3gp)$/.test(ext);
+}
+
 function renderUserTurnAttachmentsMarkup(attachments, cwd = "") {
   if (!Array.isArray(attachments) || attachments.length === 0) return "";
   const wb = wbCopy();
-  const images = [];
+  const media = [];
   const files = [];
   for (const att of attachments) {
     if (!att || (!att.path && !att.url && !att.id)) continue;
-    if (att.kind === "image" || String(att.mimeType || "").startsWith("image/")) images.push(att);
-    else files.push(att);
+    if (att.kind === "image" || String(att.mimeType || "").startsWith("image/")) {
+      media.push({ kind: "image", att });
+    } else if (isUserTurnVideoAttachment(att)) {
+      media.push({ kind: "video", att });
+    } else {
+      files.push(att);
+    }
   }
   const galleryHtml =
-    images.length > 0
-      ? `<div class="turn-user-att-gallery${images.length === 1 ? " is-single" : ""}">${images
-          .map((img) => {
+    media.length > 0
+      ? `<div class="turn-user-att-gallery${media.length === 1 ? " is-single" : ""}">${media
+          .map((entry) => {
+            if (entry.kind === "video") {
+              const vid = entry.att;
+              const { thumbSrc, rawSrc, fallbackRawSrc, deferSrc } = resolveAttachmentUrls(vid, cwd);
+              const videoSrc = rawSrc || fallbackRawSrc || thumbSrc;
+              if (!videoSrc && !vid.poster) return "";
+              const alt = vid.name || wb.attachmentKindVideo || "Video";
+              const extUpper = extractAttachmentExt(vid.name || vid.path || "").replace(/^\./, "").toUpperCase();
+              const fmtLabel = /^(?:MP4|MOV|WEBM|MKV|AVI|M4V|OGV|3GP)$/.test(extUpper)
+                ? extUpper
+                : wb.attachmentKindVideo || "VIDEO";
+              const posterUrl = /^data:image\//i.test(String(vid.poster || "")) ? String(vid.poster) : "";
+              const videoFrameSrc = videoSrc && !/^(?:blob:|data:)/i.test(videoSrc) && !/#/.test(videoSrc)
+                ? `${videoSrc}#t=0.001`
+                : videoSrc;
+              const innerMedia = posterUrl
+                ? `<img class="turn-user-att-thumb" data-img-state="loaded" src="${esc(posterUrl)}" alt="${esc(alt)}" loading="lazy" decoding="async" />`
+                : videoSrc && !deferSrc
+                ? `<video class="turn-user-att-thumb turn-user-att-video" src="${esc(videoFrameSrc)}" preload="metadata" muted playsinline disablepictureinpicture aria-hidden="true"></video>`
+                : `<span class="turn-user-att-video-fallback" aria-hidden="true">${ICONS.fileVideo}</span>`;
+              return `<button type="button" class="turn-user-att-img-btn turn-user-att-video-btn" data-action="preview-user-video" data-path="${esc(vid.path || "")}" data-src="${esc(videoSrc)}" data-fallback-raw-src="${esc(fallbackRawSrc || "")}" data-poster="${esc(posterUrl)}" data-alt="${esc(alt)}" title="${esc(alt)}" aria-label="${esc(alt)}">${innerMedia}<span class="turn-user-att-play-badge" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><path d="M8 5v14l11-7z"/></svg></span><span class="turn-user-att-video-badge" aria-hidden="true">${esc(fmtLabel)}</span></button>`;
+            }
+            const img = entry.att;
             const { thumbSrc, rawSrc, fallbackThumbSrc, fallbackRawSrc, deferSrc } = resolveAttachmentUrls(img, cwd);
             if (!thumbSrc) return "";
             const alt = img.name || wb.attachmentKindImage || "Image";
@@ -31252,8 +31311,12 @@ function renderModalsMarkup() {
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
           </div>
           <div class="modal-body lightbox-modal-body">
-            <div class="lightbox-stage" id="lightbox-stage">
-              <img class="lightbox-img" id="lightbox-img" src="${esc(img.src)}" alt="${esc(img.alt || "")}" draggable="false" />
+            <div class="lightbox-stage${img.kind === "video" ? " is-video" : ""}" id="lightbox-stage">
+              ${
+                img.kind === "video"
+                  ? `<video class="lightbox-img lightbox-video" id="lightbox-img" src="${esc(img.src)}" controls autoplay playsinline preload="metadata"${img.poster ? ` poster="${esc(img.poster)}"` : ""}></video>`
+                  : `<img class="lightbox-img" id="lightbox-img" src="${esc(img.src)}" alt="${esc(img.alt || "")}" draggable="false" />`
+              }
             </div>
           </div>
           <div class="modal-foot lightbox-toolbar">
@@ -37976,6 +38039,31 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "preview-user-video") {
+    const videoPath = actionEl.dataset.path || "";
+    const videoSrc = actionEl.dataset.src || actionEl.dataset.fallbackRawSrc || "";
+    const fallbackRawSrc = actionEl.dataset.fallbackRawSrc || "";
+    const poster = actionEl.dataset.poster || "";
+    const alt = actionEl.dataset.alt || wbCopy().attachmentKindVideo || "Video";
+    if (!isDrawerRightViewport() && !state.activeRoomId && videoPath) {
+      await openWorkspaceFile(videoPath, "", { openRightPanel: true });
+      return;
+    }
+    const effectiveSrc = videoSrc || fallbackRawSrc;
+    if (effectiveSrc) {
+      const resolvedSrc = /^(?:blob:|data:)/i.test(effectiveSrc) ? effectiveSrc : resolveApiUrl(effectiveSrc);
+      openLightboxImage({
+        kind: "video",
+        src: resolvedSrc,
+        rawSrc: resolvedSrc,
+        alt,
+        path: videoPath,
+        poster,
+      });
+    }
+    return;
+  }
+
   if (action === "lightbox-zoom-in") {
     adjustLightboxZoom(1.35);
     return;
@@ -42410,9 +42498,27 @@ document.addEventListener(
 // Global drag-and-drop is handled by dropIntakeCtl (src/ui/public/drop-intake.js).
 
 // ---- Session Title Hover Tooltip & Inline Rename ----
+const titleTooltipFinePointer =
+  typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(hover: hover) and (pointer: fine)")
+    : null;
 let titleTooltipEl = null;
 let titleTooltipTimer = null;
 let titleTooltipTarget = null;
+
+function isTitleTooltipTargetVisible(el) {
+  if (!el || !document.body.contains(el)) return false;
+  if (typeof el.checkVisibility === "function") {
+    try {
+      if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    } catch {}
+  }
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return false;
+  if (rect.right <= 0 || rect.left >= window.innerWidth) return false;
+  if (rect.bottom <= 0 || rect.top >= window.innerHeight) return false;
+  return true;
+}
 
 function hideTitleTooltip() {
   if (titleTooltipTimer) {
@@ -42442,7 +42548,8 @@ function isTitleOverflowing(el) {
 }
 
 function showTitleTooltipFor(el) {
-  if (!el || !document.body.contains(el)) return;
+  if (titleTooltipFinePointer && !titleTooltipFinePointer.matches) return;
+  if (!isTitleTooltipTargetVisible(el)) return;
   const full = String(el.dataset.fullTitle || "").trim();
   const orig = String(el.dataset.originalTitle || "").trim();
   const hasOrigDiff = Boolean(orig && orig !== full);
@@ -42473,8 +42580,10 @@ function showTitleTooltipFor(el) {
 }
 
 document.addEventListener("mouseover", (e) => {
+  if (titleTooltipFinePointer && !titleTooltipFinePointer.matches) return;
+  if (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return;
   const el = e.target instanceof Element ? e.target.closest(".session-title[data-full-title], .detail-title[data-full-title]") : null;
-  if (!el) return;
+  if (!el || !isTitleTooltipTargetVisible(el)) return;
   if (titleTooltipTarget === el) return;
   hideTitleTooltip();
   titleTooltipTarget = el;
@@ -42494,6 +42603,13 @@ document.addEventListener("mouseout", (e) => {
 
 document.addEventListener("scroll", hideTitleTooltip, true);
 document.addEventListener("pointerdown", hideTitleTooltip, true);
+document.addEventListener("touchstart", hideTitleTooltip, true);
+document.addEventListener("click", hideTitleTooltip, true);
+window.addEventListener("resize", hideTitleTooltip);
+window.addEventListener("blur", hideTitleTooltip);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) hideTitleTooltip();
+});
 
 function findSessionTitleTarget(id, deviceId = "") {
   const cleanDev = String(deviceId || state.sessionMenuDeviceId || "").trim();
@@ -43371,7 +43487,16 @@ function bindInstantTooltips() {
     el.style.left = "0px";
     el.style.top = "0px";
     const tr = target.getBoundingClientRect();
-    if (tr.width <= 0 || tr.height <= 0) return;
+    if (
+      tr.width <= 0 ||
+      tr.height <= 0 ||
+      tr.right <= 0 ||
+      tr.left >= window.innerWidth ||
+      tr.bottom <= 0 ||
+      tr.top >= window.innerHeight
+    ) {
+      return;
+    }
     const tipRect = el.getBoundingClientRect();
     const gap = 7;
     let left = tr.left + (tr.width - tipRect.width) / 2;
