@@ -1907,6 +1907,7 @@ function applyBootSnapshotToState(snap, { routeDeviceId = "", hasPendingRoute = 
   }
   return Boolean(
     (snap.sessions && snap.sessions.length > 0) ||
+      (snap.botList && snap.botList.length > 0) ||
       snap.serverName ||
       snap.hostDeviceId
   );
@@ -8084,6 +8085,7 @@ async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "", { hasPendi
   render({ skipHistorySync: true });
 
   void refreshWebPeers({ silent: true, renderAfter: true });
+  void refreshBotList();
   const loaded = await loadCockpitData({ initial: true, targetId: state.selectedId });
   state.listLoading = false;
   if (loaded) {
@@ -11251,6 +11253,7 @@ async function bootstrap() {
     const authReady = await loginReadyPromise;
     if (!authReady || !state.authenticated) return false;
     initialBootstrapInFlight = true;
+    const parallelBotsPromise = isRemoteDeviceSelected() ? null : refreshBotList();
     let loaded = false;
     try {
       loaded = await loadCockpitData({ initial: true, targetId: state.selectedId });
@@ -11263,7 +11266,7 @@ async function bootstrap() {
     state.listLoading = false;
     state.bootCapsReady = true;
     if (!state.authenticated) return false;
-    if (state.authenticated) void refreshBotList();
+    if (!parallelBotsPromise && !isRemoteDeviceSelected()) void refreshBotList();
     if (loaded) {
       patchShellRegionsAfterSWR({
         syncHeaderMeta: true,
@@ -34366,11 +34369,24 @@ document.addEventListener("click", async (e) => {
   if (action === "open-external-bot-details") {
     const id = String(actionEl.dataset.botId || "");
     const bot = state.botList.find((item) => item.botId === id && item.runtimeKind === "external");
-    if (!bot || !state.externalBotCaps || isRemoteDeviceSelected()) return;
+    if (!bot || isRemoteDeviceSelected()) return;
+    if (!state.externalBotCaps) {
+      try {
+        const capRes = await apiFetch("/api/ui/bots/external/capabilities", { timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS });
+        state.externalBotCaps = capRes?.ok ? externalBotCapabilities(capRes.data) : null;
+      } catch {
+        state.externalBotCaps = null;
+      }
+    }
+    if (!state.externalBotCaps || isRemoteDeviceSelected()) {
+      pushToast(roomCopy().externalBotError || "Action failed", true);
+      return;
+    }
     stopExternalBotDetailPoll();
     const detail = { id, name: bot.name || id, loading: true, status: "", online: null, transports: [], tools: [], rooms: null, guide: "", expiresAt: null };
     state.externalBotCreate = null;
     state.externalBotDetail = detail;
+    state.botManagerOpen = true;
     render({ skipHistorySync: true });
     await refreshExternalBotDetail(detail);
     scheduleExternalBotDetailPoll();

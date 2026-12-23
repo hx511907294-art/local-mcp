@@ -286,13 +286,21 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         let extMap = null;
         let extInboxMap = null;
         let extAdapter = null;
+        let extTransportsMap = null;
         if (typeof getExternalBotAdapter === "function" && rawBots.some((b) => b.runtimeKind === "external")) {
           try {
             extAdapter = await getExternalBotAdapter();
-            const extList = await extAdapter?.listBots?.();
-            if (Array.isArray(extList)) extMap = new Map(extList.map((item) => [item.botId, item]));
-            const inboxMap = extAdapter?.latestInboxStates?.();
-            if (inboxMap instanceof Map) extInboxMap = inboxMap;
+            if (typeof extAdapter?.listBotsWithInbox === "function") {
+              const snapshot = await extAdapter.listBotsWithInbox();
+              if (Array.isArray(snapshot?.identities)) extMap = new Map(snapshot.identities.map((item) => [item.botId, item]));
+              if (snapshot?.inboxStates instanceof Map) extInboxMap = snapshot.inboxStates;
+              if (snapshot?.contactTransportsByBot instanceof Map) extTransportsMap = snapshot.contactTransportsByBot;
+            } else {
+              const extList = await extAdapter?.listBots?.();
+              if (Array.isArray(extList)) extMap = new Map(extList.map((item) => [item.botId, item]));
+              const inboxMap = extAdapter?.latestInboxStates?.();
+              if (inboxMap instanceof Map) extInboxMap = inboxMap;
+            }
           } catch {}
         }
         const bots = rawBots.map((bot) => {
@@ -318,7 +326,11 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           const listed = { ...bot, runtime, avatarState, lastActiveAt };
           if (bot.runtimeKind !== "external") return listed;
           let transports = [];
-          try { transports = typeof extAdapter?.contactTransports === "function" ? extAdapter.contactTransports(bot.botId) : []; } catch {}
+          if (extTransportsMap instanceof Map) {
+            transports = extTransportsMap.get(bot.botId) || [];
+          } else {
+            try { transports = typeof extAdapter?.contactTransports === "function" ? extAdapter.contactTransports(bot.botId) : []; } catch {}
+          }
           return attachExternalContactProfile(listed, { source: bot.source, transports });
         });
         bots.sort((a, b) => (b.lastActiveAt - a.lastActiveAt) || String(a.name || "").localeCompare(String(b.name || "")) || String(a.botId || "").localeCompare(String(b.botId || "")));
