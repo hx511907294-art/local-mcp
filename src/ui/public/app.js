@@ -30182,7 +30182,7 @@ function renderModalsMarkup() {
     const canPreservePermission = Boolean(d?.botId && d.originalEngine === engine);
     return `
       <div class="modal-backdrop" data-action="close-modals">
-        <div class="modal-card room-modal-card room-modal-wide${d && !d.botId && !chat && !external && !externalDetail && state.botCreateView === "templates" ? " is-bot-templates-modal" : ""}" id="bot-manager-modal" data-stop-prop="1" role="dialog" aria-modal="true" ${(external || externalDetail) ? `aria-label="${esc(externalDetail?.name || c.externalBotCreate)}"` : ""}>
+        <div class="modal-card room-modal-card room-modal-wide${d && !d.botId && !chat && !external && !externalDetail ? (state.botCreateView === "templates" ? " is-bot-templates-modal" : state.botCreateView === "import" ? " is-bot-import-modal" : "") : ""}" id="bot-manager-modal" data-stop-prop="1" role="dialog" aria-modal="true" ${(external || externalDetail) ? `aria-label="${esc(externalDetail?.name || c.externalBotCreate)}"` : ""}>
           <div class="modal-head hg-hatch"><div class="modal-head-left"><h3 class="modal-title">${esc(externalDetail?.name || (external ? c.externalBotCreate : chat ? chat.name : d ? (d.botId ? c.botEdit || "Edit Bot" : state.botCreateView === "import" ? c.botImportTitle || "Import a bot" : state.botCreateView === "templates" ? c.botBrowseTemplates || "Browse 24 templates" : c.botCreate || "Create Bot") : c.botsTitle || "My Bots"))}</h3></div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(c.cancelBtn || "Cancel")}" ${state.botSaving ? "disabled" : ""}>${ICONS.close}</button>
           </div>
@@ -30260,24 +30260,62 @@ function renderModalsMarkup() {
               <button type="button" class="btn btn-compact${createView === "import" ? " btn-gold" : ""}" data-action="bot-create-view" data-view="import">${esc(c.botImportBtn || "Import from another app")}</button>
             </div>` : "";
             if (isCreating && createView === "import") {
-              const imp = state.botImportState || { sources: [], exportPrompt: "", folderPath: "", botName: "", app: "export", plan: null, loading: false };
-              const sourcesHtml = (imp.sources || []).length
-                ? (imp.sources || []).flatMap((src) => (src.bots || []).map((b) => `<button type="button" class="bot-tpl-card" data-action="bot-import-pick-source" data-app="${esc(src.app)}" data-path="${esc(b.absolutePath)}" data-name="${esc(b.name)}"><strong>${esc(b.name)}</strong><span class="bot-tpl-card-line">${esc(src.app)} · ${esc(b.path)}${b.importedAs ? ` (imported as ${esc(b.importedAs.name)})` : ""}</span></button>`)).join("")
-                : `<div class="field-hint">${esc(c.botImportScanEmpty || "No OpenClaw, Hermes, or OpenBot bots found on this computer")}</div>`;
+              const imp = state.botImportState || { sourceTab: "agent", registerMode: "bot", sources: [], exportPrompt: "", folderPath: "", botName: "", app: "export", plan: null, loading: false };
+              const sourceTab = imp.sourceTab === "folder" ? "folder" : "agent";
+              const registerMode = imp.registerMode === "session" || imp.registerMode === "external" ? imp.registerMode : "bot";
+              const canExternal = Boolean(state.externalBotCaps) && !isRemoteDeviceSelected();
+              const foundBots = (imp.sources || []).flatMap((src) => (src.bots || []).map((b) => ({ src, b })));
+              const sourcesHtml = foundBots.length
+                ? `<div class="field-group bot-import-sources">${foundBots.map(({ src, b }) => `<button type="button" class="bot-tpl-card" data-action="bot-import-pick-source" data-app="${esc(src.app)}" data-path="${esc(b.absolutePath)}" data-name="${esc(b.name)}"><strong>${esc(b.name)}</strong><span class="bot-tpl-card-line">${esc(src.app)} · ${esc(b.path)}${b.importedAs ? ` (imported as ${esc(b.importedAs.name)})` : ""}</span></button>`).join("")}</div>`
+                : "";
               const planHtml = imp.plan ? `<div class="bot-import-plan" data-import-plan="1">
                 <strong>${esc(imp.plan.name)} (${esc(imp.plan.appLabel || imp.plan.app)})</strong>
                 ${(imp.plan.items || []).map((it) => `<div class="bot-import-item is-${esc(it.group)}"><span class="bot-tpl-chip">${esc(it.group)}</span> <strong>${esc(it.what)}</strong>${it.to ? ` -> ${esc(it.to)}` : ""}: ${esc(it.why)}</div>`).join("")}
               </div>` : "";
+              const modeSegHtml = `<div class="bot-import-seg is-2col" role="tablist" aria-label="${esc(c.botImportTitle || "Import or register Bot")}">
+                <button type="button" class="btn btn-compact bot-import-seg-btn${sourceTab === "agent" ? " is-active" : ""}" role="tab" aria-selected="${sourceTab === "agent"}" data-action="bot-import-source-tab" data-tab="agent">${esc(c.botImportModeAgent || "Let agent register")}</button>
+                <button type="button" class="btn btn-compact bot-import-seg-btn${sourceTab === "folder" ? " is-active" : ""}" role="tab" aria-selected="${sourceTab === "folder"}" data-action="bot-import-source-tab" data-tab="folder">${esc(c.botImportModeFolder || "Export folder")}</button>
+              </div>`;
+              if (sourceTab === "agent") {
+                const regHint = registerMode === "session"
+                  ? (c.botImportRegHintSession || "Send to a session on this device's LocalMCP network")
+                  : registerMode === "external"
+                    ? (canExternal
+                      ? (c.botImportRegHintExternal || "Create a 15-minute pairing guide for an external agent")
+                      : (c.botImportRegHintExternalUnavailable || "Enable external Bots on this device first"))
+                    : (c.botImportRegHintBot || "Send to an agent on this device's LocalMCP network");
+                const footPrimaryHtml = registerMode === "external"
+                  ? `<button type="button" class="btn btn-gold" data-action="bot-import-open-external"${canExternal ? "" : " disabled"}>${esc(c.botImportRegExternalBtn || "Create pairing")}</button>`
+                  : `<button type="button" class="btn btn-gold" data-action="bot-import-copy-register">${esc(c.botImportRegCopyBtn || "Copy prompt")}</button>`;
+                return `<div class="modal-body bot-import-body">
+                  ${modeSwitchHtml}
+                  ${modeSegHtml}
+                  <div class="bot-import-seg is-3col" role="radiogroup" aria-label="${esc(c.botImportModeAgent || "Let agent register")}">
+                    <button type="button" class="btn btn-compact bot-import-seg-btn${registerMode === "bot" ? " is-active" : ""}" role="radio" aria-checked="${registerMode === "bot"}" data-action="bot-import-register-mode" data-mode="bot">${esc(c.botImportRegScopeBot || "Saved Bot")}</button>
+                    <button type="button" class="btn btn-compact bot-import-seg-btn${registerMode === "session" ? " is-active" : ""}" role="radio" aria-checked="${registerMode === "session"}" data-action="bot-import-register-mode" data-mode="session">${esc(c.botImportRegScopeSession || "This session")}</button>
+                    <button type="button" class="btn btn-compact bot-import-seg-btn${registerMode === "external" ? " is-active" : ""}" role="radio" aria-checked="${registerMode === "external"}" data-action="bot-import-register-mode" data-mode="external">${esc(c.botImportRegScopeExternal || "External pair")}</button>
+                  </div>
+                  <div class="field-hint bot-import-hint" role="note">${esc(regHint)}</div>
+                </div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals">${esc(c.cancelBtn || "Cancel")}</button>${footPrimaryHtml}</div>`;
+              }
+              const folderFootHtml = imp.plan
+                ? `<button type="button" class="btn" data-action="bot-import-plan">${esc(c.botImportRegenerateBtn || "Refresh plan")}</button><button type="button" class="btn btn-gold" data-action="bot-import-apply">${esc(c.botImportApplyBtn || "Approve import")}</button>`
+                : `<button type="button" class="btn btn-gold" data-action="bot-import-plan">${esc(c.botImportPlanBtn || "Preview plan")}</button>`;
               return `<div class="modal-body bot-import-body">
                 ${modeSwitchHtml}
-                <div class="field-group"><span class="field-label">${esc(c.botImportTitle || "Import a bot")}</span>${sourcesHtml}</div>
-                <div class="field-group"><label class="field-label" for="bot-import-folder">${esc(c.botImportExportHint || "Or pick an export folder. Key and login files are skipped.")}</label>
-                  <div class="bot-engine-row"><input class="field-input" id="bot-import-folder" value="${esc(imp.folderPath || "")}" placeholder="/path/to/bot-export" /><button type="button" class="btn btn-compact" data-action="bot-import-copy-prompt">${esc(c.botImportCopyPrompt || "Copy export prompt")}</button></div>
+                ${modeSegHtml}
+                ${sourcesHtml}
+                <div class="field-group">
+                  <div class="bot-import-label-row">
+                    <label class="field-label" for="bot-import-folder">${esc(c.botImportFolderLabel || "Export folder")}</label>
+                    <button type="button" class="btn btn-ghost btn-compact bot-import-inline-action" data-action="bot-import-copy-prompt">${esc(c.botImportCopyPrompt || "Copy prompt")}</button>
+                  </div>
+                  <input class="field-input" id="bot-import-folder" value="${esc(imp.folderPath || "")}" placeholder="/path/to/bot-export" />
+                  <div class="field-hint bot-import-hint">${esc(c.botImportExportHint || "Keys and login files are skipped")}</div>
                 </div>
                 <div class="field-group"><label class="field-label" for="bot-import-name">${esc(c.botName || "Bot name")}</label><input class="field-input" id="bot-import-name" value="${esc(imp.botName || "")}" /></div>
-                <button type="button" class="btn" data-action="bot-import-plan">${esc(c.botImportPlanBtn || "Preview import plan")}</button>
                 ${planHtml}
-              </div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals">${esc(c.cancelBtn || "Cancel")}</button>${imp.plan ? `<button type="button" class="btn btn-gold" data-action="bot-import-apply">${esc(c.botImportApplyBtn || "Approve import (schedules paused)")}</button>` : ""}</div>`;
+              </div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals">${esc(c.cancelBtn || "Cancel")}</button>${folderFootHtml}</div>`;
             }
             if (isCreating && createView === "templates") {
               const cats = ["all", "coding", "releases", "support", "planning", "ops", "personal"];
@@ -34638,16 +34676,25 @@ document.addEventListener("click", async (e) => {
       })();
     }
     if (state.botCreateView === "import") {
+      if (!state.botImportState) {
+        state.botImportState = { sourceTab: "agent", registerMode: "bot", sources: [], exportPrompt: "", folderPath: "", botName: "", app: "export", plan: null };
+      }
       void (async () => {
         try {
           const res = await apiFetch("/api/ui/bots/import/sources");
-          if (res.ok) {
+          if (res.ok && state.botManagerOpen && state.botCreateView === "import") {
             state.botImportState = {
-              ...(state.botImportState || { folderPath: "", botName: "", app: "export", plan: null }),
+              sourceTab: "agent",
+              registerMode: "bot",
+              folderPath: "",
+              botName: "",
+              app: "export",
+              plan: null,
+              ...(state.botImportState || {}),
               sources: Array.isArray(res.data?.sources) ? res.data.sources : [],
               exportPrompt: String(res.data?.exportPrompt || ""),
             };
-            if (state.botManagerOpen && state.botCreateView === "import") render({ skipHistorySync: true });
+            render({ skipHistorySync: true });
           }
         } catch {}
       })();
@@ -34705,22 +34752,129 @@ document.addEventListener("click", async (e) => {
   if (action === "bot-import-open") {
     state.botCreateView = "import";
     state.botEditor = { name: "", purpose: "", permissions: { engineModes: {} }, avatar: seedBotAvatar(""), avatarUrl: "", avatarDirty: false };
-    state.botImportState = { sources: [], exportPrompt: "", folderPath: "", botName: "", app: "export", plan: null };
+    state.botImportState = { sourceTab: "agent", registerMode: "bot", sources: [], exportPrompt: "", folderPath: "", botName: "", app: "export", plan: null };
     state.botManagerOpen = true;
     render({ skipHistorySync: true });
     try {
       const res = await apiFetch("/api/ui/bots/import/sources");
-      if (res.ok) {
-        state.botImportState.sources = Array.isArray(res.data?.sources) ? res.data.sources : [];
-        state.botImportState.exportPrompt = String(res.data?.exportPrompt || "");
-        if (state.botManagerOpen && state.botCreateView === "import") render({ skipHistorySync: true });
+      if (res.ok && state.botManagerOpen && state.botCreateView === "import" && state.botImportState) {
+        state.botImportState = {
+          ...state.botImportState,
+          sources: Array.isArray(res.data?.sources) ? res.data.sources : [],
+          exportPrompt: String(res.data?.exportPrompt || ""),
+        };
+        render({ skipHistorySync: true });
       }
     } catch {}
     return;
   }
 
+  if (action === "bot-import-source-tab") {
+    const tab = String(actionEl.dataset.tab || "agent") === "folder" ? "folder" : "agent";
+    state.botImportState = {
+      registerMode: "bot",
+      sources: [],
+      exportPrompt: "",
+      folderPath: "",
+      botName: "",
+      app: "export",
+      plan: null,
+      ...(state.botImportState || {}),
+      sourceTab: tab,
+    };
+    render({ skipHistorySync: true });
+    return;
+  }
+
+  if (action === "bot-import-register-mode") {
+    const raw = String(actionEl.dataset.mode || "bot");
+    const mode = raw === "session" || raw === "external" ? raw : "bot";
+    state.botImportState = {
+      sourceTab: "agent",
+      sources: [],
+      exportPrompt: "",
+      folderPath: "",
+      botName: "",
+      app: "export",
+      plan: null,
+      ...(state.botImportState || {}),
+      registerMode: mode,
+    };
+    render({ skipHistorySync: true });
+    if (mode === "external" && !state.externalBotCaps && !isRemoteDeviceSelected()) {
+      void (async () => {
+        try {
+          const capRes = await apiFetch("/api/ui/bots/external/capabilities", { timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS });
+          if (capRes?.ok) {
+            state.externalBotCaps = externalBotCapabilities(capRes.data);
+            if (state.botManagerOpen && state.botCreateView === "import" && state.botImportState?.registerMode === "external") {
+              render({ skipHistorySync: true });
+            }
+          }
+        } catch {}
+      })();
+    }
+    return;
+  }
+
+  if (action === "bot-import-copy-register") {
+    const c = roomCopy();
+    const mode = state.botImportState?.registerMode === "session" ? "session" : "bot";
+    const deviceLabel = String(getCurrentHostUpdateDeviceName() || c.botRunsOnThisComputer || "this device").trim() || "this device";
+    const tpl = mode === "session"
+      ? (c.botImportRegPromptSession || "Confirm you are connected to the LocalMCP network on device \"{device}\", then call agent_register to register this active session (include agent_id, role, workspace, and delivery_mode). Never include passwords, API keys, tokens, or cookies.")
+      : (c.botImportRegPromptBot || "Confirm you are connected to the LocalMCP network on device \"{device}\", then call bot_create to register yourself as a saved Bot (include name, cwd, soul, memory, and optional avatar). Never include passwords, API keys, tokens, or cookies. If bot_create is unavailable, report that directly.");
+    const text = tpl.replaceAll("{device}", deviceLabel);
+    if (await copyPlainText(text)) {
+      pushToast(c.botImportCopiedToast || c.botCopiedEngineConfigToast || "Copied");
+    }
+    return;
+  }
+
+  if (action === "bot-import-open-external") {
+    if (isRemoteDeviceSelected() || state.botSaving) return;
+    if (!state.externalBotCaps) {
+      try {
+        const capRes = await apiFetch("/api/ui/bots/external/capabilities", { timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS });
+        state.externalBotCaps = capRes?.ok ? externalBotCapabilities(capRes.data) : null;
+      } catch {
+        state.externalBotCaps = null;
+      }
+    }
+    if (!state.externalBotCaps) {
+      pushToast(roomCopy().botImportRegHintExternalUnavailable || "Enable external Bots on this device first", true);
+      render({ skipHistorySync: true });
+      return;
+    }
+    stopExternalBotDetailPoll();
+    state.botEditor = null;
+    state.botChat = null;
+    state.botImportState = null;
+    state.externalBotDetail = null;
+    const defaultName = roomCopy().externalBotExternal || "External Bot";
+    state.externalBotCreate = {
+      requestId: createClientMsgId(),
+      guide: "",
+      uncertain: false,
+      name: defaultName,
+      avatar: seedBotAvatar(defaultName),
+      avatarUrl: "",
+      avatarDirty: false,
+      defaultCwd: state.activeDetail?.cwd || state.createCwd || getCreateProjectOptions()[0]?.path || "",
+      soul: "",
+      memory: "",
+    };
+    render({ skipHistorySync: true });
+    document.getElementById("external-bot-name")?.focus();
+    return;
+  }
+
   if (action === "bot-import-pick-source") {
     state.botImportState = {
+      sourceTab: "folder",
+      registerMode: "bot",
+      sources: [],
+      exportPrompt: "",
       ...(state.botImportState || {}),
       app: String(actionEl.dataset.app || "export"),
       folderPath: String(actionEl.dataset.path || ""),
@@ -34732,22 +34886,27 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "bot-import-copy-prompt") {
-    const text = state.botImportState?.exportPrompt || "";
-    if (text) {
-      await copyPlainText(text);
-      pushToast(roomCopy().botCopiedEngineConfigToast || "Copied");
+    const c = roomCopy();
+    const text = String(c.botImportExportPrompt || state.botImportState?.exportPrompt || "").trim();
+    if (text && await copyPlainText(text)) {
+      pushToast(c.botImportCopiedToast || c.botCopiedEngineConfigToast || "Copied");
     }
     return;
   }
 
   if (action === "bot-import-plan") {
-    const folderPath = String(document.getElementById("bot-import-folder")?.value || state.botImportState?.folderPath || "").trim();
+    const folderInp = document.getElementById("bot-import-folder");
+    const folderPath = String(folderInp?.value || state.botImportState?.folderPath || "").trim();
     const botName = String(document.getElementById("bot-import-name")?.value || state.botImportState?.botName || "").trim();
-    if (!folderPath) { pushToast("Import folder path is required.", true); return; }
+    if (!folderPath) {
+      pushToast("Import folder path is required.", true);
+      folderInp?.focus({ preventScroll: true });
+      return;
+    }
     const app = state.botImportState?.app || "export";
     const res = await apiFetch("/api/ui/bots/import/plan", { method: "POST", body: JSON.stringify({ app, folderPath, botName }) });
     if (res.ok && res.data?.plan) {
-      state.botImportState = { ...(state.botImportState || {}), app, folderPath, botName: res.data.plan.name || botName, plan: res.data.plan };
+      state.botImportState = { ...(state.botImportState || {}), sourceTab: "folder", app, folderPath, botName: res.data.plan.name || botName, plan: res.data.plan };
       render({ skipHistorySync: true });
     } else pushToast(res.data?.error || "Failed to generate import plan", true);
     return;
@@ -38891,6 +39050,29 @@ document.addEventListener("input", async (e) => {
     if (nextInp) {
       nextInp.focus({ preventScroll: true });
       try { nextInp.setSelectionRange(caret, caret); } catch {}
+    }
+    return;
+  }
+  if (e.target.id === "bot-import-folder" || e.target.id === "bot-import-name") {
+    if (!state.botImportState) {
+      state.botImportState = { sourceTab: "folder", registerMode: "bot", sources: [], exportPrompt: "", folderPath: "", botName: "", app: "export", plan: null };
+    }
+    if (e.target.id === "bot-import-folder") {
+      const hadPlan = Boolean(state.botImportState.plan);
+      state.botImportState.folderPath = e.target.value;
+      state.botImportState.app = "export";
+      state.botImportState.plan = null;
+      if (hadPlan) {
+        const caret = e.target.selectionStart ?? e.target.value.length;
+        render({ skipHistorySync: true });
+        const nextInp = document.getElementById("bot-import-folder");
+        if (nextInp) {
+          nextInp.focus({ preventScroll: true });
+          try { nextInp.setSelectionRange(caret, caret); } catch {}
+        }
+      }
+    } else {
+      state.botImportState.botName = e.target.value;
     }
     return;
   }
