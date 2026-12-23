@@ -20689,7 +20689,8 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       chevronIcon: ICONS.chevronDown || "",
       label: wbCopy().skillPickerTitle || "Skills",
     });
-    const collapsible = shouldCollapseUserMessage(userBodyText);
+    const isInboundCollab = Boolean(item.inboundCollab);
+    const collapsible = shouldCollapseUserMessage(userBodyText, { isInboundCollab });
     const userMsgKey = getUserMessageCollapseKey(detailId, item, idx);
     const userSig = hashTextFnv1a(
       `${rawText}\0${mergedSkills.map((s) => `${s.name}|${s.path}|${s.description}`).join("\x1f")}`
@@ -27412,7 +27413,8 @@ function patchTimelineIncremental(
       const nextSig = hashTextFnv1a(
         `${nextRawText}\0${nextMergedSkills.map((s) => `${s.name}|${s.path}|${s.description}`).join("\x1f")}`
       );
-      const nextCollapsible = shouldCollapseUserMessage(nextText);
+      const nextIsInboundCollab = Boolean(item.inboundCollab);
+      const nextCollapsible = shouldCollapseUserMessage(nextText, { isInboundCollab: nextIsInboundCollab });
       const nextKey = getUserMessageCollapseKey(detail.id, item, idx);
       if (optStateChanged) {
         const prevKey = existingEl.querySelector(".turn-user-bubble")?.dataset?.userMsgKey || "";
@@ -27426,6 +27428,7 @@ function patchTimelineIncremental(
         }
       } else if (!hasActiveSelectionInside(existingEl)) {
         const bubble = existingEl.querySelector(".turn-user-bubble");
+        const curIsInboundCollab = existingEl.classList.contains("has-inbound-collab");
         const curSig = bubble?.dataset?.userSig || "";
         const curCollapsible = Boolean(bubble?.classList.contains("is-collapsible"));
         const curKey = bubble?.dataset?.userMsgKey || "";
@@ -27433,6 +27436,7 @@ function patchTimelineIncremental(
         const curExpanded = Boolean(bubble?.classList.contains("is-expanded"));
         if (
           !bubble ||
+          curIsInboundCollab !== nextIsInboundCollab ||
           curSig !== nextSig ||
           curCollapsible !== nextCollapsible ||
           (nextCollapsible && curKey !== nextKey)

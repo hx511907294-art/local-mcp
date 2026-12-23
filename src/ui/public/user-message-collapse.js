@@ -1,7 +1,12 @@
 export const USER_MSG_COLLAPSE_MAX_LINES = 10;
 export const USER_MSG_COLLAPSE_MAX_CHARS = 480;
+export const INBOUND_COLLAB_COLLAPSE_MAX_LINES = 3;
+export const INBOUND_COLLAB_COLLAPSE_MAX_CHARS = 160;
 
-export function analyzeUserMessageCollapse(text) {
+export function analyzeMessageCollapse(
+  text,
+  { maxLines = USER_MSG_COLLAPSE_MAX_LINES, maxChars = USER_MSG_COLLAPSE_MAX_CHARS } = {}
+) {
   const normalized = String(text ?? "").replace(/\r\n?/g, "\n").replace(/\n+$/, "");
   if (!normalized) {
     return { shouldCollapse: false, lineCount: 0, charCount: 0 };
@@ -9,13 +14,30 @@ export function analyzeUserMessageCollapse(text) {
   const lineCount = normalized.split("\n").length;
   const charCount = normalized.length;
   return {
-    shouldCollapse: lineCount > USER_MSG_COLLAPSE_MAX_LINES || charCount > USER_MSG_COLLAPSE_MAX_CHARS,
+    shouldCollapse: lineCount > maxLines || charCount > maxChars,
     lineCount,
     charCount,
   };
 }
 
-export function shouldCollapseUserMessage(text) {
+export function analyzeUserMessageCollapse(text) {
+  return analyzeMessageCollapse(text, {
+    maxLines: USER_MSG_COLLAPSE_MAX_LINES,
+    maxChars: USER_MSG_COLLAPSE_MAX_CHARS,
+  });
+}
+
+export function analyzeInboundCollabCollapse(text) {
+  return analyzeMessageCollapse(text, {
+    maxLines: INBOUND_COLLAB_COLLAPSE_MAX_LINES,
+    maxChars: INBOUND_COLLAB_COLLAPSE_MAX_CHARS,
+  });
+}
+
+export function shouldCollapseUserMessage(text, options = {}) {
+  if (options && options.isInboundCollab) {
+    return analyzeInboundCollabCollapse(text).shouldCollapse;
+  }
   return analyzeUserMessageCollapse(text).shouldCollapse;
 }
 

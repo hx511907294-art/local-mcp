@@ -2635,13 +2635,18 @@ test("long user message auto-collapse thresholds, stable keys, trilingual copy, 
   const {
     USER_MSG_COLLAPSE_MAX_LINES,
     USER_MSG_COLLAPSE_MAX_CHARS,
+    INBOUND_COLLAB_COLLAPSE_MAX_LINES,
+    INBOUND_COLLAB_COLLAPSE_MAX_CHARS,
     analyzeUserMessageCollapse,
+    analyzeInboundCollabCollapse,
     shouldCollapseUserMessage,
     getUserMessageCollapseKey,
   } = await import("../src/ui/public/user-message-collapse.js");
 
   assert.equal(USER_MSG_COLLAPSE_MAX_LINES, 10);
   assert.equal(USER_MSG_COLLAPSE_MAX_CHARS, 480);
+  assert.equal(INBOUND_COLLAB_COLLAPSE_MAX_LINES, 3);
+  assert.equal(INBOUND_COLLAB_COLLAPSE_MAX_CHARS, 160);
 
   assert.equal(shouldCollapseUserMessage(""), false);
   assert.equal(shouldCollapseUserMessage("short message"), false);
@@ -2649,6 +2654,15 @@ test("long user message auto-collapse thresholds, stable keys, trilingual copy, 
   assert.equal(shouldCollapseUserMessage("a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk"), true);
   assert.equal(shouldCollapseUserMessage("x".repeat(480)), false);
   assert.equal(shouldCollapseUserMessage("x".repeat(481)), true);
+
+  assert.equal(shouldCollapseUserMessage("", { isInboundCollab: true }), false);
+  assert.equal(shouldCollapseUserMessage("a\nb\nc\n\n", { isInboundCollab: true }), false);
+  assert.equal(shouldCollapseUserMessage("a\nb\nc\nd", { isInboundCollab: true }), true);
+  assert.equal(shouldCollapseUserMessage("x".repeat(160), { isInboundCollab: true }), false);
+  assert.equal(shouldCollapseUserMessage("x".repeat(161), { isInboundCollab: true }), true);
+  const inboundCrlf = analyzeInboundCollabCollapse("1\r\n2\r\n3\r\n4\r\n");
+  assert.equal(inboundCrlf.lineCount, 4);
+  assert.equal(inboundCrlf.shouldCollapse, true);
 
   const crlfInfo = analyzeUserMessageCollapse("1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n10\r\n11\r\n");
   assert.equal(crlfInfo.lineCount, 11);
@@ -2673,10 +2687,14 @@ test("long user message auto-collapse thresholds, stable keys, trilingual copy, 
 
   assert.match(appSrc, /data-action="toggle-user-msg"/);
   assert.match(appSrc, /expandedUserMessages/);
+  assert.match(appSrc, /shouldCollapseUserMessage\(userBodyText,\s*\{\s*isInboundCollab\s*\}\)/);
+  assert.match(appSrc, /shouldCollapseUserMessage\(nextText,\s*\{\s*isInboundCollab:\s*nextIsInboundCollab\s*\}\)/);
   assert.match(shareSrc, /data-action="toggle-user-msg"/);
   assert.match(shareSrc, /expandedUserMessages/);
   assert.match(cssSrc, /\.turn-user-bubble\.is-collapsed\s+\.turn-user-body-wrap\s*\{/);
   assert.match(cssSrc, /\.turn-user-toggle\s*\{/);
+  assert.match(cssSrc, /\.turn-user\.has-inbound-collab\s*\{[\s\S]*?align-self:\s*center;/);
+  assert.match(cssSrc, /\.turn-user\.has-inbound-collab\s+\.turn-user-bubble\.is-collapsed\s+\.turn-user-body-wrap\s*\{[\s\S]*?max-height:\s*calc\(1\.56em \* 3\);/);
 });
 
 test("sidebar session and room cards render compact icon-only status badges with tooltip and in-place sync", async () => {

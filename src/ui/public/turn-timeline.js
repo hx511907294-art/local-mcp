@@ -901,7 +901,7 @@ export function renderInboundCollabMarkup(inboundCollab, { UI_COPY, ICONS, engin
       <span class="collab-dir-label">${esc(cCopy.inbound || "From")}</span>
       <span class="collab-peer-title">${esc(inboundCollab.fromTitle || inboundCollab.fromRef || "Agent")}</span>
       ${eng}
-      ${detailId ? `<span class="collab-path" aria-hidden="true"></span><span>${esc(engineLabel(detailId.split(":")[0]))}</span>` : ""}
+      ${detailId ? `<span class="inbound-collab-target"><span class="collab-path" aria-hidden="true"></span><span>${esc(engineLabel(detailId.split(":")[0]))}</span></span>` : ""}
       ${jumpBtn}
     </div>
   `;
