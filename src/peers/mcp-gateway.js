@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
@@ -11,6 +11,7 @@ import { parseSessionReadRef } from "../agents/session-read.js";
 import { auditJsonByteLength } from "../core/audit.js";
 import { platformLabel } from "../core/config.js";
 import { corsHeaders, errorResult, okResult, sendJson } from "../core/protocol.js";
+import { safeEqualStr } from "../core/safe-equal.js";
 import { acceptWebSocketUpgrade, computeWebSocketAccept, encodeWsFrame } from "../core/ws-server.js";
 import { READONLY_COMPUTER_ACTIONS } from "../tools/computer.js";
 
@@ -53,13 +54,6 @@ function sendGatewayJson(res, statusCode, payload, extraHeaders = {}) {
   };
   res.writeHead(statusCode, headers);
   res.end(JSON.stringify(payload));
-}
-
-function safeEqualStr(a, b) {
-  const left = Buffer.from(String(a ?? ""), "utf8");
-  const right = Buffer.from(String(b ?? ""), "utf8");
-  if (left.length !== right.length) return false;
-  return timingSafeEqual(left, right);
 }
 
 function sanitizeSchemaToken(raw) {

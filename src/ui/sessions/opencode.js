@@ -1,5 +1,4 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
@@ -11,24 +10,13 @@ import {
   MAX_SESSIONS_PER_ENGINE,
   buildSessionSummary,
   foldTimelineItems,
+  getSqliteSync,
   normalizeToolStep,
   stripInjectedXml,
   summarizeTitle,
 } from "./io-cache.js";
 
 const PLATFORM = os.platform();
-const require = createRequire(import.meta.url);
-
-let cachedSqliteModule;
-function getSqliteSync() {
-  if (cachedSqliteModule !== undefined) return cachedSqliteModule;
-  try {
-    cachedSqliteModule = require("node:sqlite");
-  } catch {
-    cachedSqliteModule = null;
-  }
-  return cachedSqliteModule;
-}
 
 function parseJsonSafe(raw) {
   if (raw && typeof raw === "object") return raw;

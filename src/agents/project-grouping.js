@@ -2,18 +2,9 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const PLATFORM = os.platform();
+import { getSqliteSync } from "../core/sqlite.js";
 
-let cachedSqliteModule;
-function getSqliteSync() {
-  if (cachedSqliteModule !== undefined) return cachedSqliteModule;
-  try {
-    cachedSqliteModule = process.getBuiltinModule("node:sqlite");
-  } catch {
-    cachedSqliteModule = null;
-  }
-  return cachedSqliteModule;
-}
+const PLATFORM = os.platform();
 
 export function stripExtendedPathPrefix(rawPath) {
   const s = String(rawPath || "").trim();

@@ -1,6 +1,8 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { isTrustedMobileOrigin } from "../core/auth.js";
+import { readJsonBody } from "../core/protocol.js";
 import { normalizeHttpOrigin } from "../core/remote-links.js";
+import { safeEqualStr } from "../core/safe-equal.js";
 import { generatePeerToken, wsUrlToHttpOrigin } from "./store.js";
 
 const UI_COOKIE_NAME = "lmcp_ui_sess";
@@ -35,13 +37,6 @@ function sendPeerJson(res, statusCode, payload, extraHeaders = {}) {
     ...extraHeaders,
   });
   res.end(buf);
-}
-
-function safeEqualStr(a, b) {
-  const left = Buffer.from(String(a ?? ""), "utf8");
-  const right = Buffer.from(String(b ?? ""), "utf8");
-  if (left.length !== right.length) return false;
-  return timingSafeEqual(left, right);
 }
 
 function parseCookies(header) {
@@ -99,18 +94,6 @@ function clientIp(req) {
     .split(",")[0]
     .trim();
   return fwd || String(req?.socket?.remoteAddress || "unknown");
-}
-
-async function readJsonBody(req, maxBytes = 65536) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of req) {
-    total += chunk.length;
-    if (total > maxBytes) throw new RangeError("Request payload too large.");
-    chunks.push(chunk);
-  }
-  const raw = Buffer.concat(chunks).toString("utf8").trim();
-  return raw ? JSON.parse(raw) : {};
 }
 
 async function probeReachableOrigin(origin, expectedHubId = "", timeoutMs = 1500) {

@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import dgram from "node:dgram";
 import { EventEmitter } from "node:events";
 import { createServer as createHttpServer } from "node:http";
@@ -10,6 +10,7 @@ import {
   connectWebSocket,
   upgradeRawSocketAsWsClient,
 } from "../core/ws-server.js";
+import { safeEqualStr as safeStrEqual } from "../core/safe-equal.js";
 import { READONLY_COMPUTER_ACTIONS } from "../tools/computer.js";
 import {
   DISCOVERY_TYPE_REQ,
@@ -126,13 +127,6 @@ export function isIdempotentPeerRpc(rpcPayload) {
 const STREAM_FRAME_DATA = 0x01;
 const STREAM_FRAME_END = 0x02;
 const STREAM_FRAME_ERR = 0x03;
-
-function safeStrEqual(a, b) {
-  const left = Buffer.from(String(a ?? ""), "utf8");
-  const right = Buffer.from(String(b ?? ""), "utf8");
-  if (left.length !== right.length) return false;
-  return timingSafeEqual(left, right);
-}
 
 function cleanIpAddr(raw) {
   return String(raw || "").trim().replace(/^::ffff:/i, "");

@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -9,29 +8,18 @@ import { discoverMiMoLocations, discoverOpenCodeLocations } from "../agents/embe
 import { findActiveAntigravityHub, resolveAntigravityDaemonDir } from "../agents/providers/antigravity-transcript.js";
 import { createJsonlRpcProcess } from "../agents/providers/jsonl-rpc.js";
 import { buildSilentCliEnv, isAntigravityOfficialAcpOnly } from "../core/config.js";
+import { getSqliteSync } from "../core/sqlite.js";
 import { formatCreditsBalance, isPlaceholderModelName } from "./copy.js";
 import { listAllCodexRolloutFiles } from "./session-index.js";
 import { scanMiMoUsage, scanOpenCodeUsage } from "./sessions/opencode-usage-db.js";
 
 const execFileAsync = promisify(execFile);
-const require = createRequire(import.meta.url);
 const DEFAULT_PROBE_TIMEOUT_MS = 3500;
 export const DEFAULT_QUOTA_CACHE_TTL_MS = 300_000;
 export const DEFAULT_QUOTA_REFRESH_INTERVAL_MS = 300_000;
 export const DEFAULT_ENGINE_QUOTA_TIMEOUT_MS = 6_000;
 export const DEFAULT_AGY_QUOTA_TIMEOUT_MS = 12_000;
 export const DEFAULT_AGENT_LIST_QUOTA_WAIT_MS = 3_000;
-
-let cachedSqliteModule;
-function getSqliteSync() {
-  if (cachedSqliteModule !== undefined) return cachedSqliteModule;
-  try {
-    cachedSqliteModule = require("node:sqlite");
-  } catch {
-    cachedSqliteModule = null;
-  }
-  return cachedSqliteModule;
-}
 
 function hasNonEmptyString(val) {
   return typeof val === "string" && val.trim().length > 0;

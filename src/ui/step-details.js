@@ -1,19 +1,6 @@
 import { mkdirSync } from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
-
-const require = createRequire(import.meta.url);
-
-let cachedSqliteModule;
-function getSqliteSync() {
-  if (cachedSqliteModule !== undefined) return cachedSqliteModule;
-  try {
-    cachedSqliteModule = require("node:sqlite");
-  } catch {
-    cachedSqliteModule = null;
-  }
-  return cachedSqliteModule;
-}
+import { getSqliteSync } from "../core/sqlite.js";
 
 const THINKING_INLINE_LIMIT = 180;
 const COMMENTARY_INLINE_LIMIT = 1200;

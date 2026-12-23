@@ -10,18 +10,17 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
 import { childEnvironment } from "../../core/config.js";
+import { getSqliteSync } from "../../core/sqlite.js";
 import { killProcessTree, resolveCliInvocation } from "../process-utils.js";
 import { sanitizeSensitiveText } from "../store.js";
 import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMessage } from "../quota-signal.js";
 import { createTaskDiskLogger } from "../task-log.js";
 import { PLATFORM } from "./bin-resolve.js";
 
-const require = createRequire(import.meta.url);
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 const DEFAULT_TURN_TIMEOUT_MS = 10 * 60 * 1000;
 const BRIDGE_PROVIDER_ID = "localmcp-coding-plan-cli";
@@ -42,18 +41,6 @@ export function computeZCodeBuiltinRevision(builtinPath, builtinDoc) {
   if (!builtinPath || !Number.isFinite(rev)) return "";
   const pathHash = createHash("sha256").update(path.resolve(builtinPath)).digest("hex");
   return `zcode-builtin:${rev}:${pathHash}`;
-}
-
-let cachedSqliteSync;
-
-function getSqliteSync() {
-  if (cachedSqliteSync !== undefined) return cachedSqliteSync;
-  try {
-    cachedSqliteSync = require("node:sqlite");
-  } catch {
-    cachedSqliteSync = null;
-  }
-  return cachedSqliteSync;
 }
 
 function readJsonFileSafe(filePath) {

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { safeEqualStr } from "./safe-equal.js";
 import { classifyExtensionMedia, sniffWorkspaceFile } from "../ui/file-sniff.js";
 import { escHtml, parseFileLink, renderMarkdown } from "../ui/public/markdown.js";
 import { shouldCollapseUserMessage } from "../ui/public/user-message-collapse.js";
@@ -61,13 +62,6 @@ const MIME_BY_EXT = Object.freeze({
   ".m4a": "audio/mp4",
   ".flac": "audio/flac",
 });
-
-function safeEqualStr(a, b) {
-  const left = Buffer.from(String(a ?? ""), "utf8");
-  const right = Buffer.from(String(b ?? ""), "utf8");
-  if (left.length !== right.length) return false;
-  return timingSafeEqual(left, right);
-}
 
 function atomicWriteJson(filePath, data) {
   mkdirSync(path.dirname(filePath), { recursive: true });

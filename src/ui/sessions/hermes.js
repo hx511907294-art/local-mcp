@@ -10,22 +10,8 @@ import {
   getSqliteSync,
   normalizeToolStep,
   summarizeTitle,
+  toEpochMs,
 } from "./io-cache.js";
-
-function toEpochMs(val, fallback = 0) {
-  if (typeof val === "number" && Number.isFinite(val) && val > 0) {
-    return val < 1e12 ? Math.round(val * 1000) : Math.round(val);
-  }
-  if (typeof val === "string" && val.trim()) {
-    const num = Number(val);
-    if (Number.isFinite(num) && num > 0) {
-      return num < 1e12 ? Math.round(num * 1000) : Math.round(num);
-    }
-    const ms = Date.parse(val);
-    if (Number.isFinite(ms)) return ms;
-  }
-  return fallback;
-}
 
 function getHermesStateDbPaths(homeDir) {
   const paths = [];

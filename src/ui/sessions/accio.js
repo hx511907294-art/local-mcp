@@ -10,18 +10,12 @@ import {
   foldTimelineItems,
   getSqliteSync,
   normalizeToolStep,
+  parseJsonSafe,
   readJsonLinesWindow,
   summarizeTitle,
+  toEpochMs,
   withSummaryCache,
 } from "./io-cache.js";
-
-function parseJsonSafe(raw) {
-  try {
-    return JSON.parse(String(raw || "").replace(/^\uFEFF/, ""));
-  } catch {
-    return null;
-  }
-}
 
 function parseJsoncSafe(raw) {
   const clean = String(raw || "")
@@ -29,21 +23,6 @@ function parseJsoncSafe(raw) {
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/^\s*\/\/.*$/gm, "");
   return parseJsonSafe(clean);
-}
-
-function toEpochMs(val, fallback = 0) {
-  if (typeof val === "number" && Number.isFinite(val) && val > 0) {
-    return val < 1e12 ? Math.round(val * 1000) : Math.round(val);
-  }
-  if (typeof val === "string" && val.trim()) {
-    const num = Number(val);
-    if (Number.isFinite(num) && num > 0) {
-      return num < 1e12 ? Math.round(num * 1000) : Math.round(num);
-    }
-    const ms = Date.parse(val);
-    if (Number.isFinite(ms)) return ms;
-  }
-  return fallback;
 }
 
 function readAccioWorkspacesForAccount(accDir) {

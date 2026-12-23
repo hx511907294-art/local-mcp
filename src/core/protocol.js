@@ -136,6 +136,18 @@ export const CONTROL_SECURITY_SCHEMES = [
   { type: "oauth2", scopes: ["local.control"] },
 ];
 
+export async function readJsonBody(req, maxBytes = 65536) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) throw new RangeError("Request payload too large.");
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  return raw ? JSON.parse(raw) : {};
+}
+
 export async function readRpcBody(req) {
   const chunks = [];
   let length = 0;
