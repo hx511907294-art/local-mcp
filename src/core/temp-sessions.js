@@ -253,7 +253,7 @@ export async function resolveAllowedWorkspaceOrTempPath(
   } = {}
 ) {
   try {
-    return await config.resolveAllowedPath(inputPath, { mustExist, accessMode });
+    return await config.resolveAllowedPath(inputPath, { mustExist, accessMode, homeDir });
   } catch (err) {
     if (!isOutsideRootsError(err)) {
       throw err;

@@ -12,6 +12,7 @@ import { createAgentHub } from "../../src/agents/hub.js";
 import { createAuditLogger } from "../../src/core/audit.js";
 import { createAuthService } from "../../src/core/auth.js";
 import { createRuntimeConfig } from "../../src/core/config.js";
+import { resolveAllowedWorkspaceOrTempPath } from "../../src/core/temp-sessions.js";
 import { createUiRouter } from "../../src/ui/api.js";
 import {
   computeSelectionBarPosition,
@@ -502,7 +503,10 @@ test("Playwright E2E: mobile custom selection toolbar (timeline/composer/sidebar
     defaultCwd: workspace,
     getAllowedRoots: () => config.state.allowedRoots,
     resolveAllowedCwd: async (c, opts = {}) =>
-      config.resolveAllowedPath(c || workspace, { mustExist: opts.mustExist !== false }),
+      resolveAllowedWorkspaceOrTempPath(config, c || workspace, {
+        mustExist: opts.mustExist !== false,
+        homeDir: home,
+      }),
     audit: (entry) => audit.record(entry),
     providers,
   });

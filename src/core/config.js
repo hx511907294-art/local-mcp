@@ -789,17 +789,17 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     }
   }
 
-  async function resolveAllowedPath(inputPath, { mustExist = true, accessMode = "write" } = {}) {
+  async function resolveAllowedPath(inputPath, { mustExist = true, accessMode = "write", homeDir = "" } = {}) {
     const normalizedInput = normalizeWslPathForHost(expandHome(inputPath || "."), {
       platform,
       existsSyncFn: existsSync,
       allowedRoots: state.allowedRoots,
     });
     const candidate = path.resolve(cwd, normalizedInput);
-    assertPublicPath(candidate);
+    assertPublicPath(candidate, { homeDir });
     if (mustExist) {
       const real = stripWindowsVerbatimPrefix(await realpath(candidate));
-      assertPublicPath(real);
+      assertPublicPath(real, { homeDir });
       await assertAllowedRealPath(real, { accessMode });
       return real;
     }
@@ -815,7 +815,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     }
     const realBase = stripWindowsVerbatimPrefix(await realpath(probe));
     const finalPath = path.join(realBase, path.relative(probe, candidate));
-    assertPublicPath(finalPath);
+    assertPublicPath(finalPath, { homeDir });
     await assertAllowedRealPath(finalPath, { accessMode });
     return finalPath;
   }
