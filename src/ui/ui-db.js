@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
+import { getSqliteSync } from "../core/sqlite.js";
 import { normalizeCanonicalKey } from "../agents/project-grouping.js";
 import { createGroupMeshRepository, initGroupMeshTables } from "../rooms/db.js";
 import { createSessionChainsRepository, initSessionChainsTable } from "./handoff.js";
@@ -47,17 +48,6 @@ function fastContentDigest(parts) {
     h1 = Math.imul(h1, 0x01000193) >>> 0;
   }
   return `${totalLen}:${h1.toString(36)}:${h2.toString(36)}`;
-}
-
-let cachedSqliteModule;
-function getSqliteSync() {
-  if (cachedSqliteModule !== undefined) return cachedSqliteModule;
-  try {
-    cachedSqliteModule = process.getBuiltinModule("node:sqlite");
-  } catch {
-    cachedSqliteModule = null;
-  }
-  return cachedSqliteModule;
 }
 
 export const PROJECT_GROUP_SORT_HALF_LIFE_DAYS = 3;

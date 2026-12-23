@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
 import { buildSilentCliEnv, isAntigravityOfficialAcpOnly } from "../core/config.js";
+import { getSqliteSync } from "../core/sqlite.js";
 import { discoverMiMoLocations, discoverOpenCodeLocations, resolveUserPath } from "./embedded-runtimes.js";
 import { isPidAlive, resolveCliInvocation } from "./process-utils.js";
 import { findExecutable } from "./providers/bin-resolve.js";
@@ -18,19 +18,6 @@ function formatCatalogExecError(err) {
   const msg = String(err.message || err).replace(/\s+/g, " ").trim().slice(0, 200);
   return [code, msg].filter(Boolean).join(" ") || "unknown error";
 }
-const require = createRequire(import.meta.url);
-
-let cachedSqliteModule;
-function getSqliteSync() {
-  if (cachedSqliteModule !== undefined) return cachedSqliteModule;
-  try {
-    cachedSqliteModule = require("node:sqlite");
-  } catch {
-    cachedSqliteModule = null;
-  }
-  return cachedSqliteModule;
-}
-
 const KNOWN_EFFORTS = new Set(["none", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 const AGY_VALID_EFFORTS = new Set(["none", "low", "medium", "high", "xhigh", "max"]);
 const CLAUDE_VALID_EFFORTS = ["low", "medium", "high", "xhigh", "max"];

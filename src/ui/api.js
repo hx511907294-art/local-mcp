@@ -26,7 +26,8 @@ import { discoverLocalSkills } from "../core/context-discovery.js";
 import { isPathInside } from "../core/config.js";
 import { renderJoinPageHtml } from "../core/join-page.js";
 import { renderPortalPageHtml } from "../core/portal-page.js";
-import { corsHeaders } from "../core/protocol.js";
+import { corsHeaders, readJsonBody } from "../core/protocol.js";
+import { safeEqualStr } from "../core/safe-equal.js";
 import { extractRequestOrigin } from "../core/remote-links.js";
 import {
   createAndroidUpdateProxy,
@@ -471,13 +472,6 @@ function runGitReadOnly(cwd, args) {
   });
 }
 
-function safeEqualStr(a, b) {
-  const left = Buffer.from(String(a ?? ""), "utf8");
-  const right = Buffer.from(String(b ?? ""), "utf8");
-  if (left.length !== right.length) return false;
-  return timingSafeEqual(left, right);
-}
-
 function parseCookies(header) {
   const out = {};
   if (typeof header !== "string" || !header) return out;
@@ -489,18 +483,6 @@ function parseCookies(header) {
     if (k) out[k] = decodeURIComponent(v);
   }
   return out;
-}
-
-async function readJsonBody(req, maxBytes = 65536) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of req) {
-    total += chunk.length;
-    if (total > maxBytes) throw new RangeError("Request payload too large.");
-    chunks.push(chunk);
-  }
-  const raw = Buffer.concat(chunks).toString("utf8").trim();
-  return raw ? JSON.parse(raw) : {};
 }
 
 function clientIp(req) {

@@ -9,21 +9,10 @@ import {
 } from "../agents/project-grouping.js";
 import { convertCodexHistoryItems } from "./tool-normalizer.js";
 import { compareProjectGroups, parseSessionFilterValues, PROJECT_GROUP_SORT_HALF_LIFE_DAYS } from "./ui-db.js";
-import { extractAttachmentsFromTextMetadata, summarizeTitle } from "./sessions/io-cache.js";
+import { extractAttachmentsFromTextMetadata, getSqliteSync, summarizeTitle } from "./sessions/io-cache.js";
 
 const DAY_MS = 86_400_000;
 const ACTIVE_MTIME_WINDOW_MS = 85_000;
-
-let cachedSqliteModule;
-function getSqliteSync() {
-  if (cachedSqliteModule !== undefined) return cachedSqliteModule;
-  try {
-    cachedSqliteModule = process.getBuiltinModule("node:sqlite");
-  } catch {
-    cachedSqliteModule = null;
-  }
-  return cachedSqliteModule;
-}
 
 function summarizeQuickTitle(text, fallback = "") {
   const clean = String(text || "")

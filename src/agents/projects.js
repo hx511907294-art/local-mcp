@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import {
   discoverOpenCodeLocations,
 } from "./embedded-runtimes.js";
+import { getSqliteSync } from "../core/sqlite.js";
 import { scanAccioWorkspaces } from "../ui/sessions/accio.js";
 import { scanFactoryWorkspaces } from "../ui/sessions/factory.js";
 import {
@@ -22,17 +23,6 @@ import {
 const execFileAsync = promisify(execFile);
 
 const PLATFORM = os.platform();
-
-let cachedSqliteModule;
-function getSqliteSync() {
-  if (cachedSqliteModule !== undefined) return cachedSqliteModule;
-  try {
-    cachedSqliteModule = process.getBuiltinModule("node:sqlite");
-  } catch {
-    cachedSqliteModule = null;
-  }
-  return cachedSqliteModule;
-}
 
 /**
  * Normalize a filesystem path for cross-engine equality comparisons.

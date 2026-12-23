@@ -14,32 +14,11 @@ import {
   foldTimelineItems,
   getSqliteSync,
   normalizeToolStep,
+  parseJsonSafe,
   summarizeTitle,
+  toEpochMs,
 } from "./io-cache.js";
 import { parseOpenClawTranscriptFile, scanOpenClawRootDir } from "./openclaw.js";
-
-function parseJsonSafe(raw) {
-  try {
-    return JSON.parse(String(raw || "").replace(/^\uFEFF/, ""));
-  } catch {
-    return null;
-  }
-}
-
-function toEpochMs(val, fallback = 0) {
-  if (typeof val === "number" && Number.isFinite(val) && val > 0) {
-    return val < 1e12 ? Math.round(val * 1000) : Math.round(val);
-  }
-  if (typeof val === "string" && val.trim()) {
-    const num = Number(val);
-    if (Number.isFinite(num) && num > 0) {
-      return num < 1e12 ? Math.round(num * 1000) : Math.round(num);
-    }
-    const ms = Date.parse(val);
-    if (Number.isFinite(ms)) return ms;
-  }
-  return fallback;
-}
 
 // ============================================================================
 // 1. MoonClaw (`~/.moonsuite/products/moonclaw` + `~/.moonclaw`)

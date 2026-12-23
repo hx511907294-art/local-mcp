@@ -3,6 +3,7 @@ import { closeSync, existsSync, openSync, readSync, renameSync, writeSync } from
 import os from "node:os";
 import path from "node:path";
 
+import { getSqliteSync } from "../../core/sqlite.js";
 import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-catalog.js";
 import { stripExtendedPathPrefix } from "../project-grouping.js";
 import { ensureCodexProjectRegistered } from "../projects.js";
@@ -21,17 +22,6 @@ const INIT_TIMEOUT_MS = 12_000;
 const MAX_LOADED_PAGES = 20;
 const APP_SERVER_ARGS = ["app-server", "-c", "thread_unload_delay_secs=0"];
 const DESKTOP_ORIGINATOR = "Codex Desktop";
-
-let cachedSqliteModule;
-function getSqliteSync() {
-  if (cachedSqliteModule !== undefined) return cachedSqliteModule;
-  try {
-    cachedSqliteModule = process.getBuiltinModule("node:sqlite");
-  } catch {
-    cachedSqliteModule = null;
-  }
-  return cachedSqliteModule;
-}
 
 export function resolveCodexHomeDir(homeDir = os.homedir(), env = process.env) {
   const rawCodexHome = String(env?.CODEX_HOME || "").trim();

@@ -1,10 +1,11 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isQuickTunnelMode, resolveDefaultServerName } from "../core/config.js";
 import { generateRandomDeviceId, isValidDeviceId, resolveOrCreateDeviceId } from "../core/device-id.js";
 import { normalizeHttpOrigin } from "../core/remote-links.js";
+import { safeEqualStr as safeEqual } from "../core/safe-equal.js";
 
 const DEFAULT_INVITE_TTL_MS = 10 * 60 * 1000;
 const MIN_INVITE_TTL_MS = 15 * 1000;
@@ -21,13 +22,6 @@ try {
   }
 } catch {
   externalUriModule = null;
-}
-
-function safeEqual(a, b) {
-  const left = Buffer.from(String(a ?? ""), "utf8");
-  const right = Buffer.from(String(b ?? ""), "utf8");
-  if (left.length !== right.length) return false;
-  return timingSafeEqual(left, right);
 }
 
 function sanitizeDisplayName(raw, fallback = "") {

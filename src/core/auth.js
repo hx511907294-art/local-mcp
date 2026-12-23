@@ -1,7 +1,8 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { sendJson } from "./protocol.js";
+import { safeEqualStr as safeEqual } from "./safe-equal.js";
 import {
   detectAuthPageLanguage,
   extractCredentialFromInput,
@@ -10,13 +11,6 @@ import {
 import { extractRequestOrigin, normalizeHttpOrigin } from "./remote-links.js";
 
 export { extractCredentialFromInput };
-
-function safeEqual(a, b) {
-  const left = Buffer.from(String(a ?? ""), "utf8");
-  const right = Buffer.from(String(b ?? ""), "utf8");
-  if (left.length !== right.length) return false;
-  return timingSafeEqual(left, right);
-}
 
 function randomToken(bytes = 32) {
   return randomBytes(bytes).toString("base64url");

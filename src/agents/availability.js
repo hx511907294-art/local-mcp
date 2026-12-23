@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { buildSilentCliEnv } from "../core/config.js";
+import { getSqliteSync } from "../core/sqlite.js";
 import { getAcpInstallHint } from "./acp-registry.js";
 import { resolveEcosystemPlatformRoots } from "./ecosystem-discovery.js";
 import {
@@ -14,7 +14,6 @@ import {
 } from "./embedded-runtimes.js";
 
 const PLATFORM = os.platform();
-const require = createRequire(import.meta.url);
 const authStatusCache = new Map();
 const everythingCache = new Map();
 const globalBinDirsCache = new Map();
@@ -96,17 +95,6 @@ function lookupExecutableInDir(dir, baseNames, exts, platform) {
     }
   }
   return "";
-}
-
-let cachedSqliteModule;
-function getSqliteSync() {
-  if (cachedSqliteModule !== undefined) return cachedSqliteModule;
-  try {
-    cachedSqliteModule = require("node:sqlite");
-  } catch {
-    cachedSqliteModule = null;
-  }
-  return cachedSqliteModule;
 }
 
 export const ISSUE_CODES = Object.freeze({
