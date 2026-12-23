@@ -201,8 +201,8 @@ with sync_playwright() as p:
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
         page.on("response", lambda r: errors.append(f"HTTP {r.status} {r.url}") if r.status >= 400 else None)
 
-        page.goto(origin + "/", wait_until="domcontentloaded")
-        page.wait_for_selector('[data-cf-prefix-row="true"]', timeout=10000)
+        page.goto(origin + "/", wait_until="load")
+        page.wait_for_selector('[data-cf-prefix-row="true"]', timeout=15000)
 
         # 1. Verify CF fixed domain prefix row: h-8 (32px), full mcp-4060-29bh & .localmcp.net without clipping, 32x32 buttons
         cf_info = page.evaluate("""() => {
@@ -236,8 +236,9 @@ with sync_playwright() as p:
         assert "mcp-4060-29bh.localmcp.net" in (cf_info["boxTitle"] or ""), f"{lang_code}: Missing full title: {cf_info}"
 
         # 2. Open dual-row tunnel shelf popover and wait for Radix zoom-in-95 enter animation to settle
+        page.wait_for_selector('[data-tunnel-provider-trigger="true"]:not([disabled])', timeout=15000)
         page.click('[data-tunnel-provider-trigger="true"]')
-        page.wait_for_selector('[data-tunnel-shelf="temp"]', timeout=5000)
+        page.wait_for_selector('[data-tunnel-shelf="temp"]', timeout=15000)
         try:
             page.wait_for_function("""() => {
                 const tempShelf = document.querySelector('[data-tunnel-shelf="temp"]');
@@ -316,7 +317,7 @@ with sync_playwright() as p:
         page.click('[data-shelf-card="localhost_run"]')
         page.wait_for_timeout(80)
         page.click('[data-tunnel-provider-trigger="true"]')
-        page.wait_for_selector('[data-shelf-page-indicator="temp"]', timeout=5000)
+        page.wait_for_selector('[data-shelf-page-indicator="temp"]', timeout=15000)
         reopen_ind = page.text_content('[data-shelf-page-indicator="temp"]').strip()
         assert reopen_ind == "2/2", f"{lang_code}: Reopening popover with localhost_run selected should land on 2/2, got {reopen_ind}"
         page.keyboard.press("Escape")

@@ -446,6 +446,11 @@ test("shouldRunBrowserTestsInPrePush and partitionTestFiles route UI changes to 
   assert.equal(shouldRunBrowserTestsInPrePush(["scripts/tests/pre-push-gate.test.js"], { env: {} }), false);
   assert.equal(shouldRunBrowserTestsInPrePush(["src/ui/public/app.js"], { env: {} }), true);
   assert.equal(shouldRunBrowserTestsInPrePush(["desktop/runtime-manager.cjs"], { env: {} }), true);
+  assert.equal(shouldRunBrowserTestsInPrePush(["desktop/main.cjs"], { env: {} }), true);
+  assert.equal(shouldRunBrowserTestsInPrePush(["desktop/build/vite.config.mjs"], { env: {} }), true);
+  assert.equal(shouldRunBrowserTestsInPrePush(["desktop/build/build-release.cjs"], { env: {} }), false);
+  assert.equal(shouldRunBrowserTestsInPrePush(["desktop/build/build-release-mac.cjs", ".github/workflows/ci.yml", "scripts/run-tests.mjs"], { env: {} }), false);
+  assert.equal(shouldRunBrowserTestsInPrePush(["scripts/ci-timing-report.mjs", ".github/workflows/preview-release.yml"], { env: {} }), false);
   assert.equal(shouldRunBrowserTestsInPrePush(["android/app/src/main/res/values/strings.xml"], { env: {} }), true);
   assert.equal(shouldRunBrowserTestsInPrePush(["scripts/ui-layout-gate.test.js"], { env: {} }), true);
   assert.equal(shouldRunBrowserTestsInPrePush(["scripts/git-hook.mjs"], { forceVerify: true, env: {} }), true);

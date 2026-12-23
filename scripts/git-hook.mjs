@@ -721,7 +721,9 @@ function defaultLog(line) {
  * Caches a tree-SHA verification stamp in git common-dir so identical verified trees push instantaneously.
  */
 const BROWSER_IMPACT_FILE_RE =
-  /^(?:src\/ui\/(?:public\/|public-dist\/|markdown-src\/|copy\.js$)|src\/core\/(?:portal-page|auth-page)\.js$|desktop\/|android\/|package\.json$|package-lock\.json$|\.githooks\/|\.github\/)/;
+  /^(?:src\/ui\/(?:public\/|public-dist\/|markdown-src\/|copy\.js$)|src\/core\/(?:portal-page|auth-page)\.js$|desktop\/(?!build\/)|desktop\/build\/vite\.config\.[^/]+$|android\/|package\.json$|package-lock\.json$|\.githooks\/|\.github\/(?!workflows\/))/;
+const NON_BROWSER_INFRA_FILE_RE =
+  /^(?:\.github\/workflows\/[^/]+\.ya?ml$|desktop\/build\/(?!vite\.config\.)|scripts\/(?:run-tests\.mjs|ci-timing-report\.mjs)$)/;
 const BROWSER_TEST_CONTENT_RE = /\b(?:playwright|sync_playwright|async_playwright|chromium\.launch|findBrowserExecutable|launchBrowser|spawnElectron|electronExe|verifyPackagedHotRelaunchBootLifecycle)\b/i;
 
 export function shouldRunBrowserTestsInPrePush(changedFiles = [], { rootDir = REPO_ROOT, forceVerify = false, env = process.env } = {}) {
@@ -730,6 +732,7 @@ export function shouldRunBrowserTestsInPrePush(changedFiles = [], { rootDir = RE
   for (const rel of changedFiles) {
     const clean = String(rel || "").replace(/\\/g, "/").trim();
     if (!clean) continue;
+    if (NON_BROWSER_INFRA_FILE_RE.test(clean)) continue;
     if (BROWSER_IMPACT_FILE_RE.test(clean)) return true;
     if (/\.(?:test|spec)\.[cm]?js$/i.test(clean)) {
       try {

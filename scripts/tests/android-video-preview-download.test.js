@@ -13,6 +13,7 @@ import { createRuntimeConfig } from "../../src/core/config.js";
 import { createPeerStore } from "../../src/peers/store.js";
 import { createUiRouter } from "../../src/ui/api.js";
 import { isSafeInlinePreviewMime } from "../../src/ui/attachments.js";
+import { syncAndroidAssets } from "../sync-android-assets.mjs";
 import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 
 // Valid 2-second 64x64 VP8 WebM fixture (keyframes every 1s) generated via ffmpeg.
@@ -417,7 +418,11 @@ test("Android WebView simulation plays inline seekable video, downloads via nati
   page.on("response", (r) => { if (r.url().includes("/api/")) httpLog.push(`${r.status()} ${r.request().method()} ${r.url()}`); });
 
   // Serve embedded Android shell directly from android/app/src/main/assets/web (identical to WebViewAssetLoader)
+  // Ensure assets exist even when this test runs in an isolated CI shard without android-shell-contract.test.js.
   const androidWebDir = path.resolve(process.cwd(), "android", "app", "src", "main", "assets", "web");
+  if (!existsSync(path.join(androidWebDir, "index.html"))) {
+    await syncAndroidAssets({ rootDir: path.resolve(process.cwd()), autoBuild: true, silent: true });
+  }
   const assetMime = (p) => {
     const l = p.toLowerCase();
     if (l.endsWith(".html")) return "text/html; charset=utf-8";
@@ -522,7 +527,13 @@ test("Android WebView simulation plays inline seekable video, downloads via nati
   );
 
   await page.goto(`${appShellOrigin}/remote/chat`, { waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => typeof globalThis.__lmcpPrepareMediaStreamUrl === "function", null, { timeout: 15000 });
+  try {
+    await page.waitForFunction(() => typeof globalThis.__lmcpPrepareMediaStreamUrl === "function", null, { timeout: 15000 });
+  } catch (err) {
+    throw new Error(
+      `${err.message}\nandroidWebDirExists=${existsSync(path.join(androidWebDir, "index.html"))}\nhttpLog=${JSON.stringify(httpLog)}\nconsole=${JSON.stringify(consoleMsgs)}\npageErrors=${JSON.stringify(pageErrors)}`
+    );
+  }
 
   // 1. Trigger in-app media overlay with a cross-origin video URL (even with download=1 attached)
   const videoDownloadUrl = `/api/ui/workspace/file-raw?path=${encodeURIComponent(webmPath)}&mode=raw&download=1`;

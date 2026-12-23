@@ -11,8 +11,10 @@ const BROWSER_TEST_RE =
 // so slow stragglers start at t=0 and never drag the tail of either test pool.
 const LPT_WEIGHT_SEC = new Map([
   // Browser & real Electron E2E pool
-  ["scripts/tests/multidevice-ui.test.js", 105],
-  ["scripts/tests/i18n-coverage.test.js", 90],
+  ["scripts/tests/multidevice-ui.test.js", 40],
+  ["scripts/tests/multidevice-ui-web.test.js", 75],
+  ["scripts/tests/i18n-coverage.test.js", 50],
+  ["scripts/tests/i18n-coverage-web.test.js", 55],
   ["scripts/tests/ui-desktop-governance-shift.test.js", 80],
   ["scripts/tests/external-bot-real-ui.test.js", 45],
   ["scripts/tests/contact-add-ui.test.js", 40],

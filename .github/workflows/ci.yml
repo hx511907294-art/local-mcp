@@ -176,7 +176,7 @@ jobs:
 
   browser-e2e:
     name: Browser & Electron E2E (${{ matrix.os }} ${{ matrix.shard }})
-    needs: [build-ui, fast-unit]
+    needs: [build-ui]
     if: ${{ needs.build-ui.outputs.run_browser == 'true' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 18
@@ -235,9 +235,23 @@ jobs:
           echo "cache_key=playwright-${{ runner.os }}-node-${NODE_REV}-py-${PY_REV}" >> "$GITHUB_OUTPUT"
           echo "Node chromium rev: ${NODE_REV}, Python chromium rev: ${PY_REV}"
 
-      - name: Cache Playwright browsers
-        id: pw-cache
+      - name: Cache Playwright browsers (save on main push)
+        id: pw-cache-rw
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/Library/Caches/ms-playwright
+            ~/AppData/Local/ms-playwright
+          key: ${{ steps.pw-meta.outputs.cache_key }}
+          restore-keys: |
+            playwright-${{ runner.os }}-
+
+      - name: Restore Playwright browsers (read-only on PR/non-main)
+        id: pw-cache-ro
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cache/ms-playwright
@@ -254,7 +268,7 @@ jobs:
           npx playwright install-deps chromium
 
       - name: Install Chromium (Node and Python share ms-playwright when revisions match)
-        if: steps.pw-cache.outputs.cache-hit != 'true'
+        if: steps.pw-cache-rw.outputs.cache-hit != 'true' && steps.pw-cache-ro.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail

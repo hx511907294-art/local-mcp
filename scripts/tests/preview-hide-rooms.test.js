@@ -183,9 +183,10 @@ test("preview disables room HTTP routes and MCP room actions while preserving sr
       authDb.close();
     }
   } finally {
+    server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
     router.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
   }
 });
 
@@ -220,10 +221,14 @@ test("UI hides all room entries across desktop & mobile, keeps Bot pinned at top
   t.after(async () => {
     await browser?.close();
     if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => {
+        child.once("close", resolve);
+        setTimeout(resolve, 3000).unref?.();
+      });
       child.kill();
-      await new Promise((resolve) => child.once("exit", resolve));
+      await exited;
     }
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
   });
   const origin = `http://127.0.0.1:${port}`;
   let ready = false;

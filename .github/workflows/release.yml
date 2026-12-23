@@ -74,8 +74,39 @@ jobs:
           fi
           echo "Preflight version consistency OK: v${PKG_VER}"
 
-  pack-npm:
+  build-ui:
     needs: [preflight]
+    if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    name: Build Shared UI Bundles (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install dependencies (skip Electron binary download)
+        run: npm ci --ignore-scripts
+      - name: Build Desktop UI & Web UI bundle
+        run: |
+          npm run desktop:ui
+          npm run ui:web
+      - name: Check syntax & version consistency
+        run: npm run check
+      - name: Upload prebuilt UI bundles
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-bundles
+          path: |
+            desktop/renderer-dist
+            src/ui/public-dist
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
+  pack-npm:
+    needs: [preflight, build-ui]
     if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Pack & Verify npm CLI
     runs-on: ubuntu-latest
@@ -85,12 +116,13 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-      - name: Install dependencies (for Web UI bundle & checks)
+      - name: Download prebuilt UI bundles
+        uses: actions/download-artifact@v8
+        with:
+          name: ui-bundles
+          path: .
+      - name: Install dependencies (for checks)
         run: npm ci --ignore-scripts
-      - name: Build Desktop UI & Web UI bundle
-        run: |
-          npm run desktop:ui
-          npm run ui:web
       - name: Check syntax & version consistency
         run: npm run check
       - name: Prepare CLI package
@@ -118,12 +150,15 @@ jobs:
           if-no-files-found: error
 
   build-windows:
-    needs: [preflight]
+    needs: [preflight, build-ui]
     if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Build & E2E-Verify Windows x64 (MSI & Portable)
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
+      - name: Disable CRLF conversion on Windows for cross-OS UI digest parity
+        run: git config --global core.autocrlf false
+
       - name: Checkout repository
         uses: actions/checkout@v7
 
@@ -181,13 +216,17 @@ jobs:
             python -m playwright install chromium
           fi
 
-      - name: Build UI, Web bundle, check syntax, and run unit tests
+      - name: Download prebuilt UI bundles
+        uses: actions/download-artifact@v8
+        with:
+          name: ui-bundles
+          path: .
+
+      - name: Check syntax and run unit tests
         env:
           LOCALMCP_TEST_BROWSER_CONCURRENCY: "1"
           LOCALMCP_TEST_POOL: ${{ (inputs.run_full_e2e == true || (github.event_name == 'push' && github.ref_type == 'tag')) && 'all' || 'fast' }}
         run: |
-          npm run desktop:ui
-          npm run ui:web
           npm run check
           npm test
 
@@ -277,7 +316,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    needs: [preflight]
+    needs: [preflight, build-ui]
     if: ${{ github.repository == 'ssesweb/local-mcp' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Build & E2E-Verify macOS arm64 (DMG & ZIP)
     runs-on: [self-hosted, macOS, ARM64, localmcp-mac]
@@ -358,15 +397,19 @@ jobs:
             python3 -m playwright install chromium
           fi
 
-      - name: Build UI, Web bundle, check syntax, and run unit tests
+      - name: Download prebuilt UI bundles
+        uses: actions/download-artifact@v8
+        with:
+          name: ui-bundles
+          path: .
+
+      - name: Check syntax and run unit tests
         env:
           LOCALMCP_TEST_BROWSER_CONCURRENCY: "1"
           LOCALMCP_TEST_POOL: ${{ (inputs.run_full_e2e == true || (github.event_name == 'push' && github.ref_type == 'tag')) && 'all' || 'fast' }}
         shell: bash
         run: |
           set -euo pipefail
-          npm run desktop:ui
-          npm run ui:web
           npm run check
           PW_BROWSERS_DIR="${HOME}/Library/Caches/ms-playwright"
           TEST_HOME="$(mktemp -d)"
@@ -466,7 +509,7 @@ jobs:
           if-no-files-found: error
 
   build-android:
-    needs: [preflight]
+    needs: [preflight, build-ui]
     if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Build & Verify Android Stable APK
     runs-on: ubuntu-latest
@@ -481,11 +524,16 @@ jobs:
           node-version: "24"
           cache: npm
 
+      - name: Download prebuilt UI bundles
+        uses: actions/download-artifact@v8
+        with:
+          name: ui-bundles
+          path: .
+
       - name: Install Node dependencies & sync embedded web assets
         run: |
           npm ci
-          npm run ui:web
-          node scripts/sync-android-assets.mjs
+          node scripts/sync-android-assets.mjs --no-build
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -621,7 +669,7 @@ jobs:
           if-no-files-found: error
 
   build-linux:
-    needs: [preflight]
+    needs: [preflight, build-ui]
     if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -633,7 +681,12 @@ jobs:
           cache: npm
       - run: sudo apt-get update && sudo apt-get install -y xz-utils
       - run: npm ci
-      - run: npm run desktop:release-linux
+      - name: Download prebuilt UI bundles
+        uses: actions/download-artifact@v8
+        with:
+          name: ui-bundles
+          path: .
+      - run: npm run desktop:release-linux -- --skip-ui
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Verify and stage Linux installers
