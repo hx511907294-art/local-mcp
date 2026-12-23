@@ -20236,6 +20236,23 @@ function renderBotSidebarRowMarkup(bot, { inProjectGroup = false } = {}) {
   `;
 }
 
+function matchBotStatusFilter(bot) {
+  if (state.statusFilter) {
+    const botState = resolveAvatarStateFromRuntime({ bot, runtime: bot?.runtime });
+    if (state.statusFilter === "waiting") return botState === "waiting";
+    if (state.statusFilter === "running") return botState === "working" || botState === "thinking";
+    if (state.statusFilter === "active") return botState === "waiting" || botState === "working" || botState === "thinking";
+    if (state.statusFilter === "error") return botState === "blocked";
+    if (state.statusFilter === "ready") return botState === "idle" || botState === "done";
+    return botState === state.statusFilter;
+  }
+  if (state.runningOnly) {
+    const botState = resolveAvatarStateFromRuntime({ bot, runtime: bot?.runtime });
+    return botState === "waiting" || botState === "working" || botState === "thinking";
+  }
+  return true;
+}
+
 function getFilteredSidebarBots({ onlyUnassigned = false, restrictToProjectFilters = false } = {}) {
   const hostId = hostUiDeviceId();
   const hostExcludedByDeviceFilter = Boolean(
@@ -20253,6 +20270,7 @@ function getFilteredSidebarBots({ onlyUnassigned = false, restrictToProjectFilte
   return rawBots.filter((bot) => {
     if (!bot?.botId) return false;
     if (onlyUnassigned && normalizeWorkspacePathKey(bot.defaultCwd || "")) return false;
+    if (!matchBotStatusFilter(bot)) return false;
     const botEng = bot.runtimeKind === "external" ? "external" : String(bot.defaultEngine || "");
     if (engSet && !engSet.has(botEng)) return false;
     if (projKeys.length > 0) {
@@ -20270,9 +20288,15 @@ function renderPinnedBotsSectionMarkup({ onlyUnassigned = false, restrictToProje
   if (!isAllDevicesSelected() && hostId && !state.deviceFilters.includes(hostId)) return "";
   const bots = getFilteredSidebarBots({ onlyUnassigned, restrictToProjectFilters });
   const folders = Array.isArray(state.botFolders) ? state.botFolders : [];
-  if (bots.length === 0 && folders.length === 0) return "";
+  const filterActive = Boolean(
+    String(state.searchQuery || "").trim() ||
+      state.statusFilter ||
+      state.runningOnly ||
+      !isAllEnginesSelected() ||
+      (restrictToProjectFilters && !isAllProjectsSelected())
+  );
+  if (bots.length === 0 && (folders.length === 0 || filterActive)) return "";
   const c = roomCopy();
-  const qActive = Boolean(String(state.searchQuery || "").trim());
   const folderIds = new Set(folders.map((f) => f.id));
   const sortedBots = (arr) =>
     [...arr].sort((a, b) => {
@@ -20289,11 +20313,11 @@ function renderPinnedBotsSectionMarkup({ onlyUnassigned = false, restrictToProje
   const folderSectionsHtml = folders
     .map((folder) => {
       const members = sortedBots(bots.filter((b) => b.folderId === folder.id));
-      if (qActive && members.length === 0) return "";
+      if (filterActive && members.length === 0) return "";
       const pending = allBotsForCounts
         .filter((b) => b.folderId === folder.id)
         .reduce((sum, b) => sum + pendingCountOf(b), 0);
-      const collapsed = qActive && members.length > 0 ? false : Boolean(folder.collapsed);
+      const collapsed = filterActive && members.length > 0 ? false : Boolean(folder.collapsed);
       return `<div class="bot-folder-group${collapsed ? " is-collapsed" : ""}" data-bot-folder-id="${esc(folder.id)}" data-bot-folder-drop="${esc(folder.id)}">
         <div class="bot-folder-head">
           <button type="button" class="bot-folder-toggle" data-action="bot-folder-toggle" data-folder-id="${esc(folder.id)}" aria-expanded="${collapsed ? "false" : "true"}">
@@ -20506,9 +20530,22 @@ function renderSessionListMarkup() {
   if (state.listLoading && state.sessions.length === 0) {
     return pinnedBotsHtml + roomsHtml + renderSessionListSkeletonMarkup(6);
   }
+  const hasSessionListFilter = Boolean(
+    String(state.searchQuery || "").trim() ||
+      state.statusFilter ||
+      state.runningOnly ||
+      !isAllEnginesSelected() ||
+      !isAllProjectsSelected() ||
+      !isAllDevicesSelected() ||
+      state.hiddenSessionIds.size > 0
+  );
   const totalCount = state.stats?.totalCount ?? state.sessions.length;
   if (totalCount === 0 && state.sessions.length === 0 && !useProjectSections) {
-    if (pinnedBotsHtml || roomsHtml) return pinnedBotsHtml + roomsHtml;
+    if (pinnedBotsHtml || roomsHtml) {
+      return hasSessionListFilter
+        ? `${pinnedBotsHtml}${roomsHtml}<div class="empty-state is-compact"><div class="empty-title">${esc(UI_COPY.session.noMatchTitle)}</div></div>`
+        : pinnedBotsHtml + roomsHtml;
+    }
     const degradedFiltered = state.deviceFilters
       .map((id) => ({ id, deg: state.degradedDevices.get(id), rec: getDeviceRecordById(id) }))
       .find((entry) => entry.deg || (entry.rec && !entry.rec.isSelf && !entry.rec.online));
@@ -20531,7 +20568,7 @@ function renderSessionListMarkup() {
     }
     return `
       <div class="empty-state">
-        <div class="empty-title">${esc(UI_COPY.session.emptyTitle)}</div>
+        <div class="empty-title">${esc(hasSessionListFilter ? UI_COPY.session.noMatchTitle : UI_COPY.session.emptyTitle)}</div>
       </div>
     `;
   }
@@ -20611,13 +20648,18 @@ function renderSessionListMarkup() {
       return effectiveTotal > 0;
     });
     if (filteredGroups.length === 0 && globalPinnedItems.length === 0) {
-      if (pinnedBotsHtml || roomsHtml) return pinnedBotsHtml + roomsHtml + archivedToggleHtml;
-      return `
-        <div class="empty-state">
+      const emptyNoticeHtml = `
+        <div class="empty-state${pinnedBotsHtml || roomsHtml ? " is-compact" : ""}">
           <div class="empty-title">${esc(UI_COPY.session.noMatchTitle)}</div>
         </div>
         ${archivedToggleHtml}
       `;
+      if (pinnedBotsHtml || roomsHtml) {
+        return hasSessionListFilter
+          ? `${pinnedBotsHtml}${roomsHtml}${emptyNoticeHtml}`
+          : `${pinnedBotsHtml}${roomsHtml}${archivedToggleHtml}`;
+      }
+      return emptyNoticeHtml;
     }
     const globalPinnedOpen = state.expandedProjects.has("__pinned__")
       ? Boolean(state.expandedProjects.get("__pinned__"))
@@ -20781,13 +20823,18 @@ function renderSessionListMarkup() {
     ? anchorOrderedSessionsForView(rawFiltered)
     : rawFiltered;
   if (filtered.length === 0) {
-    if (pinnedBotsHtml || roomsHtml) return pinnedBotsHtml + roomsHtml + archivedToggleHtml;
-    return `
-      <div class="empty-state">
+    const emptyNoticeHtml = `
+      <div class="empty-state${pinnedBotsHtml || roomsHtml ? " is-compact" : ""}">
         <div class="empty-title">${esc(UI_COPY.session.noMatchTitle)}</div>
       </div>
       ${archivedToggleHtml}
     `;
+    if (pinnedBotsHtml || roomsHtml) {
+      return hasSessionListFilter
+        ? `${pinnedBotsHtml}${roomsHtml}${emptyNoticeHtml}`
+        : `${pinnedBotsHtml}${roomsHtml}${archivedToggleHtml}`;
+    }
+    return emptyNoticeHtml;
   }
 
   const recentLimit = Math.max(40, Number(state.visibleRecentLimit || 40));

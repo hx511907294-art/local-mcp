@@ -7417,6 +7417,17 @@ html:not(.dark) .wb-image-checker[data-img-state="loading"] {
   gap: 8px;
 }
 
+.empty-state.is-compact {
+  flex: 0 0 auto;
+  padding: 20px 16px;
+}
+
+.empty-state.is-compact .empty-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
 .empty-title {
   font-family: var(--font-display);
   font-size: 16.5px;
@@ -20264,6 +20275,12 @@ html[data-embed-shell="desktop"] .filter-bar {
   margin-bottom: 8px;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--border);
+}
+
+.pinned-bots-section:last-child {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
 }
 
 .pinned-bots-list {
