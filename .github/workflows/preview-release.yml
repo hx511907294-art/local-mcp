@@ -23,6 +23,10 @@ on:
         description: "Dry run only: build and verify selected platforms without publishing GitHub Pre-release"
         type: boolean
         default: false
+      run_full_e2e:
+        description: "Re-run full 48-file browser/Electron E2E suite on Win/macOS (ci.yml already runs it; packaged verify-release-e2e always runs)"
+        type: boolean
+        default: false
     outputs:
       preview_version:
         description: "Resolved SemVer 2.0 phased prerelease version"
@@ -81,6 +85,10 @@ on:
         default: "all"
       dry_run:
         description: "Dry run only: build and verify selected platforms without publishing GitHub Pre-release or npm @preview"
+        type: boolean
+        default: false
+      run_full_e2e:
+        description: "Re-run full 48-file browser/Electron E2E suite on Win/macOS (ci.yml already runs it; packaged verify-release-e2e always runs)"
         type: boolean
         default: false
 
@@ -524,11 +532,13 @@ jobs:
           cache: npm
 
       - name: Setup Python
+        if: ${{ inputs.run_full_e2e == true }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install Python Playwright
+        if: ${{ inputs.run_full_e2e == true }}
         run: python -m pip install playwright==1.66.1
 
       - name: Install dependencies
@@ -536,17 +546,43 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install Playwright Chromium
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/localmcp-playwright-browsers
+      - name: Resolve Playwright browser cache key
+        id: pw-meta
+        if: ${{ inputs.run_full_e2e == true }}
+        shell: bash
         run: |
+          set -euo pipefail
+          NODE_REV="$(node -e "const b=require('./node_modules/playwright-core/browsers.json').browsers.find(x=>x.name==='chromium'); console.log(b?b.revision:'unknown')")"
+          PY_REV="$(python -c "import json,pathlib,playwright; b=[x for x in json.loads((pathlib.Path(playwright.__file__).parent/'driver'/'package'/'browsers.json').read_text(encoding='utf-8'))['browsers'] if x['name']=='chromium']; print(b[0]['revision'] if b else 'unknown')")"
+          echo "node_chromium_rev=${NODE_REV}" >> "$GITHUB_OUTPUT"
+          echo "py_chromium_rev=${PY_REV}" >> "$GITHUB_OUTPUT"
+          echo "cache_key=playwright-${{ runner.os }}-node-${NODE_REV}-py-${PY_REV}" >> "$GITHUB_OUTPUT"
+          echo "Node chromium rev: ${NODE_REV}, Python chromium rev: ${PY_REV}"
+
+      - name: Cache Playwright browsers
+        id: pw-cache
+        if: ${{ inputs.run_full_e2e == true }}
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/ms-playwright
+          key: ${{ steps.pw-meta.outputs.cache_key }}
+          restore-keys: |
+            playwright-${{ runner.os }}-
+
+      - name: Install Playwright Chromium
+        if: ${{ inputs.run_full_e2e == true && steps.pw-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
           npx playwright install chromium
-          python -m playwright install chromium
+          if [ "${{ steps.pw-meta.outputs.py_chromium_rev }}" != "${{ steps.pw-meta.outputs.node_chromium_rev }}" ]; then
+            python -m playwright install chromium
+          fi
 
       - name: Build UI, Web bundle, check syntax, and run unit tests
         env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/localmcp-playwright-browsers
           LOCALMCP_TEST_BROWSER_CONCURRENCY: "1"
+          LOCALMCP_TEST_POOL: ${{ inputs.run_full_e2e == true && 'all' || 'fast' }}
         run: |
           npm run desktop:ui
           npm run ui:web
@@ -554,7 +590,7 @@ jobs:
           npm test
 
       - name: Build Windows Preview MSI and Portable ZIP
-        run: npm run desktop:release
+        run: npm run desktop:release -- --skip-ui
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LOCALMCP_BUILD_VERSION: ${{ needs.prepare.outputs.preview_version }}
@@ -643,6 +679,9 @@ jobs:
     if: ${{ github.repository == 'ssesweb/local-mcp' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && needs.prepare.outputs.run_mac == 'true' }}
     name: Build & E2E-Verify macOS arm64 Preview (DMG & ZIP)
     runs-on: [self-hosted, macOS, ARM64, localmcp-mac]
+    concurrency:
+      group: selfhosted-mac-arm64
+      cancel-in-progress: false
     timeout-minutes: 35
     steps:
       - name: Checkout repository
@@ -659,7 +698,7 @@ jobs:
           node-version: "24"
 
       - name: Setup Python (self-hosted virtualenv)
-        if: ${{ runner.environment == 'self-hosted' }}
+        if: ${{ inputs.run_full_e2e == true && runner.environment == 'self-hosted' }}
         run: |
           set -euo pipefail
           PY_BIN="$(command -v python3 || command -v /opt/homebrew/bin/python3 || command -v /usr/local/bin/python3)"
@@ -670,12 +709,13 @@ jobs:
           echo "${VENV_DIR}/bin" >> "$GITHUB_PATH"
 
       - name: Setup Python
-        if: ${{ runner.environment != 'self-hosted' }}
+        if: ${{ inputs.run_full_e2e == true && runner.environment != 'self-hosted' }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install Python Playwright
+        if: ${{ inputs.run_full_e2e == true }}
         run: python3 -m pip install playwright==1.66.1
 
       - name: Install dependencies
@@ -683,23 +723,50 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install Playwright Chromium
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/localmcp-playwright-browsers
+      - name: Resolve Playwright browser cache key
+        id: pw-meta
+        if: ${{ inputs.run_full_e2e == true }}
+        shell: bash
         run: |
+          set -euo pipefail
+          NODE_REV="$(node -e "const b=require('./node_modules/playwright-core/browsers.json').browsers.find(x=>x.name==='chromium'); console.log(b?b.revision:'unknown')")"
+          PY_REV="$(python3 -c "import json,pathlib,playwright; b=[x for x in json.loads((pathlib.Path(playwright.__file__).parent/'driver'/'package'/'browsers.json').read_text(encoding='utf-8'))['browsers'] if x['name']=='chromium']; print(b[0]['revision'] if b else 'unknown')")"
+          echo "node_chromium_rev=${NODE_REV}" >> "$GITHUB_OUTPUT"
+          echo "py_chromium_rev=${PY_REV}" >> "$GITHUB_OUTPUT"
+          echo "cache_key=playwright-${{ runner.os }}-node-${NODE_REV}-py-${PY_REV}" >> "$GITHUB_OUTPUT"
+          echo "Node chromium rev: ${NODE_REV}, Python chromium rev: ${PY_REV}"
+
+      - name: Cache Playwright browsers
+        id: pw-cache
+        if: ${{ inputs.run_full_e2e == true && runner.environment != 'self-hosted' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: ${{ steps.pw-meta.outputs.cache_key }}
+          restore-keys: |
+            playwright-${{ runner.os }}-
+
+      - name: Install Playwright Chromium
+        if: ${{ inputs.run_full_e2e == true && (runner.environment == 'self-hosted' || steps.pw-cache.outputs.cache-hit != 'true') }}
+        shell: bash
+        run: |
+          set -euo pipefail
           npx playwright install chromium
-          python3 -m playwright install chromium
+          if [ "${{ steps.pw-meta.outputs.py_chromium_rev }}" != "${{ steps.pw-meta.outputs.node_chromium_rev }}" ]; then
+            python3 -m playwright install chromium
+          fi
 
       - name: Build UI, Web bundle, check syntax, and run unit tests
         env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/localmcp-playwright-browsers
           LOCALMCP_TEST_BROWSER_CONCURRENCY: "1"
+          LOCALMCP_TEST_POOL: ${{ inputs.run_full_e2e == true && 'all' || 'fast' }}
         shell: bash
         run: |
           set -euo pipefail
           npm run desktop:ui
           npm run ui:web
           npm run check
+          PW_BROWSERS_DIR="${HOME}/Library/Caches/ms-playwright"
           TEST_HOME="$(mktemp -d)"
           trap 'rm -rf "$TEST_HOME"' EXIT
           NODE_BIN_DIR="$(dirname "$(command -v node)")"
@@ -708,6 +775,7 @@ jobs:
             HOME="$TEST_HOME" \
             XDG_CONFIG_HOME="$TEST_HOME/.config" \
             LOCALMCP_STATE_DIR="$TEST_HOME/.local-mcp" \
+            PLAYWRIGHT_BROWSERS_PATH="$PW_BROWSERS_DIR" \
             PATH="${NODE_BIN_DIR}:${PYTHON_BIN_DIR}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
             NO_PROXY="127.0.0.1,localhost,::1" \
             no_proxy="127.0.0.1,localhost,::1" \
@@ -717,7 +785,7 @@ jobs:
             npm test
 
       - name: Build macOS arm64 Preview DMG & ZIP
-        run: npm run desktop:release-mac
+        run: npm run desktop:release-mac -- --skip-ui
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LOCALMCP_BUILD_VERSION: ${{ needs.prepare.outputs.preview_version }}

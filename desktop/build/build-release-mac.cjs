@@ -67,9 +67,20 @@ async function main() {
     throw new Error("macOS release build must run on macOS.");
   }
 
-  console.log("[mac-release] Building renderer UI and Web UI bundle...");
-  execSync("npm run desktop:ui", { cwd: ROOT_DIR, stdio: "inherit", windowsHide: true });
-  execSync("npm run ui:web", { cwd: ROOT_DIR, stdio: "inherit", windowsHide: true });
+  const skipUi = process.argv.includes("--skip-ui");
+  if (!skipUi) {
+    console.log("[mac-release] Building renderer UI and Web UI bundle...");
+    execSync("npm run desktop:ui", { cwd: ROOT_DIR, stdio: "inherit", windowsHide: true });
+    execSync("npm run ui:web", { cwd: ROOT_DIR, stdio: "inherit", windowsHide: true });
+  } else {
+    if (!fs.existsSync(path.join(ROOT_DIR, "desktop", "renderer-dist", "index.html"))) {
+      throw new Error("--skip-ui specified, but desktop/renderer-dist/index.html does not exist.");
+    }
+    if (!fs.existsSync(path.join(ROOT_DIR, "src", "ui", "public-dist", ".build-meta.json"))) {
+      throw new Error("--skip-ui specified, but src/ui/public-dist/.build-meta.json does not exist.");
+    }
+    console.log("[mac-release] --skip-ui specified; reusing prebuilt renderer UI and Web UI bundle.");
+  }
 
   fs.mkdirSync(RELEASE_DIR, { recursive: true });
   const stageDir = path.join(RELEASE_DIR, "_mac-stage");
