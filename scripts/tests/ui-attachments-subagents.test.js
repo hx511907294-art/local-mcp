@@ -1219,3 +1219,84 @@ test("Antigravity GENERIC MODEL invoke_subagent response without tool_call_id re
     "collab card must expose explicit jump button when navigable"
   );
 });
+
+test("video attachments render inside media gallery grid with lightbox playback and Range streaming", () => {
+  const appJs = readFileSync(path.resolve("src/ui/public/app.js"), "utf8");
+  const css = readFileSync(path.resolve("src/ui/public/styles.css"), "utf8");
+  const apiJs = readFileSync(path.resolve("src/ui/api.js"), "utf8");
+
+  assert.ok(appJs.includes("function isUserTurnVideoAttachment(att)"));
+  assert.ok(appJs.includes('data-action="preview-user-video"'));
+  assert.ok(appJs.includes("turn-user-att-video-btn"));
+  assert.ok(appJs.includes("turn-user-att-play-badge"));
+  assert.ok(appJs.includes("turn-user-att-video-badge"));
+  assert.ok(appJs.includes("lightbox-video"));
+  assert.ok(css.includes(".turn-user-att-video-btn"));
+  assert.ok(css.includes(".lightbox-stage.is-video"));
+  assert.ok(css.includes(".modal-card.lightbox-modal-card .lightbox-video"));
+  assert.ok(apiJs.includes('"Accept-Ranges": "bytes"'));
+  assert.ok(apiJs.includes('"Content-Range": `bytes ${start}-${end}/${st.size}`'));
+
+  const extMatch = appJs.match(/function extractAttachmentExt\(nameOrPath\) \{[\s\S]*?\n\}/);
+  const isVidMatch = appJs.match(/function isUserTurnVideoAttachment\(att\) \{[\s\S]*?\n\}/);
+  const renderMatch = appJs.match(/function renderUserTurnAttachmentsMarkup\(attachments, cwd = ""\) \{[\s\S]*?\n\}/);
+  assert.ok(extMatch && isVidMatch && renderMatch);
+
+  const renderFn = new Function(
+    "wbCopy",
+    "resolveAttachmentUrls",
+    "lookupCachedImageBlobUrl",
+    "formatTruncatedAttachmentName",
+    "getAttachmentChipIconAndLabel",
+    "esc",
+    "ICONS",
+    `${extMatch[0]}\n${isVidMatch[0]}\n${renderMatch[0]}\nreturn renderUserTurnAttachmentsMarkup;`
+  )(
+    () => ({ attachmentKindImage: "IMAGE", attachmentKindVideo: "VIDEO" }),
+    (att) => ({
+      thumbSrc: att.url || "/api/ui/attachments/file?id=1",
+      rawSrc: att.url || "/api/ui/attachments/file?id=1",
+      fallbackThumbSrc: "",
+      fallbackRawSrc: "",
+      deferSrc: false,
+    }),
+    () => "",
+    (n) => n,
+    (kind) => ({ icon: "<svg/>", label: String(kind || "FILE").toUpperCase(), typeKey: kind || "file" }),
+    (s) => String(s ?? ""),
+    { fileVideo: "<svg class='ic-video'/>", paperclip: "<svg/>" }
+  );
+
+  const html = renderFn([
+    { id: "v1", name: "clip.mp4", kind: "video", mimeType: "video/mp4", url: "/api/ui/attachments/file?id=v1" },
+    { id: "i1", name: "shot.png", kind: "image", mimeType: "image/png", url: "/api/ui/attachments/file?id=i1" },
+    { id: "f1", name: "notes.pdf", kind: "pdf", mimeType: "application/pdf", url: "/api/ui/attachments/file?id=f1" },
+  ]);
+  assert.ok(html.includes('class="turn-user-att-gallery"'), "mixed image+video must use multi-item media gallery");
+  assert.ok(!html.includes('class="turn-user-att-gallery is-single"'));
+  assert.ok(html.includes('data-action="preview-user-video"'));
+  assert.ok(html.includes('data-action="preview-user-image"'));
+  assert.ok(html.includes("MP4"));
+  const chipsSection = html.split('class="turn-user-att-chips"')[1] || "";
+  assert.ok(chipsSection.includes("notes.pdf"), "non-media file stays in chips");
+  assert.ok(!chipsSection.includes("clip.mp4"), "video must not duplicate in chips");
+
+  const singleVideoHtml = renderFn([
+    { id: "v1", name: "solo.mp4", kind: "video", mimeType: "video/mp4", url: "/api/ui/attachments/file?id=v1" },
+  ]);
+  assert.ok(singleVideoHtml.includes('class="turn-user-att-gallery is-single"'));
+  assert.ok(singleVideoHtml.includes('src="/api/ui/attachments/file?id=v1#t=0.001"'));
+});
+
+test("title tooltip suppresses touch/coarse-pointer triggers and offscreen targets", () => {
+  const appJs = readFileSync(path.resolve("src/ui/public/app.js"), "utf8");
+  const css = readFileSync(path.resolve("src/ui/public/styles.css"), "utf8");
+
+  assert.ok(appJs.includes('const titleTooltipFinePointer ='));
+  assert.ok(appJs.includes("function isTitleTooltipTargetVisible(el)"));
+  assert.ok(appJs.includes("e.sourceCapabilities.firesTouchEvents"));
+  assert.ok(appJs.includes('document.addEventListener("touchstart", hideTitleTooltip, true);'));
+  assert.ok(appJs.includes('document.addEventListener("click", hideTitleTooltip, true);'));
+  assert.match(appJs, /async function selectSessionById\(id,[\s\S]{0,60}\{\s*if \(!id\) return;\s*hideTitleTooltip\(\);/);
+  assert.match(css, /@media\s*\(hover:\s*none\),\s*\(pointer:\s*coarse\)\s*\{\s*\.lmcp-title-tooltip\s*\{\s*display:\s*none\s*!important;/s);
+});
