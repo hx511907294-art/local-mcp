@@ -55,56 +55,96 @@ import { createAuthService } from "../src/core/auth.js";
 import { createAuditLogger } from "../src/core/audit.js";
 import { root, temporary } from "./tests/backend-test-helpers.mjs";
 
-test("community prompt ignores 1st/2nd launch with 0-4 calls, triggers strictly at 5/50/200/1000 call milestones, snoozes 3 days, and generates 36-char UUID secrets", async t => {
+test("star prompt leads at 5/50/200/1000, community prompt follows at 20/120/400/1200 with 24h cross-cooldown, arbitration, and UUID secrets", async t => {
   const dir = await temporary(t);
   const manager = new RuntimeManager(root, { dataDir: dir });
   try {
     // Default random secret is now a standard 36-char UUID
     assert.match(manager.settings.persistedSecretKey, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
 
+    const oneDay = 24 * 60 * 60 * 1000;
+    const threeDays = 3 * oneDay;
+    const sevenDays = 7 * oneDay;
+
     await manager.initialize();
+    assert.equal(manager.getStarPromptState(1000).shouldShow, false);
     assert.equal(manager.getCommunityPromptState(1000).shouldShow, false);
 
-    // Connecting and relaunching with < 5 calls must NOT show prompt
+    // Connecting and relaunching with < 5 calls must NOT show either prompt
     manager.saveSettings({ everConnected: true, totalToolCalls: 4 });
+    assert.equal(manager.getStarPromptState(1000).shouldShow, false);
     assert.equal(manager.getCommunityPromptState(1000).shouldShow, false);
     await manager.initialize();
+    assert.equal(manager.getStarPromptState(1000).shouldShow, false);
     assert.equal(manager.getCommunityPromptState(1000).shouldShow, false);
 
-    // 1st milestone: 5 calls
+    // 1st star milestone: 5 calls (community stays quiet)
     manager.saveSettings({ totalToolCalls: 5 });
-    const at5 = manager.getCommunityPromptState(1000);
-    assert.equal(at5.shouldShow, true);
-    assert.equal(at5.milestone, 5);
-    assert.equal(at5.qqGroup, "801123215");
+    const starAt5 = manager.getStarPromptState(1000);
+    assert.equal(starAt5.shouldShow, true);
+    assert.equal(starAt5.milestone, 5);
+    assert.equal(manager.getCommunityPromptState(1000).shouldShow, false);
 
-    manager.respondCommunityPrompt("snooze", 1000);
-    const threeDays = 3 * 24 * 60 * 60 * 1000;
-    assert.equal(manager.getCommunityPromptState(1000 + threeDays - 1).shouldShow, false);
-    assert.equal(manager.getCommunityPromptState(1000 + threeDays).shouldShow, true);
-    manager.respondCommunityPrompt("snooze", 1000 + threeDays);
+    // Snoozing star locks for 7 days and puts community in 24h cross-prompt cooldown
+    manager.respondStarPrompt("snooze", 1000);
+    assert.equal(manager.getStarPromptState(1000 + sevenDays - 1).shouldShow, false);
+    assert.equal(manager.getStarPromptState(1000 + sevenDays).shouldShow, true);
 
-    // 2nd milestone: 50 calls breaks through active snooze immediately
+    // Jumping quickly from 5 -> 20 calls within 24h MUST NOT double-pop community prompt
+    manager.saveSettings({ totalToolCalls: 20 });
+    assert.equal(manager.getCommunityPromptState(1000 + oneDay - 1).shouldShow, false);
+    assert.equal(manager.getStarPromptState(1000 + oneDay - 1).shouldShow, false);
+
+    // After 24h cross-cooldown, community (milestone 20 > star 5) shows alone
+    const commAt20 = manager.getCommunityPromptState(1000 + oneDay);
+    assert.equal(commAt20.shouldShow, true);
+    assert.equal(commAt20.milestone, 20);
+    assert.equal(commAt20.qqGroup, "801123215");
+    assert.equal(manager.getStarPromptState(1000 + oneDay).shouldShow, false);
+
+    // Snoozing community lasts 3 days and blocks star for 24h cross-cooldown
+    const tComm = 1000 + oneDay;
+    manager.respondCommunityPrompt("snooze", tComm);
+    assert.equal(manager.getCommunityPromptState(tComm + threeDays - 1).shouldShow, false);
+    assert.equal(manager.getCommunityPromptState(tComm + threeDays).shouldShow, true);
+
+    // Next star milestone 50 waits for 24h cross-cooldown, then wins over community 20
     manager.saveSettings({ totalToolCalls: 50 });
-    assert.equal(manager.getCommunityPromptState(1000 + threeDays + 1000).shouldShow, true);
-    manager.respondCommunityPrompt("snooze", 1000 + threeDays + 1000);
-    assert.equal(manager.getCommunityPromptState(1000 + threeDays + 2000).shouldShow, false);
+    assert.equal(manager.getStarPromptState(tComm + oneDay - 1).shouldShow, false);
+    assert.equal(manager.getStarPromptState(tComm + oneDay).shouldShow, true);
+    assert.equal(manager.getCommunityPromptState(tComm + oneDay).shouldShow, false);
+    manager.respondStarPrompt("snooze", tComm + oneDay);
 
-    // 3rd milestone: 200 calls breaks through active snooze immediately
+    // Next community milestone 120 breaks through community snooze after 24h cooldown
+    const tStar50 = tComm + oneDay;
+    manager.saveSettings({ totalToolCalls: 120 });
+    assert.equal(manager.getCommunityPromptState(tStar50 + oneDay - 1).shouldShow, false);
+    assert.equal(manager.getCommunityPromptState(tStar50 + oneDay).shouldShow, true);
+    assert.equal(manager.getStarPromptState(tStar50 + oneDay).shouldShow, false);
+    manager.respondCommunityPrompt("snooze", tStar50 + oneDay);
+
+    // Clicking star permanently closes star prompt (and marks starred) without killing community
+    const tComm120 = tStar50 + oneDay;
     manager.saveSettings({ totalToolCalls: 200 });
-    assert.equal(manager.getCommunityPromptState(1000 + threeDays + 3000).shouldShow, true);
-    manager.respondCommunityPrompt("snooze", 1000 + threeDays + 3000);
-    assert.equal(manager.getCommunityPromptState(1000 + threeDays + 4000).shouldShow, false);
-
-    // 4th milestone: 1000 calls breaks through active snooze immediately
+    assert.equal(manager.getStarPromptState(tComm120 + oneDay).shouldShow, true);
+    manager.respondStarPrompt("star", tComm120 + oneDay);
+    assert.equal(manager.settings.starPromptStarred, true);
+    assert.equal(manager.settings.starPromptDismissed, true);
     manager.saveSettings({ totalToolCalls: 1000 });
-    assert.equal(manager.getCommunityPromptState(1000 + threeDays + 5000).shouldShow, true);
+    await manager.initialize();
+    assert.equal(manager.getStarPromptState(tComm120 + sevenDays * 10).shouldShow, false);
 
-    // Dismissing hides permanently even across higher call counts & relaunches
-    manager.respondCommunityPrompt("dismiss", 1000 + threeDays + 5000);
+    // Community continues at 400 and 1200, then permanently hides on dismiss
+    const tStarDone = tComm120 + oneDay;
+    manager.saveSettings({ totalToolCalls: 400 });
+    assert.equal(manager.getCommunityPromptState(tStarDone + oneDay).shouldShow, true);
+    manager.respondCommunityPrompt("snooze", tStarDone + oneDay);
+    manager.saveSettings({ totalToolCalls: 1200 });
+    assert.equal(manager.getCommunityPromptState(tStarDone + oneDay + 1000).shouldShow, true);
+    manager.respondCommunityPrompt("dismiss", tStarDone + oneDay + 1000);
     manager.saveSettings({ totalToolCalls: 5000 });
     await manager.initialize();
-    assert.equal(manager.getCommunityPromptState(1000 + threeDays * 20).shouldShow, false);
+    assert.equal(manager.getCommunityPromptState(tStarDone + threeDays * 20).shouldShow, false);
   } finally {
     await manager.dispose();
   }

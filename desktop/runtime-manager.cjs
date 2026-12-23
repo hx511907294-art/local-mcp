@@ -165,8 +165,11 @@ const PREVIEW_UPDATE_SOURCES = [
 ];
 
 const COMMUNITY_QQ_GROUP = "801123215";
-const COMMUNITY_PROMPT_MILESTONES = [5, 50, 200, 1000];
+const STAR_PROMPT_MILESTONES = [5, 50, 200, 1000];
+const STAR_PROMPT_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
+const COMMUNITY_PROMPT_MILESTONES = [20, 120, 400, 1200];
 const COMMUNITY_PROMPT_SNOOZE_MS = 3 * 24 * 60 * 60 * 1000;
+const ENGAGEMENT_PROMPT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const STICKY_PORT_MIN = 20000;
 const STICKY_PORT_MAX = 45000;
 
@@ -4688,6 +4691,14 @@ class RuntimeManager extends EventEmitter {
       communityPromptSnoozeUntil: 0,
       communityPromptSnoozedLaunch: 0,
       communityPromptSnoozedCalls: 0,
+      communityPromptSnoozedMilestone: 0,
+      starPromptDismissed: false,
+      starPromptStarred: false,
+      starPromptSnoozeUntil: 0,
+      starPromptSnoozedCalls: 0,
+      starPromptSnoozedMilestone: 0,
+      lastEngagementPromptAt: 0,
+      lastEngagementPromptKind: "",
       onboardingDismissed: false,
       copySecurityAcked: false,
       trayLightweightNotified: false,
@@ -5067,6 +5078,8 @@ class RuntimeManager extends EventEmitter {
       "allowPublicShare",
       "antigravityOfficialAcpOnly",
       "communityPromptDismissed",
+      "starPromptDismissed",
+      "starPromptStarred",
       "onboardingDismissed",
       "copySecurityAcked",
       "trayLightweightNotified",
@@ -5973,47 +5986,155 @@ class RuntimeManager extends EventEmitter {
     return count;
   }
 
-  getCommunityPromptState(now = Date.now()) {
+  getHighestMilestone(totalToolCalls, milestones) {
+    let highest = 0;
+    for (const m of milestones) {
+      if (totalToolCalls >= m) highest = m;
+    }
+    return highest;
+  }
+
+  evaluatePromptCandidate(kind, now = Date.now()) {
+    const isStar = kind === "star";
+    const milestones = isStar ? STAR_PROMPT_MILESTONES : COMMUNITY_PROMPT_MILESTONES;
     const totalToolCalls = Number(this.settings.totalToolCalls) || 0;
     const launchCount = Number(this.settings.launchCount) || 0;
     const everConnected = Boolean(this.settings.everConnected);
-    const dismissed = Boolean(this.settings.communityPromptDismissed);
-    const snoozeUntil = Number(this.settings.communityPromptSnoozeUntil) || 0;
-    const snoozedCalls = Number(this.settings.communityPromptSnoozedCalls) || 0;
+    const dismissed = Boolean(isStar ? this.settings.starPromptDismissed : this.settings.communityPromptDismissed);
+    const snoozeUntil = Number(isStar ? this.settings.starPromptSnoozeUntil : this.settings.communityPromptSnoozeUntil) || 0;
+    const snoozedCalls = Number(isStar ? this.settings.starPromptSnoozedCalls : this.settings.communityPromptSnoozedCalls) || 0;
+    const storedSnoozedMilestone = Number(
+      isStar ? this.settings.starPromptSnoozedMilestone : this.settings.communityPromptSnoozedMilestone
+    ) || 0;
+    const lastAt = Number(this.settings.lastEngagementPromptAt) || 0;
+    const lastKind = String(this.settings.lastEngagementPromptKind || "");
 
-    let highestMilestone = 0;
-    for (const m of COMMUNITY_PROMPT_MILESTONES) {
-      if (totalToolCalls >= m) highestMilestone = m;
-    }
+    const highestMilestone = this.getHighestMilestone(totalToolCalls, milestones);
+    const effSnoozedMilestone = Math.max(
+      storedSnoozedMilestone,
+      this.getHighestMilestone(snoozedCalls, milestones)
+    );
+    const inCrossCooldown = Boolean(
+      lastKind && lastKind !== kind && lastAt > 0 && now < lastAt + ENGAGEMENT_PROMPT_COOLDOWN_MS
+    );
 
-    let shouldShow = false;
-    if (!dismissed && highestMilestone > 0) {
-      const crossedNewMilestone = snoozedCalls < highestMilestone;
-      shouldShow = crossedNewMilestone || now >= snoozeUntil;
+    let eligible = false;
+    if (!dismissed && highestMilestone > 0 && !inCrossCooldown) {
+      const crossedNewMilestone = effSnoozedMilestone < highestMilestone;
+      eligible = crossedNewMilestone || now >= snoozeUntil;
     }
     return {
-      shouldShow,
+      eligible,
       totalToolCalls,
       launchCount,
       everConnected,
       dismissed,
+      starred: isStar ? Boolean(this.settings.starPromptStarred) : false,
       snoozeUntil,
       milestone: highestMilestone,
+      inCrossCooldown,
+    };
+  }
+
+  resolveActiveEngagementPrompt(now = Date.now()) {
+    const community = this.evaluatePromptCandidate("community", now);
+    const star = this.evaluatePromptCandidate("star", now);
+    let active = "";
+    if (community.eligible && star.eligible) {
+      active = star.milestone >= community.milestone ? "star" : "community";
+    } else if (star.eligible) {
+      active = "star";
+    } else if (community.eligible) {
+      active = "community";
+    }
+    return { community, star, active };
+  }
+
+  getCommunityPromptState(now = Date.now()) {
+    const { community, active } = this.resolveActiveEngagementPrompt(now);
+    return {
+      shouldShow: active === "community",
+      totalToolCalls: community.totalToolCalls,
+      launchCount: community.launchCount,
+      everConnected: community.everConnected,
+      dismissed: community.dismissed,
+      snoozeUntil: community.snoozeUntil,
+      milestone: community.milestone,
       qqGroup: COMMUNITY_QQ_GROUP,
     };
   }
 
+  getStarPromptState(now = Date.now()) {
+    const { star, active } = this.resolveActiveEngagementPrompt(now);
+    return {
+      shouldShow: active === "star",
+      totalToolCalls: star.totalToolCalls,
+      launchCount: star.launchCount,
+      everConnected: star.everConnected,
+      dismissed: star.dismissed,
+      starred: star.starred,
+      snoozeUntil: star.snoozeUntil,
+      milestone: star.milestone,
+    };
+  }
+
   respondCommunityPrompt(action, now = Date.now()) {
+    const totalToolCalls = Number(this.settings.totalToolCalls) || 0;
+    const milestone = this.getHighestMilestone(totalToolCalls, COMMUNITY_PROMPT_MILESTONES);
     if (action === "dismiss") {
-      this.saveSettings({ communityPromptDismissed: true });
+      this.saveSettings({
+        communityPromptDismissed: true,
+        communityPromptSnoozedCalls: totalToolCalls,
+        communityPromptSnoozedMilestone: milestone,
+        lastEngagementPromptAt: now,
+        lastEngagementPromptKind: "community",
+      });
     } else if (action === "snooze") {
       this.saveSettings({
         communityPromptSnoozeUntil: now + COMMUNITY_PROMPT_SNOOZE_MS,
         communityPromptSnoozedLaunch: Number(this.settings.launchCount) || 0,
-        communityPromptSnoozedCalls: Number(this.settings.totalToolCalls) || 0,
+        communityPromptSnoozedCalls: totalToolCalls,
+        communityPromptSnoozedMilestone: milestone,
+        lastEngagementPromptAt: now,
+        lastEngagementPromptKind: "community",
       });
     } else {
       throw new Error(`Unsupported community prompt action: ${action}`);
+    }
+    this.emitState();
+    return this.getSnapshot();
+  }
+
+  respondStarPrompt(action, now = Date.now()) {
+    const totalToolCalls = Number(this.settings.totalToolCalls) || 0;
+    const milestone = this.getHighestMilestone(totalToolCalls, STAR_PROMPT_MILESTONES);
+    if (action === "star") {
+      this.saveSettings({
+        starPromptDismissed: true,
+        starPromptStarred: true,
+        starPromptSnoozedCalls: totalToolCalls,
+        starPromptSnoozedMilestone: milestone,
+        lastEngagementPromptAt: now,
+        lastEngagementPromptKind: "star",
+      });
+    } else if (action === "dismiss") {
+      this.saveSettings({
+        starPromptDismissed: true,
+        starPromptSnoozedCalls: totalToolCalls,
+        starPromptSnoozedMilestone: milestone,
+        lastEngagementPromptAt: now,
+        lastEngagementPromptKind: "star",
+      });
+    } else if (action === "snooze") {
+      this.saveSettings({
+        starPromptSnoozeUntil: now + STAR_PROMPT_SNOOZE_MS,
+        starPromptSnoozedCalls: totalToolCalls,
+        starPromptSnoozedMilestone: milestone,
+        lastEngagementPromptAt: now,
+        lastEngagementPromptKind: "star",
+      });
+    } else {
+      throw new Error(`Unsupported star prompt action: ${action}`);
     }
     this.emitState();
     return this.getSnapshot();
@@ -6089,6 +6210,7 @@ class RuntimeManager extends EventEmitter {
         ),
       },
       communityPrompt: this.getCommunityPromptState(),
+      starPrompt: this.getStarPromptState(),
       performance: this.getPerformanceInfo(),
       tunnelWatchdog: {
         active: Boolean(this.tunnelWatchdogTimer || this.tunnelWatchdogInFlight),
@@ -11521,17 +11643,20 @@ class RuntimeManager extends EventEmitter {
           try {
             const event = JSON.parse(raw);
             if (event.tool) {
-              const prevShow = this.getCommunityPromptState().shouldShow;
+              const prevShow = this.getCommunityPromptState().shouldShow || this.getStarPromptState().shouldShow;
               const nextCalls = (Number(this.settings.totalToolCalls) || 0) + 1;
               this.settings.totalToolCalls = nextCalls;
-              if (COMMUNITY_PROMPT_MILESTONES.includes(nextCalls)) {
+              if (
+                COMMUNITY_PROMPT_MILESTONES.includes(nextCalls) ||
+                STAR_PROMPT_MILESTONES.includes(nextCalls)
+              ) {
                 this._toolCallsDirty = true;
                 this.schedulePersistToolCalls({ immediate: true });
               } else {
                 this.schedulePersistToolCalls({ immediate: false });
               }
               this.emit("audit-event", event);
-              if (!prevShow && this.getCommunityPromptState().shouldShow) {
+              if (!prevShow && (this.getCommunityPromptState().shouldShow || this.getStarPromptState().shouldShow)) {
                 this.emitState();
               }
             }
