@@ -608,8 +608,9 @@ with sync_playwright() as p:
         page.click('[data-group-mesh-modal="true"] button[aria-label="Close"]')
         page.wait_for_timeout(40)
 
-    # 8. PeerTelemetryPopover tab switch & PeerManagerModal zero shift
-    page.hover('[data-peer-manager-trigger="true"]')
+    # 8. PeerTelemetryPopover tab switch & PeerManagerModal zero shift (anchored on 02 // Devices panel)
+    assert page.locator('[data-peer-manager-trigger="true"]').count() == 0, "Redundant 01 Connect peer trigger must be removed"
+    page.hover('[data-devices-panel-row="mac_1"]')
     page.wait_for_selector('[data-peer-telemetry-popover="true"]', timeout=5000)
     pop_tel_0 = page.evaluate("""() => {
         const pop = document.querySelector('[data-peer-telemetry-popover="true"]');
@@ -628,7 +629,7 @@ with sync_playwright() as p:
         for p_idx in range(len(pop_tel_0["tabs"])):
             assert_box_same(pop_tel_0["tabs"][p_idx], pop_tel_1["tabs"][p_idx], f"desktop-peer-telemetry-tab-{p_idx}")
 
-    page.click('[data-peer-manager-trigger="true"]')
+    page.click('[data-devices-panel-add="true"]')
     page.wait_for_selector('[data-peer-manager-dialog="true"]', timeout=5000)
     page.wait_for_timeout(200)
     pm_0 = page.locator('[data-peer-manager-dialog="true"]').bounding_box()

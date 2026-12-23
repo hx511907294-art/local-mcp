@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { ICON_CLS, ICON_SIZE, ICON_STROKE, ICON_STROKE_CHECK } from "@/lib/icons";
 import { PeerSignalBars, formatPeerChannel, formatPeerSystemLabel } from "./PeerTelemetryPopover.jsx";
 import { DeviceTypeIcon } from "./components/DeviceTypeIcon.jsx";
-import { getDeviceTypeLabel, groupDevicesByType } from "../../src/ui/public/device-types.js";
+import { formatCleanDeviceName, getDeviceOsLabel, groupDevicesByOs } from "../../src/ui/public/device-types.js";
 
 export function PeerManagerModal({
   open,
@@ -312,11 +312,11 @@ export function PeerManagerModal({
 
               <div className="space-y-2">
                 {(() => {
-                  const peerGroups = groupDevicesByType(peersList);
+                  const peerGroups = groupDevicesByOs(peersList);
                   const showTypeHeaders = peerGroups.length >= 2;
                   const renderPeerRow = (peer) => {
                   const devId = peer.deviceId;
-                  const alias = peer.alias || peer.hostname || devId;
+                  const alias = formatCleanDeviceName(peer.alias || peer.hostname || devId, devId);
                   const isOnline = Boolean(peer.online || peer.status === "online");
                   const isDirect = peer.transportMode === "direct" || (peer.transportMode !== "relay" && Boolean(peer.directLan));
                   const perm = peer.permission === "readonly" ? "readonly" : "full";
@@ -327,14 +327,14 @@ export function PeerManagerModal({
                       ? peer.packetLossPct
                       : 0;
                   const metaParts = [];
-                  const typeLabel = getDeviceTypeLabel(peer, copy);
-                  if (typeLabel && !showTypeHeaders) metaParts.push(typeLabel);
+                  const sysLabel = formatPeerSystemLabel(peer);
+                  const typeLabel = getDeviceOsLabel(peer);
+                  if (typeLabel && !showTypeHeaders && (!sysLabel || sysLabel === "--")) metaParts.push(typeLabel);
                   if (isOnline) {
                     metaParts.push(formatPeerChannel(peer, copy));
                     if (peer.remoteAddress) metaParts.push(peer.remoteAddress);
                     if (lossPct > 0) metaParts.push(`${copy.telemetryLoss || "Loss"} ${lossPct.toFixed(1)}%`);
                   }
-                  const sysLabel = formatPeerSystemLabel(peer);
                   if (sysLabel && sysLabel !== "--") metaParts.push(sysLabel);
 
                   return (
@@ -489,8 +489,8 @@ export function PeerManagerModal({
                   return peerGroups.map((grp) => (
                     <div key={grp.kind} data-peer-type-group={grp.kind} className="space-y-1.5">
                       <div className="flex items-center gap-1.5 pt-1 text-[13px] font-medium text-muted-foreground">
-                        <DeviceTypeIcon kind={grp.kind} size={13} className="opacity-80" />
-                        <span>{getDeviceTypeLabel(grp.kind, copy)}</span>
+                        <DeviceTypeIcon kind={grp.iconKind} size={13} className="opacity-80" />
+                        <span>{grp.label}</span>
                         <span className="ml-auto font-mono text-[13px] tabular-nums opacity-75">
                           {grp.items.length}
                         </span>

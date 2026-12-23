@@ -369,53 +369,48 @@ with sync_playwright() as p:
         page.on("console", lambda msg: errors.append(f"console.{msg.type}: {msg.text}") if msg.type == "error" else None)
 
         page.goto(origin, wait_until="domcontentloaded")
-        page.wait_for_selector("[data-peer-manager-trigger='true']", timeout=10000)
+        page.wait_for_selector("[data-desktop-devices-panel='true']", timeout=10000)
+        assert page.locator("[data-peer-manager-trigger='true']").count() == 0, f"[{lang_code}] redundant 01 Connect peer trigger must be removed"
 
         exp_add, exp_online, exp_modal_title = expected_titles[lang_code]
-        trig_text = page.locator("[data-peer-manager-trigger='true']").inner_text().strip()
-        assert trig_text == exp_add, f"[{lang_code}] expected trigger '{exp_add}', got '{trig_text}'"
+        trig_text = page.locator("[data-devices-panel-add='true']").inner_text().strip()
+        assert exp_add.replace("+ ", "").strip() in trig_text, f"[{lang_code}] expected add button '{exp_add}', got '{trig_text}'"
 
         base_metrics = page.evaluate("""
         () => {
             const panel = document.querySelector('.hg-connect-panel');
+            const devPanel = document.querySelector('.hg-devices-panel');
             const hatch = panel.querySelector('.hg-hatch');
-            const trig = document.querySelector('[data-peer-manager-trigger="true"]');
-            const wb = document.querySelector('[data-remote-workbench-trigger="true"]');
+            const devHatch = devPanel.querySelector('.hg-hatch');
+            const trig = document.querySelector('[data-devices-panel-add="true"]');
             const groupTrig = document.querySelector('[data-group-mesh-trigger="true"]');
             const bar = document.querySelector('.win-dragbar');
             const pb = panel.getBoundingClientRect();
+            const dpb = devPanel.getBoundingClientRect();
             const hb = hatch.getBoundingClientRect();
+            const dhb = devHatch.getBoundingClientRect();
             const tb = trig.getBoundingClientRect();
-            const wbb = wb ? wb.getBoundingClientRect() : null;
             const gb = groupTrig ? groupTrig.getBoundingClientRect() : null;
             const bb = bar ? bar.getBoundingClientRect() : null;
             const trigSpan = trig.querySelector('span:last-child');
             return {
                 panelH: pb.height,
+                devPanelH: dpb.height,
                 hatchH: hb.height,
-                trigW: tb.width,
                 trigH: tb.height,
-                trigLeft: tb.left,
                 trigRight: tb.right,
                 trigTextClipped: Boolean(trigSpan && trigSpan.scrollWidth > trigSpan.clientWidth + 1),
-                wbW: wbb ? wbb.width : 0,
-                wbLeft: wbb ? wbb.left : 0,
-                wbRight: wbb ? wbb.right : 0,
-                hatchRight: hb.right,
-                hatchOverflow: hatch.scrollWidth - hatch.clientWidth,
+                hatchRight: dhb.right,
+                hatchOverflow: dhb.width > 0 ? devHatch.scrollWidth - devHatch.clientWidth : 0,
                 hasGroupInBar: Boolean(gb && bb && gb.left >= bb.left && gb.right <= bb.right),
             };
         }
         """)
-        assert abs(base_metrics["trigH"] - 32.0) <= 1.0, f"[{lang_code}] trigger height expected ~32px, got {base_metrics}"
-        assert abs(base_metrics["trigW"] - 128.0) <= 1.0, f"[{lang_code}] trigger width expected 2U=128px, got {base_metrics}"
-        assert not base_metrics["trigTextClipped"], f"[{lang_code}] peer trigger text clipped inside 128px: {base_metrics}"
-        if base_metrics["wbW"] > 0:
-            assert abs(base_metrics["wbW"] - 128.0) <= 1.0, f"[{lang_code}] workbench btn expected 2U=128px, got {base_metrics}"
-            assert abs(base_metrics["trigLeft"] - base_metrics["wbLeft"]) <= 1.0, f"[{lang_code}] peer trigger & workbench left edges misaligned: {base_metrics}"
-            assert abs(base_metrics["trigRight"] - base_metrics["wbRight"]) <= 1.0, f"[{lang_code}] peer trigger & workbench right edges misaligned: {base_metrics}"
-        assert base_metrics["trigRight"] <= base_metrics["hatchRight"] - 10.0, f"[{lang_code}] peer trigger clipped at right edge of .hg-hatch: {base_metrics}"
-        assert base_metrics["hatchOverflow"] <= 1.0, f"[{lang_code}] .hg-hatch overflowed horizontally: {base_metrics}"
+        assert abs(base_metrics["trigH"] - 32.0) <= 1.0, f"[{lang_code}] add button height expected ~32px, got {base_metrics}"
+        assert abs(base_metrics["panelH"] - base_metrics["devPanelH"]) <= 1.0, f"[{lang_code}] connect & devices panels must share equal height: {base_metrics}"
+        assert not base_metrics["trigTextClipped"], f"[{lang_code}] add button text clipped: {base_metrics}"
+        assert base_metrics["trigRight"] <= base_metrics["hatchRight"] - 10.0, f"[{lang_code}] add button clipped at right edge: {base_metrics}"
+        assert base_metrics["hatchOverflow"] <= 1.0, f"[{lang_code}] devices panel header overflowed horizontally: {base_metrics}"
         assert not base_metrics["hasGroupInBar"], f"[{lang_code}] duplicate group trigger must not clutter topbar: {base_metrics}"
 
         # Before opening modal, lease & stop must both be 0
@@ -436,20 +431,24 @@ with sync_playwright() as p:
             discovery: { active: false, nearby: [], pendingRequests: [] },
         })
         """)
-        page.wait_for_function(f"() => document.querySelector('[data-peer-manager-trigger]')?.innerText?.includes('{exp_online}')", timeout=5000)
+        page.wait_for_function("() => document.querySelector('[data-desktop-devices-panel]')?.innerText?.includes('3/3')", timeout=5000)
+        os_groups = page.locator("[data-devices-panel-group]").evaluate_all("els => els.map(e => e.getAttribute('data-devices-panel-group'))")
+        assert os_groups == ["windows", "macos", "linux"], f"[{lang_code}] expected OS groups windows/macos/linux, got {os_groups}"
 
         after_metrics = page.evaluate("""
         () => {
             const panel = document.querySelector('.hg-connect-panel');
+            const devPanel = document.querySelector('.hg-devices-panel');
             const hatch = panel.querySelector('.hg-hatch');
-            return { panelH: panel.getBoundingClientRect().height, hatchH: hatch.getBoundingClientRect().height };
+            return { panelH: panel.getBoundingClientRect().height, devPanelH: devPanel.getBoundingClientRect().height, hatchH: hatch.getBoundingClientRect().height };
         }
         """)
         assert abs(after_metrics["panelH"] - base_metrics["panelH"]) <= 0.5, f"[{lang_code}] panel height jumped: {base_metrics} vs {after_metrics}"
+        assert abs(after_metrics["devPanelH"] - base_metrics["devPanelH"]) <= 0.5, f"[{lang_code}] devices panel height jumped: {base_metrics} vs {after_metrics}"
         assert abs(after_metrics["hatchH"] - base_metrics["hatchH"]) <= 0.5, f"[{lang_code}] hatch height jumped: {base_metrics} vs {after_metrics}"
 
-        # Hover peer trigger -> UU-Remote-style live telemetry popover appears cleanly inside viewport
-        page.hover("[data-peer-manager-trigger='true']")
+        # Hover remote device row inside 02 // Devices panel -> UU-Remote-style live telemetry popover appears cleanly inside viewport
+        page.hover("[data-devices-panel-row='mac_1']")
         page.wait_for_selector("[data-peer-telemetry-popover='true']", timeout=5000)
         pop_gate = page.evaluate("""
         () => {
@@ -529,7 +528,7 @@ with sync_playwright() as p:
         page.wait_for_function("() => !document.querySelector('[data-peer-lan-confirm-bar]')", timeout=5000)
 
         # Open Device Collaboration modal -> immediately leases discovery
-        page.click("[data-peer-manager-trigger='true']")
+        page.click("[data-devices-panel-add='true']")
         page.wait_for_selector("[data-peer-manager-dialog='true']", timeout=5000)
         modal_title = page.locator("[data-peer-manager-dialog='true']").inner_text()
         assert exp_modal_title in modal_title, f"[{lang_code}] missing modal title '{exp_modal_title}'"

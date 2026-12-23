@@ -140,6 +140,7 @@ function TelemetryRow({ label, value, mono = false, testAttr = null }) {
 export function PeerTelemetryPopover({
   open,
   anchorRect,
+  initialSelectedId = "",
   peers = [],
   selfEndpoints = null,
   copy = {},
@@ -154,12 +155,16 @@ export function PeerTelemetryPopover({
 
   useEffect(() => {
     if (!open || peers.length === 0) return;
+    if (initialSelectedId && peers.some((p) => p.deviceId === initialSelectedId)) {
+      setSelectedId(initialSelectedId);
+      return;
+    }
     setSelectedId((prev) => {
       if (prev && peers.some((p) => p.deviceId === prev)) return prev;
       const firstOnline = peers.find((p) => p?.online || p?.status === "online");
       return (firstOnline || peers[0]).deviceId;
     });
-  }, [open, peers]);
+  }, [open, peers, initialSelectedId]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -224,9 +229,17 @@ export function PeerTelemetryPopover({
   const uptimeText = isOnline && activePeer.connectedAt ? formatPeerUptime(activePeer.connectedAt, nowMs) : "";
 
   const popWidth = 282;
+  const estHeight = peers.length > 1 ? 396 : 352;
   const vw = typeof window !== "undefined" ? window.innerWidth : 1060;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 740;
   const left = Math.max(12, Math.min(anchorRect.right - popWidth, vw - popWidth - 12));
-  const top = Math.max(12, anchorRect.bottom + 6);
+  const rawTop = anchorRect.bottom + 6;
+  const top =
+    rawTop + estHeight <= vh - 12
+      ? Math.max(12, rawTop)
+      : anchorRect.top - estHeight - 6 >= 12
+      ? anchorRect.top - estHeight - 6
+      : Math.max(12, vh - estHeight - 12);
 
   const handleProbe = async () => {
     if (!onPingPeer || probingId) return;

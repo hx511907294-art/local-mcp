@@ -232,9 +232,9 @@ import {
   sortBotsByRecent,
   renderDeviceTypeIconSvg,
   resolveDeviceIconKind,
-  getDeviceTypeLabel,
-  groupDevicesByType,
-  sortDevicesByType,
+  getDeviceOsLabel,
+  groupDevicesByOs,
+  sortDevicesByOs,
 } from "/assets/mobile-tabs-module.js";
 import { buildReportIssueUrl, buildSanitizedDiagnostics } from "/assets/about-feedback.js";
 import {
@@ -29265,7 +29265,7 @@ function renderFilterDevicesSectionMarkup() {
           </span>
         </button>
         ${(() => {
-          const devGroups = groupDevicesByType(devices);
+          const devGroups = groupDevicesByOs(devices);
           const showTypeHeaders = devGroups.length >= 2;
           const renderFilterDevOption = (dev) => {
             const devId = String(dev.deviceId || dev.savedDeviceId || "").trim();
@@ -29317,8 +29317,8 @@ function renderFilterDevicesSectionMarkup() {
             .map(
               (grp) => `
                 <div class="device-type-group-head is-filter-head" role="presentation" data-device-type-group="${esc(grp.kind)}">
-                  <span class="device-type-group-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: grp.kind }, { icons: ICONS })}</span>
-                  <span class="device-type-group-label">${esc(getDeviceTypeLabel(grp.kind, pCopy))}</span>
+                  <span class="device-type-group-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: grp.iconKind }, { icons: ICONS })}</span>
+                  <span class="device-type-group-label">${esc(grp.label)}</span>
                   <span class="device-type-group-count">${grp.items.length}</span>
                 </div>
                 ${grp.items.map(renderFilterDevOption).join("")}
@@ -29346,7 +29346,7 @@ function renderDraftTargetDeviceSelectorMarkup() {
     <div class="draft-device-picker" data-draft-device-selector="true">
       <div class="draft-device-picker-label">${esc(pCopy.targetDeviceLabel || "Target Device")}</div>
       <div class="draft-device-picker-list" role="radiogroup" aria-label="${esc(pCopy.targetDeviceLabel || "Target Device")}">
-        ${sortDevicesByType(devices)
+        ${sortDevicesByOs(devices)
           .map((dev) => {
             const devId = String(dev.deviceId || dev.savedDeviceId || "").trim();
             const isSelected = devId === targetId;
@@ -29528,7 +29528,7 @@ function renderPeersModalMarkup() {
                     <span class="device-switcher-status-txt">${linkedPeers.length}</span>
                   </div>
                   ${(() => {
-                    const peerGroups = groupDevicesByType(linkedPeers);
+                    const peerGroups = groupDevicesByOs(linkedPeers);
                     const showTypeHeaders = peerGroups.length >= 2;
                     const renderLinkedPeerRow = (peer) => {
                       const devId = peer.deviceId;
@@ -29539,8 +29539,8 @@ function renderPeersModalMarkup() {
                       const rttMs = typeof peer.rttMs === "number" && Number.isFinite(peer.rttMs) ? peer.rttMs : null;
                       const lossPct = typeof peer.packetLossPct === "number" && Number.isFinite(peer.packetLossPct) ? peer.packetLossPct : 0;
                       const metaParts = [];
-                      const typeLabel = getDeviceTypeLabel(peer, pCopy);
-                      if (typeLabel && !showTypeHeaders) metaParts.push(typeLabel);
+                      const typeLabel = getDeviceOsLabel(peer);
+                      if (typeLabel && !showTypeHeaders && !peer.osLabel) metaParts.push(typeLabel);
                       if (isOnline) {
                         metaParts.push(linkLbl);
                         if (peer.remoteAddress) metaParts.push(peer.remoteAddress);
@@ -29594,8 +29594,8 @@ function renderPeersModalMarkup() {
                       .map(
                         (grp) => `
                           <div class="device-type-group-head is-modal-head" data-device-type-group="${esc(grp.kind)}">
-                            <span class="device-type-group-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: grp.kind }, { icons: ICONS })}</span>
-                            <span class="device-type-group-label">${esc(getDeviceTypeLabel(grp.kind, pCopy))}</span>
+                            <span class="device-type-group-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: grp.iconKind }, { icons: ICONS })}</span>
+                            <span class="device-type-group-label">${esc(grp.label)}</span>
                             <span class="device-type-group-count">${grp.items.length}</span>
                           </div>
                           ${grp.items.map(renderLinkedPeerRow).join("")}

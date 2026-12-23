@@ -7,6 +7,18 @@ export const VALID_DEVICE_ICON_KINDS = new Set([
 ]);
 
 export const DEVICE_TYPE_ORDER = ["monitor", "laptop", "server", "smartphone", "user"];
+export const DEVICE_OS_ORDER = ["windows", "macos", "linux", "android", "ios", "other"];
+
+export function formatCleanDeviceName(rawLabel, fallback = "LocalMCP") {
+  let text = String(rawLabel || "").trim();
+  if (!text) return fallback;
+  const wrapped = text.match(/^LocalMCP\s*[(\uFF08]\s*(.+?)\s*[)\uFF09]$/i);
+  if (wrapped && wrapped[1].trim()) {
+    text = wrapped[1].trim();
+  }
+  const withoutLocal = text.replace(/\.local$/i, "").trim();
+  return withoutLocal || text || fallback;
+}
 
 const MOBILE_NAME_RE =
   /android|iphone|ipad|smartphone|(?:^|[\s._\-/()[\]])(?:pixel|galaxy|oneplus|xiaomi|redmi|huawei|oppo|vivo|honor|mobile|phone)(?=$|[\s._\-/()[\]0-9])|手机|安卓/i;
@@ -117,4 +129,100 @@ export function groupDevicesByType(devices = []) {
 
 export function sortDevicesByType(devices = []) {
   return groupDevicesByType(devices).flatMap((g) => g.items);
+}
+
+const OS_LABEL_MAP = {
+  windows: "Windows",
+  macos: "macOS",
+  linux: "Linux",
+  android: "Android",
+  ios: "iOS",
+  other: "Other",
+};
+
+const OS_ICON_MAP = {
+  windows: "monitor",
+  macos: "laptop",
+  linux: "server",
+  android: "smartphone",
+  ios: "smartphone",
+  other: "monitor",
+};
+
+export function resolveDeviceOsKey(device) {
+  if (!device) return "other";
+  if (typeof device === "string") {
+    const k = device.trim().toLowerCase();
+    if (k in OS_LABEL_MAP) return k;
+    return resolveDeviceOsKey({ deviceId: device, alias: device });
+  }
+  const osFields = [device.platform, device.os, device.osLabel]
+    .map((v) => String(v || "").trim())
+    .filter(Boolean);
+  if (osFields.length > 0) {
+    if (osFields.some((s) => /(?:^|[\s._\-/()])(?:win32|win64|windows|win)(?=$|[\s._\-/()0-9])/i.test(s))) return "windows";
+    if (osFields.some((s) => /(?:^|[\s._\-/()])(?:darwin|macos|mac\s*os|osx)(?=$|[\s._\-/()0-9])/i.test(s))) return "macos";
+    if (osFields.some((s) => /(?:^|[\s._\-/()])(?:android)(?=$|[\s._\-/()0-9])/i.test(s))) return "android";
+    if (osFields.some((s) => /(?:^|[\s._\-/()])(?:ios|iphoneos|ipados)(?=$|[\s._\-/()0-9])/i.test(s))) return "ios";
+    if (
+      osFields.some((s) =>
+        /(?:^|[\s._\-/()])(?:linux|freebsd|openbsd|netbsd|ubuntu|debian|centos|alpine|arch|fedora|unix)(?=$|[\s._\-/()0-9])/i.test(s)
+      )
+    ) {
+      return "linux";
+    }
+  }
+  const labels = [device.hostname, device.alias, device.name, device.displayName, device.model]
+    .map((v) => String(v || "").trim())
+    .filter(Boolean);
+  if (labels.some((s) => /iphone|ipad|ios/i.test(s))) return "ios";
+  if (labels.some((s) => /android|pixel|galaxy|oneplus|xiaomi|redmi|huawei|oppo|vivo|honor/i.test(s))) return "android";
+  if (labels.some((s) => /macbook|imac|mac[\s._-]?(?:mini|studio|pro)|(?:^|[\s._\-/()])(?:mac|mbp|mba)(?=$|[\s._\-/()0-9])/i.test(s))) return "macos";
+  if (labels.some((s) => /ubuntu|debian|centos|alpine|fedora|linux|vps|server|nas|docker|k8s/i.test(s))) return "linux";
+  if (labels.some((s) => /windows|win10|win11|win32|desktop|pc/i.test(s))) return "windows";
+  const devId = String(device.deviceId || device.hubId || device.id || "").trim();
+  if (/^(?:android|and)[_-]/i.test(devId)) return "android";
+  if (/^ios[_-]/i.test(devId)) return "ios";
+  if (/^(?:mac|darwin|osx)[_-]/i.test(devId)) return "macos";
+  if (/^(?:lnx|linux|srv|server|vps|cloud)[_-]/i.test(devId)) return "linux";
+  if (/^(?:win|windows|pc)[_-]/i.test(devId)) return "windows";
+  const iconKind = resolveDeviceIconKind(device);
+  if (iconKind === "laptop") return "macos";
+  if (iconKind === "server") return "linux";
+  if (iconKind === "smartphone") return "android";
+  if (iconKind === "monitor") return "windows";
+  return "other";
+}
+
+export function getDeviceOsLabel(deviceOrOsKey) {
+  const key = resolveDeviceOsKey(deviceOrOsKey);
+  return OS_LABEL_MAP[key] || "Other";
+}
+
+export function getDeviceOsIconKind(deviceOrOsKey) {
+  const key = resolveDeviceOsKey(deviceOrOsKey);
+  return OS_ICON_MAP[key] || "monitor";
+}
+
+export function groupDevicesByOs(devices = []) {
+  const list = Array.isArray(devices) ? devices.filter(Boolean) : [];
+  const buckets = new Map();
+  for (const key of DEVICE_OS_ORDER) buckets.set(key, []);
+  for (const dev of list) {
+    const key = resolveDeviceOsKey(dev);
+    const bucketKey = buckets.has(key) ? key : "other";
+    buckets.get(bucketKey).push(dev);
+  }
+  const groups = [];
+  for (const key of DEVICE_OS_ORDER) {
+    const items = buckets.get(key);
+    if (items && items.length > 0) {
+      groups.push({ kind: key, iconKind: OS_ICON_MAP[key] || "monitor", label: OS_LABEL_MAP[key] || "Other", items });
+    }
+  }
+  return groups;
+}
+
+export function sortDevicesByOs(devices = []) {
+  return groupDevicesByOs(devices).flatMap((g) => g.items);
 }

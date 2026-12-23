@@ -83,7 +83,7 @@ import { parseCallerSource } from "../../src/ui/public/caller-source.js";
 import { CallerSourceBadge, CallerSourceIcon } from "./components/CallerSourceBadge.jsx";
 import { DeviceIconPicker } from "./components/DeviceIconPicker.jsx";
 import { DeviceTypeIcon } from "./components/DeviceTypeIcon.jsx";
-import { getDeviceTypeLabel, groupDevicesByType } from "../../src/ui/public/device-types.js";
+import { formatCleanDeviceName, groupDevicesByOs } from "../../src/ui/public/device-types.js";
 import { QuotaRing } from "./components/QuotaRing.jsx";
 import { StageOpticalBackdrop } from "./components/StageOpticalBackdrop.jsx";
 import { ColorSchemePicker } from "./components/ColorSchemePicker.jsx";
@@ -2313,8 +2313,8 @@ export default function App() {
   const [sessionCopyAcked, setSessionCopyAcked] = useState(false);
   const [peerModalOpen, setPeerModalOpen] = useState(false);
   const [peerTelemetryOpen, setPeerTelemetryOpen] = useState(false);
+  const [peerTelemetryTargetId, setPeerTelemetryTargetId] = useState("");
   const [peerTriggerRect, setPeerTriggerRect] = useState(null);
-  const peerTriggerRef = useRef(null);
   const peerTelemetryCloseTimerRef = useRef(null);
   const [groupMeshModalOpen, setGroupMeshModalOpen] = useState(false);
   const [groupMeshTab, setGroupMeshTab] = useState("ask");
@@ -2357,15 +2357,17 @@ export default function App() {
     },
     [refreshPeersState]
   );
-  const openPeerTelemetry = useCallback(() => {
+  const openPeerTelemetry = useCallback((anchorEl = null, deviceId = "") => {
     if (peerTelemetryCloseTimerRef.current) {
       clearTimeout(peerTelemetryCloseTimerRef.current);
       peerTelemetryCloseTimerRef.current = null;
     }
-    const el = peerTriggerRef.current;
-    if (el) {
-      const rect = el.getBoundingClientRect();
+    if (anchorEl && typeof anchorEl.getBoundingClientRect === "function") {
+      const rect = anchorEl.getBoundingClientRect();
       setPeerTriggerRect({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
+    }
+    if (deviceId) {
+      setPeerTelemetryTargetId(deviceId);
     }
     setPeerTelemetryOpen(true);
     void refreshPeersState();
@@ -5855,69 +5857,6 @@ export default function App() {
                           {state.phase === "connected" ? dCopy.connect.panelReady : dCopy.connect.panelMethod}
                         </span>
                       </div>
-                      <div className="flex min-w-0 items-center gap-2">
-                        {(() => {
-                          const linkedPeers = Array.isArray(peersState?.peers) ? peersState.peers : [];
-                          const onlinePeers = linkedPeers.filter((p) => p?.online || p?.status === "online");
-                          const peerCopy = dCopy.peers || {};
-                          const bestOnlineRtt = onlinePeers.reduce((best, p) => {
-                            if (typeof p?.rttMs !== "number" || !Number.isFinite(p.rttMs)) return best;
-                            return best === null ? p.rttMs : Math.min(best, p.rttMs);
-                          }, null);
-                          const label =
-                            linkedPeers.length === 0
-                              ? `+ ${peerCopy.triggerAdd || "Add Device"}`
-                              : onlinePeers.length > 0
-                              ? (peerCopy.triggerOnline || "{n} Online").replace("{n}", String(onlinePeers.length))
-                              : (peerCopy.triggerReconnecting || "{n} Waiting").replace(
-                                  "{n}",
-                                  String(linkedPeers.length)
-                                );
-                          return (
-                            <>
-                              <Button
-                                ref={peerTriggerRef}
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                data-peer-manager-trigger="true"
-                                onMouseEnter={linkedPeers.length > 0 && !peerModalOpen ? openPeerTelemetry : undefined}
-                                onMouseLeave={linkedPeers.length > 0 ? scheduleClosePeerTelemetry : undefined}
-                                onClick={() => {
-                                  setPeerTelemetryOpen(false);
-                                  setPeerModalOpen(true);
-                                }}
-                                className="h-8 w-[128px] shrink-0 justify-center gap-1.5 whitespace-nowrap bg-background/85 px-1.5 text-[13px] font-medium"
-                              >
-                                {linkedPeers.length === 0 ? (
-                                  <MonitorSmartphone
-                                    size={ICON_SIZE.sm}
-                                    strokeWidth={ICON_STROKE}
-                                    className={`${ICON_CLS.sm} shrink-0 text-muted-foreground`}
-                                  />
-                                ) : (
-                                  <PeerSignalBars online={onlinePeers.length > 0} rttMs={bestOnlineRtt} />
-                                )}
-                                <span className="truncate">{label}</span>
-                              </Button>
-                              <PeerTelemetryPopover
-                                open={peerTelemetryOpen && !peerModalOpen && linkedPeers.length > 0}
-                                anchorRect={peerTriggerRect}
-                                peers={linkedPeers}
-                                selfEndpoints={peersState?.self?.endpoints || null}
-                                copy={peerCopy}
-                                onPingPeer={handlePingPeer}
-                                onOpenManager={() => {
-                                  setPeerTelemetryOpen(false);
-                                  setPeerModalOpen(true);
-                                }}
-                                onMouseEnter={openPeerTelemetry}
-                                onMouseLeave={scheduleClosePeerTelemetry}
-                              />
-                            </>
-                          );
-                        })()}
-                      </div>
                     </div>
 
                     <div className="hg-connect-body relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -6696,7 +6635,7 @@ export default function App() {
                     const onlineCount = allStageDevices.filter(
                       (d) => d?.isSelf || d?.online || d?.status === "online"
                     ).length;
-                    const deviceGroups = groupDevicesByType(allStageDevices);
+                    const deviceGroups = groupDevicesByOs(allStageDevices);
                     return (
                       <aside
                         data-desktop-devices-panel="true"
@@ -6737,8 +6676,8 @@ export default function App() {
                               className="flex flex-col gap-1.5"
                             >
                               <div className="flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground">
-                                <DeviceTypeIcon kind={grp.kind} size={13} className="opacity-80" />
-                                <span className="truncate">{getDeviceTypeLabel(grp.kind, peerCopy)}</span>
+                                <DeviceTypeIcon kind={grp.iconKind} size={13} className="opacity-80" />
+                                <span className="truncate">{grp.label}</span>
                                 <span className="ml-auto font-mono text-[13px] tabular-nums opacity-75">
                                   {grp.items.length}
                                 </span>
@@ -6746,7 +6685,8 @@ export default function App() {
                               <div className="flex flex-col gap-1.5">
                                 {grp.items.map((dev) => {
                                   const devId = dev.deviceId || "local";
-                                  const devName = dev.alias || dev.displayName || dev.hostname || devId;
+                                  const rawName = dev.alias || dev.displayName || dev.hostname || devId;
+                                  const devName = formatCleanDeviceName(rawName, devId);
                                   const isSelf = Boolean(dev.isSelf);
                                   const isOnline = Boolean(isSelf || dev.online || dev.status === "online");
                                   const rttMs =
@@ -6764,12 +6704,6 @@ export default function App() {
                                   const subParts = [];
                                   if (isSelf) {
                                     subParts.push(peerCopy.statusOnline || "Online");
-                                    if (dev.platform) {
-                                      const plat = String(dev.platform).toLowerCase();
-                                      subParts.push(
-                                        plat === "darwin" ? "macOS" : plat === "win32" ? "Windows" : plat === "linux" ? "Linux" : dev.platform
-                                      );
-                                    }
                                   } else {
                                     subParts.push(
                                       isOnline
@@ -6784,16 +6718,22 @@ export default function App() {
                                     }
                                   }
                                   return (
-                                    <button
-                                      key={devId}
-                                      type="button"
-                                      data-devices-panel-row={devId}
-                                      onClick={() => {
-                                        setPeerTelemetryOpen(false);
-                                        setPeerModalOpen(true);
-                                      }}
-                                      className="flex w-full cursor-pointer flex-col gap-1 rounded-[2px] border border-border bg-card/75 px-2.5 py-2 text-left transition-colors hover:border-foreground/30 hover:bg-muted/50"
-                                    >
+                                      <button
+                                        key={devId}
+                                        type="button"
+                                        data-devices-panel-row={devId}
+                                        onMouseEnter={
+                                          !isSelf && !peerModalOpen
+                                            ? (e) => openPeerTelemetry(e.currentTarget, devId)
+                                            : undefined
+                                        }
+                                        onMouseLeave={!isSelf ? scheduleClosePeerTelemetry : undefined}
+                                        onClick={() => {
+                                          setPeerTelemetryOpen(false);
+                                          setPeerModalOpen(true);
+                                        }}
+                                        className="flex w-full cursor-pointer flex-col gap-1 rounded-[2px] border border-border bg-card/75 px-2.5 py-2 text-left transition-colors hover:border-foreground/30 hover:bg-muted/50"
+                                      >
                                       <span className="flex w-full min-w-0 items-center justify-between gap-2">
                                         <span className="flex min-w-0 flex-1 items-center gap-2">
                                           <span
@@ -6842,6 +6782,21 @@ export default function App() {
                             </div>
                           )}
                         </div>
+                        <PeerTelemetryPopover
+                          open={peerTelemetryOpen && !peerModalOpen && linkedPeers.length > 0}
+                          anchorRect={peerTriggerRect}
+                          initialSelectedId={peerTelemetryTargetId}
+                          peers={linkedPeers}
+                          selfEndpoints={peersState?.self?.endpoints || null}
+                          copy={peerCopy}
+                          onPingPeer={handlePingPeer}
+                          onOpenManager={() => {
+                            setPeerTelemetryOpen(false);
+                            setPeerModalOpen(true);
+                          }}
+                          onMouseEnter={() => openPeerTelemetry(null)}
+                          onMouseLeave={scheduleClosePeerTelemetry}
+                        />
                       </aside>
                     );
                   })()}

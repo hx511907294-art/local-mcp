@@ -7,18 +7,32 @@ import {
 import { externalBotAvatarUrl } from "./external-bot-create.js";
 import { getTechnicalDetailsLabel, pickTechnicalDetails, renderReleaseNotesHtml } from "./release-notes.js";
 import {
+  DEVICE_OS_ORDER,
   DEVICE_TYPE_ORDER,
   VALID_DEVICE_ICON_KINDS,
+  formatCleanDeviceName,
+  getDeviceOsIconKind,
+  getDeviceOsLabel,
   getDeviceTypeLabel,
+  groupDevicesByOs,
   groupDevicesByType,
   resolveDeviceIconKind,
+  resolveDeviceOsKey,
+  sortDevicesByOs,
   sortDevicesByType,
 } from "./device-types.js";
 export {
+  DEVICE_OS_ORDER,
   DEVICE_TYPE_ORDER,
+  formatCleanDeviceName,
+  getDeviceOsIconKind,
+  getDeviceOsLabel,
   getDeviceTypeLabel,
+  groupDevicesByOs,
   groupDevicesByType,
   resolveDeviceIconKind,
+  resolveDeviceOsKey,
+  sortDevicesByOs,
   sortDevicesByType,
 };
 import {
@@ -48,17 +62,6 @@ function renderEngineAvatarIcon(engine, size, renderEngineIcon) {
   const fn = typeof renderEngineIcon === "function" ? renderEngineIcon : globalThis?.__lmcpRenderEngineIcon;
   if (typeof fn === "function") return fn(engine, { size });
   return `<span class="engine-brand-icon is-mono is-fallback" data-engine="fallback" aria-hidden="true"><svg viewBox="0 0 24 24" width="${size}" height="${size}" focusable="false" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M12 3.2 19.6 7.6v8.8L12 20.8 4.4 16.4V7.6L12 3.2Z"/><circle cx="12" cy="12" r="2.3" fill="currentColor"/></svg></span>`;
-}
-
-export function formatCleanDeviceName(rawLabel, fallback = "LocalMCP") {
-  let text = String(rawLabel || "").trim();
-  if (!text) return fallback;
-  const wrapped = text.match(/^LocalMCP\s*[(\uFF08]\s*(.+?)\s*[)\uFF09]$/i);
-  if (wrapped && wrapped[1].trim()) {
-    text = wrapped[1].trim();
-  }
-  const withoutLocal = text.replace(/\.local$/i, "").trim();
-  return withoutLocal || text || fallback;
 }
 
 export function renderAskUserQuestionCardMarkup(
@@ -788,7 +791,7 @@ export function renderMobileConnectTabMarkup({
         </div>
         <div class="tg-settings-list connect-device-list">
           ${(() => {
-            const devGroups = groupDevicesByType(displayDevices);
+            const devGroups = groupDevicesByOs(displayDevices);
             const showTypeHeaders = devGroups.length >= 2;
             const renderRow = (dev) => {
               const rowId = resolveRowDeviceId(dev);
@@ -800,7 +803,7 @@ export function renderMobileConnectTabMarkup({
               const statusText = online
                 ? c.contactsOnlineTag || pCopy.statusOnline || "Online"
                 : c.contactsOfflineTag || pCopy.statusReconnecting || "Offline";
-              const typeText = !showTypeHeaders ? getDeviceTypeLabel(dev, pCopy) : "";
+              const typeText = !showTypeHeaders ? getDeviceOsLabel(dev) : "";
               const subParts = note ? [note] : [statusText];
               if (!note && typeText) subParts.push(typeText);
               if (!note && host) subParts.push(host);
@@ -831,8 +834,8 @@ export function renderMobileConnectTabMarkup({
               .map(
                 (grp) => `
                   <div class="device-type-group-head is-list-divider" data-device-type-group="${esc(grp.kind)}">
-                    <span class="device-type-group-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: grp.kind }, { icons })}</span>
-                    <span class="device-type-group-label">${esc(getDeviceTypeLabel(grp.kind, pCopy))}</span>
+                    <span class="device-type-group-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: grp.iconKind }, { icons })}</span>
+                    <span class="device-type-group-label">${esc(getDeviceOsLabel(grp.kind))}</span>
                     <span class="device-type-group-count">${grp.items.length}</span>
                   </div>
                   ${grp.items.map(renderRow).join("")}
@@ -1549,7 +1552,7 @@ export function renderPairedDevicesSectionMarkup({
       <div class="me-paired-devices-card">
         <div class="me-paired-devices-list">
           ${(() => {
-            const devGroups = groupDevicesByType(list);
+            const devGroups = groupDevicesByOs(list);
             const showTypeHeaders = devGroups.length >= 2;
             const renderPairedRow = (dev) => {
               const devName = formatCleanDeviceName(
@@ -1590,7 +1593,7 @@ export function renderPairedDevicesSectionMarkup({
                     ? pCopy.statusOnline || "Online"
                     : "";
               const iconKind = resolveDeviceIconKind(dev);
-              const typeText = !showTypeHeaders ? getDeviceTypeLabel(iconKind, pCopy) : "";
+              const typeText = !showTypeHeaders ? getDeviceOsLabel(dev) : "";
               return `
                 <div class="me-paired-device-row${isActive ? " is-active" : ""}" data-paired-device-id="${esc(dev.deviceId || savedId)}">
                   <button
@@ -1631,8 +1634,8 @@ export function renderPairedDevicesSectionMarkup({
               .map(
                 (grp) => `
                   <div class="device-type-group-head is-list-divider" data-device-type-group="${esc(grp.kind)}">
-                    <span class="device-type-group-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: grp.kind }, { icons })}</span>
-                    <span class="device-type-group-label">${esc(getDeviceTypeLabel(grp.kind, pCopy))}</span>
+                    <span class="device-type-group-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: grp.iconKind }, { icons })}</span>
+                    <span class="device-type-group-label">${esc(getDeviceOsLabel(grp.kind))}</span>
                     <span class="device-type-group-count">${grp.items.length}</span>
                   </div>
                   ${grp.items.map(renderPairedRow).join("")}
