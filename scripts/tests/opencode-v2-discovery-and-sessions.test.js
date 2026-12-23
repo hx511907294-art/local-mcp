@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
@@ -36,7 +37,8 @@ function getSqliteSync() {
 }
 
 async function makeTempDir(t) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "lmcp-oc-v2-"));
+  const rawDir = await mkdtemp(path.join(os.tmpdir(), "lmcp-oc-v2-"));
+  const dir = realpathSync.native ? realpathSync.native(rawDir) : path.resolve(rawDir);
   t.after(async () => {
     await rm(dir, { recursive: true, force: true });
   });
