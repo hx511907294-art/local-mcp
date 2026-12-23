@@ -20,7 +20,7 @@ import { isPlaceholderModelName } from "../copy.js";
 import { isPidAlive, killProcessTree } from "../../agents/process-utils.js";
 import { normalizeProjectPathKey } from "../../agents/projects.js";
 import { createQuotaService } from "../engine-quota.js";
-import { hydrateDshEntryIfNeeded, paginateSessionsIndex } from "../session-index.js";
+import { annotateSessionsWithProjects, hydrateDshEntryIfNeeded, paginateSessionsIndex } from "../session-index.js";
 import { createStepDetailStore } from "../step-details.js";
 import { openUiDb } from "../ui-db.js";
 import {
@@ -924,14 +924,14 @@ export function createSessionController({
     if (pinsMigrated) persistSessionPrefs();
     const activePinnedMap = pinnedSessions.size > 0 ? pinnedSessions : null;
     const useDbIndex = Boolean(uiDb && uiDb.countSessions() > 0);
-    const visibleIndex = useDbIndex || q ? snap.sortedList : snap.sortedList.filter((session) => {
+    let visibleIndex = useDbIndex || q ? snap.sortedList : snap.sortedList.filter((session) => {
       const chain = sessionChains.getChainForSession(session.id);
       const isForkHead =
         isAntigravityDesktopForkChain(chain, snap) &&
         normalizeSessionLookupId(session.id) === normalizeSessionLookupId(chain.headSessionKey);
       return !chain || isForkHead || chain.tailSessionKey === session.id || !snap.byKey.has(chain.tailSessionKey) || session.status === "running" || session.status === "waiting";
     });
-    const paged =
+    const runPagedQuery = () =>
       useDbIndex
         ? uiDb.querySessions(projectsRaw, {
             engineFilter,
@@ -965,6 +965,38 @@ export function createSessionController({
             ungroupedLimit,
             pinnedSessions: activePinnedMap,
           });
+    let paged = runPagedQuery();
+
+    const staleRawRows = [];
+    for (const s of paged.sessions || []) {
+      if (!s?.id) continue;
+      const live = snap.byKey.get(s.id);
+      const overlaidRaw = applyAntigravityLiveOverlay(live || s);
+      if (overlaidRaw && overlaidRaw.status && overlaidRaw.status !== s.status) {
+        if (live && overlaidRaw !== live) {
+          snap.byKey.set(s.id, overlaidRaw);
+        }
+        staleRawRows.push(overlaidRaw);
+      }
+    }
+    if (staleRawRows.length > 0) {
+      const patchedById = new Map(staleRawRows.map((r) => [r.id, r]));
+      if (Array.isArray(snap.sortedList)) {
+        snap.sortedList = snap.sortedList.map((row) => patchedById.get(row.id) || row);
+      }
+      if (useDbIndex) {
+        try {
+          uiDb.upsertSessions(annotateSessionsWithProjects(staleRawRows, projectsRaw), {
+            pruneIds: false,
+            bypassCache: true,
+          });
+          paged = runPagedQuery();
+        } catch {}
+      } else {
+        visibleIndex = visibleIndex.map((row) => patchedById.get(row.id) || row);
+        paged = runPagedQuery();
+      }
+    }
 
     const sessions = paged.sessions.map((s) => {
       const live = snap.byKey.get(s.id);

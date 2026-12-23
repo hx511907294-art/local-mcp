@@ -1190,7 +1190,7 @@ export function openUiDb(dbPath) {
     });
   }
 
-  function upsertSessions(sessionsList, { pruneIds = false } = {}) {
+  function upsertSessions(sessionsList, { pruneIds = false, bypassCache = false } = {}) {
     if (closed) return 0;
     const items = Array.isArray(sessionsList) ? sessionsList : [];
     const now = Date.now();
@@ -1200,7 +1200,7 @@ export function openUiDb(dbPath) {
     for (const s of items) {
       if (!s?.id) continue;
       keepIds.add(s.id);
-      let cachedRowSig = rowWriteFpCache.get(s.id);
+      let cachedRowSig = bypassCache ? null : rowWriteFpCache.get(s.id);
       let prevRow = null;
       if (!cachedRowSig) {
         prevRow = stmtGetRow.get(s.id) || null;

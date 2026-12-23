@@ -4,6 +4,7 @@ import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile }
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import zlib from "node:zlib";
 
@@ -4492,4 +4493,74 @@ test("DSH loader decompresses multi-frame zstd logs with skippable/truncated tai
   assert.ok(
     snapDetail?.timeline?.some((it) => it.kind === "assistant" && String(it.text || "").includes("快照标题回复正常"))
   );
+});
+
+test("listSessions reconciles stale uiDb waiting row against live ready status so statusCounts matches results", async (t) => {
+  const ctlHome = await makeTempDir(t, "stale-waiting-db-");
+  const ctlRepo = path.join(ctlHome, "repo");
+  await mkdir(path.join(ctlRepo, ".git"), { recursive: true });
+  const staleSid = "c7d41908-6d52-41af-9f4e-7cb15623d102";
+  const lp = path.join(ctlHome, ".gemini", "antigravity", "brain", staleSid, ".system_generated", "logs", "transcript.jsonl");
+  await mkdir(path.dirname(lp), { recursive: true });
+  await writeFile(
+    lp,
+    [
+      JSON.stringify({ source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "Check status" }),
+      JSON.stringify({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "All done." }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  const dbPath = path.join(ctlHome, "ui.sqlite");
+  const ctlCfg = { state: { allowedRoots: [ctlRepo], serverName: "test" } };
+  const fakeAgProvider = {
+    probe: () => ({ engine: "antigravity", installed: true, available: true, running: true }),
+    getAllLiveStatuses: async () => ({
+      fetchedAt: Date.now(),
+      bySessionId: new Map([
+        [staleSid, { sessionId: staleSid, running: false, waiting: false, idle: true, runStatus: "CASCADE_RUN_STATUS_IDLE" }],
+      ]),
+    }),
+  };
+  const ctlHub = createAgentHub({
+    baseDir: path.join(ctlHome, "hub"),
+    defaultCwd: ctlRepo,
+    homeDir: ctlHome,
+    providers: new Map([["antigravity", fakeAgProvider]]),
+  });
+  const ctl = sessionsEntry.createSessionController({
+    config: ctlCfg,
+    agentHub: ctlHub,
+    homeDir: ctlHome,
+    dbPath,
+    enableTurnIndexer: false,
+    enableBackgroundSync: false,
+  });
+  t.after(async () => {
+    ctl.close?.();
+    await ctlHub.close?.();
+  });
+
+  // Prime snapshot cache and sqlite index with the ready session.
+  const initial = ctl.listSessions({ view: "legacy" });
+  assert.equal(initial.sessions.length, 1);
+  assert.equal(initial.sessions[0].status, "ready");
+  assert.equal(initial.stats.statusCounts.waiting, 0);
+
+  // Simulate stale uiDb drift where DB still holds status='waiting' while live snapshot is 'ready'.
+  const rawDb = new DatabaseSync(dbPath);
+  rawDb.prepare("UPDATE sessions SET status = 'waiting' WHERE session_id = ?").run(staleSid);
+  rawDb.close();
+
+  const filtered = ctl.listSessions({ view: "projects", statusFilter: "waiting" });
+  assert.equal(filtered.sessions.length, 0, "waiting filter must not return stale ready sessions");
+  assert.equal(filtered.totalMatching, 0);
+  assert.equal(filtered.stats.statusCounts.waiting, 0, "statusCounts.waiting must reconcile with live state");
+  assert.equal(filtered.stats.statusCounts.ready, 1);
+  assert.equal(filtered.stats.projectGroups.length, 0);
+
+  const verifyDb = new DatabaseSync(dbPath, { readOnly: true });
+  const row = verifyDb.prepare("SELECT status FROM sessions WHERE session_id = ?").get(staleSid);
+  verifyDb.close();
+  assert.equal(row?.status, "ready", "reconciled live status must persist back to uiDb");
 });
