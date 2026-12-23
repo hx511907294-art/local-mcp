@@ -993,6 +993,20 @@ export function createSnapshotStore({
             snapshotCache.registered || []
           );
           applyTasksOverlay(snapshotCache.byKey, snapshotCache.probeMap);
+          const liveTouched =
+            typeof applyLiveStatusOverlay === "function"
+              ? applyLiveStatusOverlay(snapshotCache.byKey) || []
+              : [];
+          if (liveTouched.length > 0) {
+            snapshotCache.sortedList = Array.from(snapshotCache.byKey.values()).sort((a, b) => {
+              const ra = sessionStatusSortRank(a.status);
+              const rb = sessionStatusSortRank(b.status);
+              if (ra !== rb) return ra - rb;
+              return (b.mtimeMs || 0) - (a.mtimeMs || 0);
+            });
+            const projs = projectsCache?.projects || [];
+            uiDb.upsertSessions(annotateSessionsWithProjects(liveTouched, projs), { pruneIds: false });
+          }
         } catch {}
         scheduleBackgroundSync({ forceProjects: false });
         return snapshotCache;
@@ -1053,6 +1067,17 @@ export function createSnapshotStore({
         }
       }
       const touchedTasks = applyTasksOverlay(byKey, probeMap);
+      let touchedLive = [];
+      if (typeof applyLiveStatusOverlay === "function") {
+        try {
+          touchedLive = applyLiveStatusOverlay(byKey) || [];
+        } catch {}
+      }
+      const touchedMap = new Map();
+      for (const item of [...touchedTasks, ...touchedLive]) {
+        if (item?.id) touchedMap.set(item.id, item);
+      }
+      const touchedForDb = Array.from(touchedMap.values());
       const prunedOverlayIds = pruneEmptyVirtualShells(byKey);
       const allPrunedIds = [...staleCachedIds, ...prunedOverlayIds];
       const sortedList = Array.from(byKey.values()).sort((a, b) => {
@@ -1064,9 +1089,9 @@ export function createSnapshotStore({
       if (allPrunedIds.length > 0) {
         uiDb.deleteSessions?.(allPrunedIds);
       }
-      if (touchedTasks.length > 0) {
+      if (touchedForDb.length > 0) {
         const projectsForTouched = getCachedProjects(cachedRows);
-        uiDb.upsertSessions(annotateSessionsWithProjects(touchedTasks, projectsForTouched), { pruneIds: false });
+        uiDb.upsertSessions(annotateSessionsWithProjects(touchedForDb, projectsForTouched), { pruneIds: false });
       }
       snapshotCache = {
         at: Date.now(),

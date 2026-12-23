@@ -4563,8 +4563,29 @@ function statusLabel(status) {
   return UI_COPY.status[status] || UI_COPY.status.ready;
 }
 
+function hasPendingAskQuestion(session) {
+  const pq = session?.pendingQuestion;
+  return Boolean(
+    session?.status === "waiting" &&
+      pq &&
+      !pq.resultVerification &&
+      Array.isArray(pq.questions) &&
+      pq.questions.length > 0
+  );
+}
+
+function pendingInteractionSig(session) {
+  const pq = session?.status === "waiting" ? session?.pendingQuestion || null : null;
+  const pp = session?.status === "waiting" ? session?.pendingPermission || null : null;
+  const qSig = pq
+    ? `${pq.resultVerification ? "rv" : "q"}:${pq.requestId || ""}:${pq.stepId || ""}:${Array.isArray(pq.questions) ? pq.questions.length : 0}`
+    : "";
+  const pSig = pp ? `${pp.requestId || ""}:${pp.kind || ""}` : "";
+  return `${qSig}|${pSig}`;
+}
+
 function sessionStatusLabel(session) {
-  if (session?.status === "waiting" && session?.pendingQuestion) {
+  if (hasPendingAskQuestion(session)) {
     return UI_COPY.status.waitingQuestion || UI_COPY.status.waiting;
   }
   return statusLabel(session?.status);
@@ -4574,7 +4595,7 @@ function sessionStatusIcon(session) {
   const st = String(session?.status || "ready");
   if (st === "running") return ICONS.statusRunning;
   if (st === "waiting") {
-    return session?.pendingQuestion ? ICONS.statusWaitingQuestion : ICONS.statusWaiting;
+    return hasPendingAskQuestion(session) ? ICONS.statusWaitingQuestion : ICONS.statusWaiting;
   }
   if (st === "error") return ICONS.statusError;
   return ICONS.statusReady;
@@ -17473,7 +17494,8 @@ function applySessionDelta(delta, { deviceId = "" } = {}) {
       prevListStatus !== updated.status ||
       Boolean(existingListSess.canStop) !== Boolean(updated.canStop) ||
       String(existingListSess.stopMode || "") !== String(updated.stopMode || "") ||
-      Number(existingListSess.queuedCount || 0) !== Number(updated.queuedCount || 0)
+      Number(existingListSess.queuedCount || 0) !== Number(updated.queuedCount || 0) ||
+      pendingInteractionSig(existingListSess) !== pendingInteractionSig(updated)
     ) {
       const patchedListSess = {
         ...existingListSess,
@@ -19142,16 +19164,26 @@ function syncActiveDetailStatusFromList(sessions) {
   if (!state.activeDetail || !Array.isArray(sessions) || sessions.length === 0) return;
   const hit = sessions.find((s) => s && s.id === state.activeDetail.id);
   if (!hit) return;
-  if (
-    hit.status &&
-    hit.status !== state.activeDetail.status
-  ) {
+  const statusChanged = Boolean(hit.status && hit.status !== state.activeDetail.status);
+  const interactionChanged = pendingInteractionSig(hit) !== pendingInteractionSig(state.activeDetail);
+  if (statusChanged || interactionChanged) {
+    const nextStatus = hit.status || state.activeDetail.status;
     state.activeDetail = {
       ...state.activeDetail,
-      status: hit.status,
+      status: nextStatus,
       canStop: hit.canStop !== undefined ? Boolean(hit.canStop) : state.activeDetail.canStop,
-      pendingPermission: hit.status === "waiting" ? hit.pendingPermission ?? state.activeDetail.pendingPermission ?? null : null,
-      pendingQuestion: hit.status === "waiting" ? hit.pendingQuestion ?? state.activeDetail.pendingQuestion ?? null : null,
+      pendingPermission:
+        nextStatus === "waiting"
+          ? hit.pendingPermission !== undefined
+            ? hit.pendingPermission
+            : state.activeDetail.pendingPermission ?? null
+          : null,
+      pendingQuestion:
+        nextStatus === "waiting"
+          ? hit.pendingQuestion !== undefined
+            ? hit.pendingQuestion
+            : state.activeDetail.pendingQuestion ?? null
+          : null,
     };
   }
 }
@@ -20137,7 +20169,7 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
                   ? `<button type="button" class="session-inline-action-btn${menuOpen ? " is-open" : ""}" data-action="toggle-session-menu" data-id="${esc(s.id)}" data-device-id="${esc(sDevId)}" data-tip="${esc(UI_COPY.session.moreActions || "More actions")}" aria-label="${esc(UI_COPY.session.moreActions || "More actions")}" aria-haspopup="menu" aria-expanded="${menuOpen ? "true" : "false"}">${ICONS.moreHorizontal}</button>`
                   : ""
               }
-              <span class="status-pill is-icon-only ${stClass}${s.status === "waiting" && s.pendingQuestion ? " is-question" : ""}${s.queuedCount > 0 ? " has-queue" : ""}" data-tip="${esc(`${sessionStatusLabel(s)}${queueBadge}`)}" aria-label="${esc(`${sessionStatusLabel(s)}${queueBadge}`)}">
+              <span class="status-pill is-icon-only ${stClass}${hasPendingAskQuestion(s) ? " is-question" : ""}${s.queuedCount > 0 ? " has-queue" : ""}" data-tip="${esc(`${sessionStatusLabel(s)}${queueBadge}`)}" aria-label="${esc(`${sessionStatusLabel(s)}${queueBadge}`)}">
                 ${sessionStatusIcon(s)}
                 ${s.queuedCount > 0 ? `<span class="session-status-queue">+${s.queuedCount}</span>` : ""}
               </span>

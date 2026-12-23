@@ -9,7 +9,7 @@ import { findAntigravityTranscriptLocation } from "../../agents/providers/antigr
 import { isUuid } from "../../agents/providers/bin-resolve.js";
 import { isPidAlive } from "../../agents/process-utils.js";
 import { resolveSessionControlCapabilities } from "../../agents/session-control.js";
-import { sanitizeSensitiveText } from "../../agents/store.js";
+import { isResultVerificationOnlyTask, sanitizeSensitiveText } from "../../agents/store.js";
 import { readTaskLogTail } from "../../agents/task-log.js";
 import { buildFastDshIndexEntries, listAllCodexRolloutFiles } from "../session-index.js";
 import { loadAccioSessionDetail } from "./accio.js";
@@ -765,6 +765,13 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
       if (existing?._liveAuthoritative && existing?.status === "waiting") {
         effStatus = "waiting";
         showPendingPermission = true;
+      } else if (
+        existing?._liveAuthoritative &&
+        existing?.status === "ready" &&
+        isResultVerificationOnlyTask(authTask)
+      ) {
+        effStatus = "ready";
+        showPendingPermission = false;
       } else if (completedOnDisk) {
         effStatus = "waiting";
         const pendingTask = scheduleTaskInspectReconcile(authTask, {

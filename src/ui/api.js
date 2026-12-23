@@ -4075,7 +4075,7 @@ export function createUiRouter({
     }
 
     if (req.method === "GET" && pathname === "/api/ui/bootstrap") {
-      await sessionCtl.ensureFreshLiveStatuses?.({ maxWaitMs: 150 });
+      await sessionCtl.ensureFreshLiveStatuses?.({ maxWaitMs: 400 });
       const listQuery = buildSessionListQuery(url.searchParams);
       const listing = sessionCtl.listSessions({ ...listQuery, detailId: "" });
       const updateStatus = await resolveUiUpdateStatus({ live: false, req });
@@ -4538,7 +4538,7 @@ export function createUiRouter({
         sendJson(res, 200, { ok: true, ...detail }, respHeaders);
         return true;
       }
-      await sessionCtl.ensureFreshLiveStatuses?.({ maxWaitMs: 150 });
+      await sessionCtl.ensureFreshLiveStatuses?.({ maxWaitMs: 400 });
       const listing = sessionCtl.listSessions(buildSessionListQuery(url.searchParams));
       const listEtag = computeSessionsListEtag(listing, effectiveCapabilities, config.state.serverName);
       if (ifNoneMatch && etagMatchesHeader(ifNoneMatch, listEtag)) {
