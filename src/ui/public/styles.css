@@ -15896,7 +15896,7 @@ html.dark [data-member-tone="5"] {
 }
 
 .connect-node-hero.is-enabled {
-  border-color: rgba(223, 176, 83, 0.45);
+  border-color: color-mix(in srgb, var(--gold) 45%, transparent);
 }
 
 .connect-node-switch {
@@ -16068,7 +16068,7 @@ html.dark [data-member-tone="5"] {
 
 .connect-sec-icon-btn.is-add {
   color: var(--gold);
-  border-color: rgba(223, 176, 83, 0.4);
+  border-color: color-mix(in srgb, var(--gold) 40%, transparent);
 }
 
 .connect-sec-icon-btn svg {
