@@ -10,6 +10,7 @@ import { getStandardSkillCandidates } from "./context-discovery.js";
 import { resolveOrCreateDeviceId } from "./device-id.js";
 import { normalizeDefaultShell } from "./shell-resolve.js";
 import { resolveBotDataDir } from "../bots/catalog.js";
+import { tryResolveTempSessionRelativePath } from "./temp-sessions.js";
 import { normalizeBackupOrigins, normalizeHttpOrigin } from "./remote-links.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -755,7 +756,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
   const realBotDataRoot = canonicalizeExistingPrefix(botDataRoot);
   const botDataRoots = [...new Set([botDataRoot, realBotDataRoot])];
   const privateBotEntries = new Set(["bots", "bot-pending", "bots.sqlite", "bots.sqlite-wal", "bots.sqlite-shm", "bots.sqlite-journal"]);
-  function assertPublicPath(candidate) {
+  function assertPublicPath(candidate, { homeDir = "" } = {}) {
     const realCandidate = canonicalizeExistingPrefix(candidate);
     const candidates = [...new Set([candidate, realCandidate])];
     const parts = realCandidate.split(path.sep);
@@ -773,8 +774,18 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
         isEnvFile) {
       throw new Error("Private runtime path.");
     }
-    if ((isReadOnlyMode() || state.sensitivePathGuard) && isSensitiveReadOnlyPath(candidate)) {
-      throw new Error("Sensitive path blocked by sensitive path guard.");
+    if (isReadOnlyMode() || state.sensitivePathGuard) {
+      const relUnderTempSessions = tryResolveTempSessionRelativePath(candidate, {
+        config: { state },
+        homeDir,
+        env,
+      });
+      const sensitiveHit = relUnderTempSessions
+        ? isSensitiveReadOnlyPath(relUnderTempSessions, { homeDir: "" })
+        : isSensitiveReadOnlyPath(candidate);
+      if (sensitiveHit) {
+        throw new Error("Sensitive path blocked by sensitive path guard.");
+      }
     }
   }
 

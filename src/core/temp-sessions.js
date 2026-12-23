@@ -206,6 +206,40 @@ export function resolveAllowedTempSessionPath(
   return finalReal;
 }
 
+export function tryResolveTempSessionRelativePath(
+  candidatePath,
+  {
+    botDataDir = "",
+    config = null,
+    homeDir = "",
+    env = process.env,
+  } = {}
+) {
+  try {
+    const verified = resolveAllowedTempSessionPath(candidatePath, {
+      mustExist: false,
+      allowRoot: false,
+      botDataDir,
+      config,
+      homeDir,
+      env,
+    });
+    const { realRootFromDataDir } = resolveTempRootCandidates({
+      botDataDir,
+      config,
+      homeDir,
+      env,
+    });
+    const rel = path.relative(realRootFromDataDir, verified);
+    if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      return "";
+    }
+    return rel;
+  } catch {
+    return "";
+  }
+}
+
 export async function resolveAllowedWorkspaceOrTempPath(
   config,
   inputPath,
@@ -241,7 +275,7 @@ export async function resolveAllowedWorkspaceOrTempPath(
       throw tempErr;
     }
     if (typeof config?.assertPublicPath === "function") {
-      config.assertPublicPath(verified);
+      config.assertPublicPath(verified, { homeDir });
     }
     return verified;
   }
@@ -276,7 +310,7 @@ export function createTempSessionDir({
         env,
       });
       if (typeof config?.assertPublicPath === "function") {
-        config.assertPublicPath(verified);
+        config.assertPublicPath(verified, { homeDir });
       }
       return verified;
     } catch (err) {

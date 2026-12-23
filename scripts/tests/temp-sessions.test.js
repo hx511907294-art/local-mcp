@@ -374,6 +374,75 @@ test("frontend resolveCreateModalDefaults and getCreateProjectOptions default to
   assert.equal(opts.filter((o) => o.path === "C:\\Users\\demo\\local-mcp").length, 1);
 });
 
+test("sensitivePathGuard allows clean files in ~/.local-mcp/sessions/* and desktop AppData sessions while blocking secrets and sibling dirs", async () => {
+  await withTempWorkspace(async (base) => {
+    const fakeHome = path.join(base, "home");
+    const allowedRoot = path.join(base, "repo");
+    const cliDataDir = path.join(fakeHome, ".local-mcp");
+    const winDesktopDataDir = path.join(fakeHome, "AppData", "Roaming", "local-mcp");
+    mkdirSync(allowedRoot, { recursive: true });
+    mkdirSync(path.join(cliDataDir, "bots"), { recursive: true });
+    mkdirSync(winDesktopDataDir, { recursive: true });
+    writeFileSync(path.join(cliDataDir, "cli.json"), "{}");
+    writeFileSync(path.join(cliDataDir, "bots", "secret.json"), "{}");
+    writeFileSync(path.join(winDesktopDataDir, "desktop-settings.json"), "{}");
+
+    // 1. CLI ~/.local-mcp/sessions/*
+    const cliEnv = { LOCAL_MCP_DATA_DIR: cliDataDir, LOCAL_CONTROL_ROOTS: allowedRoot, ALLOW_WRITES: "true" };
+    const cliConfig = createRuntimeConfig({ cwd: allowedRoot, env: cliEnv });
+    cliConfig.state.sensitivePathGuard = true;
+    const cliTempDir = createTempSessionDir({ config: cliConfig, env: cliEnv, now: new Date(2026, 11, 24) });
+    const cliNormalFile = path.join(cliTempDir, "note.md");
+    writeFileSync(cliNormalFile, "# ok");
+
+    assert.equal(
+      await resolveAllowedWorkspaceOrTempPath(cliConfig, cliTempDir, { mustExist: true, accessMode: "write", env: cliEnv }),
+      cliTempDir
+    );
+    assert.equal(
+      await resolveAllowedWorkspaceOrTempPath(cliConfig, cliNormalFile, { mustExist: true, accessMode: "read", env: cliEnv }),
+      cliNormalFile
+    );
+
+    // Nested secrets inside temp session remain blocked
+    const sshDir = path.join(cliTempDir, ".ssh");
+    mkdirSync(sshDir, { recursive: true });
+    writeFileSync(path.join(sshDir, "config"), "Host *");
+    writeFileSync(path.join(cliTempDir, "id_rsa"), "PRIVATE");
+    writeFileSync(path.join(cliTempDir, "cert.pem"), "PEM");
+    writeFileSync(path.join(cliTempDir, ".env"), "KEY=1");
+    for (const bad of [
+      path.join(sshDir, "config"),
+      path.join(cliTempDir, "id_rsa"),
+      path.join(cliTempDir, "cert.pem"),
+      path.join(cliTempDir, ".env"),
+      path.join(cliDataDir, "cli.json"),
+      path.join(cliDataDir, "bots", "secret.json"),
+    ]) {
+      await assert.rejects(() =>
+        resolveAllowedWorkspaceOrTempPath(cliConfig, bad, { mustExist: true, accessMode: "read", env: cliEnv })
+      );
+    }
+
+    // 2. Desktop AppData/Roaming/local-mcp/sessions/*
+    const deskEnv = { LOCAL_MCP_DATA_DIR: winDesktopDataDir, LOCAL_CONTROL_ROOTS: allowedRoot, ALLOW_WRITES: "true" };
+    const deskConfig = createRuntimeConfig({ cwd: allowedRoot, env: deskEnv });
+    deskConfig.state.sensitivePathGuard = true;
+    const deskTempDir = createTempSessionDir({ config: deskConfig, env: deskEnv, now: new Date(2026, 11, 24) });
+    assert.equal(
+      await resolveAllowedWorkspaceOrTempPath(deskConfig, deskTempDir, { mustExist: true, accessMode: "write", env: deskEnv }),
+      deskTempDir
+    );
+    await assert.rejects(() =>
+      resolveAllowedWorkspaceOrTempPath(deskConfig, path.join(winDesktopDataDir, "desktop-settings.json"), {
+        mustExist: true,
+        accessMode: "read",
+        env: deskEnv,
+      })
+    );
+  });
+});
+
 test("tempSessionsProject copy key exists across all 9 locales", () => {
   for (const [locale, bundle] of Object.entries(UI_LOCALES)) {
     const val = bundle?.workbench?.tempSessionsProject;
