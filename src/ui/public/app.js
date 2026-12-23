@@ -1184,6 +1184,7 @@ const state = {
   connectionMode: "tunnel",
   isLoopback: null,
   allowedRoots: [],
+  tempSessionsRoot: "",
   capabilities: {},
   shareModal: null,
   engines: [],
@@ -1554,6 +1555,7 @@ const state = {
   creating: false,
   createEngine: "",
   createCwd: "",
+  createTempSession: false,
   createModel: "",
   createEffort: "",
   createPrompt: "",
@@ -1819,6 +1821,7 @@ function applyBootSnapshotToState(snap, { routeDeviceId = "", hasPendingRoute = 
     state.agentIdleStopMinutes = normalizeAgentIdleStopMinutesUi(snap.agentIdleStopMinutes);
   }
   if (Array.isArray(snap.allowedRoots)) state.allowedRoots = snap.allowedRoots;
+  if (typeof snap.tempSessionsRoot === "string") state.tempSessionsRoot = snap.tempSessionsRoot;
   if (snap.capabilities && typeof snap.capabilities === "object") state.capabilities = snap.capabilities;
   if (Array.isArray(snap.engines)) state.engines = snap.engines;
   if (snap.modelsByEngine && typeof snap.modelsByEngine === "object") {
@@ -1852,7 +1855,7 @@ function applyBootSnapshotToState(snap, { routeDeviceId = "", hasPendingRoute = 
   if (snap.peersSelf && typeof snap.peersSelf === "object") {
     state.peersSelf = snap.peersSelf;
   }
-  if (!state.createCwd || !state.createEngine) {
+  if ((!state.createCwd && !state.createTempSession) || !state.createEngine) {
     resolveCreateModalDefaults();
   }
 
@@ -3730,6 +3733,18 @@ function pushToast(message, isError = false, opts = {}) {
 }
 
 const DRAFT_SESSION_ID = "__draft_new__";
+const TEMP_SESSION_SENTINEL = "__temp_session__";
+const TEMP_SESSION_PROJECT_KEY = "__temp_sessions__";
+
+function isBareDriveRootPath(rawPath) {
+  const clean = String(rawPath || "").trim().replace(/[\\/]+$/, "");
+  return !clean || /^[a-zA-Z]:$/.test(clean) || clean === "/";
+}
+
+function isTempSessionSentinelPath(rawPath) {
+  const clean = String(rawPath || "").trim();
+  return clean === TEMP_SESSION_SENTINEL || clean === TEMP_SESSION_PROJECT_KEY;
+}
 
 function isDraftSessionId(id) {
   return String(id || "") === DRAFT_SESSION_ID;
@@ -3755,12 +3770,18 @@ function buildDraftSessionDetail() {
   const launchable = devEngines.filter((e) => e.available);
   const chosenEngine = state.createEngine || launchable[0]?.engine || devEngines[0]?.engine || "codex";
   const chosenMeta = devEngines.find((e) => e.engine === chosenEngine) || null;
-  const chosenCwd = state.createCwd || "";
-  const projName = chosenCwd ? String(chosenCwd).split(/[\\/]/).filter(Boolean).pop() || "" : "";
+  const isTempDraft = Boolean(state.createTempSession || !state.createCwd || isTempSessionSentinelPath(state.createCwd));
+  const chosenCwd = isTempDraft ? "" : state.createCwd || "";
+  const projName = isTempDraft
+    ? wbCopy().tempSessionsProject || "Temp Sessions"
+    : chosenCwd
+    ? String(chosenCwd).split(/[\\/]/).filter(Boolean).pop() || ""
+    : "";
   const devMeta = getDeviceMetaById(targetDevId);
   return {
     id: DRAFT_SESSION_ID,
     isDraft: true,
+    ...(isTempDraft ? { isTempSession: true } : {}),
     sourceDeviceId: devMeta.sourceDeviceId,
     sourceDeviceName: devMeta.sourceDeviceName,
     sourceDeviceType: devMeta.sourceDeviceType,
@@ -11547,13 +11568,14 @@ async function ensureDeviceContextLoaded(deviceId) {
         engines: Array.isArray(res.data.engines) ? res.data.engines : [],
         projects: Array.isArray(res.data.projects) ? res.data.projects : [],
         allowedRoots: Array.isArray(res.data.allowedRoots) ? res.data.allowedRoots : [],
+        tempSessionsRoot: String(res.data.tempSessionsRoot || "").trim(),
         capabilities: res.data.capabilities || {},
         modelsByEngine: res.data.modelsByEngine || {},
         permission: String(res.data.peerPermission || getDeviceRecordById(devId)?.permission || ""),
       };
       state.peerContextById.set(devId, ctx);
       if (isDraftSessionDetail(state.activeDetail) && state.createDeviceId === devId) {
-        resolveCreateModalDefaults(state.createCwd || "", { targetDeviceId: devId });
+        resolveCreateModalDefaults(state.createTempSession ? TEMP_SESSION_SENTINEL : state.createCwd || "", { targetDeviceId: devId });
         render({ skipHistorySync: true });
       }
       return ctx;
@@ -11812,28 +11834,32 @@ function resolveCreateModalDefaults(explicitProjectPath = "", { targetDeviceId =
     state.createEngine = launchable[0]?.engine || devEngines[0]?.engine || "codex";
   }
 
-  const pickNonRoot = (list) =>
-    (list || []).find((r) => {
-      const clean = String(r || "").replace(/[\\/]+$/, "");
-      return clean && !/^[a-zA-Z]:$/.test(clean) && clean !== "/";
-    });
-
   const prefProjRaw = !isAllProjectsSelected() ? state.projectFilters[0] : "";
   const prefProjParsed = parseDeviceProjectKey(prefProjRaw);
   const prefProj =
     prefProjRaw && (!prefProjParsed.deviceId || !devId || prefProjParsed.deviceId === devId)
       ? (devProjects.find((p) => p?.projectKey === prefProjRaw)?.rawPath || prefProjParsed.rawKey || prefProjRaw)
       : "";
-  const activeDetailMatchesDev = !devId || resolveSessionDeviceId(state.activeDetail) === devId;
-  if (explicitProjectPath && explicitProjectPath !== "all" && explicitProjectPath !== "__ungrouped__") {
+  if (isTempSessionSentinelPath(explicitProjectPath)) {
+    state.createTempSession = true;
+    state.createCwd = "";
+  } else if (
+    explicitProjectPath &&
+    explicitProjectPath !== "all" &&
+    explicitProjectPath !== "__ungrouped__" &&
+    !isBareDriveRootPath(explicitProjectPath)
+  ) {
+    state.createTempSession = false;
     state.createCwd = explicitProjectPath;
-  } else if (prefProj && prefProj !== "all" && prefProj !== "__ungrouped__") {
+  } else if (isTempSessionSentinelPath(prefProj)) {
+    state.createTempSession = true;
+    state.createCwd = "";
+  } else if (prefProj && prefProj !== "all" && prefProj !== "__ungrouped__" && !isBareDriveRootPath(prefProj)) {
+    state.createTempSession = false;
     state.createCwd = prefProj;
-  } else if (activeDetailMatchesDev && (state.activeDetail?.projectPath || state.activeDetail?.cwd)) {
-    state.createCwd = state.activeDetail.projectPath || state.activeDetail.cwd;
-  } else if (!state.createCwd || (isRemoteDeviceId(devId) && devProjects.length > 0 && !devProjects.some((p) => (p.rawPath || p.path) === state.createCwd))) {
-    const firstAllowedProj = devProjects.find((p) => p.inAllowedRoots) || devProjects[0];
-    state.createCwd = firstAllowedProj?.rawPath || firstAllowedProj?.path || pickNonRoot(devRoots) || devRoots[0] || "";
+  } else {
+    state.createTempSession = true;
+    state.createCwd = "";
   }
   syncCreateModelSelection(state.createEngine, { resetFromSaved: true });
 }
@@ -11994,6 +12020,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     canonicalizeChatBaseUrl();
   }
   state.allowedRoots = boot.data.allowedRoots || [];
+  state.tempSessionsRoot = String(boot.data.tempSessionsRoot || "").trim();
   state.capabilities = boot.data.capabilities || {};
   state.updateStatus = boot.data.updateStatus || null;
   if (boot.data.quota && Array.isArray(boot.data.quota.engines)) {
@@ -12069,7 +12096,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     void refreshAggregatedPeerSessions({ background: true, patchAfter: true });
   }
 
-  if (!state.createCwd || !state.createEngine) {
+  if ((!state.createCwd && !state.createTempSession) || !state.createEngine) {
     resolveCreateModalDefaults();
   }
 
@@ -19445,11 +19472,23 @@ function getCreateProjectOptions(deviceId = "") {
       : !isRemoteDeviceId(targetDev)
         ? state.allowedRoots || []
         : [];
-  const opts = [];
+  const tempRoot = String(
+    ctx?.tempSessionsRoot || (!isRemoteDeviceId(targetDev) ? state.tempSessionsRoot || "" : "")
+  ).trim();
+  const opts = [
+    {
+      path: TEMP_SESSION_SENTINEL,
+      name: wbCopy().tempSessionsProject || "Temp Sessions",
+      sub: tempRoot ? shortPath(tempRoot) : "",
+      sessionCount: 0,
+      branch: "",
+      isTemp: true,
+    },
+  ];
   const seen = new Set();
   for (const p of rawProjects) {
     const rawPath = p?.rawPath || p?.path;
-    if (!rawPath) continue;
+    if (!rawPath || isBareDriveRootPath(rawPath) || isTempSessionSentinelPath(rawPath)) continue;
     const norm = String(rawPath).replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
     if (seen.has(norm)) continue;
     seen.add(norm);
@@ -19463,7 +19502,7 @@ function getCreateProjectOptions(deviceId = "") {
   }
   for (const r of rawRoots) {
     const clean = String(r || "").replace(/[\\/]+$/, "");
-    if (!clean || /^[a-zA-Z]:$/.test(clean) || clean === "/") continue;
+    if (isBareDriveRootPath(clean)) continue;
     const norm = clean.replaceAll("\\", "/").toLowerCase();
     if (seen.has(norm)) continue;
     seen.add(norm);
@@ -19474,9 +19513,6 @@ function getCreateProjectOptions(deviceId = "") {
       sessionCount: 0,
       branch: "",
     });
-  }
-  if (opts.length === 0 && rawRoots?.[0]) {
-    opts.push({ path: rawRoots[0], name: rawRoots[0], sub: "", sessionCount: 0, branch: "" });
   }
   return opts;
 }
@@ -19669,12 +19705,12 @@ function renderComboListMarkup(kind) {
     return items
       .map(
         (it) => `
-          <button type="button" class="combo-item${state.createCwd === it.path ? " is-active" : ""}" data-action="pick-create-cwd" data-path="${esc(it.path)}">
+          <button type="button" class="combo-item${(it.isTemp ? Boolean(state.createTempSession) : !state.createTempSession && state.createCwd === it.path) ? " is-active" : ""}" data-action="pick-create-cwd" data-path="${esc(it.path)}">
             <div class="combo-item-top">
               <span class="combo-item-name">${esc(it.name)}</span>
               <span class="combo-item-meta">${it.branch ? esc(it.branch) : it.sessionCount > 0 ? String(it.sessionCount) : ""}</span>
             </div>
-            ${it.sub ? `<div class="combo-item-sub" title="${esc(it.path)}">${esc(it.sub)}</div>` : ""}
+            ${it.sub ? `<div class="combo-item-sub" title="${esc(it.isTemp ? it.sub : it.path)}">${esc(it.sub)}</div>` : ""}
           </button>
         `
       )
@@ -20953,7 +20989,12 @@ function renderSessionListMarkup() {
         const isOpen = state.expandedProjects.has(g.key)
           ? Boolean(state.expandedProjects.get(g.key))
           : anchorProjectGroupOpenState(g.key, defaultOpen);
-        const label = g.isUngrouped ? wbCopy().ungroupedProject || "Other Sessions" : g.name || shortPath(g.path);
+        const isTempGrp = Boolean(g.isTempSessions || g.key === TEMP_SESSION_PROJECT_KEY);
+        const label = isTempGrp
+          ? wbCopy().tempSessionsProject || "Temp Sessions"
+          : g.isUngrouped
+          ? wbCopy().ungroupedProject || "Other Sessions"
+          : g.name || shortPath(g.path);
         const liftedInGroup = (globalPinnedCountByGroup.get(g.key) || 0) + (archivedCountByGroup.get(g.key) || 0) + (dedupedCountByGroup.get(g.key) || 0);
         const sessionTotal = hasClientFilter
           ? items.length
@@ -21005,12 +21046,12 @@ function renderSessionListMarkup() {
                 <span class="project-section-count">${effectiveTotal}</span>
               </button>
               ${
-                !g.isUngrouped && groupAgentsAllowed && (g.rawPath || g.path)
+                !g.isUngrouped && groupAgentsAllowed && (isTempGrp || g.rawPath || g.path)
                   ? `<button
                       type="button"
                       class="project-section-add"
                       data-action="open-create"
-                      data-project-path="${esc(g.rawPath || g.path)}"
+                      data-project-path="${esc(isTempGrp ? TEMP_SESSION_SENTINEL : g.rawPath || g.path)}"
                       data-device-id="${esc(groupTargetDevId)}"
                       title="${esc(wbCopy().newInProject || "New session in project")}"
                       aria-label="${esc(wbCopy().newInProject || "New session in project")}"
@@ -23511,12 +23552,18 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
   if (isDraftSessionDetail(detail)) {
     const wb = wbCopy();
     const projOpts = getCreateProjectOptions();
-    const curProjOpt = projOpts.find((p) => p.path === state.createCwd);
+    const isTempDraft = Boolean(state.createTempSession || !state.createCwd || isTempSessionSentinelPath(state.createCwd));
+    const curProjOpt = isTempDraft ? projOpts.find((p) => p.isTemp) : projOpts.find((p) => p.path === state.createCwd);
     const curProjLabel = curProjOpt
       ? curProjOpt.name
+      : isTempDraft
+      ? wb.tempSessionsProject || "Temp Sessions"
       : state.createCwd
       ? shortPath(state.createCwd)
-      : wb.draftProjectLabel || UI_COPY.createModal?.cwdLabel || "Workspace";
+      : wb.tempSessionsProject || "Temp Sessions";
+    const curProjTitle = isTempDraft
+      ? state.tempSessionsRoot || curProjLabel
+      : state.createCwd || curProjLabel;
     return `
       <div class="detail-header-left">
         <button type="button" class="btn btn-icon mobile-back-btn" data-action="back-list" aria-label="${esc(UI_COPY.nav.backToList)}">
@@ -23541,7 +23588,7 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
                 class="draft-project-trigger${state.openCombo === "draft-project" ? " is-open" : ""}"
                 data-action="toggle-combo"
                 data-combo="draft-project"
-                title="${esc(state.createCwd || curProjLabel)}"
+                title="${esc(curProjTitle)}"
               >
                 ${ICONS.folder}
                 <span class="draft-project-label">${esc(curProjLabel)}</span>
@@ -30773,9 +30820,16 @@ function renderModalsMarkup() {
       : "";
 
     const projOpts = getCreateProjectOptions();
-    const curProjOpt = projOpts.find((p) => p.path === state.createCwd);
-    const curProjLabel = curProjOpt ? curProjOpt.name : state.createCwd ? shortPath(state.createCwd) : UI_COPY.createModal.cwdLabel;
-    const curProjSub = curProjOpt?.sub || (state.createCwd ? shortPath(state.createCwd) : "");
+    const isTempCreate = Boolean(state.createTempSession || !state.createCwd || isTempSessionSentinelPath(state.createCwd));
+    const curProjOpt = isTempCreate ? projOpts.find((p) => p.isTemp) : projOpts.find((p) => p.path === state.createCwd);
+    const curProjLabel = curProjOpt
+      ? curProjOpt.name
+      : isTempCreate
+      ? wbCopy().tempSessionsProject || "Temp Sessions"
+      : state.createCwd
+      ? shortPath(state.createCwd)
+      : UI_COPY.createModal.cwdLabel;
+    const curProjSub = curProjOpt?.sub || (!isTempCreate && state.createCwd ? shortPath(state.createCwd) : "");
 
     return `
       <div class="modal-backdrop" data-action="close-modals">
@@ -30833,7 +30887,7 @@ function renderModalsMarkup() {
                           class="combo-trigger is-modal-trigger${state.openCombo === "create-project" ? " is-open" : ""}"
                           data-action="toggle-combo"
                           data-combo="create-project"
-                          title="${esc(state.createCwd || "")}"
+                          title="${esc(isTempCreate ? state.tempSessionsRoot || curProjLabel : state.createCwd || "")}"
                         >
                           <span class="combo-trigger-text">
                             <span>${esc(curProjLabel)}</span>
@@ -36680,7 +36734,14 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "pick-create-cwd") {
-    state.createCwd = actionEl.dataset.path || state.createCwd;
+    const picked = String(actionEl.dataset.path || "").trim();
+    if (isTempSessionSentinelPath(picked)) {
+      state.createTempSession = true;
+      state.createCwd = "";
+    } else if (picked) {
+      state.createTempSession = false;
+      state.createCwd = picked;
+    }
     syncDraftActiveDetail();
     state.openCombo = "";
     state.comboQuery = "";
@@ -40088,7 +40149,8 @@ async function submitDraftNewSession(
 ) {
   if (state.creating || state.sending) return false;
   const chosenEngine = state.createEngine || state.activeDetail?.engine || "codex";
-  const chosenCwd = state.createCwd || state.activeDetail?.cwd || "";
+  const isTempCreate = Boolean(state.createTempSession || !state.createCwd || isTempSessionSentinelPath(state.createCwd));
+  const chosenCwd = isTempCreate ? "" : state.createCwd;
   const chosenModel = String(model || getSavedModelPref(chosenEngine) || "").trim();
   const effOpts = resolveEffortOptionsForEngine(
     chosenEngine,
@@ -40118,8 +40180,13 @@ async function submitDraftNewSession(
       id: tempId,
       engine: chosenEngine,
       cwd: chosenCwd,
-      projectPath: chosenCwd,
-      projectName: chosenCwd ? String(chosenCwd).split(/[\\/]/).filter(Boolean).pop() || "" : "",
+      ...(isTempCreate ? { projectKey: TEMP_SESSION_PROJECT_KEY } : {}),
+      projectPath: isTempCreate ? state.tempSessionsRoot || "" : chosenCwd,
+      projectName: isTempCreate
+        ? wbCopy().tempSessionsProject || "Temp Sessions"
+        : chosenCwd
+        ? String(chosenCwd).split(/[\\/]/).filter(Boolean).pop() || ""
+        : "",
       title: String(titleSeed).slice(0, 60),
       preview: String(titleSeed).slice(0, 140),
       status: "running",
@@ -40192,6 +40259,7 @@ async function submitDraftNewSession(
         clientMsgId: nextCreateClientMsgId,
         engine: chosenEngine,
         cwd: chosenCwd,
+        ...(isTempCreate ? { tempSession: true } : {}),
         newSession: true,
         model: chosenModel,
         effort: resolvedEffort,
@@ -40223,9 +40291,15 @@ async function submitDraftNewSession(
       if (chosenModel) setSessionModelPref(nextKey, chosenModel);
       if (resolvedEffort) setSessionEffortPref(nextKey, resolvedEffort);
       const stillOnTemp = state.selectedId === tempId;
+      const resolvedTaskCwd = String(res.data?.task?.cwd || "").trim();
       state.sessions = state.sessions.map((s) =>
         s.id === tempId
-          ? { ...s, id: nextKey, compositeId: makeDeviceSessionKey(targetCreateDevId, nextKey) }
+          ? {
+              ...s,
+              id: nextKey,
+              compositeId: makeDeviceSessionKey(targetCreateDevId, nextKey),
+              ...(resolvedTaskCwd ? { cwd: resolvedTaskCwd } : {}),
+            }
           : s
       );
       if (stillOnTemp) {
@@ -40238,6 +40312,7 @@ async function submitDraftNewSession(
             ...state.activeDetail,
             id: nextKey,
             compositeId: makeDeviceSessionKey(targetCreateDevId, nextKey),
+            ...(resolvedTaskCwd ? { cwd: resolvedTaskCwd } : {}),
           };
         }
         syncSessionUrl(
@@ -41857,7 +41932,8 @@ document.addEventListener("submit", async (e) => {
     const prompt = String(state.createPrompt || "").trim();
     if (!prompt || state.creating) return;
     const chosenEngine = state.createEngine;
-    const chosenCwd = state.createCwd;
+    const isTempCreate = Boolean(state.createTempSession || !state.createCwd || isTempSessionSentinelPath(state.createCwd));
+    const chosenCwd = isTempCreate ? "" : state.createCwd;
     const chosenModel = String(state.createModel || "").trim();
     const effOpts = resolveEffortOptionsForEngine(chosenEngine, chosenModel || resolveEngineCatalog(chosenEngine)?.defaultModel || "");
     const effort = state.createEffort && effOpts.includes(state.createEffort) ? state.createEffort : "";
@@ -41874,8 +41950,13 @@ document.addEventListener("submit", async (e) => {
       id: tempId,
       engine: chosenEngine,
       cwd: chosenCwd,
-      projectPath: chosenCwd,
-      projectName: chosenCwd ? String(chosenCwd).split(/[\\/]/).filter(Boolean).pop() || "" : "",
+      ...(isTempCreate ? { projectKey: TEMP_SESSION_PROJECT_KEY } : {}),
+      projectPath: isTempCreate ? state.tempSessionsRoot || "" : chosenCwd,
+      projectName: isTempCreate
+        ? wbCopy().tempSessionsProject || "Temp Sessions"
+        : chosenCwd
+        ? String(chosenCwd).split(/[\\/]/).filter(Boolean).pop() || ""
+        : "",
       title: prompt.slice(0, 60),
       preview: prompt.slice(0, 140),
       status: "running",
@@ -41913,6 +41994,7 @@ document.addEventListener("submit", async (e) => {
         body: JSON.stringify({
           engine: chosenEngine,
           cwd: chosenCwd,
+          ...(isTempCreate ? { tempSession: true } : {}),
           newSession: true,
           model: chosenModel,
           effort,

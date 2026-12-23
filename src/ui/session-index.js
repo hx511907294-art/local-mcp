@@ -10,6 +10,7 @@ import {
 import { convertCodexHistoryItems } from "./tool-normalizer.js";
 import { compareProjectGroups, parseSessionFilterValues, PROJECT_GROUP_SORT_HALF_LIFE_DAYS } from "./ui-db.js";
 import { extractAttachmentsFromTextMetadata, getSqliteSync, summarizeTitle } from "./sessions/io-cache.js";
+import { TEMP_SESSION_PROJECT_KEY } from "../core/temp-sessions.js";
 
 const DAY_MS = 86_400_000;
 const ACTIVE_MTIME_WINDOW_MS = 85_000;
@@ -731,12 +732,18 @@ export function paginateSessionsIndex(
     const key = s.projectKey || "__ungrouped__";
     let g = groupMap.get(key);
     if (!g) {
-      const pInfo = s.projectKey ? projByKey.get(s.projectKey) : null;
+      const isTempSessions = key === TEMP_SESSION_PROJECT_KEY;
+      const pInfo = s.projectKey && !isTempSessions ? projByKey.get(s.projectKey) : null;
       g = {
         key,
-        name: s.projectKey ? pInfo?.name || s.projectName || path.basename(s.projectPath || s.cwd || "") : "",
-        path: s.projectKey ? pInfo?.path || s.projectPath || "" : "",
+        name: isTempSessions
+          ? ""
+          : s.projectKey
+          ? pInfo?.name || s.projectName || path.basename(s.projectPath || s.cwd || "")
+          : "",
+        path: isTempSessions ? s.projectPath || "" : s.projectKey ? pInfo?.path || s.projectPath || "" : "",
         isUngrouped: !s.projectKey,
+        ...(isTempSessions ? { isTempSessions: true } : {}),
         inAllowedRoots: Boolean(pInfo?.inAllowedRoots),
         branch: pInfo?.branch || "",
         totalCount: 0,
@@ -782,6 +789,7 @@ export function paginateSessionsIndex(
     if (projList.length === 0) return list;
     const matchers = projList.map((rawProj) => {
       if (rawProj === "__ungrouped__") return { ungrouped: true };
+      if (rawProj === TEMP_SESSION_PROJECT_KEY) return { tempSessions: true };
       return {
         ungrouped: false,
         targetKey: normalizeCanonicalKey(rawProj),
@@ -791,6 +799,7 @@ export function paginateSessionsIndex(
     return list.filter((s) =>
       matchers.some((m) => {
         if (m.ungrouped) return !s.projectKey;
+        if (m.tempSessions) return s.projectKey === TEMP_SESSION_PROJECT_KEY;
         if (s.projectKey && s.projectKey === m.targetKey) return true;
         if (s.cwd && normalizeCanonicalKey(s.cwd) === m.targetKey) return true;
         const bn = s.projectName || (s.cwd ? path.basename(s.cwd) : "");
@@ -924,6 +933,7 @@ export function paginateSessionsIndex(
       name: g.name,
       path: g.path,
       isUngrouped: g.isUngrouped,
+      ...(g.isTempSessions ? { isTempSessions: true } : {}),
       inAllowedRoots: g.inAllowedRoots,
       branch: g.branch,
       totalCount: g.totalCount,

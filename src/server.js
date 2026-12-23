@@ -7,6 +7,7 @@ import { createAuditLogger } from "./core/audit.js";
 import { createAuthService, isTrustedMobileOrigin, verifyUiSessionToken } from "./core/auth.js";
 import { detectAuthPageLanguage } from "./core/auth-page.js";
 import { createRuntimeConfig } from "./core/config.js";
+import { resolveAllowedWorkspaceOrTempPath } from "./core/temp-sessions.js";
 import { invalidateDiscoveryCache } from "./core/context-discovery.js";
 import { warmFastSearchIndex } from "./core/fast-search.js";
 import { ASSET_LINKS_PATH, handleAssetLinksRequest } from "./core/assetlinks.js";
@@ -91,7 +92,9 @@ async function ensureAgentHub() {
           defaultCwd: config.state.allowedRoots[0] || config.state.cwd,
           getAllowedRoots: () => config.state.allowedRoots,
           resolveAllowedCwd: async (candidate, opts = {}) =>
-            config.resolveAllowedPath(candidate || config.state.allowedRoots[0] || ".", { mustExist: opts.mustExist !== false }),
+            resolveAllowedWorkspaceOrTempPath(config, candidate || config.state.allowedRoots[0] || ".", {
+              mustExist: opts.mustExist !== false,
+            }),
           config,
         });
         return agentHubInstance;

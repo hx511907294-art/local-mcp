@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { getSqliteSync } from "../core/sqlite.js";
+import { TEMP_SESSION_PROJECT_KEY } from "../core/temp-sessions.js";
 import { normalizeCanonicalKey } from "../agents/project-grouping.js";
 import { createGroupMeshRepository, initGroupMeshTables } from "../rooms/db.js";
 import { createSessionChainsRepository, initSessionChainsTable } from "./handoff.js";
@@ -2032,7 +2033,8 @@ export function openUiDb(dbPath) {
     const sortedGroups = grpRows
       .map((g) => {
         const isUngrouped = g.grp_key === "__ungrouped__";
-        const pInfo = !isUngrouped ? projByKey.get(g.grp_key) : null;
+        const isTempSessions = g.grp_key === TEMP_SESSION_PROJECT_KEY;
+        const pInfo = !isUngrouped && !isTempSessions ? projByKey.get(g.grp_key) : null;
         const runningCount = Number(g.running_count || 0);
         const waitingCount = Number(g.waiting_count || 0);
         const errorCount = Number(g.error_count || 0);
@@ -2040,11 +2042,12 @@ export function openUiDb(dbPath) {
         const activeCount = runningCount + waitingCount;
         return {
           key: g.grp_key,
-          name: isUngrouped
+          name: isUngrouped || isTempSessions
             ? ""
             : pInfo?.name || g.proj_name || path.basename(g.proj_path || ""),
-          path: isUngrouped ? "" : pInfo?.path || g.proj_path || "",
+          path: isUngrouped ? "" : isTempSessions ? g.proj_path || "" : pInfo?.path || g.proj_path || "",
           isUngrouped,
+          ...(isTempSessions ? { isTempSessions: true } : {}),
           inAllowedRoots: Boolean(pInfo?.inAllowedRoots),
           branch: pInfo?.branch || "",
           totalCount: Number(g.total_count || 0),
@@ -2070,6 +2073,9 @@ export function openUiDb(dbPath) {
       for (const rawProj of projectsList) {
         if (rawProj === "__ungrouped__") {
           projOr.push("project_key = ''");
+        } else if (rawProj === TEMP_SESSION_PROJECT_KEY) {
+          projOr.push("project_key = ?");
+          projBind.push(TEMP_SESSION_PROJECT_KEY);
         } else {
           const targetKey = normalizeCanonicalKey(rawProj);
           const lowerProj = rawProj.toLowerCase();
