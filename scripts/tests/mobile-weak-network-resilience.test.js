@@ -450,6 +450,18 @@ test("boot-snapshot persists compact state per scope, compacts details safely, a
       serverName: "Workstation",
       sessions: [{ id: "codex:s-1", engine: "codex", title: "Cached Session" }],
       rooms: [{ id: "room-1", title: "Dev Room" }],
+      botList: [
+        {
+          botId: "ext-1",
+          name: "AtaGrok",
+          runtimeKind: "external",
+          avatarState: "waiting",
+          lastActiveAt: 1700000000000,
+          secretToken: "must-not-persist",
+          runtime: { engine: "codex", sessionId: "s-1", lastInteraction: 1700000000000, internalState: "drop-me" },
+        },
+      ],
+      botFolders: [{ id: "f-1", name: "Ops", collapsed: true, sortOrder: 1 }],
       detailEntries: [["codex:s-1", { session: { id: "codex:s-1", version: "v1", timeline: hugeTurns } }]],
     }
   );
@@ -459,6 +471,12 @@ test("boot-snapshot persists compact state per scope, compacts details safely, a
   assert.equal(hostSnap.serverName, "Workstation");
   assert.equal(hostSnap.sessions.length, 1);
   assert.equal(hostSnap.details.length, 1);
+  assert.equal(hostSnap.botList.length, 1);
+  assert.equal(hostSnap.botList[0].botId, "ext-1");
+  assert.equal(hostSnap.botList[0].runtimeKind, "external");
+  assert.equal("secretToken" in hostSnap.botList[0], false);
+  assert.equal("internalState" in hostSnap.botList[0].runtime, false);
+  assert.deepEqual(hostSnap.botFolders, [{ id: "f-1", name: "Ops", collapsed: true, sortOrder: 1 }]);
 
   // Remote device scope must NOT accidentally read the host's snapshot.
   const remoteMiss = readBootSnapshotSync(storage, {

@@ -202,6 +202,28 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
     catch { return []; }
   }
   function latestInboxStates() { return typeof authority.latestInboxStates === "function" ? authority.latestInboxStates() : new Map(); }
+  async function listBotsWithInbox() {
+    if (typeof authority.listIdentitiesWithInbox === "function") {
+      const snapshot = authority.listIdentitiesWithInbox();
+      const contactTransportsByBot = new Map();
+      if (snapshot?.wakeSettingsByBot instanceof Map) {
+        for (const [botId, settings] of snapshot.wakeSettingsByBot.entries()) {
+          try { contactTransportsByBot.set(botId, publicWakeTransports(settings)); }
+          catch { contactTransportsByBot.set(botId, []); }
+        }
+      }
+      return {
+        identities: Array.isArray(snapshot?.identities) ? snapshot.identities : [],
+        inboxStates: snapshot?.inboxStates instanceof Map ? snapshot.inboxStates : new Map(),
+        contactTransportsByBot,
+      };
+    }
+    return {
+      identities: await listBots(),
+      inboxStates: latestInboxStates(),
+      contactTransportsByBot: null,
+    };
+  }
   function setMember(input) { return authority.setMember(input); }
   function capabilities() {
     let enabled = config?.state?.allowAgents !== false && typeof getBotStore === "function";
@@ -412,5 +434,5 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
   function close() { closed = true; clearInterval(retryTimer); clearInterval(inboxRetryTimer); for (const id of inFlight.keys()) cancel(id); }
   const guard = (fn) => (...args) => { if (closed) throw new Error("Private bot adapter is closed"); return fn(...args); };
   const legacyGuard = (fn) => guard((...args) => { if (!enableLegacy) throw new Error("Legacy external delivery is disabled"); return fn(...args); });
-  return { isAuthorityReady: () => !closed, capabilities: guard(capabilities), signalCount: guard(signalCount), createEnrollment: legacyGuard(createEnrollment), createReferenceEnrollment: guard(createReferenceEnrollment), reset: legacyGuard(reset), resetReference: guard(resetReference), challenge: legacyGuard(challenge), enroll: guard(enroll), revoke: guard(revoke), getBot: guard(getBot), status: guard(status), listBots: guard(listBots), contactTransports: guard(contactTransports), latestInboxStates: guard(latestInboxStates), setMember: guard(setMember), ensureDirectMember: guard(ensureDirectMember), wakeInbox: guard(wakeInbox), recoverInboxWakes: guard(recoverInboxWakes), reapExpiredInbox: guard((opts) => authority.reapExpiredInbox?.(opts) || []), inboxStatus: guard((botId, deliveryId) => authority.inboxStatus(botId, deliveryId)), findInboxDelivery: guard(findInboxDelivery), listDirectInbox: guard(listDirectInbox), authenticatesEnrollment: guard(authenticatesEnrollment), authenticatesEvent: legacyGuard(authenticatesEvent), getRatePolicy: legacyGuard(getRatePolicy), setRatePolicy: legacyGuard(setRatePolicy), deliver: legacyGuard(deliver), acceptEvent: legacyGuard(acceptEvent), reconcileEvents: legacyGuard(reconcileEvents), close };
+  return { isAuthorityReady: () => !closed, capabilities: guard(capabilities), signalCount: guard(signalCount), createEnrollment: legacyGuard(createEnrollment), createReferenceEnrollment: guard(createReferenceEnrollment), reset: legacyGuard(reset), resetReference: guard(resetReference), challenge: legacyGuard(challenge), enroll: guard(enroll), revoke: guard(revoke), getBot: guard(getBot), status: guard(status), listBots: guard(listBots), contactTransports: guard(contactTransports), latestInboxStates: guard(latestInboxStates), listBotsWithInbox: guard(listBotsWithInbox), setMember: guard(setMember), ensureDirectMember: guard(ensureDirectMember), wakeInbox: guard(wakeInbox), recoverInboxWakes: guard(recoverInboxWakes), reapExpiredInbox: guard((opts) => authority.reapExpiredInbox?.(opts) || []), inboxStatus: guard((botId, deliveryId) => authority.inboxStatus(botId, deliveryId)), findInboxDelivery: guard(findInboxDelivery), listDirectInbox: guard(listDirectInbox), authenticatesEnrollment: guard(authenticatesEnrollment), authenticatesEvent: legacyGuard(authenticatesEvent), getRatePolicy: legacyGuard(getRatePolicy), setRatePolicy: legacyGuard(setRatePolicy), deliver: legacyGuard(deliver), acceptEvent: legacyGuard(acceptEvent), reconcileEvents: legacyGuard(reconcileEvents), close };
 }

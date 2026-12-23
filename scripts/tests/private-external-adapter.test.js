@@ -479,3 +479,58 @@ test("claimed and running deliveries respect lease timeout, heartbeat renewal, h
     db.close();
   }
 });
+
+test("listIdentitiesWithInbox and adapter.listBotsWithInbox run verify once and return latest inbox state and public transports per bot", async () => {
+  const db = new DatabaseSync(":memory:");
+  let verifyCalls = 0;
+  let nowMs = 1000;
+  const store = {
+    db,
+    verify() { verifyCalls += 1; },
+    seal: (value) => `sealed:${Buffer.from(value).toString("base64")}`,
+    unseal: (value) => Buffer.from(value.slice(7), "base64").toString(),
+  };
+  const authority = createExternalBotAuthority(store, { now: () => nowMs });
+  const adapter = createPrivateExternalBotAdapter({
+    authority,
+    config: { state: { publicMcpUrl: "https://localmcp.example/mcp" } },
+    getOwnerId: () => "owner",
+    getDeviceId: () => "device",
+    projectMessage: async (input) => input,
+  });
+  try {
+    authority.createIdentity({ botId: "ext-a", name: "Alpha", ownerId: "owner", homeDeviceId: "device", type: "external_bot" });
+    authority.createIdentity({ botId: "ext-b", name: "Beta", ownerId: "owner", homeDeviceId: "device", type: "external_bot" });
+    const issuedA = authority.issueEnrollment("ext-a", { actor: "owner" });
+    const enrolledA = await adapter.enroll({ botId: "ext-a", enrollToken: issuedA.token });
+    const issuedB = authority.issueEnrollment("ext-b", { actor: "owner" });
+    await adapter.enroll({ botId: "ext-b", enrollToken: issuedB.token });
+    authority.setMember({ botId: "ext-a", roomId: "room-1", memberId: "m-a", enabled: true });
+    authority.setMember({ botId: "ext-b", roomId: "room-1", memberId: "m-b", enabled: true });
+    authority.setWakeSettings("ext-a", [{ type: "signal_poll" }]);
+    authority.queueInbox({ botId: "ext-a", roomId: "room-1", memberId: "m-a", deliveryId: "d-old", content: "old" });
+    nowMs = 2000;
+    authority.queueInbox({ botId: "ext-a", roomId: "room-1", memberId: "m-a", deliveryId: "d-new", content: "new" });
+    authority.claimInbox("ext-a", enrolledA.callbackToken, "d-new");
+    nowMs = 3000;
+    authority.queueInbox({ botId: "ext-b", roomId: "room-1", memberId: "m-b", deliveryId: "d-b1", content: "hello" });
+
+    verifyCalls = 0;
+    const snap = await adapter.listBotsWithInbox();
+    assert.equal(verifyCalls, 1, "listBotsWithInbox should run verify once in a single query");
+    assert.equal(snap.identities.length, 2);
+    assert.equal(snap.inboxStates.get("ext-a")?.state, "claimed");
+    assert.equal(snap.inboxStates.get("ext-a")?.updatedAt, 2000);
+    assert.equal(snap.inboxStates.get("ext-b")?.state, "queued");
+    assert.equal(snap.inboxStates.get("ext-b")?.updatedAt, 3000);
+    assert.deepEqual(snap.contactTransportsByBot.get("ext-a"), [{ type: "signal_poll", address: "/api/external-bots/signal" }]);
+    assert.equal(snap.contactTransportsByBot.has("ext-b"), false);
+
+    const legacyInbox = authority.latestInboxStates();
+    assert.equal(legacyInbox.get("ext-a")?.state, "claimed");
+    assert.equal(legacyInbox.get("ext-b")?.state, "queued");
+  } finally {
+    adapter.close();
+    db.close();
+  }
+});

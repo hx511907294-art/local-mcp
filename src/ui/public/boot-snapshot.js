@@ -427,7 +427,7 @@ export function writeBootSnapshotSync(storage, hints = {}, snapshotInput = {}) {
     () => ({ ...basePayload, roomDetails: [], details: [] }),
     () => ({ ...basePayload, roomDetails: [], details: [], sessions: basePayload.sessions.slice(0, 15) }),
     () => ({ ...basePayload, roomDetails: [], details: [], sessions: basePayload.sessions.slice(0, 6) }),
-    () => ({ ...basePayload, roomDetails: [], details: [], sessions: [] }),
+    () => ({ ...basePayload, roomDetails: [], details: [], sessions: [], botList: [], botFolders: [] }),
   ];
 
   const memoMap = getStorageSnapshotMemo(storage);
