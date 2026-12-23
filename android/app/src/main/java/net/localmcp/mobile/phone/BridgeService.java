@@ -1,16 +1,70 @@
 package net.localmcp.mobile.phone;
 
 import android.content.Context;
+import org.json.JSONObject;
 
-/** LocalMCP Phase 1 minimal bridge lifecycle shim (no Go/tsfunnel server). */
-final class BridgeService {
+/** LocalMCP bridge lifecycle coordinating DroidPod phone core and optional Go mobile-node sidecar. */
+public final class BridgeService {
     static volatile String PACKAGE = "net.localmcp.mobile";
 
     private BridgeService() {}
 
     static void ensureStarted(Context ctx) {
-        if (ctx != null) PACKAGE = ctx.getPackageName();
+        if (ctx != null) {
+            PACKAGE = ctx.getPackageName();
+        }
         BridgeState.get().serviceRunning = true;
+    }
+
+    public static boolean startStandaloneNode(Context ctx, String tunnelMode) {
+        if (ctx != null) {
+            PACKAGE = ctx.getPackageName();
+        }
+        return MobileNodeManager.get().start(ctx, tunnelMode);
+    }
+
+    public static void stopStandaloneNode(Context ctx, boolean clearEnabledFlag) {
+        MobileNodeManager.get().stop(ctx, clearEnabledFlag);
+    }
+
+    public static boolean isStandaloneNodeEnabled(Context ctx) {
+        return ctx != null && TunnelEnvHelper.isNodeEnabled(ctx);
+    }
+
+    public static boolean isStandaloneNodeRunning() {
+        return MobileNodeManager.get().isRunning();
+    }
+
+    public static JSONObject getStandaloneNodeStatus(Context ctx) {
+        return MobileNodeManager.get().getStatusJson(ctx);
+    }
+
+    public static boolean setStandaloneNodeTunnelMode(Context ctx, String tunnelMode) {
+        if (ctx == null) {
+            return false;
+        }
+        Context appCtx = ctx.getApplicationContext();
+        String mode = tunnelMode == null ? "none" : tunnelMode.trim();
+        TunnelEnvHelper.setTunnelMode(appCtx, mode);
+        if (MobileNodeManager.get().isRunning()) {
+            MobileNodeManager.get().stop(appCtx, false);
+            return MobileNodeManager.get().start(appCtx, mode);
+        }
+        return true;
+    }
+
+    public static boolean setStandaloneNodePermission(Context ctx, String permission) {
+        if (ctx == null) {
+            return false;
+        }
+        Context appCtx = ctx.getApplicationContext();
+        TunnelEnvHelper.setPermission(appCtx, permission);
+        if (MobileNodeManager.get().isRunning()) {
+            String mode = TunnelEnvHelper.getTunnelMode(appCtx);
+            MobileNodeManager.get().stop(appCtx, false);
+            return MobileNodeManager.get().start(appCtx, mode);
+        }
+        return true;
     }
 
     static void accessibilityChanged() {
@@ -21,7 +75,9 @@ final class BridgeService {
     }
 
     static void accessibilityChanged(Context ctx, boolean connected) {
-        if (ctx != null) PACKAGE = ctx.getPackageName();
+        if (ctx != null) {
+            PACKAGE = ctx.getPackageName();
+        }
         BridgeState.get().accessibilityConnected = connected;
         if (connected) {
             BridgeState.get().serviceRunning = true;
@@ -29,7 +85,7 @@ final class BridgeService {
     }
 
     static void refreshPowerAndDataState(Context ctx) {
-        // No-op in Phase 1.
+        // Updated on demand by TunnelEnvHelper / MobileNodeManager when standalone node runs.
     }
 
     static void setPaused(Context ctx, boolean paused) {

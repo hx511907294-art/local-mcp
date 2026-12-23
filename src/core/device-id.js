@@ -6,7 +6,7 @@ import path from "node:path";
 // Unambiguous lowercase Base32 alphabet (32 chars, excludes 0, 1, o, l for readability and URL safety).
 export const DEVICE_ID_ALPHABET = "23456789abcdefghijkmnpqrstuvwxyz";
 export const DEVICE_ID_SHORT_LEN = 12;
-export const DEVICE_ID_REGEX = /^(?:win|mac|lnx)_[23456789abcdefghijkmnpqrstuvwxyz]{12}$/;
+export const DEVICE_ID_REGEX = /^(?:win|mac|lnx|and)_[23456789abcdefghijkmnpqrstuvwxyz]{12}$/;
 
 const HASH_DOMAIN = "local-mcp:device:v1:";
 const FINGERPRINT_DOMAIN = "local-mcp:fp:v1:";
@@ -16,6 +16,7 @@ const cachedMachineIds = new Map();
 export function getPlatformPrefix(platform = process.platform) {
   if (platform === "win32") return "win";
   if (platform === "darwin") return "mac";
+  if (platform === "android") return "and";
   return "lnx";
 }
 

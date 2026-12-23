@@ -19,6 +19,9 @@ android {
             .let { if (it == "stable") "stable" else "preview" }
         resValue("string", "app_update_channel", updateChannel)
         resourceConfigurations += listOf("en", "zh", "b+zh+Hant", "ja", "es", "ko", "fr", "de", "pt")
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     signingConfigs {
@@ -64,6 +67,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // Extract bundled Go sidecars to nativeLibraryDir with execute bit (Android 10+ W^X compliant).
+            useLegacyPackaging = true
+        }
         resources {
             excludes += setOf(
                 "META-INF/*.kotlin_module",

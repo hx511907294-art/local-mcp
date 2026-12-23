@@ -1,0 +1,61 @@
+package main
+
+import (
+	"crypto/subtle"
+	"net"
+	"net/http"
+	"strings"
+)
+
+func safeEqualStr(a, b string) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func extractRequestToken(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if v := strings.TrimSpace(r.Header.Get("x-secret-key")); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(r.Header.Get("x-peer-token")); v != "" {
+		return v
+	}
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		return strings.TrimSpace(auth[7:])
+	}
+	return ""
+}
+
+func isLoopbackRemote(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func authorizeRequest(r *http.Request, secretKey string) bool {
+	if strings.TrimSpace(secretKey) == "" {
+		return isLoopbackRemote(r)
+	}
+	return safeEqualStr(extractRequestToken(r), secretKey)
+}
+
+func normalizePermission(raw string) string {
+	clean := strings.ToLower(strings.TrimSpace(raw))
+	switch clean {
+	case "readonly", "read_only", "read-only", "read", "ro":
+		return "readonly"
+	default:
+		return "readwrite"
+	}
+}

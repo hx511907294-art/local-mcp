@@ -5,7 +5,7 @@ import updateDownload from "./update-download.cjs";
 import updateState from "./update-state.cjs";
 
 export const ANDROID_UPDATE_REPO = "ssesweb/local-mcp";
-export const ANDROID_UPDATE_MAX_APK_BYTES = 8 * 1024 * 1024;
+export const ANDROID_UPDATE_MAX_APK_BYTES = 80 * 1024 * 1024;
 export const ANDROID_UPDATE_MAX_MANIFEST_BYTES = 32 * 1024;
 export const ANDROID_UPDATE_DEFAULT_CACHE_TTL_MS = 60 * 1000;
 export const DEFAULT_CN_RELEASE_MIRROR_ORIGIN = "https://dl-cn.localmcp.quietphoenix.top";

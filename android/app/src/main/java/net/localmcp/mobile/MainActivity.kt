@@ -2133,6 +2133,76 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         }
     }
 
+    override fun getStandaloneNodeStatusJson(): String =
+        net.localmcp.mobile.phone.BridgeService.getStandaloneNodeStatus(this).toString()
+
+    override fun setStandaloneNodeEnabled(enabled: Boolean, tunnelMode: String): Boolean {
+        return try {
+            if (enabled) {
+                KeepAliveService.start(this, "", startNode = true, tunnelMode = tunnelMode)
+                true
+            } else {
+                net.localmcp.mobile.phone.BridgeService.stopStandaloneNode(this, true)
+                syncKeepAliveServiceState()
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override fun setStandaloneNodeTunnelMode(tunnelMode: String): Boolean =
+        net.localmcp.mobile.phone.BridgeService.setStandaloneNodeTunnelMode(this, tunnelMode)
+
+    override fun setStandaloneNodePermission(permission: String): Boolean =
+        net.localmcp.mobile.phone.BridgeService.setStandaloneNodePermission(this, permission)
+
+    override fun openSystemSetting(target: String): Boolean {
+        val key = target.trim().lowercase()
+        val intent = try {
+            when (key) {
+                "accessibility" -> Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                "battery" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            data = Uri.parse("package:$packageName")
+                        }
+                    } else {
+                        Intent(android.provider.Settings.ACTION_SETTINGS)
+                    }
+                }
+                "notifications" -> Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                "shizuku" -> packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                    ?: Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                "wireless_adb", "developer" -> Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                else -> Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+            }
+        } catch (_: Exception) {
+            return false
+        }
+        return try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            if (key == "battery") {
+                try {
+                    startActivity(
+                        Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+    }
+
     private fun guessMimeType(path: String): String {
         val lower = path.lowercase()
         return when {

@@ -31,6 +31,13 @@ const READONLY_ALLOWED_TOOLS = new Set([
   "desktop_inspect",
   "get_cursor_position",
   "take_screenshot",
+  "phone_status",
+  "phone_get_tree",
+  "phone_find",
+  "phone_screenshot",
+  "phone_list_apps",
+  "phone_get_notifications",
+  "phone_wait",
 ]);
 
 const HOP_BY_HOP_HEADERS = new Set([
@@ -190,6 +197,28 @@ export function classifyToolPermission(toolName, args = {}) {
     return {
       allowedInReadonly: false,
       reason: `expose_port action '${action}' modifies port proxies and is blocked in readonly mode.`,
+    };
+  }
+
+  if (name === "phone_clipboard") {
+    const action = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
+    if (action === "get") {
+      return { allowedInReadonly: true, reason: "" };
+    }
+    return {
+      allowedInReadonly: false,
+      reason: `phone_clipboard action '${action || "unknown"}' mutates clipboard state and is blocked in readonly mode.`,
+    };
+  }
+
+  if (name === "phone_files") {
+    const action = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
+    if (action === "list" || action === "get") {
+      return { allowedInReadonly: true, reason: "" };
+    }
+    return {
+      allowedInReadonly: false,
+      reason: `phone_files action '${action || "unknown"}' mutates phone files and is blocked in readonly mode.`,
     };
   }
 

@@ -493,6 +493,9 @@ export function renderMobileConnectTabMarkup({
   keyDraft = "",
   connectBusy = false,
   connectError = "",
+  standaloneNode = null,
+  nodeSubView = false,
+  nodeUrlCopied = false,
   copy = {},
   wbCopy = {},
   icons = {},
@@ -748,16 +751,224 @@ export function renderMobileConnectTabMarkup({
       hostOriginText.toLowerCase() !== String(heroSubtitle || "").trim().toLowerCase()
   );
   const isAddExpanded = Boolean(addOpen || manualOpen || connectError || (Array.isArray(lanPeers) && lanPeers.length > 0));
+  const node = standaloneNode && typeof standaloneNode === "object" ? standaloneNode : null;
+  const nodeEnabled = Boolean(node?.enabled);
+  const nodeRunning = Boolean(node?.running);
+  const nodeUrl = String(node?.mcpUrl || "").trim();
+  const nodeMode = String(node?.tunnelMode || "none").trim().toLowerCase() || "none";
+  const nodePerm = node?.permission === "readwrite" ? "readwrite" : "readonly";
+  const nodeA11y = Boolean(node?.accessibility);
+  const nodeBatteryOk = Boolean(node?.batteryIgnored);
+  const nodeNotifOk = Boolean(node?.notificationsEnabled);
+  const nodeShizukuInstalled = Boolean(node?.shizukuInstalled);
+  const nodeErr = String(node?.lastError || "").trim();
+  const nodeNeedsAttention = nodeEnabled && (!nodeA11y || !nodeBatteryOk);
+  const nodeToneCls = nodeErr
+    ? "tone-err"
+    : nodeEnabled && (nodeUrl || (nodeRunning && nodeMode === "none"))
+      ? "tone-ok"
+      : nodeEnabled
+        ? "tone-gold"
+        : "tone-muted";
+  const nodeStateText = nodeErr
+    ? c.nodeStateError || "Error"
+    : !nodeEnabled
+      ? c.nodeStateOff || "Off"
+      : nodeUrl || (nodeRunning && nodeMode === "none")
+        ? c.nodeStateOnline || "Online"
+        : c.nodeStateStarting || "Starting";
+  const permSummaryText = nodePerm === "readwrite" ? c.nodePermReadwrite || "Control" : c.nodePermReadonly || "Read-only";
 
-  return `
-    <div class="mobile-tab-panel connect-tab-panel" data-tab-panel="connect">
-      <section class="connect-hero-card">
+  if (isAndroid && nodeSubView) {
+    const backIcon = icons.back || "";
+    const chev = icons.chevronRight || "";
+    const rootLabel = c.tabConnect || "Connect";
+    const subTitle = c.nodePermStatusRow || "Permissions & Status";
+    const renderSysRow = (target, label, ok, okText, offText) => `
+      <button type="button" class="tg-settings-row" data-action="node-open-sys-setting" data-setting="${esc(target)}">
+        <span class="tg-settings-row-text">
+          <span class="tg-settings-row-label">${esc(label)}</span>
+        </span>
+        <span class="connect-node-sys-badge${ok ? " is-ok" : " is-warn"}">
+          <span class="status-dot ${ok ? "tone-ok" : "tone-gold"}" aria-hidden="true"></span>
+          <span>${esc(ok ? okText : offText)}</span>
+        </span>
+        <span class="tg-settings-row-chev">${chev}</span>
+      </button>
+    `;
+    return `
+      <div class="mobile-tab-panel connect-tab-panel tg-settings-panel" data-tab-panel="connect" data-connect-subview="node">
+        <div class="tg-settings-header">
+          <button type="button" class="tg-settings-back" data-action="node-settings-back" aria-label="${esc(c.meBackLabel || "Back")}">
+            ${backIcon}
+            <span class="tg-settings-crumb-parent">${esc(rootLabel)}</span>
+            <span class="tg-settings-crumb-sep" aria-hidden="true">/</span>
+            <span class="tg-settings-crumb-cur">${esc(subTitle)}</span>
+          </button>
+        </div>
+
+        <section class="mobile-tab-section">
+          <div class="mobile-tab-sec-head">
+            <span class="connect-sec-kicker">${esc(c.nodePermLabel || "Access")}</span>
+          </div>
+          <div class="connect-node-subcard">
+            <div class="connect-node-row">
+              <span class="connect-node-row-label">${esc(c.nodeCardTitle || "This Phone")}</span>
+              <div class="connect-node-seg" role="group">
+                <button type="button" class="connect-node-seg-btn${nodePerm === "readonly" ? " is-active" : ""}" data-action="node-toggle-permission" data-permission="readonly">${esc(c.nodePermReadonly || "Read-only")}</button>
+                <button type="button" class="connect-node-seg-btn${nodePerm === "readwrite" ? " is-active" : ""}" data-action="node-toggle-permission" data-permission="readwrite">${esc(c.nodePermReadwrite || "Control")}</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="mobile-tab-section">
+          <div class="mobile-tab-sec-head">
+            <span class="connect-sec-kicker">${esc(c.nodeSysPermsTag || "System Permissions")}</span>
+          </div>
+          <div class="tg-settings-list">
+            ${renderSysRow("accessibility", c.nodeA11yLabel || "Accessibility", nodeA11y, c.nodeStatusOn || "On", c.nodeStatusNeedSetup || "Enable")}
+            ${renderSysRow("battery", c.nodeBatteryLabel || "Battery Keep-Alive", nodeBatteryOk, c.nodeStatusExempt || "Unrestricted", c.nodeStatusNeedSetup || "Setup")}
+            ${renderSysRow("notifications", c.nodeNotifLabel || "Notification Access", nodeNotifOk, c.nodeStatusOn || "On", c.nodeStatusOff || "Off")}
+          </div>
+        </section>
+
+        <section class="mobile-tab-section">
+          <div class="mobile-tab-sec-head">
+            <span class="connect-sec-kicker">${esc(c.nodeAdbTag || "ADB & Virtual Display (Optional)")}</span>
+          </div>
+          <div class="tg-settings-list">
+            ${renderSysRow("shizuku", c.nodeShizukuLabel || "Shizuku", nodeShizukuInstalled, c.nodeInstalled || "Installed", c.nodeNotInstalled || "Not installed")}
+            <button type="button" class="tg-settings-row" data-action="node-open-sys-setting" data-setting="wireless_adb">
+              <span class="tg-settings-row-text">
+                <span class="tg-settings-row-label">${esc(c.nodeWirelessAdbLabel || "Wireless Debugging")}</span>
+              </span>
+              <span class="connect-node-sys-badge"><span>${esc(c.nodeStatusNeedSetup || "Open")}</span></span>
+              <span class="tg-settings-row-chev">${chev}</span>
+            </button>
+          </div>
+        </section>
+
+        ${
+          node?.deviceId
+            ? `<section class="mobile-tab-section">
+                <div class="mobile-tab-sec-head">
+                  <span class="connect-sec-kicker">${esc(c.nodeIdentityTag || "Node ID")}</span>
+                </div>
+                <div class="connect-node-subcard">
+                  <div class="connect-node-meta">
+                    <span class="connect-node-meta-text">${esc(node.deviceId)}</span>
+                    <button type="button" class="btn btn-sm connect-node-copy" data-action="node-copy-url" data-url="${esc(node.deviceId)}">${esc(nodeUrlCopied ? c.nodeCopiedTip || "Copied" : c.nodeCopyUrlBtn || "Copy")}</button>
+                  </div>
+                </div>
+              </section>`
+            : ""
+        }
+      </div>
+    `;
+  }
+
+  const normalizedMode =
+    nodeMode === "cloudflare_token"
+      ? "cloudflare_auth"
+      : nodeMode === "frp"
+        ? "frp_custom"
+        : nodeMode;
+  const tunnelGroups = [
+    {
+      label: c.nodeTunnelGroupTemp || "Temporary",
+      options: [
+        { id: "auto", label: c.nodeTunnelAuto || "Auto" },
+        { id: "cloudflare_quick", label: c.nodeTunnelCf || "Cloudflare Quick" },
+        { id: "tunnl_gg", label: "Tunnl.gg (SSH)" },
+        { id: "localhost_run", label: "localhost.run (SSH)" },
+      ],
+    },
+    {
+      label: c.nodeTunnelGroupFixed || "Fixed Domain",
+      options: [
+        { id: "cloudflare_auth", label: c.nodeTunnelCfAuth || "Cloudflare Domain" },
+        { id: "tailscale_funnel", label: c.nodeTunnelFunnel || "Tailscale Funnel" },
+        { id: "frp_custom", label: c.nodeTunnelFrp || "Custom FRP" },
+      ],
+    },
+    {
+      label: c.nodeTunnelGroupLocal || "Local",
+      options: [{ id: "none", label: c.nodeTunnelLocal || "LAN Only" }],
+    },
+  ];
+  const nodeAuthUrl = String(node?.authUrl || "").trim();
+  const nodeCardHtml = isAndroid
+    ? `<section class="connect-hero-card connect-node-hero${nodeEnabled ? " is-enabled" : ""}" data-standalone-node-card="1">
+        <div class="connect-hero-body">
+          <div class="connect-node-head">
+            <div class="connect-hero-ident">
+              <span class="connect-hero-title-row">
+                <span class="status-dot ${nodeToneCls}" aria-hidden="true"></span>
+                <span class="connect-hero-title">${esc(c.nodeCardTitle || "This Phone")}</span>
+                <span class="connect-node-state">${esc(nodeStateText)}</span>
+              </span>
+            </div>
+            <button
+              type="button"
+              class="connect-node-switch${nodeEnabled ? " is-on" : ""}"
+              role="switch"
+              aria-checked="${nodeEnabled ? "true" : "false"}"
+              aria-label="${esc(c.nodeCardTitle || "This Phone")}"
+              data-action="node-toggle-enabled"
+            ><span class="connect-node-switch-knob"></span></button>
+          </div>
+          <div class="connect-node-controls">
+            <div class="connect-node-row">
+              <span class="connect-node-row-label">${esc(c.nodeTunnelLabel || "Tunnel")}</span>
+              <select class="connect-node-select" data-node-tunnel-select="1" aria-label="${esc(c.nodeTunnelLabel || "Tunnel")}">
+                ${tunnelGroups
+                  .map(
+                    (grp) => `<optgroup label="${esc(grp.label)}">${grp.options
+                      .map(
+                        (opt) => `<option value="${esc(opt.id)}"${normalizedMode === opt.id ? " selected" : ""}>${esc(opt.label)}</option>`
+                      )
+                      .join("")}</optgroup>`
+                  )
+                  .join("")}
+              </select>
+            </div>
+            ${
+              nodeMode === "tailscale_funnel" && nodeAuthUrl
+                ? `<div class="connect-node-meta">
+                    <span class="connect-node-meta-text">${esc(c.nodeLoginRequired || "Tailscale login required")}</span>
+                    <a class="btn btn-sm btn-gold connect-node-copy" href="${esc(nodeAuthUrl)}" target="_blank" rel="noopener noreferrer">${esc(c.nodeLoginBtn || "Sign in")}</a>
+                  </div>`
+                : nodeEnabled && (node?.deviceId || nodeUrl)
+                  ? `<div class="connect-node-meta">
+                      <span class="connect-node-meta-text">${esc(nodeUrl ? nodeUrl.replace(/^https?:\/\//i, "") : node.deviceId)}</span>
+                      ${
+                        nodeUrl
+                          ? `<button type="button" class="btn btn-sm connect-node-copy" data-action="node-copy-url" data-url="${esc(nodeUrl)}">${esc(nodeUrlCopied ? c.nodeCopiedTip || "Copied" : c.nodeCopyUrlBtn || "Copy")}</button>`
+                          : ""
+                      }
+                    </div>`
+                  : ""
+            }
+            ${nodeErr ? `<div class="connect-inline-err" role="alert">${esc(nodeErr)}</div>` : ""}
+          </div>
+          <button type="button" class="connect-node-link-row" data-action="node-open-settings">
+            <span class="connect-node-link-label">${esc(c.nodePermStatusRow || "Permissions & Status")}</span>
+            <span class="connect-node-link-meta">
+              ${nodeNeedsAttention ? `<span class="status-dot tone-gold" aria-hidden="true"></span>` : ""}
+              <span>${esc(permSummaryText)}</span>
+              <span class="tg-settings-row-chev">${icons.chevronRight || ""}</span>
+            </span>
+          </button>
+        </div>
+      </section>`
+    : `<section class="connect-hero-card">
         <div class="connect-hero-body">
           <div class="connect-hero-top">
             <div class="connect-hero-ident">
               <span class="connect-hero-title-row">
                 <span class="status-dot ${toneCls}" data-net-profile="tone" aria-hidden="true"></span>
-                <span class="connect-hero-title">${esc(heroTitle)}</span>
+                <span class="connect-hero-title">${esc(serverName || c.tabConnect || "Connect")}</span>
               </span>
               ${showHeroOrigin ? `<div class="connect-hero-origin">${esc(hostOriginText)}</div>` : ""}
             </div>
@@ -768,26 +979,46 @@ export function renderMobileConnectTabMarkup({
             }
           </div>
           <div class="connect-hero-actions">
-            <button
-              type="button"
-              class="btn btn-gold connect-hero-btn"
-              data-action="${isAndroid ? "connect-toggle-add" : "open-peers-modal"}"
-              aria-expanded="${isAndroid ? (isAddExpanded ? "true" : "false") : "false"}"
-            >
-              ${icons.plus || "+"}<span>${esc(c.connectAddComputerBtn || c.connectAddHostBtn || "Add Computer")}</span>
+            <button type="button" class="btn btn-gold connect-hero-btn" data-action="open-peers-modal">
+              ${icons.plus || "+"}<span>${esc(c.connectAddComputerBtn || c.connectAddHostBtn || "Add Device")}</span>
             </button>
             <button type="button" class="btn connect-hero-btn" data-action="connect-open-network">
               ${icons.activity || icons.radio || ""}<span>${esc(c.connectNetworkBtn || c.meNetworkRow || "Network")}</span>
             </button>
           </div>
         </div>
-      </section>
+      </section>`;
+
+  return `
+    <div class="mobile-tab-panel connect-tab-panel" data-tab-panel="connect">
+      ${nodeCardHtml}
 
       ${externalAppGroupHtml}
 
       <section class="mobile-tab-section">
-        <div class="mobile-tab-sec-head">
-          <span class="connect-sec-kicker">${esc(c.connectDevicesTag || "My Computers")} · ${displayDevices.length}</span>
+        <div class="mobile-tab-sec-head connect-sec-head-bar">
+          <span class="connect-sec-kicker">${esc(c.connectDevicesTag || "Devices")} · ${displayDevices.length}</span>
+          ${
+            isAndroid
+              ? `<span class="connect-sec-actions">
+                  <button
+                    type="button"
+                    class="connect-sec-icon-btn"
+                    data-action="connect-open-network"
+                    title="${esc(c.connectNetworkBtn || c.meNetworkRow || "Network")}"
+                    aria-label="${esc(c.connectNetworkBtn || c.meNetworkRow || "Network")}"
+                  >${icons.activity || icons.radio || ""}</button>
+                  <button
+                    type="button"
+                    class="connect-sec-icon-btn is-add"
+                    data-action="connect-toggle-add"
+                    aria-expanded="${isAddExpanded ? "true" : "false"}"
+                    title="${esc(c.nodeAddShortBtn || "Add")}"
+                    aria-label="${esc(c.nodeAddShortBtn || "Add")}"
+                  >${icons.plus || "+"}</button>
+                </span>`
+              : ""
+          }
         </div>
         <div class="tg-settings-list connect-device-list">
           ${(() => {
@@ -815,7 +1046,7 @@ export function renderMobileConnectTabMarkup({
                   data-action="connect-open-device-detail"
                   data-device-id="${esc(rowId)}"
                 >
-                  ${renderDeviceAvatarMarkup(dev, { icons, active, extraClass: "connect-dev-avatar" })}
+                  ${renderDeviceAvatarMarkup(dev, { icons, active, extraClass: "connect-dev-avatar", preferOsBrand: true })}
                   <span class="tg-settings-row-text">
                     <span class="tg-settings-row-label">${esc(name)}</span>
                     <span class="tg-settings-row-sub">${esc(subText)}</span>
@@ -834,7 +1065,7 @@ export function renderMobileConnectTabMarkup({
               .map(
                 (grp) => `
                   <div class="device-type-group-head is-list-divider" data-device-type-group="${esc(grp.kind)}">
-                    <span class="device-type-group-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: grp.iconKind }, { icons })}</span>
+                    <span class="device-type-group-icon" aria-hidden="true">${renderOsBrandIconSvg(grp.kind) || renderDeviceTypeIconSvg({ iconKind: grp.iconKind }, { icons })}</span>
                     <span class="device-type-group-label">${esc(getDeviceOsLabel(grp.kind))}</span>
                     <span class="device-type-group-count">${grp.items.length}</span>
                   </div>
@@ -1796,7 +2027,7 @@ export function renderPairedDevicesSectionMarkup({
               .map(
                 (grp) => `
                   <div class="device-type-group-head is-list-divider" data-device-type-group="${esc(grp.kind)}">
-                    <span class="device-type-group-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: grp.iconKind }, { icons })}</span>
+                    <span class="device-type-group-icon" aria-hidden="true">${renderOsBrandIconSvg(grp.kind) || renderDeviceTypeIconSvg({ iconKind: grp.iconKind }, { icons })}</span>
                     <span class="device-type-group-label">${esc(getDeviceOsLabel(grp.kind))}</span>
                     <span class="device-type-group-count">${grp.items.length}</span>
                   </div>
@@ -2719,6 +2950,22 @@ const DEVICE_ICON_FALLBACK_SVGS = Object.freeze({
   user: `<svg width="15" height="15" ${DEVICE_ICON_SVG_ATTR}><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>`,
 });
 
+const OS_BRAND_SVGS = Object.freeze({
+  windows: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.5L10.9 4.4V11.6H3V5.5ZM11.8 4.2L21 2.9V11.6H11.8V4.2ZM3 12.5H10.9V19.6L3 18.5V12.5ZM11.8 12.5H21V21.1L11.8 19.8V12.5Z"/></svg>',
+  macos: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.36 12.54c.02 2.26 1.98 3.01 2 3.02-.02.05-.31 1.08-1.03 2.13-.62.91-1.27 1.81-2.29 1.83-1 .02-1.32-.59-2.46-.59s-1.5.57-2.45.61c-.98.04-1.73-.98-2.36-1.88-1.28-1.85-2.26-5.23-.95-7.51.65-1.13 1.82-1.85 3.09-1.87.96-.02 1.87.65 2.46.65.59 0 1.69-.8 2.85-.68.49.02 1.85.2 2.72 1.48-.07.04-1.62.95-1.6 2.81zM14.49 6.95c.52-.63.87-1.51.78-2.38-.75.03-1.66.5-2.2 1.13-.48.56-.9 1.45-.79 2.31.84.07 1.69-.43 2.21-1.06z"/></svg>',
+  linux: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2c-2.1 0-3.3 1.8-3.3 4.2 0 1.1.1 1.9-.2 2.7-.6 1.5-2.1 3.3-2.5 5.4-.3 1.4.2 2.7 1 3.4-.5.4-.9.9-.9 1.5 0 1.1 1.6 1.7 3.2 1.7 1 0 1.9-.2 2.7-.7.8.5 1.7.7 2.7.7 1.6 0 3.2-.6 3.2-1.7 0-.6-.4-1.1-.9-1.5.8-.7 1.3-2 1-3.4-.4-2.1-1.9-3.9-2.5-5.4-.3-.8-.2-1.6-.2-2.7C15.3 3.8 14.1 2 12 2zm-1.4 3.4a.75.75 0 110 1.5.75.75 0 010-1.5zm2.8 0a.75.75 0 110 1.5.75.75 0 010-1.5zM12 7.6c.8 0 1.8.4 1.8.9 0 .4-.9 1-1.8 1s-1.8-.6-1.8-1c0-.5 1-.9 1.8-.9zm0 3.3c1.6 0 3.1 2.2 3.1 4.4 0 1.5-.8 2.8-2 3.1h-2.2c-1.2-.3-2-1.6-2-3.1 0-2.2 1.5-4.4 3.1-4.4z"/></svg>',
+  android: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.523 9.046l1.42-2.46a.45.45 0 10-.78-.45l-1.44 2.494a8.92 8.92 0 00-9.446 0L5.837 6.136a.45.45 0 10-.78.45l1.42 2.46A7.68 7.68 0 003.2 15.2h17.6a7.68 7.68 0 00-3.277-6.154zM8.4 13.2a.9.9 0 110-1.8.9.9 0 010 1.8zm7.2 0a.9.9 0 110-1.8.9.9 0 010 1.8zM4.6 16.4h14.8v2.2a2.4 2.4 0 01-2.4 2.4H7a2.4 2.4 0 01-2.4-2.4v-2.2z"/></svg>',
+});
+
+export function renderOsBrandIconSvg(osKey) {
+  const key = String(osKey || "").trim().toLowerCase();
+  if (key === "win" || key === "win32" || key === "windows") return OS_BRAND_SVGS.windows;
+  if (key === "mac" || key === "darwin" || key === "macos" || key === "osx") return OS_BRAND_SVGS.macos;
+  if (key === "lnx" || key === "linux" || key === "ubuntu" || key === "debian") return OS_BRAND_SVGS.linux;
+  if (key === "and" || key === "android") return OS_BRAND_SVGS.android;
+  return "";
+}
+
 export function renderDeviceTypeIconSvg(device, { icons = {}, fallback = "monitor" } = {}) {
   const kind = resolveDeviceIconKind(device, { fallback });
   const map = icons && typeof icons === "object" ? icons : {};
@@ -2727,10 +2974,11 @@ export function renderDeviceTypeIconSvg(device, { icons = {}, fallback = "monito
 
 export function renderDeviceAvatarMarkup(
   device,
-  { icons = {}, active = false, extraClass = "", fallback = "monitor" } = {}
+  { icons = {}, active = false, extraClass = "", fallback = "monitor", preferOsBrand = false } = {}
 ) {
   const kind = resolveDeviceIconKind(device, { fallback });
-  const svg = renderDeviceTypeIconSvg(device, { icons, fallback });
+  const osSvg = preferOsBrand ? renderOsBrandIconSvg(resolveDeviceOsKey(device)) : "";
+  const svg = osSvg || renderDeviceTypeIconSvg(device, { icons, fallback });
   const extra = String(extraClass || "").trim();
   return `<span class="mobile-contact-avatar is-device-avatar${active ? " is-active" : ""}${extra ? ` ${esc(extra)}` : ""}" data-device-icon-kind="${esc(kind)}" aria-hidden="true">${svg}</span>`;
 }

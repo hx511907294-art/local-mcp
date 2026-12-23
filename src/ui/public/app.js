@@ -58,16 +58,21 @@ import {
   listSavedMobileDevices,
   normalizeMobileEndpointOrigin,
   notifyMobileSystem,
+  openAndroidSystemSetting,
   openMobileConnectScreen,
   readActiveMobileDevice,
   readAndroidNodeCapabilities,
   readMobileClipboardText,
   readMobileLanPeers,
+  readStandaloneNodeStatus,
   releaseNativeShareBatch,
   removeSavedMobileDevice,
   saveAndConnectMobileDevice,
   savePendingMobileRoute,
   selectMobileDeviceEndpoint,
+  setStandaloneNodeEnabled,
+  setStandaloneNodePermission,
+  setStandaloneNodeTunnelMode,
   startMobileLanDiscovery,
   startMobileQrScan,
   stopMobileLanDiscovery,
@@ -9864,6 +9869,12 @@ if (typeof window !== "undefined") {
       triggerMobileHapticTick();
       return true;
     }
+    if (state.mobileTab === "connect" && state.connectNodeSubView) {
+      state.connectNodeSubView = false;
+      patchSessionListOnly({ force: true });
+      triggerMobileHapticTick();
+      return true;
+    }
     if (state.mobileTab === "connect" && state.connectDetailDeviceId) {
       state.connectDetailDeviceId = "";
       state.connectDeviceNameDraft = "";
@@ -9884,6 +9895,7 @@ if (typeof window !== "undefined") {
       state.mobileTab = "messages";
       state.meSubView = "";
       state.connectDetailDeviceId = "";
+      state.connectNodeSubView = false;
       syncConnectLanDiscoveryLifecycle();
       render({ skipHistorySync: true });
       triggerMobileHapticTick();
@@ -20841,6 +20853,9 @@ function renderSessionListMarkup() {
         keyDraft: state.connectKeyDraft || "",
         connectBusy: Boolean(state.connectBusy),
         connectError: state.connectError || "",
+        standaloneNode: isAndroid ? state.standaloneNodeDraft || readStandaloneNodeStatus() : null,
+        nodeSubView: Boolean(state.connectNodeSubView),
+        nodeUrlCopied: Boolean(state.standaloneNodeUrlCopied),
         copy: roomCopy(),
         wbCopy: wbCopy(),
         icons: ICONS,
@@ -33243,6 +33258,73 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "node-toggle-enabled") {
+    const cur = state.standaloneNodeDraft || readStandaloneNodeStatus() || { enabled: false, tunnelMode: "auto", permission: "readonly" };
+    const nextEnabled = !cur.enabled;
+    const nextMode = cur.tunnelMode ? cur.tunnelMode : "auto";
+    state.standaloneNodeDraft = {
+      ...cur,
+      enabled: nextEnabled,
+      tunnelMode: nextMode,
+      running: nextEnabled ? Boolean(cur.running) : false,
+      mcpUrl: nextEnabled ? cur.mcpUrl || "" : "",
+      lastError: "",
+    };
+    setStandaloneNodeEnabled(nextEnabled, nextMode);
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "node-select-tunnel") {
+    const mode = String(actionEl.dataset.tunnelMode || "none").trim();
+    const cur = state.standaloneNodeDraft || readStandaloneNodeStatus() || { enabled: true, tunnelMode: "none", permission: "readonly" };
+    state.standaloneNodeDraft = { ...cur, tunnelMode: mode, mcpUrl: mode === cur.tunnelMode ? cur.mcpUrl || "" : "", lastError: "" };
+    setStandaloneNodeTunnelMode(mode);
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "node-toggle-permission") {
+    const perm = actionEl.dataset.permission === "readwrite" ? "readwrite" : "readonly";
+    const cur = state.standaloneNodeDraft || readStandaloneNodeStatus() || { enabled: true, tunnelMode: "none", permission: "readonly" };
+    state.standaloneNodeDraft = { ...cur, permission: perm };
+    setStandaloneNodePermission(perm);
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "node-open-settings") {
+    state.connectNodeSubView = true;
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "node-settings-back") {
+    state.connectNodeSubView = false;
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "node-open-sys-setting") {
+    const target = String(actionEl.dataset.setting || "").trim();
+    if (target) openAndroidSystemSetting(target);
+    return;
+  }
+
+  if (action === "node-copy-url") {
+    const url = String(actionEl.dataset.url || "").trim();
+    if (url) {
+      void copyTextWithFallback(url, roomCopy().nodeCopiedTip || "Copied");
+      state.standaloneNodeUrlCopied = true;
+      patchSessionListOnly({ force: true });
+      setTimeout(() => {
+        state.standaloneNodeUrlCopied = false;
+        if (state.mobileTab === "connect") patchSessionListOnly({ force: true });
+      }, 1600);
+    }
+    return;
+  }
+
   if (action === "connect-open-device-detail") {
     const devId = String(actionEl.dataset.deviceId || "").trim();
     if (!devId) return;
@@ -39371,6 +39453,14 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("change", async (e) => {
+  if (e.target instanceof HTMLSelectElement && e.target.dataset?.nodeTunnelSelect === "1") {
+    const mode = String(e.target.value || "auto").trim();
+    const cur = state.standaloneNodeDraft || readStandaloneNodeStatus() || { enabled: false, tunnelMode: "auto", permission: "readonly" };
+    state.standaloneNodeDraft = { ...cur, tunnelMode: mode, mcpUrl: mode === cur.tunnelMode ? cur.mcpUrl || "" : "", lastError: "" };
+    setStandaloneNodeTunnelMode(mode);
+    patchSessionListOnly({ force: true });
+    return;
+  }
   if (e.target.id === "temp-file-onetime-chk") {
     state.tempFiles.draftOneTime = Boolean(e.target.checked);
     return;

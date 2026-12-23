@@ -423,3 +423,75 @@ export function readAndroidNodeCapabilities() {
     accessibility: a11yReady,
   };
 }
+
+export function readStandaloneNodeStatus() {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.getStandaloneNodeStatusJson !== "function") {
+    return null;
+  }
+  try {
+    const raw = bridge.getStandaloneNodeStatusJson();
+    const parsed = raw ? JSON.parse(String(raw)) : null;
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      running: Boolean(parsed.running),
+      enabled: Boolean(parsed.enabled),
+      deviceId: String(parsed.deviceId || ""),
+      port: Number(parsed.port || 0),
+      tunnelMode: String(parsed.tunnelMode || "none"),
+      permission: parsed.permission === "readwrite" ? "readwrite" : "readonly",
+      mcpUrl: String(parsed.mcpUrl || ""),
+      authUrl: String(parsed.authUrl || ""),
+      funnelReady: Boolean(parsed.funnelReady),
+      tsOnline: Boolean(parsed.tsOnline),
+      accessibility: Boolean(parsed.accessibility),
+      batteryIgnored: Boolean(parsed.batteryIgnored),
+      notificationsEnabled: Boolean(parsed.notificationsEnabled),
+      shizukuInstalled: Boolean(parsed.shizukuInstalled),
+      paused: Boolean(parsed.paused),
+      lastError: String(parsed.lastError || ""),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function openAndroidSystemSetting(target) {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.openSystemSetting !== "function") return false;
+  try {
+    return Boolean(bridge.openSystemSetting(String(target || "")));
+  } catch {
+    return false;
+  }
+}
+
+export function setStandaloneNodeEnabled(enabled, tunnelMode = "none") {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.setStandaloneNodeEnabled !== "function") return false;
+  try {
+    return Boolean(bridge.setStandaloneNodeEnabled(Boolean(enabled), String(tunnelMode || "none")));
+  } catch {
+    return false;
+  }
+}
+
+export function setStandaloneNodeTunnelMode(tunnelMode) {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.setStandaloneNodeTunnelMode !== "function") return false;
+  try {
+    return Boolean(bridge.setStandaloneNodeTunnelMode(String(tunnelMode || "none")));
+  } catch {
+    return false;
+  }
+}
+
+export function setStandaloneNodePermission(permission) {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.setStandaloneNodePermission !== "function") return false;
+  try {
+    return Boolean(bridge.setStandaloneNodePermission(permission === "readwrite" ? "readwrite" : "readonly"));
+  } catch {
+    return false;
+  }
+}
