@@ -54,12 +54,34 @@ function parseSessionKeyRef(raw) {
   return { engine: "", sessionId: "" };
 }
 
+const SHORT_HEX_ID_RE = /^[0-9a-f]{6,12}$/i;
+
 function isUsablePeerTitle(raw, sessionId = "") {
   const clean = String(raw || "").trim();
   if (!clean) return false;
   const lower = clean.toLowerCase();
   if (GENERIC_PEER_LABELS.has(lower)) return false;
-  if (sessionId && lower === String(sessionId).trim().toLowerCase()) return false;
+  if (UUID_SESSION_RE.test(clean)) return false;
+  const sidClean = String(sessionId || "").trim();
+  const sidParsed = sidClean ? parseSessionKeyRef(sidClean) : { engine: "", sessionId: "" };
+  const bareSidLower = (sidParsed.sessionId || sidClean).toLowerCase();
+  if (sidClean && lower === sidClean.toLowerCase()) return false;
+  if (bareSidLower && lower === bareSidLower) return false;
+  if (bareSidLower && clean.length >= 6 && /^[0-9a-f_-]+$/i.test(clean) && bareSidLower.startsWith(lower)) {
+    return false;
+  }
+  const parsed = parseSessionKeyRef(clean);
+  if (parsed.sessionId) {
+    const pSidLower = parsed.sessionId.toLowerCase();
+    if (UUID_SESSION_RE.test(parsed.sessionId)) return false;
+    if (parsed.engine && SHORT_HEX_ID_RE.test(parsed.sessionId)) return false;
+    if (
+      bareSidLower &&
+      (pSidLower === bareSidLower || (pSidLower.length >= 6 && bareSidLower.startsWith(pSidLower)))
+    ) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -78,6 +100,133 @@ function shortSessionLabel(engine, sessionId) {
   const sid = String(sessionId || "").trim();
   if (eng && sid) return `${eng}:${sid.slice(0, 8)}`;
   return sid ? sid.slice(0, 12) : eng || "agent";
+}
+
+function formatDegradedSessionLabel(engine, sessionId, { omitEngine = false } = {}) {
+  const eng = normalizePeerEngine(engine);
+  const sid = String(sessionId || "").trim();
+  if (!sid) return eng || "";
+  const shortSid = UUID_SESSION_RE.test(sid)
+    ? sid.slice(0, 8)
+    : sid.length > 16 && /^[a-z0-9_-]+$/i.test(sid)
+    ? sid.slice(0, 8)
+    : sid;
+  if (omitEngine && eng) return shortSid;
+  if (eng) return `${eng}:${shortSid}`;
+  return shortSid;
+}
+
+function extractColonEnginePrefix(val) {
+  const str = String(val || "").trim();
+  const idx = str.indexOf(":");
+  if (idx <= 0) return "";
+  const pfx = str.slice(0, idx).trim().toLowerCase();
+  return /^[a-z0-9_-]{2,24}$/.test(pfx) ? pfx : "";
+}
+
+/**
+ * Resolve inbound cross-session sender title, engine, and navigable session id
+ * while preserving raw reference metadata (fromRef / replyTo / taskId) for idempotent re-hydration.
+ */
+export function resolveInboundCollabMeta(
+  parsedOrCollab,
+  collabCtx = null,
+  { currentSessionId = "", omitEngineInFallback = true } = {}
+) {
+  if (!parsedOrCollab || typeof parsedOrCollab !== "object") return null;
+  const rawFromRef = String(parsedOrCollab.fromRef || "").trim();
+  const rawReplyTo = String(parsedOrCollab.replyTo || "").trim();
+  const fromRef = rawFromRef || rawReplyTo;
+  const taskId = String(parsedOrCollab.taskId || "").trim();
+  const taskRec = taskId && collabCtx?.tasksById ? collabCtx.tasksById.get(taskId) : null;
+  const rawTaskFromRef = String(taskRec?.fromSession || taskRec?.fromAgent || "").trim();
+  const taskFromRef =
+    rawTaskFromRef && rawTaskFromRef !== "web-ui" && rawTaskFromRef !== "external" ? rawTaskFromRef : "";
+
+  const refParsed = parseSessionKeyRef(fromRef);
+  const replyParsed = parseSessionKeyRef(rawReplyTo);
+  const taskParsed = parseSessionKeyRef(taskFromRef);
+  const fromColonEng = extractColonEnginePrefix(fromRef);
+  const taskColonEng = extractColonEnginePrefix(taskFromRef);
+  const hintEngine = normalizePeerEngine(
+    parsedOrCollab.fromEngine ||
+      refParsed.engine ||
+      replyParsed.engine ||
+      taskParsed.engine ||
+      (KNOWN_SESSION_ENGINES.has(fromColonEng) ? fromColonEng : "") ||
+      (KNOWN_SESSION_ENGINES.has(taskColonEng) ? taskColonEng : "")
+  );
+
+  let resolved = null;
+  if (collabCtx?.resolveSessionRef) {
+    const lookupRefs = [
+      fromRef,
+      rawReplyTo,
+      refParsed.sessionId,
+      replyParsed.sessionId,
+      taskFromRef,
+    ].filter(Boolean);
+    const seenRefs = new Set();
+    for (const cand of lookupRefs) {
+      const key = cand.toLowerCase();
+      if (seenRefs.has(key)) continue;
+      seenRefs.add(key);
+      resolved = collabCtx.resolveSessionRef(cand, hintEngine);
+      if (resolved) break;
+    }
+  }
+
+  const senderEngine = normalizePeerEngine(
+    resolved?.engine || hintEngine || fromColonEng || taskColonEng
+  );
+  const senderSid = String(
+    resolved?.sessionId ||
+      refParsed.sessionId ||
+      replyParsed.sessionId ||
+      taskParsed.sessionId ||
+      ""
+  ).trim();
+  const canNavigate = Boolean(
+    resolved?.canNavigate &&
+      resolved?.id &&
+      (!currentSessionId || resolved.id !== currentSessionId)
+  );
+  const fromId = canNavigate ? resolved.id : "";
+
+  const hintTitle =
+    (resolved?.id ? collabCtx?.hintTitleByRef?.get(resolved.id.toLowerCase()) : "") ||
+    (fromRef ? collabCtx?.hintTitleByRef?.get(fromRef.toLowerCase()) : "") ||
+    (rawReplyTo ? collabCtx?.hintTitleByRef?.get(rawReplyTo.toLowerCase()) : "") ||
+    (senderSid ? collabCtx?.hintTitleByRef?.get(senderSid.toLowerCase()) : "") ||
+    "";
+
+  const fallbackShort = senderSid
+    ? senderEngine && omitEngineInFallback
+      ? formatDegradedSessionLabel(senderEngine, senderSid, { omitEngine: true })
+      : formatDegradedSessionLabel(senderEngine, senderSid, { omitEngine: false }) ||
+        shortSessionLabel(senderEngine, senderSid)
+    : "";
+
+  const senderTitle =
+    (isUsablePeerTitle(resolved?.title, resolved?.sessionId || senderSid) ? String(resolved.title).trim() : "") ||
+    (isUsablePeerTitle(hintTitle, senderSid) ? String(hintTitle).trim() : "") ||
+    (isUsablePeerTitle(taskRec?.fromAgent, senderSid) ? String(taskRec.fromAgent).trim() : "") ||
+    (isUsablePeerTitle(fromRef, senderSid) ? fromRef : "") ||
+    fallbackShort ||
+    fromRef ||
+    String(taskRec?.fromAgent || "").trim() ||
+    "Agent";
+
+  return {
+    taskId,
+    fromRef,
+    replyTo: rawReplyTo,
+    fromId,
+    fromEngine: senderEngine,
+    fromTitle: senderTitle,
+    canNavigate,
+    isApprovalNotice: Boolean(parsedOrCollab.isApprovalNotice),
+  };
 }
 
 function summarizeText(raw, maxLen = 64) {
@@ -251,6 +400,8 @@ export function buildSessionCollaborationContext({ sessions = [], tasks = [], re
     return cur;
   };
 
+  const edgeLookupCtx = { resolveSessionRef, hintTitleByRef, tasksById };
+
   const recordEdge = ({ fromResolved, fromRaw = "", fromEngine = "", toResolved, toRaw = "", toEngine = "", toFallbackTitle = "", status = "ok", dedupeKey = "" }) => {
     const taskUiState = mapRemoteTaskStatus(status) || "ok";
     const isRunning = taskUiState === "running" || taskUiState === "waiting";
@@ -269,10 +420,24 @@ export function buildSessionCollaborationContext({ sessions = [], tasks = [], re
         if (isRunning) sum.runningCount += 1;
         if (toPeerKey && !sum._peerIds.has(toPeerKey) && sum.peers.length < 4) {
           sum._peerIds.add(toPeerKey);
+          const toMeta = resolveInboundCollabMeta(
+            { fromRef: toRaw || toResolved?.id || "", fromEngine: toResolved?.engine || toEngine || "" },
+            edgeLookupCtx,
+            { currentSessionId: fromResolved.id, omitEngineInFallback: false }
+          );
+          const toSid = toResolved?.sessionId || parseSessionKeyRef(toRaw).sessionId || "";
+          const outPeerTitle =
+            (isUsablePeerTitle(toResolved?.title, toSid) ? String(toResolved.title).trim() : "") ||
+            (isUsablePeerTitle(toMeta?.fromTitle, toSid) ? toMeta.fromTitle : "") ||
+            (isUsablePeerTitle(toFallbackTitle, toSid) ? String(toFallbackTitle).trim() : "") ||
+            toMeta?.fromTitle ||
+            toFallbackTitle ||
+            toRaw ||
+            "Agent";
           sum.peers.push({
             id: toResolved?.id || "",
-            title: toResolved?.title || toFallbackTitle || toRaw,
-            engine: toResolved?.engine || toEngine || "custom",
+            title: outPeerTitle,
+            engine: toResolved?.engine || toMeta?.fromEngine || toEngine || "custom",
             direction: "outbound",
             status: taskUiState,
           });
@@ -289,10 +454,15 @@ export function buildSessionCollaborationContext({ sessions = [], tasks = [], re
         sum.receivedCount += 1;
         if (fromPeerKey && !sum._peerIds.has(fromPeerKey) && sum.peers.length < 4) {
           sum._peerIds.add(fromPeerKey);
+          const inMeta = resolveInboundCollabMeta(
+            { fromRef: fromRaw || fromResolved?.id || "", fromEngine: fromResolved?.engine || fromEngine || "" },
+            edgeLookupCtx,
+            { currentSessionId: toResolved.id, omitEngineInFallback: false }
+          );
           sum.peers.push({
-            id: fromResolved?.id || "",
-            title: fromResolved?.title || fromRaw,
-            engine: fromResolved?.engine || fromEngine || "",
+            id: inMeta?.fromId || fromResolved?.id || "",
+            title: inMeta?.fromTitle || fromRaw || "Agent",
+            engine: inMeta?.fromEngine || fromResolved?.engine || fromEngine || "",
             direction: "inbound",
             status: taskUiState,
           });
@@ -982,7 +1152,42 @@ export function hydrateTimelineCollabNodes(timeline, collabCtx = null, { current
   };
 
   return timeline.map((turn) => {
-    if (!turn || turn.kind !== "process_group") return turn;
+    if (!turn) return turn;
+    if (turn.kind === "user" && turn.inboundCollab) {
+      const cur = turn.inboundCollab;
+      const curTitle = String(cur.fromTitle || "").trim();
+      const curSid = parseSessionKeyRef(cur.fromRef || cur.replyTo || cur.fromId || "").sessionId;
+      if (!collabCtx && cur.canNavigate && isUsablePeerTitle(curTitle, curSid)) {
+        return turn;
+      }
+      const next = resolveInboundCollabMeta(cur, collabCtx, {
+        currentSessionId,
+        omitEngineInFallback: true,
+      });
+      if (!next) return turn;
+      if (
+        !collabCtx &&
+        isUsablePeerTitle(curTitle, curSid) &&
+        !isUsablePeerTitle(next.fromTitle, curSid)
+      ) {
+        return turn;
+      }
+      const changed =
+        next.fromId !== (cur.fromId || "") ||
+        next.fromEngine !== (cur.fromEngine || "") ||
+        next.fromTitle !== curTitle ||
+        Boolean(next.canNavigate) !== Boolean(cur.canNavigate) ||
+        next.fromRef !== (cur.fromRef || "") ||
+        next.replyTo !== (cur.replyTo || "") ||
+        next.taskId !== (cur.taskId || "") ||
+        Boolean(next.isApprovalNotice) !== Boolean(cur.isApprovalNotice);
+      if (!changed) return turn;
+      return {
+        ...turn,
+        inboundCollab: next,
+      };
+    }
+    if (turn.kind !== "process_group") return turn;
     let changed = false;
     const nextSteps = Array.isArray(turn.steps)
       ? turn.steps.map((st) => {

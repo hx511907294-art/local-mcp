@@ -4,8 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { readFileSync } from "node:fs";
 import { createRuntimeConfig } from "../../src/core/config.js";
-import { buildSessionCollaborationContext } from "../../src/ui/collab-nodes.js";
+import {
+  buildSessionCollaborationContext,
+  hydrateTimelineCollabNodes,
+  resolveInboundCollabMeta,
+} from "../../src/ui/collab-nodes.js";
+import { foldTimelineItems } from "../../src/ui/turn-folding.js";
 import { buildFastDshIndexEntries, paginateSessionsIndex } from "../../src/ui/session-index.js";
 import { createSessionController } from "../../src/ui/sessions.js";
 import { parseAntigravityEntries, scanAntigravitySessions } from "../../src/ui/sessions/antigravity.js";
@@ -467,4 +473,210 @@ test("controller-helpers routes workbuddy detail loading and buildFastDshIndexEn
   const topEntry = fastEntries.find((x) => x.sessionId === sTop);
   assert.equal(Boolean(topEntry?.isSubagent), false);
   assert.equal(topEntry?.title, "DSH Top Session");
+});
+
+test("inboundCollab hydration resolves cached UUIDs to live titles, stays idempotent across renames, degrades cleanly, and unifies recordEdge()", () => {
+  const senderUuid = "1d5697be-b379-40f9-b0da-60de35f78cb4";
+  const senderId = `antigravity:${senderUuid}`;
+  const receiverId = "antigravity:02b37308-686e-4840-ae45-5a6c991bf899";
+  const missingUuid = "d4ac37af-255d-4c2b-b23b-7e54b22c3528";
+  const missingId = `antigravity:${missingUuid}`;
+
+  // 1. Fold WITHOUT collabCtx (simulates background turn-indexer-worker)
+  const foldedOffline = foldTimelineItems(
+    [
+      {
+        kind: "user",
+        text: `[from: ${senderId} | reply_to: ${senderId}] 请裁决并合并修复`,
+        time: "2026-12-23T11:20:00.000Z",
+      },
+      {
+        kind: "user",
+        text: `[from: ${missingId} | reply_to: ${missingId}] 未知会话消息`,
+        time: "2026-12-23T11:21:00.000Z",
+      },
+      {
+        kind: "user",
+        text: `[Task tsk_in_99 | from: merge-master] 友好名发送方`,
+        time: "2026-12-23T11:22:00.000Z",
+      },
+    ],
+    {
+      maxItems: 0,
+      collabCtx: null,
+      currentSessionId: receiverId,
+    }
+  );
+
+  assert.equal(foldedOffline.length, 3);
+  // Offline fold degrades UUID with known engine to 8-char short ID while preserving full fromRef/replyTo
+  assert.equal(foldedOffline[0].inboundCollab.fromRef, senderId);
+  assert.equal(foldedOffline[0].inboundCollab.replyTo, senderId);
+  assert.equal(foldedOffline[0].inboundCollab.fromEngine, "antigravity");
+  assert.equal(foldedOffline[0].inboundCollab.fromTitle, "1d5697be");
+  assert.equal(foldedOffline[0].inboundCollab.fromId, "");
+  assert.equal(foldedOffline[0].inboundCollab.canNavigate, false);
+  // Friendly non-UUID agent label is preserved directly
+  assert.equal(foldedOffline[2].inboundCollab.fromTitle, "merge-master");
+
+  // Simulate legacy SQLite cache row that still has raw `antigravity:<uuid>` baked into fromTitle
+  const legacyCachedTimeline = [
+    {
+      kind: "user",
+      seq: 1058,
+      text: "请裁决并合并修复",
+      inboundCollab: {
+        taskId: "",
+        fromRef: senderId,
+        replyTo: senderId,
+        fromId: "",
+        fromEngine: "antigravity",
+        fromTitle: senderId,
+        canNavigate: false,
+        isApprovalNotice: false,
+      },
+    },
+    foldedOffline[1],
+  ];
+
+  // 2. Hydrate with live collabCtx where sender session has a real title
+  const ctxInitial = buildSessionCollaborationContext({
+    sessions: [
+      { id: senderId, sessionId: senderUuid, engine: "antigravity", title: "ui显示不合理诶", status: "ready" },
+      { id: receiverId, sessionId: "02b37308-686e-4840-ae45-5a6c991bf899", engine: "antigravity", title: "裁决会话", status: "ready" },
+    ],
+    tasks: [
+      {
+        taskId: "tsk_in_99",
+        fromAgent: "codex:11111111-1111-4111-8111-111111111111",
+        title: "Recipient Task Title Must Not Leak As Sender",
+        engine: "antigravity",
+        sessionId: "02b37308-686e-4840-ae45-5a6c991bf899",
+        status: "completed",
+      },
+    ],
+  });
+
+  const hydrated1 = hydrateTimelineCollabNodes(legacyCachedTimeline, ctxInitial, {
+    currentSessionId: receiverId,
+  });
+  assert.equal(hydrated1[0].inboundCollab.fromTitle, "ui显示不合理诶");
+  assert.equal(hydrated1[0].inboundCollab.fromId, senderId);
+  assert.equal(hydrated1[0].inboundCollab.canNavigate, true);
+  assert.equal(hydrated1[0].inboundCollab.fromRef, senderId, "must preserve original fromRef for future re-hydration");
+  assert.equal(hydrated1[0].inboundCollab.replyTo, senderId, "must preserve original replyTo");
+  // Missing session degrades to 8-char short ID (not full UUID, no duplicate engine prefix)
+  assert.equal(hydrated1[1].inboundCollab.fromTitle, "d4ac37af");
+  assert.equal(hydrated1[1].inboundCollab.canNavigate, false);
+  assert.equal(hydrated1[1].inboundCollab.fromRef, missingId);
+
+  // 3. Repeated hydration with identical collabCtx is strictly idempotent (same turn reference)
+  const hydratedRepeat = hydrateTimelineCollabNodes(hydrated1, ctxInitial, {
+    currentSessionId: receiverId,
+  });
+  assert.equal(hydratedRepeat[0], hydrated1[0]);
+  assert.equal(hydratedRepeat[1], hydrated1[1]);
+
+  // 4. Null collabCtx must not downgrade an already-hydrated usable title
+  const hydratedNull = hydrateTimelineCollabNodes(hydrated1, null, {
+    currentSessionId: receiverId,
+  });
+  assert.equal(hydratedNull[0], hydrated1[0]);
+
+  // 5. Sender session rename propagates cleanly on subsequent hydration
+  const ctxRenamed = buildSessionCollaborationContext({
+    sessions: [
+      { id: senderId, sessionId: senderUuid, engine: "antigravity", title: "外部 Bot 气泡上下文修复", status: "ready" },
+      { id: receiverId, sessionId: "02b37308-686e-4840-ae45-5a6c991bf899", engine: "antigravity", title: "裁决会话", status: "ready" },
+    ],
+  });
+  const hydratedRenamed = hydrateTimelineCollabNodes(hydrated1, ctxRenamed, {
+    currentSessionId: receiverId,
+  });
+  assert.equal(hydratedRenamed[0].inboundCollab.fromTitle, "外部 Bot 气泡上下文修复");
+  assert.equal(hydratedRenamed[0].inboundCollab.fromRef, senderId);
+
+  // 6. Engine-prefixed UUID in resolved.title is rejected by isUsablePeerTitle; taskRec.title never leaks as sender title
+  const ctxUuidTitle = buildSessionCollaborationContext({
+    sessions: [
+      { id: senderId, sessionId: senderUuid, engine: "antigravity", title: senderId, status: "ready" },
+    ],
+    tasks: [
+      {
+        taskId: "tsk_no_leak",
+        fromAgent: senderId,
+        title: "Do Not Use Recipient Task Title",
+        engine: "antigravity",
+        sessionId: "02b37308-686e-4840-ae45-5a6c991bf899",
+        status: "working",
+      },
+    ],
+  });
+  const noLeakMeta = resolveInboundCollabMeta(
+    { taskId: "tsk_no_leak", fromRef: senderId, replyTo: senderId },
+    ctxUuidTitle,
+    { currentSessionId: receiverId }
+  );
+  assert.equal(noLeakMeta.fromTitle, "1d5697be");
+  assert.equal(noLeakMeta.canNavigate, true);
+
+  // 7. Bare UUID with no engine prefix degrades cleanly without duplicating engine
+  const bareMeta = resolveInboundCollabMeta(
+    { fromRef: missingUuid, replyTo: missingUuid },
+    null
+  );
+  assert.equal(bareMeta.fromEngine, "");
+  assert.equal(bareMeta.fromTitle, "d4ac37af");
+
+  // 8. Sidebar collabSummary via recordEdge() resolves titles and degrades unknown UUIDs instead of raw fromRaw/toRaw
+  const ctxEdges = buildSessionCollaborationContext({
+    sessions: [
+      {
+        id: receiverId,
+        sessionId: "02b37308-686e-4840-ae45-5a6c991bf899",
+        engine: "antigravity",
+        title: "裁决会话",
+        status: "ready",
+        inboundCollabHint: { fromRef: missingId, fromEngine: "antigravity" },
+        outboundCollabHints: [{ targetRef: senderId, peerEngine: "antigravity", title: "Hinted Sender Role" }],
+      },
+      {
+        id: senderId,
+        sessionId: senderUuid,
+        engine: "antigravity",
+        title: "ui显示不合理诶",
+        status: "ready",
+      },
+    ],
+  });
+  const receiverSum = ctxEdges.collabSummaryBySession.get(receiverId);
+  assert.ok(receiverSum, "receiver must have sidebar collabSummary");
+  const inPeer = receiverSum.peers.find((p) => p.direction === "inbound");
+  const outPeer = receiverSum.peers.find((p) => p.direction === "outbound");
+  assert.equal(inPeer?.title, "antigravity:d4ac37af", "unknown inbound peer in sidebar summary must degrade to short engine:id");
+  assert.equal(outPeer?.title, "ui显示不合理诶", "known outbound peer in sidebar summary must use real session title");
+
+  // 9. Frontend markup tooltip escaping + partial refresh signature coverage
+  const timelineSrc = readFileSync(new URL("../../src/ui/public/turn-timeline.js", import.meta.url), "utf8");
+  assert.match(
+    timelineSrc,
+    /<span class="collab-peer-title" title="\$\{esc\(peerTooltip\)\}">\$\{esc\(peerLabel\)\}<\/span>/,
+    "renderInboundCollabMarkup must render esc()-escaped title tooltip on .collab-peer-title"
+  );
+  const appSrc = readFileSync(new URL("../../src/ui/public/app.js", import.meta.url), "utf8");
+  assert.match(
+    appSrc,
+    /const inboundCollabSig = item\.inboundCollab/,
+    "renderSingleTimelineItemMarkup must include inboundCollab in userSig"
+  );
+  assert.match(
+    appSrc,
+    /const nextInboundCollabSig = item\.inboundCollab/,
+    "incremental user turn patch must compare inboundCollab changes"
+  );
+  assert.match(
+    appSrc,
+    /const inboundParts = \[\];[\s\S]*const inboundSig = inboundParts\.length > 0/,
+    "computeTimelineSignature must include inboundCollab signature so title updates repaint immediately"
+  );
 });

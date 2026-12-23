@@ -378,6 +378,9 @@ export function createDetailLoader({
           const page = sliceTurnsPageInMemory(includeStepDetails ? liveTimeline : slimLive, { before, limit });
           const activeBackgroundTasks = Array.isArray(mergedLive.activeBackgroundTasks) ? mergedLive.activeBackgroundTasks : [];
           const activeSubagents = Array.isArray(mergedLive.activeSubagents) ? mergedLive.activeSubagents : [];
+          const hydratedLiveTimeline = hydrateTimelineCollabNodes(page.timeline, snap.collabCtx, {
+            currentSessionId: cleanId,
+          });
           return {
             unchanged: false,
             session: {
@@ -385,6 +388,7 @@ export function createDetailLoader({
               activeBackgroundTasks,
               activeSubagents,
               ...page,
+              timeline: hydratedLiveTimeline,
               hasMore: Boolean(page.hasOlder),
               version: liveVer,
             },

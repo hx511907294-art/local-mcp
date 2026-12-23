@@ -1,4 +1,4 @@
-import { mergeCollabStepsInTurn } from "./collab-nodes.js";
+import { mergeCollabStepsInTurn, resolveInboundCollabMeta } from "./collab-nodes.js";
 import { normalizeToolStep, parseInboundCollabHeader } from "./tool-normalizer.js";
 
 function defaultStripXml(raw) {
@@ -42,33 +42,6 @@ function cleanStepIdToken(raw) {
     .trim()
     .replace(/[^a-zA-Z0-9_.-]/g, "_")
     .slice(0, 72);
-}
-
-function resolveInboundCollab(parsedHeader, collabCtx) {
-  if (!parsedHeader) return null;
-  const fromRef = parsedHeader.fromRef || parsedHeader.replyTo || "";
-  const resolved = fromRef && collabCtx?.resolveSessionRef ? collabCtx.resolveSessionRef(fromRef) : null;
-  const taskRec = parsedHeader.taskId && collabCtx?.tasksById ? collabCtx.tasksById.get(parsedHeader.taskId) : null;
-  const senderEngine =
-    resolved?.engine ||
-    (fromRef.includes(":") ? fromRef.split(":")[0].toLowerCase() : "") ||
-    (taskRec?.fromAgent?.includes(":") ? taskRec.fromAgent.split(":")[0].toLowerCase() : "");
-  const senderTitle =
-    (resolved?.title && resolved.title !== resolved.sessionId ? resolved.title : "") ||
-    fromRef ||
-    taskRec?.fromAgent ||
-    "Agent";
-
-  return {
-    taskId: parsedHeader.taskId || "",
-    fromRef,
-    replyTo: parsedHeader.replyTo || "",
-    fromId: resolved?.canNavigate ? resolved.id : "",
-    fromEngine: senderEngine === "ag" ? "antigravity" : senderEngine,
-    fromTitle: senderTitle,
-    canNavigate: Boolean(resolved?.canNavigate && resolved?.id),
-    isApprovalNotice: Boolean(parsedHeader.isApprovalNotice),
-  };
 }
 
 function sliceStepsPreservingCollab(items, limit = 48) {
@@ -187,9 +160,9 @@ export function foldTimelineItems(rawItems, opts = {}) {
         const parsedInbound = parseInboundCollabHeader(cleanUserText);
         const displayText = parsedInbound ? stripXml(parsedInbound.bodyText) || cleanUserText : cleanUserText;
         const inboundCollab = parsedInbound
-          ? resolveInboundCollab(parsedInbound, collabCtx)
+          ? resolveInboundCollabMeta(parsedInbound, collabCtx, { currentSessionId })
           : turn.user.inboundCollab
-          ? resolveInboundCollab(turn.user.inboundCollab, collabCtx)
+          ? resolveInboundCollabMeta(turn.user.inboundCollab, collabCtx, { currentSessionId })
           : null;
         const prev = folded[folded.length - 1];
         const sameAttachments =

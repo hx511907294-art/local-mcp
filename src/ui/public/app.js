@@ -20774,8 +20774,11 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     const isInboundCollab = Boolean(item.inboundCollab);
     const collapsible = shouldCollapseUserMessage(userBodyText, { isInboundCollab });
     const userMsgKey = getUserMessageCollapseKey(detailId, item, idx);
+    const inboundCollabSig = item.inboundCollab
+      ? `${item.inboundCollab.fromId || ""}|${item.inboundCollab.fromEngine || ""}|${item.inboundCollab.canNavigate ? 1 : 0}|${item.inboundCollab.fromTitle || ""}|${item.inboundCollab.fromRef || ""}`
+      : "";
     const userSig = hashTextFnv1a(
-      `${rawText}\0${mergedSkills.map((s) => `${s.name}|${s.path}|${s.description}`).join("\x1f")}`
+      `${rawText}\0${mergedSkills.map((s) => `${s.name}|${s.path}|${s.description}`).join("\x1f")}\0${inboundCollabSig}`
     );
     const isExpanded = collapsible && state.expandedUserMessages.has(userMsgKey);
     const isCollapsed = collapsible && !isExpanded;
@@ -20976,7 +20979,16 @@ function computeTimelineSignature(detail) {
   const subSig = Array.isArray(detail.activeSubagents) && detail.activeSubagents.length > 0
     ? detail.activeSubagents.map((s) => s?.conversationId || "").filter(Boolean).join(",")
     : "";
-  return `${computeTurnsSignature(detail)}|${detail.version || ""}|${detail.status || ""}|${detail.canStop ? 1 : 0}|${askSig}|${errSig}|${hofSig}|${bgSig}/${subSig}`;
+  const inboundParts = [];
+  for (const it of Array.isArray(detail.timeline) ? detail.timeline : []) {
+    const ic = it?.inboundCollab;
+    if (!ic) continue;
+    inboundParts.push(
+      `${it.seq ?? ""}:${ic.fromId || ""}:${ic.fromEngine || ""}:${ic.canNavigate ? 1 : 0}:${ic.fromTitle || ""}:${ic.fromRef || ""}`
+    );
+  }
+  const inboundSig = inboundParts.length > 0 ? hashTextFnv1a(inboundParts.join("|")) : "";
+  return `${computeTurnsSignature(detail)}|${detail.version || ""}|${detail.status || ""}|${detail.canStop ? 1 : 0}|${askSig}|${errSig}|${hofSig}|${bgSig}/${subSig}|${inboundSig}`;
 }
 
 function renderTimelineErrorBarMarkup(detail) {
@@ -27530,8 +27542,11 @@ function patchTimelineIncremental(
       const nextParsedSkills = parseUserMessageSkillReferences(nextRawText);
       const nextMergedSkills = mergeUserMessageSkills(nextParsedSkills.skills, item.skills);
       const nextText = nextParsedSkills.cleanText;
+      const nextInboundCollabSig = item.inboundCollab
+        ? `${item.inboundCollab.fromId || ""}|${item.inboundCollab.fromEngine || ""}|${item.inboundCollab.canNavigate ? 1 : 0}|${item.inboundCollab.fromTitle || ""}|${item.inboundCollab.fromRef || ""}`
+        : "";
       const nextSig = hashTextFnv1a(
-        `${nextRawText}\0${nextMergedSkills.map((s) => `${s.name}|${s.path}|${s.description}`).join("\x1f")}`
+        `${nextRawText}\0${nextMergedSkills.map((s) => `${s.name}|${s.path}|${s.description}`).join("\x1f")}\0${nextInboundCollabSig}`
       );
       const nextIsInboundCollab = Boolean(item.inboundCollab);
       const nextCollapsible = shouldCollapseUserMessage(nextText, { isInboundCollab: nextIsInboundCollab });

@@ -891,6 +891,9 @@ export function renderInboundCollabMarkup(inboundCollab, { UI_COPY, ICONS, engin
   if (!inboundCollab) return "";
   const cCopy = UI_COPY?.session?.collab || {};
   const eng = inboundCollab.fromEngine ? `<span class="collab-engine-badge">${esc(engineLabel(inboundCollab.fromEngine))}</span>` : "";
+  const peerLabel = String(inboundCollab.fromTitle || inboundCollab.fromRef || "Agent");
+  const rawRef = String(inboundCollab.fromRef || inboundCollab.fromId || "").trim();
+  const peerTooltip = rawRef && rawRef !== peerLabel ? `${peerLabel} (${rawRef})` : peerLabel;
   const jumpBtn =
     inboundCollab.canNavigate && inboundCollab.fromId
       ? `<button type="button" class="collab-jump-btn" data-action="jump-session" data-session-id="${esc(inboundCollab.fromId)}"><span>${esc(cCopy.openSession || "Open")}</span><span aria-hidden="true">↗</span></button>`
@@ -899,7 +902,7 @@ export function renderInboundCollabMarkup(inboundCollab, { UI_COPY, ICONS, engin
     <div class="inbound-collab-bar">
       <span class="inbound-collab-icon">${ICONS.agent}</span>
       <span class="collab-dir-label">${esc(cCopy.inbound || "From")}</span>
-      <span class="collab-peer-title">${esc(inboundCollab.fromTitle || inboundCollab.fromRef || "Agent")}</span>
+      <span class="collab-peer-title" title="${esc(peerTooltip)}">${esc(peerLabel)}</span>
       ${eng}
       ${detailId ? `<span class="inbound-collab-target"><span class="collab-path" aria-hidden="true"></span><span>${esc(engineLabel(detailId.split(":")[0]))}</span></span>` : ""}
       ${jumpBtn}

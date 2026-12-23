@@ -523,19 +523,10 @@ export function createSnapshotStore({
         return (b.mtimeMs || 0) - (a.mtimeMs || 0);
       });
 
-    const collabCtx = applyCollabSummariesToList(sortedList, registered);
-    let projectsRaw;
-    if (Array.isArray(projectsOverride)) {
-      const roots = Array.isArray(config.state.allowedRoots) ? config.state.allowedRoots : [];
-      projectsCache = { at: Date.now(), rootsSig: roots.join("|"), projects: projectsOverride };
-      projectsRaw = projectsOverride;
-    } else {
-      projectsRaw = getCachedProjects(sortedList, { force: forceProjects });
-    }
-
-    if (uiDb) {
-      const prevFingerprints = uiDb.getSourceFingerprints();
-      // Preserve richer DB-cached metadata on lazy/partial scans before project annotation & diffing.
+    const prevFingerprints = uiDb ? uiDb.getSourceFingerprints() : null;
+    if (prevFingerprints) {
+      // Restore richer DB-cached title/preview/cwd/size before building collabCtx & projects so
+      // cross-session title lookups and project attribution immediately see non-fallback titles.
       for (const s of sortedList) {
         if (!s?.id) continue;
         const prev = prevFingerprints.get(s.id);
@@ -558,6 +549,30 @@ export function createSnapshotStore({
         if (curSourceSize === 0 && prev.sourceSize > 0 && !s.sourceSize) {
           s.sourceSize = prev.sourceSize;
         }
+      }
+    }
+
+    const collabCtx = applyCollabSummariesToList(sortedList, registered);
+    let projectsRaw;
+    if (Array.isArray(projectsOverride)) {
+      const roots = Array.isArray(config.state.allowedRoots) ? config.state.allowedRoots : [];
+      projectsCache = { at: Date.now(), rootsSig: roots.join("|"), projects: projectsOverride };
+      projectsRaw = projectsOverride;
+    } else {
+      projectsRaw = getCachedProjects(sortedList, { force: forceProjects });
+    }
+
+    if (uiDb && prevFingerprints) {
+      for (const s of sortedList) {
+        if (!s?.id) continue;
+        const prev = prevFingerprints.get(s.id);
+        if (!prev) continue;
+        const curSourceMtime = Number(s.sourceMtimeMs ?? s.mtimeMs) || 0;
+        const curSourceSize = Number(s.sourceSize ?? s._dshMeta?.size) || 0;
+        const sameSource =
+          Math.abs(curSourceMtime - prev.sourceMtimeMs) <= 0.5 &&
+          (curSourceSize === 0 || prev.sourceSize === 0 || curSourceSize === prev.sourceSize);
+        if (!sameSource) continue;
         const isLazyStub = !s._subagentAuthoritative && isFallbackSessionTitle(s.title) && !s.preview;
         if (!s.isSubagent && prev.isSubagent && isLazyStub && !s._nativeTopLevel) {
           s.isSubagent = true;
