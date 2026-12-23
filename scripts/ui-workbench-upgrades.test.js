@@ -2909,3 +2909,146 @@ test("Composer model and effort overrides are isolated per session without leaki
   assert.equal(msDraft.activeModelId, "o3");
   assert.equal(msDraft.curEffort, "xhigh");
 });
+
+test("ask_question per-question custom option keeps drafts across switches and history drawer renders Q&A answers", () => {
+  const questions = [
+    {
+      question: "团队点数池怎么改造？",
+      multiSelect: false,
+      options: [
+        { label: "(Recommended) 建独立团队点数池：与个人钱包彻底隔离", description: "" },
+        { label: "建独立团队点数池，同时支持超管手动加/扣点数", description: "" },
+      ],
+    },
+    {
+      question: "解散团队需要加上哪些限制？",
+      multiSelect: true,
+      options: [
+        { label: "(Recommended) 开启「防删除限制」时禁止解散", description: "" },
+        { label: "(Recommended) 弹窗二次确认必须手动输入团队名称", description: "" },
+      ],
+    },
+  ];
+  const copyZh = getUiCopy("zh");
+  // Single-select preset selected on Q0, while Q0 custom draft text is kept disabled; Q1 selects preset + custom together
+  const selected = new Map([
+    [0, new Set([0])],
+    [1, new Set([1])],
+  ]);
+  const customDrafts = new Map([
+    [0, { enabled: false, text: "先保留我打的草稿" }],
+    [1, { enabled: true, text: "仅管理员可触发" }],
+  ]);
+  const cardHtml = renderPendingAskCardMarkup(
+    { id: "antigravity:s1", status: "waiting", canReply: true, pendingQuestion: { questions } },
+    { UI_COPY: copyZh, ICONS: {}, selectedAskOptions: selected, customAskDrafts: customDrafts, canReply: true }
+  );
+  assert.equal((cardHtml.match(/class="ask-option-custom/g) || []).length, 2, "each question must have its own custom option");
+  assert.equal(cardHtml.includes('id="ask-custom-input"'), false, "shared bottom custom input must be removed for normal ask_question");
+  assert.ok(cardHtml.includes("先保留我打的草稿"), "disabled custom draft text must remain rendered across option switches");
+  assert.ok(cardHtml.includes("仅管理员可触发"));
+  assert.ok(cardHtml.includes(copyZh.session.askOtherOption));
+
+  // Only custom text entered (zero preset options selected) enables Send and Fill buttons
+  const onlyCustomHtml = renderPendingAskCardMarkup(
+    { id: "antigravity:s1", status: "waiting", canReply: true, pendingQuestion: { questions: [questions[0]] } },
+    {
+      UI_COPY: copyZh,
+      ICONS: {},
+      selectedAskOptions: new Map(),
+      customAskDrafts: new Map([[0, { enabled: true, text: "自定义方案" }]]),
+      canReply: true,
+    }
+  );
+  assert.equal(onlyCustomHtml.includes("disabled"), false, "custom-only answer must enable Send/Fill buttons");
+
+  // formatAskReplyText honors per-question custom drafts and ignores disabled drafts
+  assert.equal(
+    formatAskReplyText(questions, selected, customDrafts),
+    "1. 团队点数池怎么改造？: 建独立团队点数池：与个人钱包彻底隔离\n2. 解散团队需要加上哪些限制？: 弹窗二次确认必须手动输入团队名称, 仅管理员可触发"
+  );
+  assert.equal(
+    formatAskReplyText([questions[0]], new Map(), new Map([[0, { enabled: true, text: "自定义方案" }]])),
+    "自定义方案"
+  );
+
+  // Antigravity transcript captures GENERIC A1/A2 reply and duration into the ask_question step
+  const nowMs = Date.now();
+  const parsed = parseAntigravityEntries(
+    {
+      headLines: [],
+      tailLines: [
+        JSON.stringify({ source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "对齐规则" }),
+        JSON.stringify({
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "先和你对齐：",
+          tool_calls: [{ name: "ask_question", args: { questions } }],
+        }),
+        JSON.stringify({
+          source: "MODEL",
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            "Created At: 2026-12-23T12:47:38+08:00\nCompleted At: 2026-12-23T12:49:11+08:00\nDuration: 1m32s\n" +
+            "A1: 建独立团队点数池，同时支持超管手动加/扣点数\n" +
+            "A2: (Recommended) 弹窗二次确认必须手动输入团队名称, 补充一条规则",
+        }),
+        JSON.stringify({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "开始干活" }),
+      ],
+    },
+    { id: "ag-ask-hist", logFile: "/tmp/ag-ask-hist.jsonl", mtimeMs: nowMs, size: 500, needFull: true }
+  );
+  const pg = parsed.timeline.find((it) => it.kind === "process_group");
+  const askStep = pg?.steps?.find((s) => s.variant === "ask");
+  assert.ok(askStep, "ask step must appear in timeline");
+  assert.equal(askStep.status, "ok");
+  assert.equal(askStep.durationMs, 92000);
+  assert.match(askStep.outputPreview, /A1: 建独立团队点数池/);
+
+  const stepKey = "ag-ask-hist:pg:s1:s:0";
+  const histHtml = renderToolStepMarkup("ag-ask-hist", askStep, stepKey, {
+    UI_COPY: copyZh,
+    ICONS: { chevronRight: ">" },
+    toolVariantIcon: () => "",
+    toolVerbLabel: (v) => copyZh.session.toolVerbs[v] || v,
+    localizeToolMeta: () => ({ name: "向用户确认", description: "在存在关键分支或需求歧义时向用户发起选择或确认提问", known: true }),
+    formatDurationMs: (ms) => (ms ? `${Math.round(ms / 1000)}s` : ""),
+    expandedStepDetails: new Set([stepKey]),
+    stepDetailCache: new Map(),
+    expandedCodeBlocks: new Set(),
+    renderAnsiHtml: (s) => s,
+  });
+  assert.ok(histHtml.includes("已确认"), "answered ask step must show 已确认 verb instead of 等待确认");
+  assert.equal(histHtml.includes("等待确认"), false);
+  assert.ok(histHtml.includes("2 题"), "zh suffix should show 2 题 instead of 2 Q");
+  assert.equal(histHtml.includes("在存在关键分支或需求歧义时"), false, "ask history drawer must hide internal tool description");
+  assert.equal(histHtml.includes("调用参数"), false, "ask history drawer must not dump raw arguments header");
+  assert.equal(histHtml.includes("(Recommended)"), false, "raw (Recommended) token must be converted to localized badge");
+  assert.match(histHtml, /class="ask-history-opt is-picked"[\s\S]*建独立团队点数池，同时支持超管手动加\/扣点数/);
+  assert.match(histHtml, /class="ask-history-opt is-picked"[\s\S]*弹窗二次确认必须手动输入团队名称/);
+  assert.match(histHtml, /class="ask-history-reply"[\s\S]*补充一条规则/);
+  assert.ok(histHtml.includes("92s"), "duration remains shown in header without duplication");
+  assert.equal(histHtml.includes("1m32s"), false, "drawer must not duplicate raw duration badge");
+
+  // Unanswered ask_question step stays in waiting status
+  const waitingParsed = parseAntigravityEntries(
+    {
+      headLines: [],
+      tailLines: [
+        JSON.stringify({ source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "问我" }),
+        JSON.stringify({
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "",
+          tool_calls: [{ name: "ask_question", args: { questions: [questions[0]] } }],
+        }),
+      ],
+    },
+    { id: "ag-ask-wait", logFile: "/tmp/ag-ask-wait.jsonl", mtimeMs: nowMs, size: 200, needFull: true }
+  );
+  const waitStep = waitingParsed.timeline.find((it) => it.kind === "process_group")?.steps?.find((s) => s.variant === "ask");
+  assert.equal(waitStep?.status, "waiting");
+});

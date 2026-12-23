@@ -1317,6 +1317,7 @@ const state = {
   selectedAskOptionsBySession: new DeviceScopedMap(),
   composerCaretBySession: new DeviceScopedMap(),
   roomComposerCaretById: new DeviceScopedMap(),
+  askCustomDraftsBySession: new DeviceScopedMap(),
   attachmentsBySession: new DeviceScopedMap(),
   pastedSnippetsBySession: new DeviceScopedMap(),
   ringPopoverOpen: false,
@@ -16556,6 +16557,7 @@ function applyOptimisticHandoffState(sid, promptText = "", pendingHandoff = null
   };
   const updated = reconcileOptimisticWithServer(sid, baseUpdated);
   state.selectedAskOptionsBySession.delete(sid);
+  state.askCustomDraftsBySession?.delete(sid);
   state.activeDetail = updated;
   state.stopping = false;
   putDetailCache(sid, { session: updated });
@@ -16668,6 +16670,7 @@ function applyOptimisticSendState(sid, promptText = "", sendData = null, rawPayl
   };
   const updated = reconcileOptimisticWithServer(sid, baseUpdated);
   state.selectedAskOptionsBySession.delete(sid);
+  state.askCustomDraftsBySession?.delete(sid);
   state.activeDetail = updated;
   state.stopping = false;
   putDetailCache(sid, { session: updated });
@@ -16836,6 +16839,7 @@ function applySessionDelta(delta, { deviceId = "" } = {}) {
       : null;
   if (!nextPendingQuestion || (cur.pendingQuestion?.stepId || "") !== (nextPendingQuestion?.stepId || "")) {
     state.selectedAskOptionsBySession.delete(delta.sessionId);
+    state.askCustomDraftsBySession?.delete(delta.sessionId);
   }
   const wasColdDeepLinkPending = Boolean(cur._coldDeepLinkPending);
   const effectiveOldest = Number(nextTimeline[0]?.seq || cur.oldestSeq || delta.oldestSeq || 0);
@@ -20608,6 +20612,7 @@ function buildAskCardMarkupForDetail(detail) {
     UI_COPY,
     ICONS,
     selectedAskOptions: state.selectedAskOptionsBySession.get(detail.id) || null,
+    customAskDrafts: state.askCustomDraftsBySession.get(detail.id) || null,
     canReply: Boolean((detail.canReply || detail.pendingQuestion?.resultVerification) && agentsAllowed),
     canStop: Boolean(detail.canStop && agentsAllowed),
     sending: state.sending,
@@ -26550,6 +26555,82 @@ function patchProcessGroupInPlace(existingEl, detailId, item, idx) {
   patchStepContainerChildren(curSteps, nextSteps);
 }
 
+function getAskCustomEntry(sid, qIdx) {
+  if (!sid || !Number.isInteger(qIdx)) return null;
+  const map = state.askCustomDraftsBySession.get(sid);
+  return map ? map.get(qIdx) || null : null;
+}
+
+function setAskCustomEntry(sid, qIdx, entry) {
+  if (!sid || !Number.isInteger(qIdx)) return;
+  let map = state.askCustomDraftsBySession.get(sid);
+  if (!map) {
+    map = new Map();
+    state.askCustomDraftsBySession.set(sid, map);
+  }
+  if (!entry || (!entry.enabled && !entry.text)) {
+    map.delete(qIdx);
+    if (map.size === 0) state.askCustomDraftsBySession.delete(sid);
+    return;
+  }
+  map.set(qIdx, { enabled: Boolean(entry.enabled), text: String(entry.text || "") });
+}
+
+function hasAnyAskReplySelection(sid, questions) {
+  const selMap = state.selectedAskOptionsBySession.get(sid);
+  const customMap = state.askCustomDraftsBySession.get(sid);
+  const list = Array.isArray(questions) ? questions : [];
+  for (let qIdx = 0; qIdx < list.length; qIdx += 1) {
+    const picked = selMap?.get(qIdx);
+    if (picked && picked.size > 0) return true;
+    const custom = customMap?.get(qIdx);
+    const hasOpts = Array.isArray(list[qIdx]?.options) && list[qIdx].options.length > 0;
+    if (custom && String(custom.text || "").trim() && (custom.enabled || !hasOpts)) return true;
+  }
+  return false;
+}
+
+function syncAskCardSelectionUi(card, detail) {
+  if (!card || !detail) return;
+  const sid = detail.id || "";
+  const pq = detail.pendingQuestion;
+  const questions = Array.isArray(pq?.questions) ? pq.questions : [];
+  const selMap = state.selectedAskOptionsBySession.get(sid);
+  const customMap = state.askCustomDraftsBySession.get(sid);
+  questions.forEach((q, qIdx) => {
+    const isMulti = Boolean(q?.multiSelect);
+    const picked = selMap?.get(qIdx);
+    card.querySelectorAll(`[data-action="toggle-ask-option"][data-q-idx="${qIdx}"]`).forEach((btn) => {
+      const oIdx = Number(btn.dataset.optIdx);
+      const selected = Boolean(picked && picked.has(oIdx));
+      btn.classList.toggle("is-selected", selected);
+      btn.setAttribute("aria-pressed", selected ? "true" : "false");
+      const ind = btn.querySelector(".ask-opt-indicator");
+      if (ind) ind.textContent = selected ? (isMulti ? "✓" : "●") : "";
+    });
+    const customEntry = customMap?.get(qIdx);
+    const hasOpts = Array.isArray(q?.options) && q.options.length > 0;
+    const customActive = Boolean(
+      customEntry && (customEntry.enabled || (!hasOpts && String(customEntry.text || "").trim()))
+    );
+    const customWrap = card.querySelector(`.ask-option-custom[data-q-idx="${qIdx}"]`);
+    if (customWrap) {
+      customWrap.classList.toggle("is-selected", customActive);
+      const toggleBtn = customWrap.querySelector('[data-action="toggle-ask-custom"]');
+      if (toggleBtn) {
+        toggleBtn.setAttribute("aria-pressed", customActive ? "true" : "false");
+        const ind = toggleBtn.querySelector(".ask-opt-indicator");
+        if (ind) ind.textContent = customActive ? (isMulti ? "✓" : "●") : "";
+      }
+    }
+  });
+  const canSubmit = Boolean(pq?.resultVerification || hasAnyAskReplySelection(sid, questions));
+  const sendBtn = card.querySelector('[data-action="send-ask-reply"]');
+  if (sendBtn) sendBtn.disabled = !canSubmit || state.sending;
+  const fillBtn = card.querySelector('[data-action="fill-ask-reply"]');
+  if (fillBtn) fillBtn.disabled = !hasAnyAskReplySelection(sid, questions) || state.sending;
+}
+
 function syncTimelineAskCard(inner, detail) {
   if (!inner) return;
   const curCard = inner.querySelector(":scope > .ask-question-card");
@@ -26564,8 +26645,55 @@ function syncTimelineAskCard(inner, detail) {
     return;
   }
   if (curCard) {
+    // Capture live draft inputs and focus before comparing/replacing so polling never wipes user text or IME focus.
+    let activeMeta = null;
+    const activeEl = document.activeElement;
+    if (activeEl instanceof HTMLInputElement && curCard.contains(activeEl)) {
+      activeMeta = {
+        id: activeEl.id || "",
+        qIdx: activeEl.dataset.qIdx ?? "",
+        start: activeEl.selectionStart,
+        end: activeEl.selectionEnd,
+      };
+    }
     if (curCard.outerHTML !== nextCard.outerHTML) {
+      // Preserve live typed value on any matching input if state has not diverged (e.g. IME composition mid-frame).
+      curCard.querySelectorAll("input.ask-custom-option-input, #ask-custom-input").forEach((oldInp) => {
+        if (!(oldInp instanceof HTMLInputElement)) return;
+        const selector =
+          oldInp.id === "ask-custom-input"
+            ? "#ask-custom-input"
+            : `input.ask-custom-option-input[data-q-idx="${oldInp.dataset.qIdx}"]`;
+        const nextInp = nextCard.querySelector(selector);
+        if (nextInp instanceof HTMLInputElement && oldInp.value && !nextInp.value) {
+          nextInp.value = oldInp.value;
+        }
+      });
+      if (activeMeta) {
+        // Avoid replacing the card while the user is actively typing inside a custom input unless question structure changed.
+        const curSig = curCard.dataset.askSession + "|" + curCard.querySelectorAll(".ask-question-item").length;
+        const nextSig = nextCard.dataset.askSession + "|" + nextCard.querySelectorAll(".ask-question-item").length;
+        if (curSig === nextSig) {
+          syncAskCardSelectionUi(curCard, detail);
+          return;
+        }
+      }
       curCard.replaceWith(nextCard);
+      if (activeMeta) {
+        const restoreSel =
+          activeMeta.id === "ask-custom-input"
+            ? "#ask-custom-input"
+            : `input.ask-custom-option-input[data-q-idx="${activeMeta.qIdx}"]`;
+        const nextFocus = nextCard.querySelector(restoreSel);
+        if (nextFocus instanceof HTMLInputElement) {
+          nextFocus.focus({ preventScroll: true });
+          if (typeof activeMeta.start === "number" && typeof activeMeta.end === "number") {
+            try {
+              nextFocus.setSelectionRange(activeMeta.start, activeMeta.end);
+            } catch {}
+          }
+        }
+      }
     }
     return;
   }
@@ -35686,6 +35814,7 @@ document.addEventListener("click", async (e) => {
     state.selectedCapabilitiesBySession.clear();
     state.selectedPresetsBySession.clear();
     state.selectedAskOptionsBySession.clear();
+    state.askCustomDraftsBySession.clear();
     state.pendingHandoffTargetBySession.clear();
     state.roomDraftById.clear();
     state.roomSkillsById.clear();
@@ -36242,12 +36371,48 @@ document.addEventListener("click", async (e) => {
     } else {
       nextSet.clear();
       nextSet.add(optIdx);
+      const customEntry = getAskCustomEntry(sid, qIdx);
+      if (customEntry?.enabled) {
+        setAskCustomEntry(sid, qIdx, { enabled: false, text: customEntry.text });
+      }
     }
     if (nextSet.size > 0) sessionSel.set(qIdx, nextSet);
     else sessionSel.delete(qIdx);
-    const inner = document.querySelector("#timeline-region .timeline-inner");
-    if (inner) {
-      syncTimelineAskCard(inner, state.activeDetail);
+    const card = actionEl.closest(".ask-question-card");
+    if (card) {
+      syncAskCardSelectionUi(card, state.activeDetail);
+    } else {
+      const inner = document.querySelector("#timeline-region .timeline-inner");
+      if (inner) syncTimelineAskCard(inner, state.activeDetail);
+    }
+    return;
+  }
+
+  if (action === "toggle-ask-custom" && state.activeDetail) {
+    const sid = actionEl.dataset.sessionId || state.activeDetail.id;
+    const qIdx = Number(actionEl.dataset.qIdx);
+    const questions = state.activeDetail.pendingQuestion?.questions;
+    if (!sid || !Number.isInteger(qIdx) || !Array.isArray(questions) || !questions[qIdx]) {
+      return;
+    }
+    const q = questions[qIdx];
+    const prev = getAskCustomEntry(sid, qIdx) || { enabled: false, text: "" };
+    const nextEnabled = !prev.enabled;
+    setAskCustomEntry(sid, qIdx, { enabled: nextEnabled, text: prev.text });
+    if (nextEnabled && !q.multiSelect) {
+      const sessionSel = state.selectedAskOptionsBySession.get(sid);
+      if (sessionSel) sessionSel.delete(qIdx);
+    }
+    const card = actionEl.closest(".ask-question-card");
+    if (card) {
+      syncAskCardSelectionUi(card, state.activeDetail);
+      if (nextEnabled) {
+        const inp = card.querySelector(`input.ask-custom-option-input[data-q-idx="${qIdx}"]`);
+        if (inp instanceof HTMLInputElement) inp.focus({ preventScroll: true });
+      }
+    } else {
+      const inner = document.querySelector("#timeline-region .timeline-inner");
+      if (inner) syncTimelineAskCard(inner, state.activeDetail);
     }
     return;
   }
@@ -36255,7 +36420,11 @@ document.addEventListener("click", async (e) => {
   if (action === "fill-ask-reply" && state.activeDetail) {
     const sid = actionEl.dataset.sessionId || state.activeDetail.id;
     const questions = state.activeDetail.pendingQuestion?.questions || [];
-    const replyText = formatAskReplyText(questions, state.selectedAskOptionsBySession.get(sid));
+    const replyText = formatAskReplyText(
+      questions,
+      state.selectedAskOptionsBySession.get(sid),
+      state.askCustomDraftsBySession.get(sid)
+    );
     if (replyText) {
       appendToComposerDraft(replyText);
     }
@@ -36267,19 +36436,21 @@ document.addEventListener("click", async (e) => {
     const pq = state.activeDetail.pendingQuestion;
     const questions = pq?.questions || [];
     const selMap = state.selectedAskOptionsBySession.get(sid);
+    const customMap = state.askCustomDraftsBySession.get(sid);
     const customInputEl = document.getElementById("ask-custom-input");
-    const customText = customInputEl ? String(customInputEl.value || "").trim() : "";
+    const verifyText = String(customInputEl ? customInputEl.value : customMap?.get(-1)?.text || "").trim();
     if (pq?.resultVerification) {
-      if (!customText) {
+      if (!verifyText) {
         pushToast(UI_COPY.session.verifyResultRequired, true);
         return;
       }
       const res = await apiFetch("/api/ui/sessions/verify-result", {
         method: "POST",
         timeoutMs: HTTP_WRITE_TIMEOUT_MS,
-        body: JSON.stringify({ id: sid, taskId: pq.taskId, requestId: pq.requestId, resultText: customText }),
+        body: JSON.stringify({ id: sid, taskId: pq.taskId, requestId: pq.requestId, resultText: verifyText }),
       }).catch((err) => ({ ok: false, data: { error: err?.message } }));
       if (res.ok) {
+        state.askCustomDraftsBySession.delete(sid);
         if (res.data?.auditWarning) pushToast(UI_COPY.session.verifyResultAuditFailed, true);
         await loadCockpitData();
       }
@@ -36303,7 +36474,9 @@ document.addEventListener("click", async (e) => {
             selectedOptionIds.push(optId);
           }
         }
-        const writeIn = qIdx === 0 ? customText : "";
+        const customEntry = customMap?.get(qIdx);
+        const rawCustomText = customEntry ? String(customEntry.text || "").trim() : "";
+        const writeIn = rawCustomText && (customEntry.enabled || opts.length === 0) ? rawCustomText : "";
         return {
           id: q.id || `q_${qIdx}`,
           question: q.question || "",
@@ -36356,6 +36529,7 @@ document.addEventListener("click", async (e) => {
       if (res.ok) {
         state.pendingAskClientMsg = null;
         state.selectedAskOptionsBySession.delete(sid);
+        state.askCustomDraftsBySession.delete(sid);
         await loadCockpitData();
       } else {
         pushToast(res.data?.error || UI_COPY.session.permissionFailed || "Failed to submit answer", true);
@@ -36363,8 +36537,7 @@ document.addEventListener("click", async (e) => {
       render();
       return;
     }
-    const baseReply = formatAskReplyText(questions, selMap);
-    const replyText = [baseReply, customText].filter(Boolean).join("\n");
+    const replyText = formatAskReplyText(questions, selMap, customMap);
     if (replyText) {
       await sendSessionPrompt(sid, replyText, { includeComposerExtras: false });
     }
@@ -40870,6 +41043,25 @@ document.addEventListener("input", (e) => {
     state.connectDeviceNameDraft = el.value;
   } else if (el instanceof HTMLInputElement && el.id === "connect-device-note-input") {
     state.connectDeviceNoteDraft = el.value;
+  } else if (el instanceof HTMLInputElement && el.id === "ask-custom-input") {
+    const sid = el.dataset.askCustomSession || state.activeDetail?.id || "";
+    if (sid) {
+      setAskCustomEntry(sid, -1, { enabled: Boolean(el.value.trim()), text: el.value });
+    }
+  } else if (el instanceof HTMLInputElement && el.classList.contains("ask-custom-option-input") && state.activeDetail) {
+    const sid = el.dataset.askCustomSession || state.activeDetail.id;
+    const qIdx = Number(el.dataset.qIdx);
+    const questions = state.activeDetail.pendingQuestion?.questions;
+    if (sid && Number.isInteger(qIdx) && Array.isArray(questions) && questions[qIdx]) {
+      const hasText = Boolean(el.value.trim());
+      setAskCustomEntry(sid, qIdx, { enabled: hasText, text: el.value });
+      if (hasText && !questions[qIdx].multiSelect) {
+        const sessionSel = state.selectedAskOptionsBySession.get(sid);
+        if (sessionSel) sessionSel.delete(qIdx);
+      }
+      const card = el.closest(".ask-question-card");
+      if (card) syncAskCardSelectionUi(card, state.activeDetail);
+    }
   }
 });
 

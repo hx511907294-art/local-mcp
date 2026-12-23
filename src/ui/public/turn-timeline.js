@@ -148,6 +148,204 @@ function resolveStepToolMeta(rawName, UI_COPY, localizeToolMeta) {
   };
 }
 
+function parseAskHistoryInput(inputText) {
+  const lines = String(inputText || "").replace(/\r\n/g, "\n").split("\n");
+  const questions = [];
+  let current = null;
+  for (const rawLine of lines) {
+    const optMatch = rawLine.match(/^\s+-\s+(.*)$/);
+    if (optMatch && current) {
+      const optText = optMatch[1].trim();
+      if (optText) {
+        const parsedOpt = parseAskOptionDisplay(optText);
+        current.options.push({ raw: optText, label: parsedOpt.label, recommended: parsedOpt.recommended });
+      }
+      continue;
+    }
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const qMatch = trimmed.match(/^(\d+)\.\s+(.*)$/);
+    if (qMatch) {
+      current = { index: Number(qMatch[1]), question: qMatch[2].trim(), options: [] };
+      questions.push(current);
+      continue;
+    }
+    if (!current) {
+      current = { index: 1, question: trimmed, options: [] };
+      questions.push(current);
+    } else if (current.options.length > 0) {
+      const lastOpt = current.options[current.options.length - 1];
+      lastOpt.raw = `${lastOpt.raw} ${trimmed}`;
+      const parsedOpt = parseAskOptionDisplay(lastOpt.raw);
+      lastOpt.label = parsedOpt.label;
+      lastOpt.recommended = parsedOpt.recommended;
+    } else {
+      current.question = `${current.question} ${trimmed}`;
+    }
+  }
+  return questions;
+}
+
+function parseAskHistoryOutput(outputText) {
+  const raw = String(outputText || "").replace(/\r\n/g, "\n").trim();
+  const answersByIndex = new Map();
+  let durationLabel = "";
+  const bodyLines = [];
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (/^(?:Created At|Completed At):\s*/i.test(trimmed)) continue;
+    const durMatch = trimmed.match(/^Duration:\s*(.+)$/i);
+    if (durMatch) {
+      durationLabel = durMatch[1].trim();
+      continue;
+    }
+    bodyLines.push(line);
+  }
+  let currentIdx = null;
+  const leftoverLines = [];
+  for (const line of bodyLines) {
+    const ansMatch = line.match(/^\s*A(\d+):\s*(.*)$/);
+    if (ansMatch) {
+      currentIdx = Number(ansMatch[1]);
+      answersByIndex.set(currentIdx, ansMatch[2].trim());
+      continue;
+    }
+    if (currentIdx !== null) {
+      const prev = answersByIndex.get(currentIdx) || "";
+      answersByIndex.set(currentIdx, [prev, line.trim()].filter(Boolean).join("\n"));
+    } else if (line.trim()) {
+      leftoverLines.push(line.trim());
+    }
+  }
+  return { answersByIndex, rawReply: leftoverLines.join("\n").trim(), durationLabel };
+}
+
+function matchAskAnswerToOptions(answerText, options) {
+  const text = String(answerText || "").trim();
+  const pickedIndices = new Set();
+  if (!text) return { pickedIndices, customReplies: [] };
+  const opts = Array.isArray(options) ? options : [];
+  const exactIdx = opts.findIndex((opt) => text === opt.raw || text === opt.label);
+  if (exactIdx >= 0) {
+    pickedIndices.add(exactIdx);
+    return { pickedIndices, customReplies: [] };
+  }
+  const candidates = [];
+  opts.forEach((opt, idx) => {
+    candidates.push({ idx, token: opt.raw });
+    if (opt.label && opt.label !== opt.raw) candidates.push({ idx, token: opt.label });
+  });
+  candidates.sort((a, b) => b.token.length - a.token.length);
+  let remaining = text;
+  for (const cand of candidates) {
+    if (!cand.token || pickedIndices.has(cand.idx)) continue;
+    const escaped = cand.token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`(?:^|[,\\n])\\s*${escaped}\\s*(?=$|[,\\n])`);
+    if (re.test(remaining)) {
+      pickedIndices.add(cand.idx);
+      remaining = remaining.replace(re, (m) => (m.startsWith(",") || m.startsWith("\n") ? "\n" : ""));
+    }
+  }
+  const customReplies = remaining
+    .split(/\n|,\s+/)
+    .map((s) => s.replace(/^[,\s]+|[,\s]+$/g, "").trim())
+    .filter(Boolean);
+  return { pickedIndices, customReplies };
+}
+
+function renderAskStepHistoryMarkup({ step, inputText, outputText, copyIconSvg, sessCopy }) {
+  const questions = parseAskHistoryInput(inputText);
+  const parsedOut = parseAskHistoryOutput(outputText);
+  const hasAnyAnswer = parsedOut.answersByIndex.size > 0 || Boolean(parsedOut.rawReply);
+  const recBadge = sessCopy.askRecommended || "Recommended";
+  const replyLabel = sessCopy.askUserAnswerLabel || "Your reply";
+  const noReplyLabel = sessCopy.askNoAnswerRecorded || "Reply not recorded";
+  const isWaiting = step?.status === "waiting" || step?.status === "running";
+
+  const copyPayloadParts = [];
+  questions.forEach((q, idx) => {
+    copyPayloadParts.push(questions.length > 1 ? `${idx + 1}. ${q.question}` : q.question);
+    const ans = parsedOut.answersByIndex.get(q.index) || (questions.length === 1 ? parsedOut.rawReply : "");
+    if (ans) {
+      const { pickedIndices, customReplies } = matchAskAnswerToOptions(ans, q.options);
+      const cleanParts = [
+        ...Array.from(pickedIndices)
+          .sort((a, b) => a - b)
+          .map((oIdx) => q.options[oIdx]?.label || "")
+          .filter(Boolean),
+        ...customReplies,
+      ];
+      copyPayloadParts.push(`${replyLabel}: ${cleanParts.join(", ") || ans}`);
+    }
+  });
+  if (questions.length === 0 && parsedOut.rawReply) copyPayloadParts.push(parsedOut.rawReply);
+  const copyPayload = copyPayloadParts.join("\n").trim();
+
+  if (questions.length === 0) {
+    if (!parsedOut.rawReply) return "";
+    return `
+      <div class="tool-details is-ask-history">
+        <div class="ask-history-reply">
+          <span class="ask-history-reply-label">${esc(replyLabel)}</span>
+          <span class="ask-history-reply-text">${esc(parsedOut.rawReply)}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  const itemsHtml = questions
+    .map((q, idx) => {
+      const answerRaw =
+        parsedOut.answersByIndex.get(q.index) ||
+        (questions.length === 1 ? parsedOut.rawReply : "");
+      const { pickedIndices, customReplies } = matchAskAnswerToOptions(answerRaw, q.options);
+      const optsHtml = q.options.length
+        ? `<div class="ask-history-opts">
+            ${q.options
+              .map((opt, oIdx) => {
+                const picked = pickedIndices.has(oIdx);
+                return `
+                  <div class="ask-history-opt${picked ? " is-picked" : ""}">
+                    <span class="ask-history-mark" aria-hidden="true">${picked ? "✓" : ""}</span>
+                    <span class="ask-history-opt-text">${esc(opt.label)}${opt.recommended ? ` <span class="ask-opt-badge">${esc(recBadge)}</span>` : ""}</span>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>`
+        : "";
+      const customHtml =
+        customReplies.length > 0
+          ? `<div class="ask-history-reply">
+              <span class="ask-history-reply-label">${esc(replyLabel)}</span>
+              <span class="ask-history-reply-text">${esc(customReplies.join(" · "))}</span>
+            </div>`
+          : "";
+      const titleText = questions.length > 1 ? `${idx + 1}. ${q.question}` : q.question;
+      return `
+        <div class="ask-history-item">
+          <div class="ask-history-q">${esc(titleText)}</div>
+          ${optsHtml}
+          ${customHtml}
+        </div>
+      `;
+    })
+    .join("");
+
+  const copyBtn = copyPayload
+    ? `<button type="button" class="md-copy-btn" data-action="copy-raw" data-copy="${esc(copyPayload)}" title="${esc(sessCopy.copyText)}" aria-label="${esc(sessCopy.copyText)}">${copyIconSvg}</button>`
+    : "";
+  const footNote =
+    !hasAnyAnswer && !isWaiting
+      ? `<div class="ask-history-empty">${esc(noReplyLabel)}</div>`
+      : "";
+  const headHtml = copyBtn
+    ? `<div class="ask-history-head">${copyBtn}</div>`
+    : "";
+
+  return `<div class="tool-details is-ask-history">${headHtml}<div class="ask-history-list">${itemsHtml}</div>${footNote}</div>`;
+}
+
 function renderStepDetailDrawer({
   detailId,
   step,
@@ -174,6 +372,12 @@ function renderStepDetailDrawer({
     : Array.isArray(data?.collab?.events)
     ? data.collab.events
     : [];
+
+  const copyIconSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
+  if (step.variant === "ask") {
+    const askHtml = renderAskStepHistoryMarkup({ step, inputText, outputText, copyIconSvg, sessCopy });
+    if (askHtml) return askHtml;
+  }
 
   if (step.stepKind === "collab" && events.length > 0) {
     const itemsHtml = events
@@ -213,7 +417,6 @@ function renderStepDetailDrawer({
     ? `<div class="tool-detail-desc">${esc(toolMeta.description)}</div>`
     : "";
 
-  const copyIconSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
   const sections = [];
   if (inputText) {
     const headLabel = step.variant === "bash" ? "SHELL" : step.isDiff ? "DIFF" : sessCopy.toolInputLabel;
@@ -413,7 +616,14 @@ export function renderToolStepMarkup(detailId, step, stepKey, stateCtx) {
     );
   }
   if (step.suffix) {
-    badges.push(`<span class="tool-suffix">${esc(step.suffix)}</span>`);
+    let suffixLabel = step.suffix;
+    if (step.variant === "ask") {
+      const qCountMatch = String(step.suffix).match(/^(\d+)\s*Q$/i);
+      if (qCountMatch && sessCopy.askQuestionCount) {
+        suffixLabel = String(sessCopy.askQuestionCount).replace("{n}", qCountMatch[1]);
+      }
+    }
+    badges.push(`<span class="tool-suffix">${esc(suffixLabel)}</span>`);
   }
   if (step.diffAdded > 0 || step.diffRemoved > 0) {
     badges.push(
@@ -441,9 +651,12 @@ export function renderToolStepMarkup(detailId, step, stepKey, stateCtx) {
   }
 
   const toolMeta = resolveStepToolMeta(step.name, UI_COPY, localizeToolMeta);
-  const localizedToolTitle = toolMeta.description
-    ? `${toolMeta.name}${step.name && toolMeta.name !== step.name ? ` (${step.name})` : ""} — ${toolMeta.description}`
-    : toolMeta.name || step.name || "";
+  const localizedToolTitle =
+    step.variant === "ask"
+      ? ""
+      : toolMeta.description
+      ? `${toolMeta.name}${step.name && toolMeta.name !== step.name ? ` (${step.name})` : ""} — ${toolMeta.description}`
+      : toolMeta.name || step.name || "";
   const fallbackToolDisplay =
     toolMeta.known && toolMeta.name && toolMeta.name !== step.name
       ? `${toolMeta.name} (${step.name})`
@@ -473,6 +686,11 @@ export function renderToolStepMarkup(detailId, step, stepKey, stateCtx) {
       })
     : "";
 
+  const stepVerbLabel =
+    step.variant === "ask" && effectiveStatus !== "running" && step.status !== "waiting"
+      ? sessCopy.askAnsweredVerb || "Confirmed"
+      : toolVerbLabel(step.variant);
+
   if (canOpenFile) {
     return `
       <div class="tool-row-wrap${open ? " is-open" : ""}" data-step-key="${esc(stepKey)}">
@@ -484,7 +702,7 @@ export function renderToolStepMarkup(detailId, step, stepKey, stateCtx) {
             ${hasDetail ? `data-action="toggle-step" data-key="${esc(stepKey)}" data-session-id="${esc(detailId)}" data-step-id="${esc(stepId)}" data-needs-fetch="${needsFetch ? "1" : "0"}"` : "disabled"}
           >
             <span class="tool-icon">${toolVariantIcon(step.variant)}</span>
-            <span class="tool-verb">${esc(toolVerbLabel(step.variant))}</span>
+            <span class="tool-verb">${esc(stepVerbLabel)}</span>
             <span class="tool-sep" aria-hidden="true"></span>
           </button>
           ${targetHtml}
@@ -504,7 +722,7 @@ export function renderToolStepMarkup(detailId, step, stepKey, stateCtx) {
         ${hasDetail ? `data-action="toggle-step" data-key="${esc(stepKey)}" data-session-id="${esc(detailId)}" data-step-id="${esc(stepId)}" data-needs-fetch="${needsFetch ? "1" : "0"}"` : "disabled"}
       >
         <span class="tool-icon">${toolVariantIcon(step.variant)}</span>
-        <span class="tool-verb">${esc(toolVerbLabel(step.variant))}</span>
+        <span class="tool-verb">${esc(stepVerbLabel)}</span>
         <span class="tool-sep" aria-hidden="true"></span>
         ${targetHtml}
         <span class="tool-badges">${badges.join("")}${hasDetail ? `<span class="chevron-glyph">${ICONS.chevronRight}</span>` : ""}</span>
@@ -905,23 +1123,34 @@ export function parseAskOptionDisplay(rawLabel) {
   return { label: text, recommended: false, raw: text };
 }
 
-export function formatAskReplyText(questions, selectedMap) {
+export function formatAskReplyText(questions, selectedMap, customMap = null) {
   const list = Array.isArray(questions) ? questions : [];
-  if (!list.length || !selectedMap || typeof selectedMap.get !== "function") return "";
+  if (!list.length) return "";
+  const hasSelMap = Boolean(selectedMap && typeof selectedMap.get === "function");
+  const hasCustomMap = Boolean(customMap && typeof customMap.get === "function");
+  if (!hasSelMap && !hasCustomMap) return "";
   const answered = [];
   for (let qIdx = 0; qIdx < list.length; qIdx += 1) {
     const q = list[qIdx];
-    const picked = selectedMap.get(qIdx);
-    if (!q || !picked || picked.size === 0) continue;
+    if (!q) continue;
+    const picked = hasSelMap ? selectedMap.get(qIdx) : null;
     const opts = Array.isArray(q.options) ? q.options : [];
-    const labels = Array.from(picked)
-      .sort((a, b) => a - b)
-      .map((oIdx) => {
-        const opt = opts[oIdx];
-        const raw = typeof opt === "string" ? opt : opt?.label || opt?.description || "";
-        return parseAskOptionDisplay(raw).label;
-      })
-      .filter(Boolean);
+    const labels = [];
+    if (picked && picked.size > 0) {
+      Array.from(picked)
+        .sort((a, b) => a - b)
+        .forEach((oIdx) => {
+          const opt = opts[oIdx];
+          const raw = typeof opt === "string" ? opt : opt?.label || opt?.description || "";
+          const cleaned = parseAskOptionDisplay(raw).label;
+          if (cleaned) labels.push(cleaned);
+        });
+    }
+    const customEntry = hasCustomMap ? customMap.get(qIdx) : null;
+    const customText = customEntry ? String(customEntry.text || "").trim() : "";
+    if (customText && (customEntry.enabled || opts.length === 0)) {
+      labels.push(customText);
+    }
     if (labels.length > 0) {
       answered.push({ qIdx, q, labels });
     }
@@ -945,6 +1174,7 @@ export function renderPendingAskCardMarkup(
     UI_COPY,
     ICONS,
     selectedAskOptions = null,
+    customAskDrafts = null,
     canReply = Boolean(detail?.canReply),
     canStop = Boolean(detail?.canStop),
     sending = false,
@@ -955,14 +1185,17 @@ export function renderPendingAskCardMarkup(
   const questions = Array.isArray(detail.pendingQuestion?.questions) ? detail.pendingQuestion.questions : [];
   if (questions.length === 0) return "";
 
+  const verifyResult = Boolean(detail.pendingQuestion?.resultVerification);
   const sessCopy = UI_COPY?.session || {};
   const title = sessCopy.askCardTitle || "Awaiting Your Input";
   const singleHint = sessCopy.askSingleHint || "Single choice";
   const multiHint = sessCopy.askMultiHint || "Multi-select";
   const recBadge = sessCopy.askRecommended || "Recommended";
+  const otherLabel = sessCopy.askOtherOption || "Other (custom reply)";
+  const otherPlaceholder = sessCopy.askOtherPlaceholder || "Type a custom answer or note";
   const sendLabel = sessCopy.askSendReply || "Send Selected";
   const fillLabel = sessCopy.askFillInput || "Edit in Input";
-  const hintText = detail.pendingQuestion?.resultVerification
+  const hintText = verifyResult
     ? sessCopy.verifyResultQuestion || "Check the conversation and enter the result"
     : sessCopy.askReplyHint || "Pick an option, type a custom reply below, or stop this session";
   const stopLabel = stopping ? sessCopy.stopping || "Stopping..." : sessCopy.stopShort || sessCopy.stop || "Stop";
@@ -970,6 +1203,7 @@ export function renderPendingAskCardMarkup(
 
   let hasOptions = false;
   let hasSelection = false;
+  const hasCustomMap = Boolean(customAskDrafts && typeof customAskDrafts.get === "function");
 
   const questionsHtml = questions
     .map((q, qIdx) => {
@@ -977,49 +1211,95 @@ export function renderPendingAskCardMarkup(
       if (opts.length > 0) hasOptions = true;
       const pickedSet = selectedAskOptions && typeof selectedAskOptions.get === "function" ? selectedAskOptions.get(qIdx) : null;
       if (pickedSet && pickedSet.size > 0) hasSelection = true;
+      const customEntry = hasCustomMap ? customAskDrafts.get(qIdx) : null;
+      const customText = customEntry ? String(customEntry.text || "") : "";
+      const isCustomSelected = Boolean(
+        customEntry && (customEntry.enabled || (opts.length === 0 && customText.trim()))
+      );
+      if (isCustomSelected && customText.trim()) hasSelection = true;
 
       const modeTag = opts.length > 0 ? (q.multiSelect ? multiHint : singleHint) : "";
       const qHeader = String(q?.header || "").trim();
-      const qPrompt = String(detail.pendingQuestion?.resultVerification ? sessCopy.verifyResultQuestion || q?.question || "" : q?.question || "").trim();
+      const qPrompt = String(verifyResult ? sessCopy.verifyResultQuestion || q?.question || "" : q?.question || "").trim();
 
-      const optsHtml = opts.length
-        ? `<div class="ask-options-list" role="${q.multiSelect ? "group" : "radiogroup"}" aria-label="${esc(qPrompt || title)}">
-            ${opts
-              .map((opt, oIdx) => {
-                const rawLabel = typeof opt === "string" ? opt : opt?.label || "";
-                const optDesc = typeof opt === "object" && opt ? String(opt.description || "").trim() : "";
-                const parsed = parseAskOptionDisplay(rawLabel);
-                const isSelected = Boolean(pickedSet && pickedSet.has(oIdx));
-                const checkGlyph = isSelected ? (q.multiSelect ? "✓" : "●") : "";
-                const innerHtml = `
-                  <span class="ask-opt-indicator${q.multiSelect ? " is-multi" : ""}" aria-hidden="true">${checkGlyph}</span>
-                  <span class="ask-opt-content">
-                    <span class="ask-opt-main">
-                      <span class="ask-opt-index">${oIdx + 1}.</span>
-                      <span class="ask-opt-label">${esc(parsed.label)}</span>
-                      ${parsed.recommended ? `<span class="ask-opt-badge">${esc(recBadge)}</span>` : ""}
+      const customOptionHtml =
+        canReply && !verifyResult
+          ? opts.length > 0
+            ? `<div class="ask-option-custom${isCustomSelected ? " is-selected" : ""}" data-q-idx="${qIdx}">
+                <button
+                  type="button"
+                  class="ask-custom-toggle"
+                  data-action="toggle-ask-custom"
+                  data-session-id="${esc(detail.id || "")}"
+                  data-q-idx="${qIdx}"
+                  aria-pressed="${isCustomSelected ? "true" : "false"}"
+                >
+                  <span class="ask-opt-indicator${q.multiSelect ? " is-multi" : ""}" aria-hidden="true">${isCustomSelected ? (q.multiSelect ? "✓" : "●") : ""}</span>
+                  <span class="ask-custom-toggle-label">${esc(otherLabel)}</span>
+                </button>
+                <input
+                  type="text"
+                  class="ask-custom-option-input"
+                  data-ask-custom-session="${esc(detail.id || "")}"
+                  data-q-idx="${qIdx}"
+                  value="${esc(customText)}"
+                  placeholder="${esc(otherPlaceholder)}"
+                  autocomplete="off"
+                />
+              </div>`
+            : `<div class="ask-option-custom is-freeonly${isCustomSelected ? " is-selected" : ""}" data-q-idx="${qIdx}">
+                <input
+                  type="text"
+                  class="ask-custom-option-input"
+                  data-ask-custom-session="${esc(detail.id || "")}"
+                  data-q-idx="${qIdx}"
+                  value="${esc(customText)}"
+                  placeholder="${esc(otherPlaceholder)}"
+                  autocomplete="off"
+                />
+              </div>`
+          : "";
+
+      const optsHtml =
+        opts.length || customOptionHtml
+          ? `<div class="ask-options-list" role="${q.multiSelect ? "group" : "radiogroup"}" aria-label="${esc(qPrompt || title)}">
+              ${opts
+                .map((opt, oIdx) => {
+                  const rawLabel = typeof opt === "string" ? opt : opt?.label || "";
+                  const optDesc = typeof opt === "object" && opt ? String(opt.description || "").trim() : "";
+                  const parsed = parseAskOptionDisplay(rawLabel);
+                  const isSelected = Boolean(pickedSet && pickedSet.has(oIdx));
+                  const checkGlyph = isSelected ? (q.multiSelect ? "✓" : "●") : "";
+                  const innerHtml = `
+                    <span class="ask-opt-indicator${q.multiSelect ? " is-multi" : ""}" aria-hidden="true">${checkGlyph}</span>
+                    <span class="ask-opt-content">
+                      <span class="ask-opt-main">
+                        <span class="ask-opt-index">${oIdx + 1}.</span>
+                        <span class="ask-opt-label">${esc(parsed.label)}</span>
+                        ${parsed.recommended ? `<span class="ask-opt-badge">${esc(recBadge)}</span>` : ""}
+                      </span>
+                      ${optDesc ? `<span class="ask-opt-desc">${esc(optDesc)}</span>` : ""}
                     </span>
-                    ${optDesc ? `<span class="ask-opt-desc">${esc(optDesc)}</span>` : ""}
-                  </span>
-                `;
-                if (!canReply) {
-                  return `<div class="ask-option-btn is-readonly">${innerHtml}</div>`;
-                }
-                return `
-                  <button
-                    type="button"
-                    class="ask-option-btn${isSelected ? " is-selected" : ""}"
-                    data-action="toggle-ask-option"
-                    data-session-id="${esc(detail.id || "")}"
-                    data-q-idx="${qIdx}"
-                    data-opt-idx="${oIdx}"
-                    aria-pressed="${isSelected ? "true" : "false"}"
-                  >${innerHtml}</button>
-                `;
-              })
-              .join("")}
-          </div>`
-        : "";
+                  `;
+                  if (!canReply) {
+                    return `<div class="ask-option-btn is-readonly">${innerHtml}</div>`;
+                  }
+                  return `
+                    <button
+                      type="button"
+                      class="ask-option-btn${isSelected ? " is-selected" : ""}"
+                      data-action="toggle-ask-option"
+                      data-session-id="${esc(detail.id || "")}"
+                      data-q-idx="${qIdx}"
+                      data-opt-idx="${oIdx}"
+                      aria-pressed="${isSelected ? "true" : "false"}"
+                    >${innerHtml}</button>
+                  `;
+                })
+                .join("")}
+              ${customOptionHtml}
+            </div>`
+          : "";
 
       return `
         <div class="ask-question-item">
@@ -1038,8 +1318,7 @@ export function renderPendingAskCardMarkup(
     })
     .join("");
 
-  const verifyResult = Boolean(detail.pendingQuestion?.resultVerification);
-  const showSendActions = canReply && (hasOptions || verifyResult);
+  const showSendActions = canReply && (hasOptions || verifyResult || questions.length > 0);
   const showStopBtn = Boolean(canStop);
   const actionsHtml =
     showSendActions || showStopBtn
@@ -1064,9 +1343,11 @@ export function renderPendingAskCardMarkup(
         </div>`
       : "";
 
-  const customInputHtml = canReply
-    ? `<input type="text" id="ask-custom-input" class="permission-deny-input" data-ask-custom-session="${esc(detail.id || "")}" placeholder="${esc(verifyResult ? sessCopy.verifyResultRequired || "Enter the verified task result" : sessCopy.askCustomPlaceholder || "Optional: type a custom answer or note")}" autocomplete="off" />`
-    : "";
+  const verifyDraftText = hasCustomMap ? String(customAskDrafts.get(-1)?.text || "") : "";
+  const customInputHtml =
+    canReply && verifyResult
+      ? `<input type="text" id="ask-custom-input" class="permission-deny-input" data-ask-custom-session="${esc(detail.id || "")}" value="${esc(verifyDraftText)}" placeholder="${esc(sessCopy.verifyResultRequired || "Enter the verified task result")}" autocomplete="off" />`
+      : "";
 
   return `
     <section class="ask-question-card" data-ask-session="${esc(detail.id || "")}" role="region" aria-label="${esc(title)}">

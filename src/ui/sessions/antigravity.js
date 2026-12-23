@@ -295,6 +295,7 @@ function createAntigravityState({
     toolRoleById: new Map(),
     pendingSubagentRoles: [],
     pendingSubagentItems: [],
+    pendingAskItems: [],
     pendingToolIds: new Set(),
     openToolCount: 0,
     pendingAskCall: null,
@@ -506,6 +507,7 @@ function processAntigravityLine(line, state) {
 
   if (!state.needFull) return;
   if (isDirectUser || systemUserContent || subagentInbound) {
+    state.pendingAskItems = [];
     const rawItemText = subagentInbound ? subagentParentContent : userContent;
     const itemText = isDirectUser && !subagentInbound ? cleanAntigravityUserText(rawItemText).text : rawItemText;
     if (itemText || userAttachments.length > 0 || userQuotes.length > 0) {
@@ -519,6 +521,7 @@ function processAntigravityLine(line, state) {
       });
     }
   } else if (e.type === "PLANNER_RESPONSE" || isAskStepEntry || entryTools.length > 0) {
+    state.pendingAskItems = [];
     if (e.thought || e.thinking) {
       state.rawItems.push({ kind: "thinking", text: e.thought || e.thinking, time });
     }
@@ -543,6 +546,9 @@ function processAntigravityLine(line, state) {
       const toolItem = { kind: "tool", ...step };
       state.rawItems.push(toolItem);
       if (toolItem.id) state.toolMap.set(toolItem.id, toolItem);
+      if (toolItem.variant === "ask" && !toolItem.id) {
+        state.pendingAskItems.push(toolItem);
+      }
       if (isSubagentSpawnToolName(tc?.name || tc?.tool_name || tc?.function?.name || "")) {
         state.pendingSubagentItems.push(toolItem);
       }
@@ -560,10 +566,27 @@ function processAntigravityLine(line, state) {
       });
       const subIdx = state.pendingSubagentItems.indexOf(target);
       if (subIdx >= 0) state.pendingSubagentItems.splice(subIdx, 1);
+      const askIdx = state.pendingAskItems.indexOf(target);
+      if (askIdx >= 0) state.pendingAskItems.splice(askIdx, 1);
     }
-  } else if (e.type === "GENERIC" && e.source !== "USER" && state.pendingSubagentItems.length > 0) {
+  } else if (e.type === "GENERIC" && e.source !== "USER") {
     const rawOut = String(e.content ?? e.output ?? e.response ?? "");
-    if (rawOut && rawOut.includes("conversationId")) {
+    if (rawOut && state.pendingAskItems.length > 0 && (/(?:^|\n)A\d+:/m.test(rawOut) || state.pendingSubagentItems.length === 0)) {
+      const target = state.pendingAskItems.shift();
+      if (target) {
+        const durMatch = rawOut.match(/(?:^|\n)Duration:\s*(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+(?:\.\d+)?)s)?/im);
+        const durationMs = durMatch
+          ? Math.round(
+              ((Number(durMatch[1] || 0) * 3600) + (Number(durMatch[2] || 0) * 60) + Number(durMatch[3] || 0)) * 1000
+            )
+          : 0;
+        enrichToolStepWithOutput(target, rawOut, {
+          isError: Boolean(e.is_error || e.status === "ERROR"),
+          durationMs,
+          sanitize: sanitizeSensitiveText,
+        });
+      }
+    } else if (rawOut && rawOut.includes("conversationId") && state.pendingSubagentItems.length > 0) {
       const target = state.pendingSubagentItems.shift();
       if (target) {
         enrichToolStepWithOutput(target, rawOut, {
@@ -703,6 +726,13 @@ function applyAntigravityNativeStatus(summary, nativeMeta, daemonAlive) {
 
 function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline, hasTruncatedHead = false } = {}) {
   const { status, agTerminalDone, pendingQuestion, hasActiveBgTask } = resolveAntigravityStatus(state, mtimeMs);
+  if (state.needFull && status === "waiting" && state.pendingAskCall) {
+    const waitId = String(state.pendingAskCall.id || "").trim();
+    const waitItem =
+      (waitId && state.toolMap.get(waitId)) ||
+      [...state.rawItems].reverse().find((it) => it?.kind === "tool" && it.variant === "ask" && !it.outputPreview);
+    if (waitItem) waitItem.status = "waiting";
+  }
   const nativeMeta = state.nativeMeta || null;
   const resolvedCwd = state.wsInfo?.cwd || nativeMeta?.cwd || state.existingMeta?.cwd || "";
   const nativeTitle =
