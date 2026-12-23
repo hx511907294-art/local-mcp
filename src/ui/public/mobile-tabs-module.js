@@ -909,6 +909,81 @@ export function sortBotsByRecent(bots = []) {
   });
 }
 
+function sanitizeSafeExternalUrl(rawUrl) {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return "";
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    return parsed.href;
+  } catch {
+    return "";
+  }
+}
+
+function resolveEngineDisplayName(eng, engineLabel) {
+  const id = String(eng?.engine || "").trim();
+  if (!id) return "";
+  const localized = typeof engineLabel === "function" ? String(engineLabel(id) || "").trim() : "";
+  if (localized && localized !== id) return localized;
+  return String(eng?.label || localized || id).trim();
+}
+
+function formatEmbeddedHostNames(eng) {
+  const hosts = Array.isArray(eng?.embeddedHosts) ? eng.embeddedHosts : [];
+  const names = hosts
+    .map((h) => (typeof h === "string" ? h.trim() : String(h?.hostLabel || h?.hostId || "").trim()))
+    .filter(Boolean);
+  if (names.length === 0 && eng?.hostLabel) names.push(String(eng.hostLabel).trim());
+  return Array.from(new Set(names));
+}
+
+function buildEngineRelationParts(eng, c, engineLabel) {
+  const parts = [];
+  const hosts = formatEmbeddedHostNames(eng);
+  if (hosts.length > 0) {
+    parts.push((c.engineEmbeddedInLabel || "Embedded in {hosts}").replace("{hosts}", hosts.join(", ")));
+  }
+  const sharedApps = Array.isArray(eng?.sharedByApps)
+    ? eng.sharedByApps.map((a) => String(a?.label || a?.engine || "").trim()).filter(Boolean)
+    : [];
+  if (sharedApps.length > 0) {
+    parts.push((c.engineSharedKernelLabel || "Shared by {apps}").replace("{apps}", sharedApps.join(", ")));
+  }
+  const kernels = Array.isArray(eng?.embeddedKernels)
+    ? eng.embeddedKernels
+        .map((k) => resolveEngineDisplayName({ engine: k }, engineLabel))
+        .filter(Boolean)
+    : [];
+  if (kernels.length > 0) {
+    parts.push((c.engineKernelLabel || "Kernel {kernels}").replace("{kernels}", kernels.join(", ")));
+  }
+  const sharedPeers = Array.isArray(eng?.sharedAcpWith)
+    ? eng.sharedAcpWith
+        .map((id) => resolveEngineDisplayName({ engine: id }, engineLabel))
+        .filter(Boolean)
+    : [];
+  if (sharedPeers.length > 0) {
+    parts.push((c.engineSharedAcpLabel || "Shared ACP {peers}").replace("{peers}", sharedPeers.join(", ")));
+  }
+  return parts;
+}
+
+function partitionContactEngines(engines) {
+  const allEngines = (Array.isArray(engines) ? engines : []).filter((e) => e && e.engine);
+  const isEngineReady = (e) => Boolean(e.available || e.cliReady || e.running);
+  const isEngineStoppedInstalled = (e) =>
+    !isEngineReady(e) &&
+    Boolean(
+      e.canLaunch ||
+        (e.installed && (e.desktopInstalled || e.issue === "not_running" || e.activationMode === "needs_desktop_open"))
+    );
+  const readyEngines = allEngines.filter(isEngineReady);
+  const stoppedEngines = allEngines.filter(isEngineStoppedInstalled);
+  const uninstalledEngines = allEngines.filter((e) => !isEngineReady(e) && !isEngineStoppedInstalled(e));
+  return { allEngines, readyEngines, stoppedEngines, uninstalledEngines };
+}
+
 function buildContactsCatalog({
   devices = [],
   engines = [],
@@ -921,19 +996,10 @@ function buildContactsCatalog({
   const devList = Array.isArray(devices) && devices.length > 0
     ? devices
     : [{ deviceId: activeDeviceId || "local", alias: serverName || "LocalMCP", isSelf: true, online: true }];
-  const allEngines = (Array.isArray(engines) ? engines : []).filter((e) => e && e.engine);
-  const isEngineReady = (e) => Boolean(e.available || e.cliReady || e.running);
-  const isEngineStoppedInstalled = (e) =>
-    !isEngineReady(e) &&
-    Boolean(
-      e.canLaunch ||
-        (e.installed && (e.desktopInstalled || e.issue === "not_running" || e.activationMode === "needs_desktop_open"))
-    );
   const externalContacts = devList.filter((d) => d?.contactType === "contact");
   const roomList = [];
   const botList = sortBotsByRecent(bots);
-  const readyEngines = allEngines.filter(isEngineReady);
-  const stoppedEngines = allEngines.filter(isEngineStoppedInstalled);
+  const { allEngines, readyEngines, stoppedEngines, uninstalledEngines } = partitionContactEngines(engines);
   const templateList = Array.isArray(templates) ? templates : [];
   const entries = [];
   for (const bot of botList) {
@@ -952,6 +1018,9 @@ function buildContactsCatalog({
   for (const eng of stoppedEngines) {
     entries.push({ key: `engine:${eng.engine}`, kind: "engine-stopped", data: eng });
   }
+  for (const eng of uninstalledEngines) {
+    entries.push({ key: `engine:${eng.engine}`, kind: "engine-uninstalled", data: eng });
+  }
   for (const tpl of templateList) {
     const id = String(tpl?.id || tpl?.name || "").trim();
     if (!id) continue;
@@ -961,8 +1030,10 @@ function buildContactsCatalog({
     externalContacts,
     rooms: roomList,
     bots: botList,
+    allEngines,
     readyEngines,
     stoppedEngines,
+    uninstalledEngines,
     templates: templateList,
     entries,
   };
@@ -1156,7 +1227,7 @@ export function renderDesktopContactDetailMarkup({
     }
   } else if (entry.kind === "engine-ready") {
     const eng = entry.data;
-    const name = engineLabel(eng.engine);
+    const name = resolveEngineDisplayName(eng, engineLabel);
     const isStopping = stoppingSet.has(eng.engine);
     const showStop = Boolean(canDispatchAgents && (eng.canStopDesktop || eng.remoteLaunched));
     const statusText = eng.remoteLaunched
@@ -1164,6 +1235,8 @@ export function renderDesktopContactDetailMarkup({
         ? (c.remoteLaunchedIdleMeta || "Remotely started · Auto-stop {m}").replace("{m}", formatIdleLabel(idleMinutes))
         : c.remoteLaunchedMeta || "Remotely started"
       : c.contactsReadyTag || "Ready";
+    const relationParts = buildEngineRelationParts(eng, c, engineLabel);
+    const safeInstallLink = sanitizeSafeExternalUrl(eng.installLink);
     avatarHtml = `<div class="contact-detail-avatar is-engine-avatar" aria-hidden="true">${renderEngineAvatarIcon(eng.engine, 28, renderEngineIcon)}</div>`;
     titleText = name;
     subtitleText = c.contactsBotsTag || "Agents";
@@ -1171,6 +1244,14 @@ export function renderDesktopContactDetailMarkup({
     infoRows = [
       { label: c.externalContactPreviewStatus || "Status", value: statusText },
       { label: "ID", value: String(eng.engine || ""), mono: true },
+      ...(eng.acpSupported || eng.acpCapable
+        ? [{ label: c.engineProtocolLabel || "Protocol", value: eng.acpRegistryId ? `ACP · ${eng.acpRegistryId}` : c.engineProtocolAcp || "ACP", mono: true }]
+        : []),
+      ...(eng.vendor ? [{ label: c.engineVendorLabel || "Vendor", value: String(eng.vendor) }] : []),
+      ...(relationParts.length > 0 ? [{ label: c.engineSourceLabel || "Relations", value: relationParts.join(" · ") }] : []),
+      ...(safeInstallLink
+        ? [{ label: c.engineOfficialLinkLabel || "Official Page", value: safeInstallLink, html: `<button type="button" class="contact-detail-link-btn" data-action="open-engine-install" data-url="${esc(safeInstallLink)}">${esc(safeInstallLink)}</button>` }]
+        : []),
     ];
     actionsHtml = `
       <button type="button" class="btn btn-gold" data-action="contacts-start-engine" data-engine="${esc(eng.engine)}">${icons.messageSquare || ""}<span>${esc(c.startDirectBtn || "Chat")}</span></button>
@@ -1182,11 +1263,13 @@ export function renderDesktopContactDetailMarkup({
     `;
   } else if (entry.kind === "engine-stopped") {
     const eng = entry.data;
-    const name = engineLabel(eng.engine);
+    const name = resolveEngineDisplayName(eng, engineLabel);
     const isLaunching = launchingSet.has(eng.engine);
     const launchAllowed = Boolean(canDispatchAgents && eng.canLaunch !== false);
     const btnText = isLaunching ? c.launchingEngineBtn || "Starting..." : c.launchEngineBtn || "Launch";
     const statusText = isLaunching ? c.launchingEngineBtn || "Starting..." : c.installedNotRunningTag || "Installed · Stopped";
+    const relationParts = buildEngineRelationParts(eng, c, engineLabel);
+    const safeInstallLink = sanitizeSafeExternalUrl(eng.installLink);
     avatarHtml = `<div class="contact-detail-avatar is-engine-avatar" aria-hidden="true">${renderEngineAvatarIcon(eng.engine, 28, renderEngineIcon)}</div>`;
     titleText = name;
     subtitleText = c.contactsBotsTag || "Agents";
@@ -1194,6 +1277,14 @@ export function renderDesktopContactDetailMarkup({
     infoRows = [
       { label: c.externalContactPreviewStatus || "Status", value: statusText },
       { label: "ID", value: String(eng.engine || ""), mono: true },
+      ...(eng.acpSupported || eng.acpCapable
+        ? [{ label: c.engineProtocolLabel || "Protocol", value: eng.acpRegistryId ? `ACP · ${eng.acpRegistryId}` : c.engineProtocolAcp || "ACP", mono: true }]
+        : []),
+      ...(eng.vendor ? [{ label: c.engineVendorLabel || "Vendor", value: String(eng.vendor) }] : []),
+      ...(relationParts.length > 0 ? [{ label: c.engineSourceLabel || "Relations", value: relationParts.join(" · ") }] : []),
+      ...(safeInstallLink
+        ? [{ label: c.engineOfficialLinkLabel || "Official Page", value: safeInstallLink, html: `<button type="button" class="contact-detail-link-btn" data-action="open-engine-install" data-url="${esc(safeInstallLink)}">${esc(safeInstallLink)}</button>` }]
+        : []),
     ];
     actionsHtml = `
       <button
@@ -1204,6 +1295,33 @@ export function renderDesktopContactDetailMarkup({
         ${isLaunching ? "disabled" : ""}
       >${isLaunching ? `<span class="spin-glyph">${icons.loader || ""}</span>` : icons.play || ""}<span>${esc(btnText)}</span></button>
     `;
+  } else if (entry.kind === "engine-uninstalled") {
+    const eng = entry.data;
+    const name = resolveEngineDisplayName(eng, engineLabel);
+    const statusText = eng.installed
+      ? c.installedNotRunningTag || "Installed · Stopped"
+      : c.engineNotInstalledTag || "Not installed";
+    const relationParts = buildEngineRelationParts(eng, c, engineLabel);
+    const safeInstallLink = sanitizeSafeExternalUrl(eng.installLink);
+    avatarHtml = `<div class="contact-detail-avatar is-engine-avatar is-uninstalled" aria-hidden="true">${renderEngineAvatarIcon(eng.engine, 28, renderEngineIcon)}</div>`;
+    titleText = name;
+    subtitleText = c.contactsBotsTag || "Agents";
+    statusDotClass = "status-offline";
+    infoRows = [
+      { label: c.externalContactPreviewStatus || "Status", value: statusText },
+      { label: "ID", value: String(eng.engine || ""), mono: true },
+      ...(eng.acpCapable || eng.acpRegistryId
+        ? [{ label: c.engineProtocolLabel || "Protocol", value: eng.acpRegistryId ? `ACP · ${eng.acpRegistryId}` : c.engineProtocolAcp || "ACP", mono: true }]
+        : []),
+      ...(eng.vendor ? [{ label: c.engineVendorLabel || "Vendor", value: String(eng.vendor) }] : []),
+      ...(relationParts.length > 0 ? [{ label: c.engineSourceLabel || "Relations", value: relationParts.join(" · ") }] : []),
+      ...(safeInstallLink
+        ? [{ label: c.engineOfficialLinkLabel || "Official Page", value: safeInstallLink, html: `<button type="button" class="contact-detail-link-btn" data-action="open-engine-install" data-url="${esc(safeInstallLink)}">${esc(safeInstallLink)}</button>` }]
+        : []),
+    ];
+    actionsHtml = safeInstallLink
+      ? `<button type="button" class="btn" data-action="open-engine-install" data-url="${esc(safeInstallLink)}">${icons.link || ""}<span>${esc(c.engineInstallLinkBtn || "Install Guide")}</span></button>`
+      : "";
   } else if (entry.kind === "template") {
     const tpl = entry.data;
     avatarHtml = `<div class="contact-detail-avatar">${esc(String(tpl.name || "T").slice(0, 2).toUpperCase())}</div>`;
@@ -1260,6 +1378,7 @@ export function renderMobileContactsTabMarkup({
   renderEngineIcon = null,
   launchingEngines = null,
   stoppingEngines = null,
+  contactsUninstalledOpen = false,
   canDispatchAgents = true,
   agentIdleStopMinutes = 0,
   copy = {},
@@ -1269,18 +1388,9 @@ export function renderMobileContactsTabMarkup({
   const devList = Array.isArray(devices) && devices.length > 0
     ? devices
     : [{ deviceId: activeDeviceId || "local", alias: serverName || "LocalMCP", isSelf: true, online: true }];
-  const allEngines = (Array.isArray(engines) ? engines : []).filter((e) => e && e.engine);
   const launchingSet = launchingEngines instanceof Set ? launchingEngines : new Set();
   const stoppingSet = stoppingEngines instanceof Set ? stoppingEngines : new Set();
-  const isEngineReady = (e) => Boolean(e.available || e.cliReady || e.running);
-  const isEngineStoppedInstalled = (e) =>
-    !isEngineReady(e) &&
-    Boolean(
-      e.canLaunch ||
-        (e.installed && (e.desktopInstalled || e.issue === "not_running" || e.activationMode === "needs_desktop_open"))
-    );
-  const readyEngines = allEngines.filter(isEngineReady);
-  const stoppedEngines = allEngines.filter(isEngineStoppedInstalled);
+  const { readyEngines, stoppedEngines, uninstalledEngines } = partitionContactEngines(engines);
   const idleMinutes = Number(agentIdleStopMinutes || 0) || 0;
   const formatIdleLabel = (m) => (m >= 60 && m % 60 === 0 ? `${m / 60}h` : `${m}m`);
 
@@ -1288,15 +1398,16 @@ export function renderMobileContactsTabMarkup({
   const isKeySelected = (key) => (activeContactKey && key === activeContactKey ? " is-selected" : "");
 
   const renderReadyEngineRow = (eng) => {
-    const name = engineLabel(eng.engine);
+    const name = resolveEngineDisplayName(eng, engineLabel);
     const key = `engine:${eng.engine}`;
     const isStopping = stoppingSet.has(eng.engine);
     const showStop = Boolean(canDispatchAgents && (eng.canStopDesktop || eng.remoteLaunched));
-    const metaText = eng.remoteLaunched
+    const baseMeta = eng.remoteLaunched
       ? idleMinutes > 0
         ? (c.remoteLaunchedIdleMeta || "Remotely started · Auto-stop {m}").replace("{m}", formatIdleLabel(idleMinutes))
         : c.remoteLaunchedMeta || "Remotely started"
       : c.contactsReadyTag || "Ready";
+    const metaText = [baseMeta, ...buildEngineRelationParts(eng, c, engineLabel)].join(" · ");
     if (showStop) {
       return `
         <div class="mobile-contact-row is-split${isKeySelected(key)}" data-contact-key="${esc(key)}">
@@ -1304,7 +1415,7 @@ export function renderMobileContactsTabMarkup({
             <span class="mobile-contact-avatar is-engine-avatar" aria-hidden="true">${renderEngineAvatarIcon(eng.engine, 18, renderEngineIcon)}</span>
             <span class="mobile-contact-body">
               <span class="mobile-contact-title">${esc(name)}</span>
-              <span class="mobile-contact-meta">${esc(metaText)}</span>
+              <span class="mobile-contact-meta" title="${esc(metaText)}">${esc(metaText)}</span>
             </span>
           </button>
           <span class="mobile-contact-actions">
@@ -1327,7 +1438,7 @@ export function renderMobileContactsTabMarkup({
         <span class="mobile-contact-avatar is-engine-avatar" aria-hidden="true">${renderEngineAvatarIcon(eng.engine, 18, renderEngineIcon)}</span>
         <span class="mobile-contact-body">
           <span class="mobile-contact-title">${esc(name)}</span>
-          <span class="mobile-contact-meta">${esc(metaText)}</span>
+          <span class="mobile-contact-meta" title="${esc(metaText)}">${esc(metaText)}</span>
         </span>
         <span class="btn btn-compact btn-gold">${esc(c.startDirectBtn || "Chat")}</span>
       </button>
@@ -1335,16 +1446,19 @@ export function renderMobileContactsTabMarkup({
   };
 
   const renderStoppedEngineRow = (eng) => {
-    const name = engineLabel(eng.engine);
+    const name = resolveEngineDisplayName(eng, engineLabel);
     const key = `engine:${eng.engine}`;
     const isLaunching = launchingSet.has(eng.engine);
     const launchAllowed = Boolean(canDispatchAgents && eng.canLaunch !== false);
     const btnText = isLaunching
       ? c.launchingEngineBtn || "Starting..."
       : c.launchEngineBtn || "Launch";
-    const metaText = isLaunching
+    const baseMeta = isLaunching
       ? c.launchingEngineBtn || "Starting..."
       : c.installedNotRunningTag || "Installed · Stopped";
+    const metaText = isLaunching
+      ? baseMeta
+      : [baseMeta, ...buildEngineRelationParts(eng, c, engineLabel)].join(" · ");
     return `
       <button
         type="button"
@@ -1357,9 +1471,9 @@ export function renderMobileContactsTabMarkup({
         <span class="mobile-contact-avatar is-engine-avatar" aria-hidden="true">${renderEngineAvatarIcon(eng.engine, 18, renderEngineIcon)}</span>
         <span class="mobile-contact-body">
           <span class="mobile-contact-title">${esc(name)}</span>
-          <span class="mobile-contact-meta mobile-contact-status-line">
+          <span class="mobile-contact-meta mobile-contact-status-line" title="${esc(metaText)}">
             <span class="status-dot ${isLaunching ? "status-running" : "status-waiting"}" aria-hidden="true"></span>
-            <span>${esc(metaText)}</span>
+            <span class="mobile-contact-meta-text">${esc(metaText)}</span>
           </span>
         </span>
         <span class="btn btn-compact${launchAllowed ? " btn-gold" : ""}">${isLaunching ? `<span class="spin-glyph">${icons.loader || ""}</span>` : icons.play || ""}<span>${esc(btnText)}</span></span>
@@ -1367,8 +1481,48 @@ export function renderMobileContactsTabMarkup({
     `;
   };
 
+  const renderUninstalledEngineRow = (eng) => {
+    const name = resolveEngineDisplayName(eng, engineLabel);
+    const key = `engine:${eng.engine}`;
+    const statusText = eng.installed
+      ? c.installedNotRunningTag || "Installed · Stopped"
+      : c.engineNotInstalledTag || "Not installed";
+    const metaParts = [
+      statusText,
+      ...buildEngineRelationParts(eng, c, engineLabel),
+      eng.vendor ? String(eng.vendor).trim() : "",
+    ].filter(Boolean);
+    const metaText = metaParts.join(" · ");
+    const showAcpBadge = Boolean(eng.acpCapable || eng.acpRegistryId);
+    return `
+      <button
+        type="button"
+        class="mobile-contact-row is-uninstalled${isKeySelected(key)}"
+        data-contact-key="${esc(key)}"
+        data-engine="${esc(eng.engine)}"
+      >
+        <span class="mobile-contact-avatar is-engine-avatar" aria-hidden="true">${renderEngineAvatarIcon(eng.engine, 18, renderEngineIcon)}</span>
+        <span class="mobile-contact-body">
+          <span class="mobile-contact-title">${esc(name)}</span>
+          <span class="mobile-contact-meta mobile-contact-status-line" title="${esc(metaText)}">
+            <span class="status-dot status-offline" aria-hidden="true"></span>
+            <span class="mobile-contact-meta-text">${esc(metaText)}</span>
+          </span>
+        </span>
+        ${showAcpBadge ? `<span class="contact-engine-tag">${esc(c.engineProtocolAcp || "ACP")}</span>` : ""}
+      </button>
+    `;
+  };
+
   const botList = sortBotsByRecent(bots);
   const activeEngineCount = readyEngines.length + stoppedEngines.length;
+  const totalEngineCount = activeEngineCount + uninstalledEngines.length;
+  const engineCountLabel =
+    totalEngineCount > activeEngineCount ? `${activeEngineCount} / ${totalEngineCount}` : String(activeEngineCount);
+  const uninstalledSummaryText = (c.uninstalledEnginesLabel || "Not installed ({n})").replace(
+    "{n}",
+    String(uninstalledEngines.length)
+  );
 
   const externalContacts = devList.filter((d) => d?.contactType === "contact");
 
@@ -1453,13 +1607,21 @@ export function renderMobileContactsTabMarkup({
 
       <section class="mobile-tab-section">
         <div class="mobile-tab-sec-head">
-          <span class="room-section-tag">[ ${esc(c.contactsBotsTag || "Agent Engines")} · ${activeEngineCount} ]</span>
+          <span class="room-section-tag">[ ${esc(c.contactsBotsTag || "Agent Engines")} · ${esc(engineCountLabel)} ]</span>
         </div>
         <div class="mobile-tab-cards">
           ${
             activeEngineCount === 0
               ? `<div class="mobile-tab-empty">${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</div>`
               : `${readyEngines.map((eng) => renderReadyEngineRow(eng)).join("")}${stoppedEngines.map((eng) => renderStoppedEngineRow(eng)).join("")}`
+          }
+          ${
+            uninstalledEngines.length > 0
+              ? `<details class="contacts-uninstalled-details"${contactsUninstalledOpen ? " open" : ""}>
+                  <summary class="contacts-uninstalled-summary">${esc(uninstalledSummaryText)}</summary>
+                  <div class="contacts-uninstalled-list">${uninstalledEngines.map((eng) => renderUninstalledEngineRow(eng)).join("")}</div>
+                </details>`
+              : ""
           }
         </div>
       </section>

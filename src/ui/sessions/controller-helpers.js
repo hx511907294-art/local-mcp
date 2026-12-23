@@ -8,6 +8,7 @@ import {
 import { findAntigravityTranscriptLocation } from "../../agents/providers/antigravity-transcript.js";
 import { isUuid } from "../../agents/providers/bin-resolve.js";
 import { isPidAlive } from "../../agents/process-utils.js";
+import { aggregateEngineViews } from "../../agents/catalog.js";
 import { resolveSessionControlCapabilities } from "../../agents/session-control.js";
 import { isResultVerificationOnlyTask, sanitizeSensitiveText } from "../../agents/store.js";
 import { readTaskLogTail } from "../../agents/task-log.js";
@@ -353,7 +354,7 @@ export function resolveSessionStopCapability({
 }
 
 export function formatEngineViews(probes) {
-  return probes.map((p) => {
+  const views = (Array.isArray(probes) ? probes : []).map((p) => {
     const stopCap = resolveEngineStopCapability(p);
     const controlCaps = resolveSessionControlCapabilities({ engine: p.engine, probe: p });
     const steerSupported =
@@ -362,6 +363,7 @@ export function formatEngineViews(probes) {
       typeof p.interruptSupported === "boolean" ? p.interruptSupported : controlCaps.interruptSupported;
     return {
       engine: p.engine,
+      ...(p.label ? { label: p.label } : {}),
       installed: Boolean(p.installed),
       available: Boolean(p.available),
       running: Boolean(p.running),
@@ -391,11 +393,18 @@ export function formatEngineViews(probes) {
       ...(p.hostId ? { hostId: p.hostId } : {}),
       ...(p.hostLabel ? { hostLabel: p.hostLabel } : {}),
       ...(Array.isArray(p.embeddedHosts) && p.embeddedHosts.length > 0 ? { embeddedHosts: p.embeddedHosts } : {}),
+      ...(Array.isArray(p.embeddedKernels) && p.embeddedKernels.length > 0 ? { embeddedKernels: p.embeddedKernels } : {}),
+      ...(Array.isArray(p.aliases) && p.aliases.length > 0 ? { aliases: p.aliases } : {}),
       ...(Array.isArray(p.dataDirs) && p.dataDirs.length > 0 ? { dataDirs: p.dataDirs } : {}),
       windowDetected: Boolean(p.windowDetected),
       transport: p.transport || "none",
       acpSupported: Boolean(p.acpSupported),
+      acpCapable: Boolean(p.acpSupported || p.acpRegistryId),
       acpCommand: p.acpCommand || "",
+      ...(p.acpRegistryId ? { acpRegistryId: p.acpRegistryId } : {}),
+      ...(p.vendor ? { vendor: p.vendor } : {}),
+      ...(p.category ? { category: p.category } : {}),
+      ...(p.installLink ? { installLink: p.installLink } : {}),
       protocolVersion: p.acpSupported ? p.protocolVersion ?? 1 : null,
       foregroundHint: p.foregroundHint || "",
       stopMode: stopCap.stopMode,
@@ -404,6 +413,7 @@ export function formatEngineViews(probes) {
       nextStep: p.nextStep || "",
     };
   });
+  return aggregateEngineViews(views);
 }
 
 export function buildAcpRawItems(acpEvents, taskCwd) {

@@ -570,7 +570,22 @@ with sync_playwright() as p:
     # Cursor must be shown directly in installed stopped list with launch button (NOT hidden in uninstalled!)
     page.wait_for_selector('[data-action="launch-engine"][data-engine="cursor"]', timeout=12000)
     assert page.locator('.contacts-uninstalled-details [data-engine="cursor"]').count() == 0, "Cursor must not be in uninstalled details"
-    assert page.locator('[data-tab-panel="contacts"] [data-engine="windsurf"]').count() == 0, "Uninstalled engines must be hidden"
+    # Uninstalled engines (e.g. windsurf) live in the default-collapsed grey section with no launch/start action
+    details_loc = page.locator('.contacts-uninstalled-details')
+    assert details_loc.count() == 1, "Uninstalled engines section must exist"
+    assert details_loc.get_attribute("open") is None, "Uninstalled engines section must be collapsed by default"
+    assert page.locator('.contacts-uninstalled-details [data-engine="windsurf"]').count() == 1, "Windsurf must be aggregated inside uninstalled details"
+    assert page.locator('[data-action="launch-engine"][data-engine="windsurf"]').count() == 0, "Uninstalled windsurf must not have launch action"
+    assert page.locator('[data-action="contacts-start-engine"][data-engine="windsurf"]').count() == 0, "Uninstalled windsurf must not have start action"
+    page.click('.contacts-uninstalled-summary')
+    page.wait_for_selector('.contacts-uninstalled-details[open]', timeout=5000)
+    assert_no_overflow_and_min_font(page, "contacts-uninstalled-open-375x812")
+    page.click('.contacts-uninstalled-details [data-engine="windsurf"]')
+    page.wait_for_selector('[data-contact-detail-key="engine:windsurf"]', timeout=5000)
+    assert page.locator('[data-contact-detail-key="engine:windsurf"] [data-action="open-engine-install"]').count() >= 1, "Uninstalled detail must show safe install link"
+    assert_no_overflow_and_min_font(page, "contacts-uninstalled-detail-375x812")
+    page.click('[data-action="back-list"]')
+    page.wait_for_selector('[data-tab-panel="contacts"]', timeout=5000)
     assert_no_overflow_and_min_font(page, "contacts-stopped-375x812")
 
     # 2. Tap Launch on Cursor -> turns into ready row with Chat + Stop button

@@ -15,6 +15,11 @@ registerHooks({
 });
 
 const {
+  aggregateEngineViews,
+  getFullKnownEngineCatalog,
+  sanitizeInstallLink,
+} = await import("../../src/agents/catalog.js");
+const {
   renderDesktopContactDetailMarkup,
   renderMobileContactsTabMarkup,
   resolveSelectedContactKey,
@@ -166,4 +171,132 @@ test("renderMobileContactsTabMarkup keeps disabled bot and external bot rows sel
   assert.match(html, /data-action="chat-bot" data-bot-id="bot_ext"/);
   assert.doesNotMatch(html, /data-contact-key="tpl:tpl_1"/);
   assert.match(html, /data-contacts-bottom-create="1"[\s\S]*data-action="create-bot"/);
+});
+
+test("aggregateEngineViews unifies ACP/ecosystem catalog, deduplicates aliases, and cross-references shared kernels", () => {
+  const catalog = getFullKnownEngineCatalog();
+  assert.ok(catalog.length >= 60, `Expected >= 60 unique catalog engines, got ${catalog.length}`);
+  assert.equal(new Set(catalog.map((c) => c.engine)).size, catalog.length, "Catalog engine IDs must be unique");
+  assert.equal(sanitizeInstallLink("javascript:alert(1)"), "");
+  assert.equal(sanitizeInstallLink("https://example.com/install"), "https://example.com/install");
+
+  const aggregated = aggregateEngineViews([
+    { engine: "codebuddy", available: false, installed: false },
+    { engine: "workbuddy", available: true, installed: true, running: true, acpSupported: true, acpRegistryId: "codebuddy-code" },
+    {
+      engine: "opencode",
+      available: true,
+      installed: true,
+      embeddedHosts: [{ hostId: "minimax-design", hostLabel: "MiniMax Design" }],
+    },
+    {
+      engine: "custom-claw",
+      label: "Custom Claw",
+      available: true,
+      installed: true,
+      embeddedKernels: ["opencode"],
+      acpSupported: true,
+      acpRegistryId: "custom-claw-acp",
+      installLink: "javascript:alert(1)",
+    },
+    {
+      engine: "custom-claw-lite",
+      label: "Custom Claw Lite",
+      available: false,
+      installed: true,
+      acpSupported: false,
+      acpRegistryId: "custom-claw-acp",
+    },
+  ]);
+
+  // Alias codebuddy collapses into canonical workbuddy
+  assert.equal(aggregated.filter((e) => e.engine === "codebuddy").length, 0);
+  const workbuddy = aggregated.find((e) => e.engine === "workbuddy");
+  assert.ok(workbuddy && workbuddy.available);
+
+  // Unknown custom ACP agents appear dynamically
+  const customClaw = aggregated.find((e) => e.engine === "custom-claw");
+  assert.ok(customClaw);
+  assert.equal(customClaw.installLink, undefined, "Unsafe installLink must be stripped");
+  assert.deepEqual(customClaw.sharedAcpWith, ["custom-claw-lite"]);
+
+  // Shared embedded kernel is cross-referenced onto opencode
+  const opencode = aggregated.find((e) => e.engine === "opencode");
+  assert.ok(opencode);
+  assert.equal(opencode.embeddedHosts[0].hostLabel, "MiniMax Design");
+  assert.ok(opencode.sharedByApps.some((a) => a.engine === "custom-claw"));
+
+  // Uninstalled catalog entries stay non-runnable (acpSupported=false) with acpCapable=true
+  const goose = aggregated.find((e) => e.engine === "goose");
+  assert.ok(goose);
+  assert.equal(goose.installed, false);
+  assert.equal(goose.available, false);
+  assert.equal(goose.acpSupported, false);
+  assert.equal(goose.acpCapable, true);
+  assert.ok(String(goose.installLink || "").startsWith("https://"));
+});
+
+test("renderMobileContactsTabMarkup and detail card show dynamic counts, collapsed grey uninstalled ACP entries, and safe links", () => {
+  const dynamicEngines = [
+    {
+      engine: "opencode",
+      label: "OpenCode",
+      available: true,
+      installed: true,
+      embeddedHosts: [{ hostId: "minimax-design", hostLabel: "MiniMax Design" }],
+      sharedByApps: [{ engine: "autoclaw", label: "AutoClaw" }],
+    },
+    {
+      engine: "goose",
+      label: "Goose",
+      installed: false,
+      available: false,
+      acpSupported: false,
+      acpCapable: true,
+      acpRegistryId: "goose",
+      vendor: "Block",
+      installLink: "https://block.github.io/goose/",
+    },
+    {
+      engine: "evil-agent",
+      label: "Evil Agent",
+      installed: false,
+      available: false,
+      acpCapable: true,
+      installLink: "javascript:alert(1)",
+    },
+  ];
+  const html = renderMobileContactsTabMarkup({
+    ...SAMPLE_PROPS,
+    engines: dynamicEngines,
+    engineLabel: (e) => e,
+  });
+  assert.match(html, /· 1 \/ 3 \]/);
+  assert.match(html, /Embedded in MiniMax Design/);
+  assert.match(html, /Shared by AutoClaw/);
+  assert.match(html, /<details class="contacts-uninstalled-details">/);
+  assert.doesNotMatch(html, /<details class="contacts-uninstalled-details" open>/);
+  assert.match(html, /Not installed \(2\)/);
+  assert.match(html, /class="mobile-contact-row is-uninstalled"[^>]*data-contact-key="engine:goose"[^>]*data-engine="goose"/);
+  assert.match(html, /class="contact-engine-tag">ACP<\/span>/);
+  assert.doesNotMatch(html, /data-action="launch-engine" data-engine="goose"/);
+
+  const gooseDetail = renderDesktopContactDetailMarkup({
+    ...SAMPLE_PROPS,
+    engines: dynamicEngines,
+    engineLabel: (e) => e,
+    selectedContactKey: "engine:goose",
+  });
+  assert.match(gooseDetail, /contact-detail-avatar is-engine-avatar is-uninstalled/);
+  assert.match(gooseDetail, /ACP · goose/);
+  assert.match(gooseDetail, /data-action="open-engine-install" data-url="https:\/\/block\.github\.io\/goose\/"/);
+
+  const evilDetail = renderDesktopContactDetailMarkup({
+    ...SAMPLE_PROPS,
+    engines: dynamicEngines,
+    engineLabel: (e) => e,
+    selectedContactKey: "engine:evil-agent",
+  });
+  assert.doesNotMatch(evilDetail, /javascript:/);
+  assert.doesNotMatch(evilDetail, /data-action="open-engine-install"/);
 });

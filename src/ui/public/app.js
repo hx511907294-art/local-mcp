@@ -4742,10 +4742,17 @@ const engineLaunchPollTimers = new Map();
 
 function buildEnginesSignature(list) {
   return (Array.isArray(list) ? list : [])
-    .map(
-      (e) =>
-        `${e?.engine || ""}:${e?.available ? 1 : 0}:${e?.running ? 1 : 0}:${e?.desktopRunning ? 1 : 0}:${e?.canLaunch ? 1 : 0}:${e?.remoteLaunched ? 1 : 0}:${e?.canStopDesktop ? 1 : 0}:${e?.issue || ""}`
-    )
+    .map((e) => {
+      const hosts = Array.isArray(e?.embeddedHosts)
+        ? e.embeddedHosts.map((h) => (typeof h === "string" ? h : h?.hostId || h?.hostLabel || "")).join(",")
+        : "";
+      const shared = Array.isArray(e?.sharedByApps)
+        ? e.sharedByApps.map((a) => a?.engine || "").join(",")
+        : "";
+      const kernels = Array.isArray(e?.embeddedKernels) ? e.embeddedKernels.join(",") : "";
+      const acpPeers = Array.isArray(e?.sharedAcpWith) ? e.sharedAcpWith.join(",") : "";
+      return `${e?.engine || ""}:${e?.installed ? 1 : 0}:${e?.available ? 1 : 0}:${e?.running ? 1 : 0}:${e?.desktopRunning ? 1 : 0}:${e?.canLaunch ? 1 : 0}:${e?.remoteLaunched ? 1 : 0}:${e?.canStopDesktop ? 1 : 0}:${e?.acpCapable ? 1 : 0}:${e?.issue || ""}:${hosts}:${shared}:${kernels}:${acpPeers}`;
+    })
     .join("|");
 }
 
@@ -23593,6 +23600,7 @@ function buildContactsRenderProps() {
     renderEngineIcon: renderEngineIconMarkup,
     launchingEngines: state.launchingEngines,
     stoppingEngines: state.stoppingEngines,
+    contactsUninstalledOpen: Boolean(state.contactsUninstalledOpen),
     canDispatchAgents: Boolean(state.capabilities?.agents),
     agentIdleStopMinutes: normalizeAgentIdleStopMinutesUi(state.agentIdleStopMinutes),
     copy: roomCopy(),
@@ -32768,6 +32776,12 @@ document.addEventListener("click", async (e) => {
   if (action === "stop-engine") {
     const eng = String(actionEl.dataset.engine || "").trim();
     void stopEngineFromUi(eng);
+    return;
+  }
+
+  if (action === "open-engine-install") {
+    const url = String(actionEl.dataset.url || "").trim();
+    if (url) openExtUrl(url);
     return;
   }
 
@@ -42836,6 +42850,17 @@ async function commitRenameSession() {
   }
 }
 
+document.addEventListener(
+  "toggle",
+  (e) => {
+    const target = e.target;
+    if (target instanceof HTMLDetailsElement && target.classList.contains("contacts-uninstalled-details")) {
+      state.contactsUninstalledOpen = target.open;
+    }
+  },
+  true
+);
+
 document.addEventListener("dblclick", (e) => {
   const target = e.target instanceof Element ? e.target : null;
   if (!target) return;
@@ -42857,7 +42882,7 @@ document.addEventListener("dblclick", (e) => {
         const meta = (state.engines || []).find((item) => item && item.engine === eng) || null;
         if (meta && !meta.available && meta.canLaunch) {
           void launchEngineFromUi(eng);
-        } else {
+        } else if (meta?.available || meta?.cliReady || meta?.running) {
           enterDraftNewSession({ engine: eng });
         }
       }
