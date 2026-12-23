@@ -20836,6 +20836,7 @@ html[data-embed-shell="desktop"] .filter-bar {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  width: 100%;
   max-width: 440px;
   padding: 12px;
   margin-top: 8px;
@@ -20844,6 +20845,7 @@ html[data-embed-shell="desktop"] .filter-bar {
   background: color-mix(in srgb, var(--gold-soft, transparent) 40%, transparent);
   font-size: 13px;
   text-align: left;
+  box-sizing: border-box;
 }
 
 .bot-first-run-card p {
@@ -20852,14 +20854,22 @@ html[data-embed-shell="desktop"] .filter-bar {
 }
 
 .bot-first-run-chips {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .bot-first-run-chips > .btn {
-  width: 100%;
-  height: var(--btn-h);
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  min-height: var(--btn-h);
+  padding: 6px 10px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
   justify-content: center;
 }
 

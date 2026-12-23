@@ -316,6 +316,39 @@ test("minimal bot UI, engine config copy, top pinning, agent bot_create/dispatch
   await page.locator('[data-bot-first-run="1"] [data-action="bot-first-run-suggest"]').first().click();
   assert.equal(await page.locator("#composer-input").inputValue(), firstRunChips[0].prompt);
   assert.equal(await page.locator('#composer-form button[type="submit"]').isDisabled(), false);
+  // Regression: on narrow mobile viewports (375x812), long localized chip labels must stay inside both button and card borders
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.locator('[data-bot-first-run="1"] [data-action="bot-first-run-suggest"]').first().evaluate((el) => {
+    el.textContent = "按「文档保鲜检查」试跑一次";
+  });
+  const overflowCheck = await page.locator('[data-bot-first-run="1"]').evaluate((card) => {
+    const cardRect = card.getBoundingClientRect();
+    const buttons = [...card.querySelectorAll('[data-action="bot-first-run-suggest"]')];
+    return {
+      cardRight: cardRect.right,
+      cardLeft: cardRect.left,
+      cardOverflow: card.scrollWidth > card.clientWidth + 1,
+      buttons: buttons.map((btn) => {
+        const r = btn.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(btn);
+        const textRect = range.getBoundingClientRect();
+        return {
+          text: btn.textContent,
+          scrollOverflow: btn.scrollWidth > btn.clientWidth + 1,
+          outsideCard: r.left < cardRect.left - 1 || r.right > cardRect.right + 1,
+          textOutsideBtn: textRect.left < r.left - 1 || textRect.right > r.right + 1,
+        };
+      }),
+    };
+  });
+  assert.equal(overflowCheck.cardOverflow, false, `first-run card overflowed: ${JSON.stringify(overflowCheck)}`);
+  for (const b of overflowCheck.buttons) {
+    assert.equal(b.scrollOverflow, false, `chip scroll overflow: ${JSON.stringify(b)}`);
+    assert.equal(b.outsideCard, false, `chip outside card: ${JSON.stringify(b)}`);
+    assert.equal(b.textOutsideBtn, false, `chip text outside button: ${JSON.stringify(b)}`);
+  }
+  await page.setViewportSize({ width: 1280, height: 800 });
   if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, "02-direct-bot-chat-focused.png") });
 
   // Send a message right in the main chat pane and verify reply lands in #timeline-region
