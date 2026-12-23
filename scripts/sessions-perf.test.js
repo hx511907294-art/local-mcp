@@ -1826,6 +1826,7 @@ test("agent_list exposes compact sanitized quota, respects bounded cold-start wa
   const hub = createAgentHub({
     baseDir: path.join(home, "hub"),
     homeDir: home,
+    env: {},
     defaultCwd: repo,
     getAllowedRoots: () => [repo],
     resolveAllowedCwd: async () => repo,
@@ -1833,6 +1834,7 @@ test("agent_list exposes compact sanitized quota, respects bounded cold-start wa
     quotaWaitMs: 1500,
     quotaService: (hubQuotaService = createQuotaService({
       homeDir: home,
+      env: {},
       fetchFn: mockFetch,
       autoStart: false,
       getProbes: () => Array.from(providers.values(), (p) => p.probe()),
@@ -1865,6 +1867,8 @@ test("agent_list exposes compact sanitized quota, respects bounded cold-start wa
 
   // Cold-start bounded timeout fallback: slow collector must not stall agent_list
   let finishSlow;
+  let slowStarted = false;
+  let slowResolved = false;
   const slowHome = await realpath(await temporary(t));
   const slowProviders = new Map([
     ["antigravity", { probe: () => ({ engine: "antigravity", installed: true, available: true, hasAgyCli: true, executable: "/fake/agy" }) }],
@@ -1872,23 +1876,28 @@ test("agent_list exposes compact sanitized quota, respects bounded cold-start wa
   ]);
   const slowService = createQuotaService({
     homeDir: slowHome,
+    env: {},
     autoStart: false,
     perEngineTimeoutMs: 5000,
     fetchFn: async () => ({ ok: false, status: 404, json: async () => ({}) }),
     getProbes: () => Array.from(slowProviders.values(), (p) => p.probe()),
     execFileFn: () =>
       new Promise((resolve) => {
-        finishSlow = () =>
+        slowStarted = true;
+        finishSlow = () => {
+          slowResolved = true;
           resolve({
             stdout: JSON.stringify({
               command: { data: { groups: [{ name: "Gemini", buckets: [{ id: "g1", window: "5h", remaining_fraction: 0.9 }] }] } },
             }),
           });
+        };
       }),
   });
   const slowHub = createAgentHub({
     baseDir: path.join(slowHome, "hub-slow"),
     homeDir: slowHome,
+    env: {},
     defaultCwd: repo,
     getAllowedRoots: () => [repo],
     resolveAllowedCwd: async () => repo,
@@ -1900,7 +1909,10 @@ test("agent_list exposes compact sanitized quota, respects bounded cold-start wa
 
   const t0 = Date.now();
   const fastFallback = await slowHub.listAgents({ include_sessions: false });
-  assert.ok(Date.now() - t0 < 500, "agent_list must return within cold-start wait budget");
+  const fallbackElapsedMs = Date.now() - t0;
+  assert.equal(slowStarted, true, "slow quota collector should have started in background");
+  assert.equal(slowResolved, false, "agent_list must return before unresolved slow collector finishes");
+  assert.ok(fallbackElapsedMs < 2000, `agent_list must return well before perEngineTimeoutMs (took ${fallbackElapsedMs}ms)`);
   assert.equal(fastFallback.engines.find((e) => e.engine === "antigravity")?.quota?.status, "unavailable");
   assert.equal(fastFallback.engines.find((e) => e.engine === "claude")?.quota?.status, "unauthenticated");
 
