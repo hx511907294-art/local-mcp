@@ -4205,12 +4205,132 @@ html.dark .md-img-fallback {
   font-size: 13px;
 }
 
-.env-secret-modal-card {
-  max-width: min(440px, calc(100vw - 32px));
+.modal-card.env-secret-modal-card {
+  max-width: min(600px, calc(100vw - 32px));
 }
 
 .env-secret-mono {
   font-family: var(--font-mono);
+}
+
+.env-secret-existing {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--elevated);
+}
+
+.env-secret-existing-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.env-secret-existing-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 88px;
+  overflow-y: auto;
+}
+
+.env-secret-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  background: var(--card);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.env-secret-chip:hover {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+}
+
+.env-secret-chip.is-matched {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+}
+
+.env-secret-chip-tag {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.env-secret-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.env-secret-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--card);
+}
+
+.env-secret-row.has-error {
+  border-color: var(--err);
+}
+
+.env-secret-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.env-secret-row-idx {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.env-secret-row-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: end;
+}
+
+.env-secret-row-remove {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+}
+
+.env-secret-row-error {
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--err);
+  padding: 5px 8px;
+  border-radius: 2px;
+  background: var(--err-soft);
+}
+
+.env-secret-add-btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .env-secret-input-wrap {
@@ -4220,7 +4340,7 @@ html.dark .md-img-fallback {
 }
 
 .env-secret-input-wrap .field-input {
-  padding-right: 36px;
+  padding-right: 40px;
 }
 
 .env-secret-eye-btn {
@@ -4228,6 +4348,16 @@ html.dark .md-img-fallback {
   right: 5px;
   top: 50%;
   transform: translateY(-50%);
+}
+
+.env-secret-row .field-input[aria-invalid="true"] {
+  border-color: var(--err);
+}
+
+@media (max-width: 639px) {
+  .env-secret-row-main {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .composer-card {

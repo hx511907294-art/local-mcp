@@ -1,4 +1,6 @@
 const VALID_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const MAX_ENV_NOTE_CHARS = 200;
+const MAX_ENV_BATCH_ITEMS = 100;
 
 const PLACEHOLDER_VALUE_RE =
   /^(?:<[^>]+>|\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|process\.env\.[A-Za-z0-9_]+|os\.environ\b.*|your[_-].*(?:key|secret|token|password)|placeholder|changeme|change[-_]?me|replace[-_]?me|example[_-]?(?:key|secret|token|password)|dummy|sample|none|null|undefined|true|false|[*•·xX]+)$/i;
@@ -67,6 +69,100 @@ function isLikelyPlaceholderValue(val) {
   if (/^(.)\1+$/.test(trimmed)) return true;
   if (/^https?:\/\/[^:@\s]+$/i.test(trimmed)) return true;
   return false;
+}
+
+export function isValidEnvKey(candidate) {
+  return VALID_ENV_KEY_RE.test(String(candidate ?? "").trim());
+}
+
+export function sanitizeEnvNote(note) {
+  return String(note ?? "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/[\t ]+/g, " ")
+    .trim()
+    .slice(0, MAX_ENV_NOTE_CHARS);
+}
+
+function unquoteEnvPasteValue(rawVal) {
+  const s = String(rawVal ?? "").trimStart();
+  if (!s) return "";
+  const quote = s[0];
+  if (quote === '"' || quote === "'" || quote === "`") {
+    let out = "";
+    let i = 1;
+    while (i < s.length) {
+      const ch = s[i];
+      if (quote === '"' && ch === "\\" && i + 1 < s.length) {
+        const next = s[i + 1];
+        if (next === "n") out += "\n";
+        else if (next === "r") out += "\r";
+        else if (next === "t") out += "\t";
+        else if (next === '"' || next === "\\") out += next;
+        else out += ch + next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        const tail = s.slice(i + 1).trim();
+        if (tail === "" || tail.startsWith("#")) {
+          return out;
+        }
+      }
+      out += ch;
+      i += 1;
+    }
+    return s.trim();
+  }
+  return s.replace(/\s+#.*$/, "").trim();
+}
+
+export function parseEnvBatchPaste(text, options = {}) {
+  const raw = String(text ?? "");
+  if (!raw.trim()) return [];
+  if (raw.includes("-----BEGIN ")) return [];
+
+  const allowSingleLine = Boolean(options.allowSingleLine);
+  const hasNewline = /\r?\n/.test(raw);
+  if (!hasNewline) {
+    if (!allowSingleLine) return [];
+    const m = /^\s*(?:export[ \t]+)?([^\s=]+)[ \t]*=[ \t]*(.*)$/.exec(raw);
+    if (!m) return [];
+    const key = m[1].trim();
+    if (!key || key.includes("://") || key.includes("?") || key.includes("&")) return [];
+    return [{ key, value: unquoteEnvPasteValue(m[2]), note: "" }];
+  }
+
+  const lines = raw.split(/\r?\n/);
+  const entries = [];
+  let pendingNote = "";
+  let nonEmptyNonComment = 0;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      pendingNote = "";
+      continue;
+    }
+    if (trimmed.startsWith("#")) {
+      pendingNote = sanitizeEnvNote(trimmed.replace(/^#+\s?/, ""));
+      continue;
+    }
+    nonEmptyNonComment += 1;
+    const m = /^\s*(?:export[ \t]+)?([^\s=]+)[ \t]*=[ \t]*(.*)$/.exec(line);
+    if (!m) return [];
+    const key = m[1].trim();
+    if (!key || key.includes("://")) return [];
+    entries.push({
+      key,
+      value: unquoteEnvPasteValue(m[2]),
+      note: pendingNote,
+    });
+    pendingNote = "";
+    if (entries.length >= MAX_ENV_BATCH_ITEMS) break;
+  }
+
+  if (nonEmptyNonComment === 0 || entries.length === 0) return [];
+  return entries;
 }
 
 function resolvePemSuggestedKey(headerKind) {

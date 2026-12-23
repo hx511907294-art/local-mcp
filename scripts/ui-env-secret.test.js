@@ -16,6 +16,9 @@ import { getUiCopy } from "../src/ui/copy.js";
 import {
   buildEnvSafeReplacement,
   detectPotentialSecret,
+  isValidEnvKey,
+  parseEnvBatchPaste,
+  sanitizeEnvNote,
 } from "../src/ui/public/secret-env-helpers.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -298,8 +301,13 @@ test("UI & i18n contracts for secret sniffing banner, plus menu, and 2-field mod
   assert.ok(appSrc.includes("env-secret-form"));
   assert.ok(appSrc.includes("/api/ui/workspace/env-secret"));
   assert.ok(appSrc.includes("toggle-env-secret-visibility"));
+  assert.ok(appSrc.includes('id="env-secret-form" class="modal-form" novalidate'));
+  assert.ok(!appSrc.includes('pattern="[A-Za-z_][A-Za-z0-9_]*"'));
+  assert.ok(appSrc.includes("add-env-secret-row"));
+  assert.ok(appSrc.includes("env-secret-existing-region"));
+  assert.ok(appSrc.includes("parseEnvBatchPaste"));
 
-  for (const lang of ["zh", "en", "ja"]) {
+  for (const lang of ["zh", "zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"]) {
     const wb = getUiCopy(lang).workbench;
     for (const k of [
       "plusSaveEnvSecret",
@@ -309,9 +317,176 @@ test("UI & i18n contracts for secret sniffing banner, plus menu, and 2-field mod
       "envSecretModalTitle",
       "envSecretKeyLabel",
       "envSecretValueLabel",
+      "envSecretNoteLabel",
+      "envSecretNotePlaceholder",
+      "envSecretExistingLabel",
+      "envSecretExistingEmpty",
+      "envSecretAddRow",
+      "envSecretRemoveRow",
+      "envSecretDuplicateKey",
+      "envSecretEmptyBatch",
+      "envSecretPasteParsedToast",
+      "envSecretBatchSavedToast",
       "envSecretSubmit",
+      "envSecretSubmitCount",
     ]) {
       assert.ok(typeof wb[k] === "string" && wb[k].length > 0, `Missing copy.${lang}.workbench.${k}`);
     }
+  }
+});
+
+test("parseEnvBatchPaste, isValidEnvKey, and sanitizeEnvNote handle batch, comments, invalid keys, and guards", () => {
+  assert.equal(isValidEnvKey("OPENAI_API_KEY"), true);
+  assert.equal(isValidEnvKey("123BAD"), false);
+  assert.equal(isValidEnvKey("测试"), false);
+  assert.equal(sanitizeEnvNote("测试\nEVIL=1\r\n  备注"), "测试 EVIL=1 备注");
+
+  const multi = parseEnvBatchPaste(
+    "# 文件头\n\n# 测试备注\nOPENAI_API_KEY=\"sk-abc \\\"quoted\\\"\"\nEMPTY_KEY=\nexport SECOND_KEY='val #keep'\n测试=badVal\n"
+  );
+  assert.deepEqual(multi, [
+    { key: "OPENAI_API_KEY", value: 'sk-abc "quoted"', note: "测试备注" },
+    { key: "EMPTY_KEY", value: "", note: "" },
+    { key: "SECOND_KEY", value: "val #keep", note: "" },
+    { key: "测试", value: "badVal", note: "" },
+  ]);
+
+  assert.deepEqual(parseEnvBatchPaste("API_KEY=abc123", { allowSingleLine: true }), [
+    { key: "API_KEY", value: "abc123", note: "" },
+  ]);
+  assert.deepEqual(parseEnvBatchPaste("API_KEY=abc123", { allowSingleLine: false }), []);
+  assert.deepEqual(parseEnvBatchPaste("https://example.com?a=1", { allowSingleLine: true }), []);
+  assert.deepEqual(parseEnvBatchPaste("-----BEGIN RSA PRIVATE KEY-----\na=b\n-----END RSA PRIVATE KEY-----"), []);
+  assert.deepEqual(parseEnvBatchPaste("hello world\nnormal text"), []);
+});
+
+test("GET/POST /api/ui/workspace/env-secret supports empty values, notes, batch atomic writes, and key-only listing", async (t) => {
+  const { origin, projectDir, outsideDir, auditDir } = await createTestServer(t, { allowWrites: true });
+
+  // Initially .env does not exist
+  const getEmpty = await fetch(`${origin}/api/ui/workspace/env-secret?cwd=${encodeURIComponent(projectDir)}`);
+  assert.equal(getEmpty.status, 200);
+  assert.deepEqual(await getEmpty.json(), {
+    ok: true,
+    envFile: ".env",
+    exists: false,
+    keys: [],
+    entries: [],
+  });
+
+  // Create empty placeholder with Chinese note (newline injection stripped)
+  const resPlaceholder = await fetch(`${origin}/api/ui/workspace/env-secret`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      cwd: projectDir,
+      key: "FUTURE_TOKEN",
+      value: "",
+      note: "测试占位\nINJECTED=1",
+    }),
+  });
+  assert.equal(resPlaceholder.status, 200);
+  const envPath = path.join(projectDir, ".env");
+  const placeholderText = await readFile(envPath, "utf8");
+  assert.equal(placeholderText, '# 测试占位 INJECTED=1\nFUTURE_TOKEN=""\n');
+  assert.equal(dotenv.parse(placeholderText).FUTURE_TOKEN, "");
+  assert.equal(dotenv.parse(placeholderText).INJECTED, undefined);
+
+  // Batch save: update FUTURE_TOKEN with new note (replaces comment without duplicating) + add two keys
+  const secretA = "sk-batch-alpha-secret-987654";
+  const batchRes = await fetch(`${origin}/api/ui/workspace/env-secret`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      cwd: projectDir,
+      items: [
+        { key: "FUTURE_TOKEN", value: secretA, note: "更新后备注" },
+        { key: "EMPTY_SLOT", value: "" },
+        { key: "SECOND_KEY", value: "sec-value-123456", note: "第二个变量" },
+      ],
+    }),
+  });
+  assert.equal(batchRes.status, 200);
+  const batchRaw = await batchRes.text();
+  assert.ok(!batchRaw.includes(secretA), "Batch response must never echo plaintext values");
+  assert.ok(!batchRaw.includes("更新后备注"), "Batch response must never echo note text");
+  assert.deepEqual(JSON.parse(batchRaw), {
+    ok: true,
+    envFile: ".env",
+    results: [
+      { key: "FUTURE_TOKEN", updated: true },
+      { key: "EMPTY_SLOT", updated: false },
+      { key: "SECOND_KEY", updated: false },
+    ],
+    createdCount: 2,
+    updatedCount: 1,
+    gitignoreUpdated: false,
+  });
+
+  const batchText = await readFile(envPath, "utf8");
+  assert.ok(!batchText.includes("测试占位"));
+  assert.equal(batchText.match(/# 更新后备注/g)?.length, 1);
+  const parsedBatch = dotenv.parse(batchText);
+  assert.equal(parsedBatch.FUTURE_TOKEN, secretA);
+  assert.equal(parsedBatch.EMPTY_SLOT, "");
+  assert.equal(parsedBatch.SECOND_KEY, "sec-value-123456");
+
+  // GET lists keys and empty flags only, never values or comments
+  const getListed = await fetch(`${origin}/api/ui/workspace/env-secret?cwd=${encodeURIComponent(projectDir)}`);
+  assert.equal(getListed.status, 200);
+  const listedRaw = await getListed.text();
+  assert.ok(!listedRaw.includes(secretA));
+  assert.ok(!listedRaw.includes("sec-value-123456"));
+  assert.ok(!listedRaw.includes("更新后备注"));
+  assert.deepEqual(JSON.parse(listedRaw), {
+    ok: true,
+    envFile: ".env",
+    exists: true,
+    keys: ["FUTURE_TOKEN", "EMPTY_SLOT", "SECOND_KEY"],
+    entries: [
+      { key: "FUTURE_TOKEN", empty: false },
+      { key: "EMPTY_SLOT", empty: true },
+      { key: "SECOND_KEY", empty: false },
+    ],
+  });
+
+  // Batch atomicity: invalid key or duplicate key rejects whole request without modifying .env
+  const dupRes = await fetch(`${origin}/api/ui/workspace/env-secret`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      cwd: projectDir,
+      items: [
+        { key: "NEW_OK", value: "abc" },
+        { key: "NEW_OK", value: "def" },
+      ],
+    }),
+  });
+  assert.equal(dupRes.status, 400);
+
+  const badBatchRes = await fetch(`${origin}/api/ui/workspace/env-secret`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      cwd: projectDir,
+      items: [
+        { key: "SHOULD_NOT_EXIST", value: "abc" },
+        { key: "测试", value: "def" },
+      ],
+    }),
+  });
+  assert.equal(badBatchRes.status, 400);
+  assert.equal(await readFile(envPath, "utf8"), batchText);
+
+  const getOutside = await fetch(`${origin}/api/ui/workspace/env-secret?cwd=${encodeURIComponent(outsideDir)}`);
+  assert.equal(getOutside.status, 403);
+
+  const { readdir } = await import("node:fs/promises");
+  const auditFiles = await readdir(auditDir).catch(() => []);
+  for (const af of auditFiles) {
+    const logText = await readFile(path.join(auditDir, af), "utf8");
+    assert.ok(!logText.includes(secretA));
+    assert.ok(!logText.includes("sec-value-123456"));
+    assert.ok(!logText.includes("更新后备注"));
   }
 });

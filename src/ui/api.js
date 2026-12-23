@@ -138,6 +138,9 @@ const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
 const VISUAL_PREVIEW_TEXT_EXTS = new Set([".md", ".markdown", ".mdx", ".csv", ".tsv", ".svg", ".html", ".htm"]);
 const MAX_DIFF_CHARS = 160 * 1024;
 const MAX_ENV_SECRET_VALUE_BYTES = 32 * 1024;
+const MAX_ENV_SECRET_BATCH_ITEMS = 100;
+const MAX_ENV_SECRET_NOTE_CHARS = 200;
+const MAX_ENV_SECRET_BODY_BYTES = 256 * 1024;
 const ENV_SECRET_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const GZIP_MIN_BYTES = 2048;
 
@@ -313,11 +316,65 @@ function formatEnvSecretValue(value) {
   return raw;
 }
 
-function upsertDotEnvText(existingText, key, formattedValue) {
+function sanitizeEnvSecretNote(note) {
+  return String(note ?? "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/[\t ]+/g, " ")
+    .trim()
+    .slice(0, MAX_ENV_SECRET_NOTE_CHARS);
+}
+
+function isEnvRhsEmpty(rawRhs) {
+  const s = String(rawRhs ?? "").trim();
+  if (!s) return true;
+  if (s.startsWith("#")) return true;
+  const quote = s[0];
+  if (quote === '"' || quote === "'" || quote === "`") {
+    let i = 1;
+    let hasContent = false;
+    while (i < s.length) {
+      const ch = s[i];
+      if (quote === '"' && ch === "\\" && i + 1 < s.length) {
+        hasContent = true;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        const tail = s.slice(i + 1).trim();
+        if (tail === "" || tail.startsWith("#")) {
+          return !hasContent;
+        }
+      }
+      hasContent = true;
+      i += 1;
+    }
+    return false;
+  }
+  const stripped = s.replace(/\s+#.*$/, "").trim();
+  return stripped.length === 0;
+}
+
+function extractDotEnvKeyEntries(existingText) {
   const raw = String(existingText ?? "");
+  const map = new Map();
+  if (!raw) return { keys: [], entries: [] };
+  for (const line of raw.split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    if (!m) continue;
+    map.set(m[1], isEnvRhsEmpty(m[2]));
+  }
+  const keys = Array.from(map.keys());
+  const entries = Array.from(map.entries(), ([key, empty]) => ({ key, empty }));
+  return { keys, entries };
+}
+
+function upsertDotEnvText(existingText, key, formattedValue, note = "") {
+  const raw = String(existingText ?? "");
+  const cleanNote = sanitizeEnvSecretNote(note);
   const eol = raw.includes("\r\n") ? "\r\n" : "\n";
   if (!raw) {
-    return { content: `${key}=${formattedValue}\n`, updated: false };
+    const prefixNote = cleanNote ? `# ${cleanNote}\n` : "";
+    return { content: `${prefixNote}${key}=${formattedValue}\n`, updated: false };
   }
   const lines = raw.split(/\r?\n/);
   if (lines.length > 0 && lines[lines.length - 1] === "") {
@@ -330,6 +387,13 @@ function upsertDotEnvText(existingText, key, formattedValue) {
     if (m && m[2] === key) {
       if (!updated) {
         const prefix = m[1].trimStart().startsWith("export") ? m[1] : "";
+        if (cleanNote) {
+          if (nextLines.length > 0 && /^\s*#/.test(nextLines[nextLines.length - 1])) {
+            nextLines[nextLines.length - 1] = `# ${cleanNote}`;
+          } else {
+            nextLines.push(`# ${cleanNote}`);
+          }
+        }
         nextLines.push(`${prefix}${key}=${formattedValue}`);
         updated = true;
       }
@@ -338,6 +402,9 @@ function upsertDotEnvText(existingText, key, formattedValue) {
     nextLines.push(line);
   }
   if (!updated) {
+    if (cleanNote) {
+      nextLines.push(`# ${cleanNote}`);
+    }
     nextLines.push(`${key}=${formattedValue}`);
   }
   return {
@@ -6634,6 +6701,72 @@ export function createUiRouter({
       return true;
     }
 
+    if (req.method === "GET" && pathname === "/api/ui/workspace/env-secret") {
+      try {
+        const rawCwd = String(url.searchParams.get("cwd") || "").trim();
+        const rawEnvFile = url.searchParams.get("envFile");
+        if (!rawCwd) {
+          sendJson(res, 400, { ok: false, error: "Missing cwd" }, SECURITY_HEADERS);
+          return true;
+        }
+        if (rawEnvFile !== null && String(rawEnvFile).trim() !== ".env") {
+          sendJson(res, 400, { ok: false, error: "Only root .env is allowed" }, SECURITY_HEADERS);
+          return true;
+        }
+
+        const resolvedCwd = await config.resolveAllowedPath(rawCwd, { mustExist: true, accessMode: "read" });
+        const cwdStat = await stat(resolvedCwd);
+        if (!cwdStat.isDirectory()) {
+          sendJson(res, 400, { ok: false, error: "Workspace cwd must be a directory" }, SECURITY_HEADERS);
+          return true;
+        }
+
+        const envPath = path.join(resolvedCwd, ".env");
+        if (path.dirname(envPath) !== resolvedCwd || path.basename(envPath) !== ".env") {
+          sendJson(res, 403, { ok: false, error: "Invalid .env target path" }, SECURITY_HEADERS);
+          return true;
+        }
+
+        const envStat = await lstat(envPath).catch(() => null);
+        if (!envStat) {
+          sendJson(res, 200, { ok: true, envFile: ".env", exists: false, keys: [], entries: [] }, SECURITY_HEADERS);
+          return true;
+        }
+        if (envStat.isSymbolicLink()) {
+          const realEnv = await realpath(envPath).catch(() => "");
+          if (!realEnv || !isPathInside(resolvedCwd, realEnv)) {
+            sendJson(res, 403, { ok: false, error: "Symlink .env target is outside workspace" }, SECURITY_HEADERS);
+            return true;
+          }
+          const realStat = await stat(realEnv).catch(() => null);
+          if (!realStat || realStat.isDirectory()) {
+            sendJson(res, 400, { ok: false, error: "Target .env is a directory" }, SECURITY_HEADERS);
+            return true;
+          }
+          if (realStat.size > MAX_TEXT_PREVIEW_BYTES) {
+            sendJson(res, 413, { ok: false, error: "Target .env exceeds size limit" }, SECURITY_HEADERS);
+            return true;
+          }
+        } else {
+          if (envStat.isDirectory()) {
+            sendJson(res, 400, { ok: false, error: "Target .env is a directory" }, SECURITY_HEADERS);
+            return true;
+          }
+          if (envStat.size > MAX_TEXT_PREVIEW_BYTES) {
+            sendJson(res, 413, { ok: false, error: "Target .env exceeds size limit" }, SECURITY_HEADERS);
+            return true;
+          }
+        }
+
+        const existingEnv = await readFile(envPath, "utf8");
+        const { keys, entries } = extractDotEnvKeyEntries(existingEnv);
+        sendJson(res, 200, { ok: true, envFile: ".env", exists: true, keys, entries }, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 403, { ok: false, error: err?.message || "Failed to read .env variable names" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
     if (req.method === "POST" && pathname === "/api/ui/workspace/env-secret") {
       try {
         if (!config.getCapabilities().writes) {
@@ -6642,15 +6775,13 @@ export function createUiRouter({
         }
         let body;
         try {
-          body = await readJsonBody(req, 65536);
+          body = await readJsonBody(req, MAX_ENV_SECRET_BODY_BYTES);
         } catch (parseErr) {
           const status = parseErr instanceof RangeError ? 413 : 400;
           sendJson(res, status, { ok: false, error: parseErr?.message || "Invalid JSON body" }, SECURITY_HEADERS);
           return true;
         }
         const rawCwd = String(body.cwd || "").trim();
-        const rawKey = String(body.key || "").trim();
-        const rawValue = body.value;
         if (!rawCwd) {
           sendJson(res, 400, { ok: false, error: "Missing cwd" }, SECURITY_HEADERS);
           return true;
@@ -6659,17 +6790,60 @@ export function createUiRouter({
           sendJson(res, 400, { ok: false, error: "Only root .env is allowed" }, SECURITY_HEADERS);
           return true;
         }
-        if (!ENV_SECRET_KEY_RE.test(rawKey)) {
-          sendJson(res, 400, { ok: false, error: "Invalid environment variable name" }, SECURITY_HEADERS);
+        if (body.items !== undefined && !Array.isArray(body.items)) {
+          sendJson(res, 400, { ok: false, error: "items must be an array" }, SECURITY_HEADERS);
           return true;
         }
-        if (typeof rawValue !== "string" || rawValue.length === 0) {
-          sendJson(res, 400, { ok: false, error: "Secret value is required" }, SECURITY_HEADERS);
+
+        const isBatch = Array.isArray(body.items);
+        const rawItems = isBatch
+          ? body.items
+          : [{ key: body.key, value: body.value, note: body.note }];
+        if (rawItems.length === 0) {
+          sendJson(res, 400, { ok: false, error: "At least one environment variable is required" }, SECURITY_HEADERS);
           return true;
         }
-        if (Buffer.byteLength(rawValue, "utf8") > MAX_ENV_SECRET_VALUE_BYTES) {
-          sendJson(res, 413, { ok: false, error: "Secret value exceeds 32 KB limit" }, SECURITY_HEADERS);
+        if (rawItems.length > MAX_ENV_SECRET_BATCH_ITEMS) {
+          sendJson(res, 400, { ok: false, error: `Too many environment variables (max ${MAX_ENV_SECRET_BATCH_ITEMS})` }, SECURITY_HEADERS);
           return true;
+        }
+
+        const normalizedItems = [];
+        const seenKeys = new Set();
+        for (const item of rawItems) {
+          if (!item || typeof item !== "object") {
+            sendJson(res, 400, { ok: false, error: "Invalid environment entry" }, SECURITY_HEADERS);
+            return true;
+          }
+          const rawKey = String(item.key || "").trim();
+          const rawValue = item.value;
+          const rawNote = item.note;
+          if (!ENV_SECRET_KEY_RE.test(rawKey)) {
+            sendJson(res, 400, { ok: false, error: "Invalid environment variable name" }, SECURITY_HEADERS);
+            return true;
+          }
+          if (seenKeys.has(rawKey)) {
+            sendJson(res, 400, { ok: false, error: `Duplicate environment variable name: ${rawKey}` }, SECURITY_HEADERS);
+            return true;
+          }
+          seenKeys.add(rawKey);
+          if (typeof rawValue !== "string") {
+            sendJson(res, 400, { ok: false, error: "Secret value must be a string" }, SECURITY_HEADERS);
+            return true;
+          }
+          if (Buffer.byteLength(rawValue, "utf8") > MAX_ENV_SECRET_VALUE_BYTES) {
+            sendJson(res, 413, { ok: false, error: "Secret value exceeds 32 KB limit" }, SECURITY_HEADERS);
+            return true;
+          }
+          if (rawNote !== undefined && typeof rawNote !== "string") {
+            sendJson(res, 400, { ok: false, error: "Note must be a string" }, SECURITY_HEADERS);
+            return true;
+          }
+          normalizedItems.push({
+            key: rawKey,
+            value: rawValue,
+            note: rawNote !== undefined ? sanitizeEnvSecretNote(rawNote) : "",
+          });
         }
 
         const resolvedCwd = await config.resolveAllowedPath(rawCwd, { mustExist: true, accessMode: "write" });
@@ -6702,34 +6876,71 @@ export function createUiRouter({
           existingEnv = await readFile(envPath, "utf8");
         }
 
-        const formatted = formatEnvSecretValue(rawValue);
-        const nextEnv = upsertDotEnvText(existingEnv, rawKey, formatted);
-        await writeFile(envPath, nextEnv.content, { encoding: "utf8", mode: 0o600 });
+        let workingContent = existingEnv;
+        const results = [];
+        let createdCount = 0;
+        let updatedCount = 0;
+        for (const item of normalizedItems) {
+          const formatted = formatEnvSecretValue(item.value);
+          const nextEnv = upsertDotEnvText(workingContent, item.key, formatted, item.note);
+          workingContent = nextEnv.content;
+          if (nextEnv.updated) updatedCount += 1;
+          else createdCount += 1;
+          results.push({ key: item.key, updated: nextEnv.updated });
+        }
+
+        await writeFile(envPath, workingContent, { encoding: "utf8", mode: 0o600 });
         await chmod(envPath, 0o600).catch(() => {});
 
         const gitignoreUpdated = await ensureGitignoreHasDotEnv(resolvedCwd);
-        await audit.record({
-          tool: "ui_env_secret_write",
-          cwd: resolvedCwd,
-          key: rawKey,
-          updated: nextEnv.updated,
-          gitignoreUpdated,
-          ok: true,
-          authKind: "ui-session",
-        });
-
-        sendJson(
-          res,
-          200,
-          {
-            ok: true,
-            key: rawKey,
-            envFile: ".env",
-            updated: nextEnv.updated,
+        if (isBatch) {
+          await audit.record({
+            tool: "ui_env_secret_write",
+            cwd: resolvedCwd,
+            keys: results.map((r) => r.key),
+            createdCount,
+            updatedCount,
             gitignoreUpdated,
-          },
-          SECURITY_HEADERS
-        );
+            ok: true,
+            authKind: "ui-session",
+          });
+          sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              envFile: ".env",
+              results,
+              createdCount,
+              updatedCount,
+              gitignoreUpdated,
+            },
+            SECURITY_HEADERS
+          );
+        } else {
+          const single = results[0];
+          await audit.record({
+            tool: "ui_env_secret_write",
+            cwd: resolvedCwd,
+            key: single.key,
+            updated: single.updated,
+            gitignoreUpdated,
+            ok: true,
+            authKind: "ui-session",
+          });
+          sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              key: single.key,
+              envFile: ".env",
+              updated: single.updated,
+              gitignoreUpdated,
+            },
+            SECURITY_HEADERS
+          );
+        }
       } catch (err) {
         sendJson(res, 403, { ok: false, error: err?.message || "Failed to save .env secret" }, SECURITY_HEADERS);
       }
