@@ -189,6 +189,31 @@ test("zero-dep boot recovery helpers classify missing modules, render >=13px UI,
     assert.ok(rad <= 3 || rad === 999, `Found border-radius > 3px in recovery HTML: ${m[0]}`);
   }
 
+  // 2b. Preview mode keeps >= 13px floor, expands logs by default, shows [ PREVIEW ], and hides fault retry button
+  const previewHtml = mainRecovery.buildZeroDepBootRecoveryHtml({
+    locale: "zh",
+    dark: true,
+    stage: "preview",
+    detail: "backend ok",
+    version: "0.2.10",
+    dataDir: "C:\\Users\\demo\\AppData\\Roaming\\local-mcp",
+    appDir: "C:\\Users\\demo\\AppData\\Local\\Programs\\LocalMCP\\resources\\app",
+    lkgPath: "C:\\Users\\demo\\AppData\\Local\\Programs\\LocalMCP.lkg",
+    cliRepairCmd: "irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex",
+    preview: true,
+  });
+  assert.match(previewHtml, /\[ PREVIEW \]/);
+  assert.match(previewHtml, /<details class="diag" open>/);
+  assert.match(previewHtml, /关闭预览/);
+  assert.doesNotMatch(previewHtml, /id="btnRetry"/);
+  for (const m of previewHtml.matchAll(/font-size\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*px/gi)) {
+    assert.ok(Number(m[1]) >= 13, `Found font-size < 13px in preview recovery HTML: ${m[0]}`);
+  }
+  for (const m of previewHtml.matchAll(/border-radius\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*px/gi)) {
+    const rad = Number(m[1]);
+    assert.ok(rad <= 3 || rad === 999, `Found border-radius > 3px in preview recovery HTML: ${m[0]}`);
+  }
+
   // 3. LKG backup discovery on Windows & macOS
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), "lmcp-rec-lkg-"));
   t.after(() => rm(tmpDir, { recursive: true, force: true }));

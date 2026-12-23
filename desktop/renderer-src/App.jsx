@@ -2,7 +2,6 @@ import brandIcon from "../../src/ui/public/icon.svg";
 import {
   buildReportIssueUrl,
   buildSanitizedDiagnostics,
-  resolveCommunityLink,
 } from "../../src/ui/public/about-feedback.js";
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -9106,9 +9105,6 @@ export default function App() {
                               </span>
                             )}
                           </div>
-                          <p className="truncate text-[13.5px] text-muted-foreground">
-                            {dCopy.about.tagline}
-                          </p>
                           <div className="flex flex-wrap items-center gap-2 font-mono text-[13px] text-muted-foreground">
                             <span
                               className="select-text"
@@ -9792,11 +9788,9 @@ export default function App() {
                   </div>
 
                   {/* Block 2.5: Minimal About & Feedback Card */}
+                  {/* Block 3: Links, Issue Report & Community */}
                   {(() => {
                     const fbCopy = getUiCopy(resolvedLang)?.workbench?.rooms || UI_COPY.workbench?.rooms || {};
-                    const fbCommunityUrl = resolveCommunityLink(
-                      state?.communityUrl || state?.settings?.communityUrl || ""
-                    );
                     const fbDiagText = buildSanitizedDiagnostics({
                       version: state.updateInfo?.currentVersion || state.version || "",
                       platform: "desktop",
@@ -9813,249 +9807,179 @@ export default function App() {
                     });
                     const fbIssueUrl = buildReportIssueUrl(fbDiagText);
                     return (
-                      <div
-                        className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]"
-                        data-about-feedback-card="1"
-                      >
+                      <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                         <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
                           <div className="flex min-w-0 items-baseline gap-2">
                             <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">
-                              [ FEEDBACK ]
+                              [ COMMUNITY ]
                             </span>
-                            <span className="min-w-0 truncate text-[14px] font-semibold text-foreground">
-                              {fbCopy.meAboutFeedbackTitle || "About & Feedback"}
+                            <span className="min-w-0 truncate whitespace-nowrap font-mono text-[13px] text-foreground/85">
+                              Tong Li (QuietPhoenix) · Apache-2.0
                             </span>
                           </div>
-                        </div>
-                        <div className="flex flex-col divide-y divide-border">
-                          <button
-                            type="button"
-                            data-action="about-copy-diagnostics"
-                            className="flex min-h-[46px] w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-muted/40"
-                            onClick={async () => {
-                              try {
-                                const result = await api.invoke("copyText", { text: fbDiagText });
-                                if (result?.ok) {
-                                  pushToast(fbCopy.meCopiedDiagnosticsToast || "Sanitized diagnostics copied");
-                                } else {
-                                  pushToast(fbCopy.meCopyDiagnosticsFailedToast || "Failed to copy diagnostics", true);
-                                }
-                              } catch (err) {
-                                pushToast(fbCopy.meCopyDiagnosticsFailedToast || "Failed to copy diagnostics", true);
-                              }
-                            }}
-                          >
-                            <Copy size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
-                            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                              <span className="truncate text-[14px] font-medium text-foreground">
-                                {fbCopy.meCopyDiagnosticsTitle || "Copy Diagnostics"}
-                              </span>
-                              <span className="truncate text-[13px] text-muted-foreground">
-                                {fbCopy.meCopyDiagnosticsSub || "Sanitized for AI troubleshooting"}
-                              </span>
-                            </span>
-                            <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
-                          </button>
                           <button
                             type="button"
                             data-action="about-report-issue"
-                            className="flex min-h-[46px] w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-muted/40"
+                            className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap font-mono text-[13px] text-muted-foreground transition-colors hover:text-foreground"
                             onClick={() => {
                               void api.invoke("openExternalUrl", { url: fbIssueUrl }).catch((err) => {
                                 pushToast(err?.message || String(err), true);
                               });
                             }}
                           >
-                            <ExternalLink size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
-                            <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-foreground">
-                              {fbCopy.meReportIssueTitle || "Report Issue"}
-                            </span>
-                            <ArrowUpRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
+                            <span>{fbCopy.meReportIssueTitle || "Report Issue"}</span>
+                            <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
                           </button>
-                          {fbCommunityUrl && (
-                            <button
-                              type="button"
-                              data-action="about-community"
-                              className="flex min-h-[46px] w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-muted/40"
-                              onClick={() => {
-                                void api.invoke("openExternalUrl", { url: fbCommunityUrl }).catch((err) => {
+                        </div>
+                        <div className="flex flex-col divide-y divide-border px-4">
+                          {[
+                            {
+                              key: "github",
+                              label: "GitHub",
+                              value: "ssesweb/local-mcp",
+                              actionLabel: "Star",
+                              actionTitle: dCopy.about.githubRepoTitle,
+                              actionStar: true,
+                              actionExternal: true,
+                              onAction: () =>
+                                api.invoke("openExternalUrl", {
+                                  url: "https://github.com/ssesweb/local-mcp",
+                                }),
+                              copyText: "https://github.com/ssesweb/local-mcp",
+                              copyToast: dCopy.connect.copiedUrl,
+                            },
+                            {
+                              key: "blog",
+                              label: dCopy.about.blogBtn,
+                              value: "www.quietphoenix.top",
+                              actionLabel: dCopy.community.openLinkBtn,
+                              actionExternal: true,
+                              onAction: () =>
+                                api.invoke("openExternalUrl", {
+                                  url: "https://www.quietphoenix.top",
+                                }),
+                              copyText: "https://www.quietphoenix.top",
+                              copyToast: dCopy.connect.copiedUrl,
+                            },
+                            {
+                              key: "x",
+                              label: "X",
+                              value: AUTHOR_X_HANDLE,
+                              actionLabel: dCopy.community.openLinkBtn,
+                              actionExternal: true,
+                              onAction: () => api.invoke("openExternalUrl", { url: AUTHOR_X_URL }),
+                              copyText: AUTHOR_X_URL,
+                              copyToast: dCopy.connect.copiedUrl,
+                            },
+                            {
+                              key: "qq",
+                              label: dCopy.about.qqGroupLabel,
+                              value: AUTHOR_QQ_GROUP,
+                              actionLabel: dCopy.about.scanJoinBtn,
+                              onAction: () => {
+                                setCommunityQrTab("qq");
+                                setManualCommunityOpen(true);
+                              },
+                              copyText: AUTHOR_QQ_GROUP,
+                              copyToast: dCopy.about.copiedQqToast.replace("{val}", AUTHOR_QQ_GROUP),
+                            },
+                            {
+                              key: "wechatAuthor",
+                              label: dCopy.about.wechatLabel,
+                              value: AUTHOR_WECHAT,
+                              actionLabel: dCopy.about.scanWechatBtn,
+                              onAction: () => {
+                                setCommunityQrTab("wechatAuthor");
+                                setManualCommunityOpen(true);
+                              },
+                              copyText: AUTHOR_WECHAT,
+                              copyToast: dCopy.about.copiedWechatToast.replace("{val}", AUTHOR_WECHAT),
+                            },
+                            {
+                              key: "wechatGroup",
+                              label: dCopy.about.wechatGroupLabel,
+                              value: WECHAT_GROUP_NAME,
+                              actionLabel: dCopy.about.scanJoinBtn,
+                              onAction: () => {
+                                setWechatQrSourceIdx((idx) =>
+                                  idx >= WECHAT_GROUP_QR_URLS.length ? 0 : idx
+                                );
+                                setCommunityQrTab("wechat");
+                                setManualCommunityOpen(true);
+                              },
+                              copyText: "",
+                              copyToast: "",
+                            },
+                            {
+                              key: "email",
+                              label: dCopy.about.emailLabel,
+                              value: getAuthorEmail(),
+                              actionLabel: dCopy.about.sendEmailBtn,
+                              onAction: async () => {
+                                try {
+                                  await api.invoke("openExternalUrl", {
+                                    url: `mailto:${getAuthorEmail()}`,
+                                  });
+                                } catch (err) {
                                   pushToast(err?.message || String(err), true);
-                                });
-                              }}
+                                }
+                              },
+                              copyText: getAuthorEmail(),
+                              copyToast: dCopy.about.copiedEmailToast,
+                            },
+                          ].map((row) => (
+                            <div
+                              key={row.key}
+                              className="grid h-11 grid-cols-[120px_minmax(0,1fr)_auto] items-center gap-3"
                             >
-                              <Users size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
-                              <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-foreground">
-                                {fbCopy.meCommunityTitle || "Community"}
+                              <span className="truncate text-[14px] text-foreground">{row.label}</span>
+                              <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
+                                {row.value}
                               </span>
-                              <ArrowUpRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
-                            </button>
-                          )}
+                              <div className="grid w-[166px] shrink-0 grid-cols-[128px_32px] items-center gap-1.5">
+                                {row.onAction && (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    className="w-[128px] gap-1 px-2"
+                                    title={row.actionTitle}
+                                    onClick={row.onAction}
+                                  >
+                                    {row.actionStar && (
+                                      <Star size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
+                                    )}
+                                    <span>{row.actionLabel}</span>
+                                    {row.actionExternal && (
+                                      <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
+                                    )}
+                                  </Button>
+                                )}
+                                {row.copyText && (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    aria-label={dCopy.about.copyBtn}
+                                    title={dCopy.about.copyBtn}
+                                    className="w-8 px-0"
+                                    onClick={async () => {
+                                      await api.invoke("copyText", { text: row.copyText });
+                                      pushToast(row.copyToast);
+                                    }}
+                                  >
+                                    <Copy size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       </div>
                     );
                   })()}
 
-                  {/* Block 3: Links & Community */}
-                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
-                    <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
-                      <div className="flex min-w-0 items-baseline gap-2">
-                        <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">
-                          [ COMMUNITY ]
-                        </span>
-                        <span className="min-w-0 truncate whitespace-nowrap font-mono text-[13px] text-foreground/85">
-                          Tong Li (QuietPhoenix) · Apache-2.0
-                        </span>
-                      </div>
-                    </div>
-                    <div className="flex flex-col divide-y divide-border px-4">
-                      {[
-                        {
-                          key: "github",
-                          label: "GitHub",
-                          value: "ssesweb/local-mcp",
-                          actionLabel: "Star",
-                          actionTitle: dCopy.about.githubRepoTitle,
-                          actionStar: true,
-                          actionExternal: true,
-                          onAction: () =>
-                            api.invoke("openExternalUrl", {
-                              url: "https://github.com/ssesweb/local-mcp",
-                            }),
-                          copyText: "https://github.com/ssesweb/local-mcp",
-                          copyToast: dCopy.connect.copiedUrl,
-                        },
-                        {
-                          key: "blog",
-                          label: dCopy.about.blogBtn,
-                          value: "www.quietphoenix.top",
-                          actionLabel: dCopy.community.openLinkBtn,
-                          actionExternal: true,
-                          onAction: () =>
-                            api.invoke("openExternalUrl", {
-                              url: "https://www.quietphoenix.top",
-                            }),
-                          copyText: "https://www.quietphoenix.top",
-                          copyToast: dCopy.connect.copiedUrl,
-                        },
-                        {
-                          key: "x",
-                          label: "X",
-                          value: AUTHOR_X_HANDLE,
-                          actionLabel: dCopy.community.openLinkBtn,
-                          actionExternal: true,
-                          onAction: () => api.invoke("openExternalUrl", { url: AUTHOR_X_URL }),
-                          copyText: AUTHOR_X_URL,
-                          copyToast: dCopy.connect.copiedUrl,
-                        },
-                        {
-                          key: "qq",
-                          label: dCopy.about.qqGroupLabel,
-                          value: AUTHOR_QQ_GROUP,
-                          actionLabel: dCopy.about.scanJoinBtn,
-                          onAction: () => {
-                            setCommunityQrTab("qq");
-                            setManualCommunityOpen(true);
-                          },
-                          copyText: AUTHOR_QQ_GROUP,
-                          copyToast: dCopy.about.copiedQqToast.replace("{val}", AUTHOR_QQ_GROUP),
-                        },
-                        {
-                          key: "wechatAuthor",
-                          label: dCopy.about.wechatLabel,
-                          value: AUTHOR_WECHAT,
-                          actionLabel: dCopy.about.scanWechatBtn,
-                          onAction: () => {
-                            setCommunityQrTab("wechatAuthor");
-                            setManualCommunityOpen(true);
-                          },
-                          copyText: AUTHOR_WECHAT,
-                          copyToast: dCopy.about.copiedWechatToast.replace("{val}", AUTHOR_WECHAT),
-                        },
-                        {
-                          key: "wechatGroup",
-                          label: dCopy.about.wechatGroupLabel,
-                          value: WECHAT_GROUP_NAME,
-                          actionLabel: dCopy.about.scanJoinBtn,
-                          onAction: () => {
-                            setWechatQrSourceIdx((idx) =>
-                              idx >= WECHAT_GROUP_QR_URLS.length ? 0 : idx
-                            );
-                            setCommunityQrTab("wechat");
-                            setManualCommunityOpen(true);
-                          },
-                          copyText: "",
-                          copyToast: "",
-                        },
-                        {
-                          key: "email",
-                          label: dCopy.about.emailLabel,
-                          value: getAuthorEmail(),
-                          actionLabel: dCopy.about.sendEmailBtn,
-                          onAction: async () => {
-                            try {
-                              await api.invoke("openExternalUrl", {
-                                url: `mailto:${getAuthorEmail()}`,
-                              });
-                            } catch (err) {
-                              pushToast(err?.message || String(err), true);
-                            }
-                          },
-                          copyText: getAuthorEmail(),
-                          copyToast: dCopy.about.copiedEmailToast,
-                        },
-                      ].map((row) => (
-                        <div
-                          key={row.key}
-                          className="grid h-11 grid-cols-[120px_minmax(0,1fr)_auto] items-center gap-3"
-                        >
-                          <span className="truncate text-[14px] text-foreground">{row.label}</span>
-                          <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
-                            {row.value}
-                          </span>
-                          <div className="grid w-[262px] shrink-0 grid-cols-[128px_128px] items-center gap-1.5">
-                            {row.onAction && (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="xs"
-                                className={
-                                  row.copyText
-                                    ? "w-[128px] gap-1 px-2"
-                                    : "col-start-2 w-[128px] gap-1 px-2"
-                                }
-                                title={row.actionTitle}
-                                onClick={row.onAction}
-                              >
-                                {row.actionStar && (
-                                  <Star size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
-                                )}
-                                <span>{row.actionLabel}</span>
-                                {row.actionExternal && (
-                                  <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
-                                )}
-                              </Button>
-                            )}
-                            {row.copyText && (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="xs"
-                                className="w-[128px] px-2"
-                                onClick={async () => {
-                                  await api.invoke("copyText", { text: row.copyText });
-                                  pushToast(row.copyToast);
-                                }}
-                              >
-                                {dCopy.about.copyBtn}
-                              </Button>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Block 4: Maintenance, Reset & Uninstall */}
+                  {/* Block 4: Maintenance, Recovery, Reset & Uninstall */}
                   <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
                       <div className="flex items-baseline gap-2.5">
@@ -10066,6 +9990,47 @@ export default function App() {
                       </div>
                     </div>
                     <div className="flex flex-col divide-y divide-border px-4">
+                      <div className="flex items-center justify-between gap-4 py-3">
+                        <span className="text-[14px] text-foreground">
+                          {dCopy.settings.recoveryCenterLabel}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            data-action="open-recovery-preview"
+                            className="w-[128px] px-2"
+                            disabled={resettingFactory || uninstallingApp}
+                            onClick={async () => {
+                              try {
+                                await api.invoke("openRecoveryPreview");
+                              } catch (err) {
+                                pushToast(err?.message || String(err), true);
+                              }
+                            }}
+                          >
+                            {dCopy.settings.openRecoveryBtn}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            data-action="open-data-dir"
+                            className="w-[128px] px-2"
+                            disabled={resettingFactory || uninstallingApp}
+                            onClick={async () => {
+                              try {
+                                await api.invoke("openDataDir");
+                              } catch (err) {
+                                pushToast(err?.message || String(err), true);
+                              }
+                            }}
+                          >
+                            {dCopy.settings.openDataDirBtn}
+                          </Button>
+                        </div>
+                      </div>
                       <div className="flex items-center justify-between gap-4 py-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.reloadUiLabel}</span>
                         <div className="flex shrink-0 items-center gap-1.5">
@@ -10354,9 +10319,11 @@ export default function App() {
             <div className="flex min-w-0 flex-1 items-center overflow-hidden">
               <StageCoord coordRef={coordRef} liteEffective={liteEffective} />
             </div>
-            <div className="flex shrink-0 items-center justify-center">
-              <PerfHud resetHint={dCopy.about.perfResetHint || "Click to reset 1% Low"} />
-            </div>
+            {state.mode === "dev" && (
+              <div className="flex shrink-0 items-center justify-center">
+                <PerfHud resetHint={dCopy.about.perfResetHint || "Click to reset 1% Low"} />
+              </div>
+            )}
             <span className="inline-flex min-w-0 shrink-0 items-center justify-end gap-1.5 whitespace-nowrap">
               {(() => {
                 const badge = view !== "about" ? resolveFooterUpdateBadge(state.updateInfo, state.settings, dCopy.nav) : null;

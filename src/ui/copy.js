@@ -3901,6 +3901,9 @@ const ZH_COPY = Object.freeze({
       uninstallConfirmBtn: "确认卸载",
       uninstallDevBlockedToast: "当前为源码开发目录，不支持应用内自卸载",
       uninstallStartedToast: "正在退出客户端并执行卸载...",
+      recoveryCenterLabel: "恢复救生艇",
+      openRecoveryBtn: "打开救生艇",
+      openDataDirBtn: "数据目录",
       cancelBtn: "取消",
     },
     community: {
@@ -6737,6 +6740,9 @@ const ZH_HANT_COPY = Object.freeze({
       uninstallConfirmBtn: "確認移除",
       uninstallDevBlockedToast: "目前為原始碼開發目錄，不支援應用內自動移除",
       uninstallStartedToast: "正在結束用戶端並執行移除安裝...",
+      recoveryCenterLabel: "恢復救生艇",
+      openRecoveryBtn: "開啟救生艇",
+      openDataDirBtn: "資料目錄",
       cancelBtn: "取消",
     },
     community: {
@@ -9573,6 +9579,9 @@ const EN_COPY = Object.freeze({
       uninstallConfirmBtn: "Confirm Uninstall",
       uninstallDevBlockedToast: "In-app uninstall is disabled when running from a source dev directory",
       uninstallStartedToast: "Exiting LocalMCP to run uninstaller...",
+      recoveryCenterLabel: "Recovery Lifeboat",
+      openRecoveryBtn: "Open Lifeboat",
+      openDataDirBtn: "Data Folder",
       cancelBtn: "Cancel",
     },
     community: {
@@ -12414,6 +12423,9 @@ const JA_COPY = Object.freeze({
       uninstallConfirmBtn: "削除を実行",
       uninstallDevBlockedToast: "開発ソースディレクトリ実行中はアプリ内アンインストールできません",
       uninstallStartedToast: "終了してアンインストーラーを起動しています...",
+      recoveryCenterLabel: "復旧コンソール",
+      openRecoveryBtn: "復旧画面を開く",
+      openDataDirBtn: "データフォルダ",
       cancelBtn: "キャンセル",
     },
     community: {
@@ -15250,6 +15262,9 @@ const ES_COPY = Object.freeze({
       uninstallConfirmBtn: "Desinstalar",
       uninstallDevBlockedToast: "Desactivado en carpeta de código fuente",
       uninstallStartedToast: "Cerrando LocalMCP para desinstalar...",
+      recoveryCenterLabel: "Recuperación",
+      openRecoveryBtn: "Abrir rescate",
+      openDataDirBtn: "Carpeta datos",
       cancelBtn: "Cancelar",
     },
     community: {
@@ -18086,6 +18101,9 @@ const KO_COPY = Object.freeze({
       uninstallConfirmBtn: "삭제 확인",
       uninstallDevBlockedToast: "소스 개발 폴더에서는 앱 내 삭제가 비활성화됩니다",
       uninstallStartedToast: "삭제를 위해 LocalMCP를 종료합니다...",
+      recoveryCenterLabel: "복구 콘솔",
+      openRecoveryBtn: "복구 열기",
+      openDataDirBtn: "데이터 폴더",
       cancelBtn: "취소",
     },
     community: {
@@ -20922,6 +20940,9 @@ const FR_COPY = Object.freeze({
       uninstallConfirmBtn: "Désinstaller",
       uninstallDevBlockedToast: "Désactivé depuis un dossier source",
       uninstallStartedToast: "Fermeture de LocalMCP pour désinstaller...",
+      recoveryCenterLabel: "Récupération",
+      openRecoveryBtn: "Ouvrir secours",
+      openDataDirBtn: "Dossier données",
       cancelBtn: "Annuler",
     },
     community: {
@@ -23758,6 +23779,9 @@ const DE_COPY = Object.freeze({
       uninstallConfirmBtn: "Deinstallieren",
       uninstallDevBlockedToast: "Im Entwicklungsverzeichnis deaktiviert",
       uninstallStartedToast: "Beende LocalMCP zur Deinstallation...",
+      recoveryCenterLabel: "Notfall-Wiederherstellung",
+      openRecoveryBtn: "Öffnen",
+      openDataDirBtn: "Datenordner",
       cancelBtn: "Abbrechen",
     },
     community: {
@@ -26594,6 +26618,9 @@ const PT_COPY = Object.freeze({
       uninstallConfirmBtn: "Desinstalar",
       uninstallDevBlockedToast: "Desativado em pasta de código-fonte",
       uninstallStartedToast: "Fechando LocalMCP para desinstalar...",
+      recoveryCenterLabel: "Recuperação",
+      openRecoveryBtn: "Abrir resgate",
+      openDataDirBtn: "Pasta de dados",
       cancelBtn: "Cancelar",
     },
     community: {

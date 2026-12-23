@@ -813,6 +813,12 @@ function buildZeroDepRecoveryCopy(locale) {
       statusRollback: "正在恢復上一正常版本，完成後將自動重啟...",
       copiedCli: "已複製終端機重裝指令，貼上 Enter 即可覆蓋重裝。",
       copiedAgent: "已複製 AI 診斷包，可直接貼上給 AI 排查。",
+      previewStatusTag: "[ PREVIEW ]",
+      previewHeading: "LocalMCP · 恢復救生艇（預覽）",
+      previewSummary: "唯讀觀察模式：目前路徑、啟動恢復日誌與近期後端日誌均展開在下方，關閉不會中斷連線。",
+      btnClosePreview: "關閉預覽",
+      previewConfirmReinstall: "確定從預覽頁啟動下載並覆蓋重裝？完成後會自動重啟用戶端。",
+      previewConfirmRollback: "確定從預覽頁回退到上一正常版本並重啟用戶端？",
     },
     ja: {
       windowTitle: "LocalMCP · 起動リカバリ",
@@ -836,6 +842,12 @@ function buildZeroDepRecoveryCopy(locale) {
       statusRollback: "正常バージョンへ復元中。完了後に再起動します...",
       copiedCli: "修復コマンドをコピーしました。",
       copiedAgent: "AI 診断情報をコピーしました。",
+      previewStatusTag: "[ PREVIEW ]",
+      previewHeading: "LocalMCP · 復旧コンソール（プレビュー）",
+      previewSummary: "現在のパス・起動復旧ログ・最新バックエンドログを下部に表示しています。閉じても接続は維持されます。",
+      btnClosePreview: "プレビューを閉じる",
+      previewConfirmReinstall: "プレビュー画面からダウンロード修復を開始して再起動しますか？",
+      previewConfirmRollback: "プレビュー画面から前バージョンへ復元して再起動しますか？",
     },
     en: {
       windowTitle: "LocalMCP · Startup Recovery",
@@ -859,6 +871,12 @@ function buildZeroDepRecoveryCopy(locale) {
       statusRollback: "Restoring previous build. Reopening automatically...",
       copiedCli: "Copied terminal reinstall command.",
       copiedAgent: "Copied diagnostics for AI assistant.",
+      previewStatusTag: "[ PREVIEW ]",
+      previewHeading: "LocalMCP · Recovery Lifeboat (Preview)",
+      previewSummary: "Live diagnostics preview showing paths, boot-recovery log, and recent backend logs. Closing keeps the app online.",
+      btnClosePreview: "Close Preview",
+      previewConfirmReinstall: "Start downloading and repairing the app from preview? This will restart LocalMCP.",
+      previewConfirmRollback: "Rollback to the previous working build from preview? This will restart LocalMCP.",
     },
     es: {
       windowTitle: "LocalMCP · Recuperación",
@@ -882,6 +900,12 @@ function buildZeroDepRecoveryCopy(locale) {
       statusRollback: "Restaurando versión anterior...",
       copiedCli: "Comando copiado.",
       copiedAgent: "Diagnóstico para IA copiado.",
+      previewStatusTag: "[ PREVIEW ]",
+      previewHeading: "LocalMCP · Rescate (Vista previa)",
+      previewSummary: "Vista previa en vivo con rutas, registro de arranque y backend. Cerrar no desconecta la app.",
+      btnClosePreview: "Cerrar vista previa",
+      previewConfirmReinstall: "¿Iniciar descarga y reparación desde la vista previa? LocalMCP se reiniciará.",
+      previewConfirmRollback: "¿Restaurar la versión anterior desde la vista previa? LocalMCP se reiniciará.",
     },
     ko: {
       windowTitle: "LocalMCP · 시작 복구",
@@ -905,6 +929,12 @@ function buildZeroDepRecoveryCopy(locale) {
       statusRollback: "이전 빌드로 복원 중...",
       copiedCli: "터미널 재설치 명령어를 복사했습니다.",
       copiedAgent: "AI 진단 정보를 복사했습니다.",
+      previewStatusTag: "[ PREVIEW ]",
+      previewHeading: "LocalMCP · 복구 콘솔 (미리보기)",
+      previewSummary: "실시간 경로, 부팅 복구 로그 및 최근 백엔드 로그를 아래에 표시합니다. 닫아도 연결은 유지됩니다.",
+      btnClosePreview: "미리보기 닫기",
+      previewConfirmReinstall: "미리보기에서 다운로드 복구를 시작하고 재시작할까요?",
+      previewConfirmRollback: "미리보기에서 이전 정상 버전으로 복원하고 재시작할까요?",
     },
     fr: {
       windowTitle: "LocalMCP · Récupération",
@@ -928,6 +958,12 @@ function buildZeroDepRecoveryCopy(locale) {
       statusRollback: "Restauration précédente...",
       copiedCli: "Commande copiée.",
       copiedAgent: "Diagnostics IA copiés.",
+      previewStatusTag: "[ PREVIEW ]",
+      previewHeading: "LocalMCP · Secours (Aperçu)",
+      previewSummary: "Aperçu en direct des chemins, du journal de démarrage et du backend. Fermer garde la connexion active.",
+      btnClosePreview: "Fermer l'aperçu",
+      previewConfirmReinstall: "Lancer le téléchargement et la réparation depuis l'aperçu ? LocalMCP va redémarrer.",
+      previewConfirmRollback: "Revenir à la version précédente depuis l'aperçu ? LocalMCP va redémarrer.",
     },
     de: {
       windowTitle: "LocalMCP · Start-Wiederherstellung",
@@ -951,6 +987,12 @@ function buildZeroDepRecoveryCopy(locale) {
       statusRollback: "Vorherige Version wird hergestellt...",
       copiedCli: "Terminalbefehl kopiert.",
       copiedAgent: "Diagnose für KI kopiert.",
+      previewStatusTag: "[ PREVIEW ]",
+      previewHeading: "LocalMCP · Notfall-Wiederherstellung (Vorschau)",
+      previewSummary: "Live-Vorschau mit Pfaden, Start-Log und Backend-Logs. Schließen trennt die Verbindung nicht.",
+      btnClosePreview: "Vorschau schließen",
+      previewConfirmReinstall: "Download und Reparatur aus der Vorschau starten? LocalMCP wird neu gestartet.",
+      previewConfirmRollback: "Auf die vorherige Version zurücksetzen? LocalMCP wird neu gestartet.",
     },
     pt: {
       windowTitle: "LocalMCP · Recuperação",
@@ -974,6 +1016,12 @@ function buildZeroDepRecoveryCopy(locale) {
       statusRollback: "Restaurando versão anterior...",
       copiedCli: "Comando copiado.",
       copiedAgent: "Diagnóstico para IA copiado.",
+      previewStatusTag: "[ PREVIEW ]",
+      previewHeading: "LocalMCP · Resgate (Pré-visualização)",
+      previewSummary: "Pré-visualização ao vivo de caminhos, log de inicialização e backend. Fechar mantém a conexão ativa.",
+      btnClosePreview: "Fechar prévia",
+      previewConfirmReinstall: "Iniciar download e reparo pela prévia? O LocalMCP será reiniciado.",
+      previewConfirmRollback: "Restaurar a versão anterior pela prévia? O LocalMCP será reiniciado.",
     },
     zh: {
       windowTitle: "LocalMCP · 启动恢复",
@@ -997,6 +1045,12 @@ function buildZeroDepRecoveryCopy(locale) {
       statusRollback: "正在恢复上一正常版本，完成后将自动重启...",
       copiedCli: "已复制终端重装命令，粘贴回车即可覆盖重装。",
       copiedAgent: "已复制 AI 诊断包，可直接粘贴给 AI 排查。",
+      previewStatusTag: "[ PREVIEW ]",
+      previewHeading: "LocalMCP · 恢复救生艇（预览）",
+      previewSummary: "只读观察模式：当前路径、启动恢复日志与近期后端日志均已展开，关闭不会中断连接。",
+      btnClosePreview: "关闭预览",
+      previewConfirmReinstall: "确认从预览页下载并覆盖重装？完成后将自动重启客户端。",
+      previewConfirmRollback: "确认从预览页回退到上一正常版本并重启客户端？",
     },
   };
   return TABLE[loc] || TABLE.zh;
@@ -1077,6 +1131,7 @@ function buildZeroDepBootRecoveryHtml({
   cliRepairCmd = "",
   releaseUrl = RECOVERY_RELEASE_PAGE,
   agentPrompt = "",
+  preview = false,
 }) {
   const c = buildZeroDepRecoveryCopy(locale);
   const esc = (s) =>
@@ -1116,10 +1171,11 @@ function buildZeroDepBootRecoveryHtml({
     agentPrompt,
     hasLkg: Boolean(lkgPath),
     isDevRepo: Boolean(isDevRepo),
+    preview: Boolean(preview),
   }).replace(/</g, "\\u003c");
 
   const diagText = [
-    `LocalMCP Boot Recovery Diagnostics`,
+    preview ? "LocalMCP Recovery Diagnostics (Preview)" : "LocalMCP Boot Recovery Diagnostics",
     `Stage: ${stage}`,
     `Version: ${version}`,
     `Platform: ${process.platform} ${process.arch} (Electron ${process.versions.electron || "?"}, Node ${process.versions.node || "?"})`,
@@ -1128,14 +1184,27 @@ function buildZeroDepBootRecoveryHtml({
     logPath ? `Recovery Log: ${logPath}` : "",
     lkgPath ? `LKG Backup: ${lkgPath}` : "",
     "",
-    "--- Error ---",
+    preview ? "--- Diagnostics & Logs ---" : "--- Error ---",
     detail,
   ]
     .filter(Boolean)
     .join("\n");
 
   const hasLkg = Boolean(lkgPath);
-  const topRowHtml = hasLkg
+  const topRowHtml = preview
+    ? hasLkg
+      ? `
+      <button id="btnReinstall" class="btn primary" onclick="doReinstall()">${iconSvg('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>')}<span>${esc(c.btnReinstall)}</span></button>
+      <button id="btnRollback" class="btn" onclick="doRollback()">${iconSvg('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>')}<span>${esc(c.btnRollback)}</span></button>
+      <button id="btnRelease" class="btn" onclick="doOpenRelease()">${iconSvg('<path d="M7 7h10v10"/><path d="M7 17 17 7"/>')}<span>${esc(c.btnRelease)}</span></button>
+      <button id="btnQuit" class="btn" onclick="doQuit()">${iconSvg('<line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/>')}<span>${esc(c.btnClosePreview)}</span></button>
+    `
+      : `
+      <button id="btnReinstall" class="btn primary span-2" onclick="doReinstall()">${iconSvg('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>')}<span>${esc(c.btnReinstall)}</span></button>
+      <button id="btnRelease" class="btn" onclick="doOpenRelease()">${iconSvg('<path d="M7 7h10v10"/><path d="M7 17 17 7"/>')}<span>${esc(c.btnRelease)}</span></button>
+      <button id="btnQuit" class="btn" onclick="doQuit()">${iconSvg('<line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/>')}<span>${esc(c.btnClosePreview)}</span></button>
+    `
+    : hasLkg
     ? `
       <button id="btnReinstall" class="btn primary" onclick="doReinstall()">${iconSvg('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>')}<span>${esc(c.btnReinstall)}</span></button>
       <button id="btnRollback" class="btn" onclick="doRollback()">${iconSvg('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>')}<span>${esc(c.btnRollback)}</span></button>
@@ -1204,7 +1273,7 @@ function buildZeroDepBootRecoveryHtml({
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    color: ${faultFg};
+    color: ${preview ? safeFg : faultFg};
     font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
@@ -1212,7 +1281,7 @@ function buildZeroDepBootRecoveryHtml({
     width: 6px;
     height: 6px;
     border-radius: 999px;
-    background: ${faultFg};
+    background: ${preview ? safeFg : faultFg};
   }
   .stage {
     flex: 1;
@@ -1449,7 +1518,7 @@ function buildZeroDepBootRecoveryHtml({
       <span>LocalMCP</span>
       <span class="sys-code">${sysCode}</span>
     </div>
-    <div class="fault-pill"><span class="fault-dot"></span><span>${esc(c.statusTag)}</span></div>
+    <div class="fault-pill"><span class="fault-dot"></span><span>${esc(preview ? c.previewStatusTag : c.statusTag)}</span></div>
   </header>
 
   <main class="stage">
@@ -1460,10 +1529,10 @@ function buildZeroDepBootRecoveryHtml({
       </div>
 
       <div class="hero">
-        <div class="hero-icon">${iconSvg('<path d="M12 9v4"/><path d="M12 17h.01"/><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>', 20, accentText, 1.75)}</div>
+        <div class="hero-icon">${iconSvg(preview ? '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/>' : '<path d="M12 9v4"/><path d="M12 17h.01"/><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>', 20, accentText, 1.75)}</div>
         <div class="hero-copy">
-          <h1>${esc(c.heading)}</h1>
-          <p class="summary" id="errorSummary">${esc(summary)}</p>
+          <h1>${esc(preview ? c.previewHeading : c.heading)}</h1>
+          <p class="summary" id="errorSummary">${esc(preview ? (summary || c.previewSummary) : summary)}</p>
         </div>
       </div>
 
@@ -1477,11 +1546,11 @@ function buildZeroDepBootRecoveryHtml({
 
       <div class="actions-wrap">
         <div class="action-grid">${topRowHtml}</div>
-        <div class="action-grid">
+        <div class="action-grid"${preview ? ' style="grid-template-columns: repeat(3, minmax(0, 1fr));"' : ""}>
           <button id="btnCopyCli" class="btn" onclick="doCopyCli()">${iconSvg('<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>')}<span>${esc(c.btnCopyCli)}</span></button>
           <button id="btnCopyAgent" class="btn" onclick="doCopyAgent()">${iconSvg('<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>')}<span>${esc(c.btnCopyAgent)}</span></button>
           <button id="btnOpenDir" class="btn" onclick="doOpenDir()">${iconSvg('<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>')}<span>${esc(c.btnOpenDir)}</span></button>
-          <button id="btnQuit" class="btn" onclick="doQuit()">${iconSvg('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>')}<span>${esc(c.btnQuit)}</span></button>
+          ${preview ? "" : `<button id="btnQuit" class="btn" onclick="doQuit()">${iconSvg('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>')}<span>${esc(c.btnQuit)}</span></button>`}
         </div>
       </div>
 
@@ -1495,21 +1564,21 @@ function buildZeroDepBootRecoveryHtml({
       <div id="statusMsg"></div>
     </section>
 
-    <details class="diag">
+    <details class="diag"${preview ? " open" : ""}>
       <summary>
         <span>[ SYS // LOGS ] ${esc(c.detailsSummary)}</span>
         ${iconSvg('<path d="m6 9 6 6 6-6"/>', 14, muted, 1.75)}
       </summary>
       <div class="diag-body">
         <div class="cli-box">${esc(cliRepairCmd)}</div>
-        <textarea id="diagLog" readonly>${esc(diagText)}</textarea>
+        <textarea id="diagLog" readonly${preview ? ' style="height: 220px;"' : ""}>${esc(diagText)}</textarea>
       </div>
     </details>
   </main>
 
   <footer class="footer">
     <span>STAGE // ${esc(stage)}</span>
-    <span>v${esc(version)} · ZERO-DEP RECOVERY</span>
+    <span>v${esc(version)} · ${preview ? "RECOVERY PREVIEW" : "ZERO-DEP RECOVERY"}</span>
   </footer>
 </div>
 <script>
@@ -1557,22 +1626,33 @@ if (api && typeof api.onProgress === "function") {
 
 async function doReinstall() {
   setBusy(true);
-  progWrap.classList.add("active");
-  progLabel.textContent = DATA.copy.statusChecking;
-  progPct.textContent = "5%";
-  progBar.style.width = "5%";
-  setTip(DATA.copy.statusChecking);
+  if (!DATA.preview) {
+    progWrap.classList.add("active");
+    progLabel.textContent = DATA.copy.statusChecking;
+    progPct.textContent = "5%";
+    progBar.style.width = "5%";
+    setTip(DATA.copy.statusChecking);
+  }
   try {
     const res = await api.invoke("forceReinstall");
+    if (res && res.cancelled) {
+      progWrap.classList.remove("active");
+      setBusy(false);
+      setTip("");
+      return;
+    }
     if (res && res.ok) {
+      progWrap.classList.add("active");
       progPct.textContent = "100%";
       progBar.style.width = "100%";
       setTip(DATA.copy.statusInstalling);
     } else {
+      progWrap.classList.remove("active");
       setBusy(false);
       setTip((res && res.message) || "Failed");
     }
   } catch (err) {
+    progWrap.classList.remove("active");
     setBusy(false);
     setTip(String(err && err.message ? err.message : err));
   }
@@ -1580,9 +1660,14 @@ async function doReinstall() {
 
 async function doRollback() {
   setBusy(true);
-  setTip(DATA.copy.statusRollback);
+  if (!DATA.preview) setTip(DATA.copy.statusRollback);
   try {
     const res = await api.invoke("rollbackLkg");
+    if (res && res.cancelled) {
+      setBusy(false);
+      setTip("");
+      return;
+    }
     if (!res || !res.ok) {
       setBusy(false);
       setTip((res && res.message) || "Rollback failed");
@@ -3732,6 +3817,200 @@ class McpDesktopApplication {
     };
   }
 
+  openRecoveryPreviewWindow() {
+    if (this.recoveryPreviewWin && !this.recoveryPreviewWin.isDestroyed()) {
+      this.recoveryPreviewWin.show();
+      this.recoveryPreviewWin.focus();
+      return { ok: true, reused: true };
+    }
+    const dataDir = this.runtimePaths.dataDir;
+    const locale = normalizeRecoveryLocale(this.runtime?.settings?.language) || detectBootRecoveryLocale(dataDir);
+    const copy = buildZeroDepRecoveryCopy(locale);
+    const dark = this.isEffectiveDark();
+    const version = this.runtime?.appVersion || readEarlyRecoveryAppVersion();
+    const lkgPath = findZeroDepLkgBackup({
+      execPath: process.execPath,
+      isPortable: IS_PORTABLE_MODE,
+      platform: process.platform,
+    });
+    const cliRepairCmd = this.buildCliRepairCommand();
+    const logPath = path.join(dataDir, ".mcp-logs", "boot-recovery.log");
+    let bootLogTail = "";
+    try {
+      if (fs.existsSync(logPath)) {
+        const raw = fs.readFileSync(logPath, "utf8");
+        const lines = raw.split(/\r?\n/).slice(-60).join("\n").trim();
+        if (lines) bootLogTail = lines.slice(-4096);
+      }
+    } catch {}
+    const baseReport = this.buildDiagnosticReport("");
+    const detail = bootLogTail
+      ? `${baseReport}\n\n--- boot-recovery.log (tail) ---\n${bootLogTail}`
+      : `${baseReport}\n\n--- boot-recovery.log ---\n(none)`;
+    const ctx = this.buildRecoveryContext(bootLogTail ? "Previewing live recovery console" : "");
+    const html = buildZeroDepBootRecoveryHtml({
+      locale,
+      dark,
+      stage: "preview",
+      summary: copy.previewSummary,
+      detail,
+      version,
+      dataDir,
+      appDir: APP_DIR,
+      logPath: fs.existsSync(logPath) ? logPath : "",
+      lkgPath,
+      isDevRepo: IS_DEV_REPO,
+      cliRepairCmd,
+      releaseUrl: RECOVERY_RELEASE_PAGE,
+      agentPrompt: ctx.agentPrompt,
+      preview: true,
+    });
+
+    const preloadDir = path.join(os.tmpdir(), "localmcp-recovery");
+    fs.mkdirSync(preloadDir, { recursive: true });
+    const stamp = `preview-${process.pid}-${Date.now()}`;
+    const preloadFile = path.join(preloadDir, `recovery-preview-preload-${stamp}.cjs`);
+    const htmlFile = path.join(preloadDir, `recovery-preview-ui-${stamp}.html`);
+    fs.writeFileSync(
+      preloadFile,
+      [
+        '"use strict";',
+        'const { contextBridge, ipcRenderer } = require("electron");',
+        'contextBridge.exposeInMainWorld("localmcpRecovery", {',
+        '  invoke: (action, payload) => ipcRenderer.invoke("localmcp-recovery-preview:action", { action, payload }),',
+        '  onProgress: (cb) => {',
+        '    if (typeof cb !== "function") return () => {};',
+        '    const fn = (_e, data) => cb(data);',
+        '    ipcRenderer.on("localmcp-recovery-preview:progress", fn);',
+        '    return () => ipcRenderer.removeListener("localmcp-recovery-preview:progress", fn);',
+        "  },",
+        "});",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+    fs.writeFileSync(htmlFile, html, "utf8");
+
+    try {
+      ipcMain.removeHandler("localmcp-recovery-preview:action");
+    } catch {}
+    let previewWin = null;
+    ipcMain.handle("localmcp-recovery-preview:action", async (_event, req) => {
+      const action = String(req?.action || "");
+      const payload = req?.payload || {};
+      switch (action) {
+        case "forceReinstall": {
+          const confirm = await dialog.showMessageBox(previewWin && !previewWin.isDestroyed() ? previewWin : undefined, {
+            type: "warning",
+            buttons: [copy.btnClosePreview, copy.btnReinstall],
+            defaultId: 0,
+            cancelId: 0,
+            message: copy.previewConfirmReinstall,
+          });
+          if (confirm.response !== 1) return { ok: false, cancelled: true, message: "" };
+          const res = await performZeroDepForceReinstall({
+            dataDir,
+            onProgress: (info) => {
+              if (previewWin && !previewWin.isDestroyed()) {
+                previewWin.webContents.send("localmcp-recovery-preview:progress", info);
+              }
+            },
+          });
+          if (res?.ok && res?.launched) {
+            setTimeout(() => {
+              this.quitting = true;
+              this.disposedDone = true;
+              void this.runtime.dispose().finally(() => app.exit(0));
+            }, 250);
+          }
+          return res;
+        }
+        case "rollbackLkg": {
+          if (!lkgPath) return { ok: false, message: "No LKG backup found." };
+          const confirm = await dialog.showMessageBox(previewWin && !previewWin.isDestroyed() ? previewWin : undefined, {
+            type: "warning",
+            buttons: [copy.btnClosePreview, copy.btnRollback],
+            defaultId: 0,
+            cancelId: 0,
+            message: copy.previewConfirmRollback,
+          });
+          if (confirm.response !== 1) return { ok: false, cancelled: true, message: "" };
+          const res = performZeroDepLkgRollback({ lkgPath });
+          if (res?.ok && res?.launched) {
+            setTimeout(() => {
+              this.quitting = true;
+              this.disposedDone = true;
+              void this.runtime.dispose().finally(() => app.exit(0));
+            }, 250);
+          }
+          return res;
+        }
+        case "openRelease":
+          await shell.openExternal(RECOVERY_RELEASE_PAGE);
+          return { ok: true };
+        case "copyText":
+          clipboard.writeText(String(payload?.text || ""));
+          return { ok: true };
+        case "openDataDir":
+          fs.mkdirSync(dataDir, { recursive: true });
+          await shell.openPath(dataDir);
+          return { ok: true };
+        case "retryLaunch":
+        case "quit":
+          if (previewWin && !previewWin.isDestroyed()) previewWin.close();
+          return { ok: true };
+        default:
+          return { ok: false, message: `Unknown preview recovery action: ${action}` };
+      }
+    });
+
+    let recoveryIcon;
+    try {
+      const icoPath = path.join(__dirname, "..", "src", "ui", "public", "favicon.ico");
+      if (nativeImage?.createFromPath && fs.existsSync(icoPath)) {
+        const loaded = nativeImage.createFromPath(icoPath);
+        if (loaded && !loaded.isEmpty()) recoveryIcon = loaded;
+      }
+    } catch {}
+    previewWin = new BrowserWindow({
+      title: copy.previewHeading,
+      ...(recoveryIcon ? { icon: recoveryIcon } : {}),
+      width: 780,
+      height: 700,
+      minWidth: 640,
+      minHeight: 540,
+      autoHideMenuBar: true,
+      backgroundColor: dark ? "#111110" : "#f5f4f1",
+      webPreferences: {
+        preload: preloadFile,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+        spellcheck: false,
+      },
+    });
+    this.recoveryPreviewWin = previewWin;
+    previewWin.webContents.setWindowOpenHandler(({ url }) => {
+      if (isSafeExternalUrl(url)) void shell.openExternal(url);
+      return { action: "deny" };
+    });
+    previewWin.on("closed", () => {
+      if (this.recoveryPreviewWin === previewWin) {
+        this.recoveryPreviewWin = null;
+      }
+      try {
+        ipcMain.removeHandler("localmcp-recovery-preview:action");
+      } catch {}
+      for (const fp of [preloadFile, htmlFile]) {
+        try {
+          if (fs.existsSync(fp)) fs.unlinkSync(fp);
+        } catch {}
+      }
+    });
+    void previewWin.loadFile(htmlFile);
+    return { ok: true };
+  }
+
   loadRecoveryPage(win, reason = "") {
     if (!win || win.isDestroyed()) return;
     const ctx = this.buildRecoveryContext(reason);
@@ -5654,6 +5933,8 @@ async function doOpenDir(){
         case "openDataDir":
           await shell.openPath(this.runtimePaths.dataDir);
           return { ok: true };
+        case "openRecoveryPreview":
+          return this.openRecoveryPreviewWindow();
         case "reloadMainWindow":
           if (this.win && !this.win.isDestroyed()) {
             this.loadMainWindowEntry(this.win);
