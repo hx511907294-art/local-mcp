@@ -3901,7 +3901,8 @@ function stopBotDraftSessionPoll() {
   botDraftPollTimer = null;
 }
 
-function focusComposerInputSoon() {
+function focusComposerInputSoon({ allowPhone = false } = {}) {
+  if (!allowPhone && isPhoneViewport()) return;
   const runFocus = () => {
     const inp = document.getElementById("composer-input");
     if (!inp || inp.disabled) return;
@@ -13119,6 +13120,7 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
     detailPane.dataset.sessionId = state.activeRoomId ? "" : state.activeDetail?.id || "";
     detailPane.dataset.deviceId = state.activeRoomId ? "" : nextDetailDevId;
     detailPane.dataset.roomId = state.activeRoomId || "";
+    syncBotAvatarHosts(detailPane);
     patchLoadingBarsOnly();
     const composerEl = document.getElementById("composer-input") || document.getElementById("room-composer-input");
     if (composerEl) autoResizeComposer(composerEl);
@@ -21010,7 +21012,7 @@ function renderTimelineMarkup(detail) {
       seedName: bot.name || detail.botName || detail.botId,
       state: botState,
       size: 56,
-      followPointer: true,
+      followPointer: !isPhoneViewport(),
       showStateDot: true,
       copy: c,
     });
@@ -27307,6 +27309,7 @@ function patchTimelineIncremental(
       ? getSessionReadingAnchor(detail.id)
       : null;
     timelineEl.innerHTML = renderTimelineMarkup(detail);
+    syncBotAvatarHosts(timelineEl);
     timelineEl.dataset.renderedSig = computeTimelineSignature(detail);
     timelineEl.dataset.turnsSig = computeTurnsSignature(detail);
     observeTimelineResize(timelineEl);
@@ -34910,7 +34913,7 @@ document.addEventListener("click", async (e) => {
       comp.value = state.draftBySession.get(sid) || "";
       autoResizeComposer(comp);
     }
-    focusComposerInputSoon();
+    focusComposerInputSoon({ allowPhone: true });
     return;
   }
 

@@ -330,8 +330,10 @@ test("external bot chat header, empty stage, and composer never fall back to loc
     const renderEngineIconMarkup = (eng) => \`<i data-engine="\${eng}"></i>\`;
     const resolveAvatarStateFromRuntime = ({ bot }) => bot?.avatarState || "idle";
     const resolveBotStateLabel = (st) => (st === "idle" ? "空闲" : st);
-    const renderBotAvatarMarkup = () => "<span class='av'></span>";
+    const avatarCalls = [];
+    const renderBotAvatarMarkup = (opts) => { avatarCalls.push(opts); return "<span class='av'></span>"; };
     const isRemoteDeviceSelected = () => false;
+    const isPhoneViewport = () => Boolean(state.phoneViewport);
     const isDraftSessionDetail = () => false;
     const resolveComposerModelState = () => ({ hasModels: true, showEffort: true, triggerText: "Gemini Helium (XHigh)", activeModelLabel: "Gemini Helium", effectiveEffort: "XHigh" });
     const effortDisplayLabel = (v) => String(v || "");
@@ -355,7 +357,7 @@ test("external bot chat header, empty stage, and composer never fall back to loc
     ${modelSelectorSrc}
     ${timelineSrc}
     ${headerSrc}
-    return { state, isExternalBotDetail, buildBotDraftSessionDetail, renderComposerModelPopoverMarkup, renderComposerModelSelectorsMarkup, renderTimelineMarkup, renderDetailHeaderInnerMarkup };
+    return { state, avatarCalls, isExternalBotDetail, buildBotDraftSessionDetail, renderComposerModelPopoverMarkup, renderComposerModelSelectorsMarkup, renderTimelineMarkup, renderDetailHeaderInnerMarkup };
     `
   );
 
@@ -394,10 +396,17 @@ test("external bot chat header, empty stage, and composer never fall back to loc
   assert.match(localHeader, /data-action="edit-bot"/);
 
   // Empty external bot stage shows External Bot subtitle, never Antigravity
+  ui.avatarCalls.length = 0;
+  ui.state.phoneViewport = false;
   const extEmpty = ui.renderTimelineMarkup(extDetail);
   assert.doesNotMatch(extEmpty, /Antigravity/i);
   assert.match(extEmpty, /外部 Bot/);
   assert.match(extEmpty, /draft-bot-stage/);
+  assert.equal(ui.avatarCalls.at(-1)?.followPointer, true);
+  ui.state.phoneViewport = true;
+  ui.renderTimelineMarkup(extDetail);
+  assert.equal(ui.avatarCalls.at(-1)?.followPointer, false);
+  ui.state.phoneViewport = false;
 
   // Non-empty external bot timeline renders actual messages instead of empty draft stage
   const extWithMsg = {
@@ -412,6 +421,12 @@ test("external bot chat header, empty stage, and composer never fall back to loc
   // Source guards for patchTimelineIncremental transitions
   assert.match(appCode, /inner\.classList\.contains\("draft-session-stage"\)/);
   assert.match(appCode, /existingEl\.dataset\.deliveryNotice/);
+  // Mobile perf guards: skip auto-opening keyboard on phone, disable pointer tracking, prune detached bot avatars
+  assert.match(appCode, /function focusComposerInputSoon\(\{\s*allowPhone\s*=\s*false\s*\}\s*=\s*\{\}\)\s*\{\s*if\s*\(!allowPhone\s*&&\s*isPhoneViewport\(\)\)\s*return;/);
+  assert.match(appCode, /focusComposerInputSoon\(\{\s*allowPhone:\s*true\s*\}\);/);
+  assert.match(appCode, /followPointer:\s*!isPhoneViewport\(\)/);
+  assert.match(appCode, /timelineEl\.innerHTML\s*=\s*renderTimelineMarkup\(detail\);\s*syncBotAvatarHosts\(timelineEl\);/);
+  assert.match(appCode, /detailPane\.dataset\.roomId\s*=\s*state\.activeRoomId\s*\|\|\s*"";\s*syncBotAvatarHosts\(detailPane\);/);
 });
 
 test("externalBotQueuedNotWoken copy has 9-locale parity with no emoji or full-width punctuation", () => {
