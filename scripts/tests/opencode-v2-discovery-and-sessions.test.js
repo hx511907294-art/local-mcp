@@ -148,13 +148,19 @@ test("Windows discovers the ai.opencode.desktop install without a bundled CLI", 
   assert.equal(findBundledAppExecutable("opencode", { platform: "win32", home, env }), exe);
 });
 
-test("Windows shares in-flight tasklist probes and isolates listeners by exact image and PID", async () => {
+test("Windows shares in-flight process probes and isolates listeners by exact image and PID", async () => {
   let scans = 0;
+  let fallbacks = 0;
   const run = async (cmd, args, opts) => {
-    if (cmd === "tasklist") {
+    assert.equal(opts.windowsHide, true);
+    if (cmd === "powershell.exe") {
       scans++;
-      if (scans === 1 || opts.timeout < 1800) throw new Error("tasklist timed out");
-      return { stdout: '"OpenCode-CLI.EXE","42","Console"\r\n"mimo.exe","44","Console"\r\n"other-opencode.exe","45","Console"' };
+      if (scans !== 2) throw new Error("PowerShell unavailable");
+      return { stdout: '"ProcessName","Id"\r\n"OpenCode-CLI","42"\r\n"mimo","44"\r\n"other-opencode","45"' };
+    }
+    if (cmd === "tasklist") {
+      if (++fallbacks === 1) throw new Error("tasklist timed out");
+      return { stdout: '"OpenCode.EXE","42","Console"' };
     }
     assert.equal(cmd, "netstat");
     return { stdout: [
@@ -172,6 +178,8 @@ test("Windows shares in-flight tasklist probes and isolates listeners by exact i
   assert.equal(scans, 2, "a timeout must not poison the cache, and a concurrent retry uses one snapshot");
   assert.deepEqual(opencode, ["http://127.0.0.1:4123"]);
   assert.deepEqual(mimo, ["http://127.0.0.1:4124"]);
+  assert.deepEqual(await discover("test-fallback", ["opencode.exe"]), opencode);
+  assert.equal(fallbacks, 2);
 });
 
 test("automatic desktop discovery never probes configured or guessed ports", async (t) => {

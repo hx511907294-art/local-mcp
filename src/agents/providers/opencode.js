@@ -45,21 +45,35 @@ const loopbackUrlCaches = new Map();
 const execProbe = promisify(execFile);
 let windowsTaskList;
 
+async function readWindowsProcesses(run) {
+  const options = {
+    encoding: "utf8",
+    timeout: 2500,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "ignore"],
+  };
+  // tasklist can stall for seconds even with an image filter. Get-Process
+  // only needs the process name (without .exe) and PID. Keep the script static.
+  try {
+    const command = "Get-Process | Select-Object ProcessName,Id | ConvertTo-Csv -NoTypeInformation";
+    const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], options);
+    return { stdout, suffix: ".exe" };
+  } catch {
+    const { stdout } = await run("tasklist", ["/fo", "csv", "/nh"], options);
+    return { stdout, suffix: "" };
+  }
+}
+
 // OpenCode and MiMo refresh concurrently. Only share the in-flight process
 // snapshot, never the set of matching PIDs or the resulting server URLs.
 async function findWindowsPids(imageNames, run) {
-  windowsTaskList ??= run("tasklist", ["/fo", "csv", "/nh"], {
-    encoding: "utf8",
-    timeout: 4000,
-    windowsHide: true,
-    stdio: ["ignore", "pipe", "ignore"],
-  }).finally(() => { windowsTaskList = null; });
-  const { stdout } = await windowsTaskList;
+  windowsTaskList ??= readWindowsProcesses(run).finally(() => { windowsTaskList = null; });
+  const { stdout, suffix } = await windowsTaskList;
   const names = new Set(imageNames.map((name) => name.toLowerCase()));
   const pids = new Set();
   for (const line of stdout.split(/\r?\n/)) {
     const match = line.match(/^"([^"]+)","(\d+)"/);
-    if (match && names.has(match[1].toLowerCase())) pids.add(match[2]);
+    if (match && names.has(match[1].toLowerCase() + suffix)) pids.add(match[2]);
   }
   return pids;
 }
