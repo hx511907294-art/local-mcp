@@ -82,11 +82,51 @@ test("OpenCode 2.x Rune desktop & CLI binary discovery (Windows + macOS + ACP ca
 
   const macCandidates = findBundledOpenCodeCandidates({
     platform: "darwin",
-    home,
+    home: "/Users/tester",
     env: { LOCALMCP_MACOS_APPS_DIR: "/Applications" },
   });
   assert.ok(macCandidates.includes("/Applications/OpenCode.app/Contents/MacOS/opencode-cli"));
   assert.ok(macCandidates.includes("/Applications/OpenCode.app/Contents/Resources/bin/opencode-cli"));
+  assert.ok(macCandidates.includes("/Users/tester/Applications/OpenCode.app/Contents/MacOS/opencode-cli"));
+  assert.ok(
+    !macCandidates.some((p) => p.includes("\\")),
+    "darwin candidates must use POSIX separators"
+  );
+
+  // Simulate macOS/Linux CI calling platform: "win32" with POSIX temp paths (no backslashes)
+  const posixWinCandidates = findBundledOpenCodeCandidates({
+    platform: "win32",
+    home: "/tmp/oc-win-posix",
+    env: {
+      LOCALAPPDATA: "/tmp/oc-win-posix/AppData/Local",
+      APPDATA: "/tmp/oc-win-posix/AppData/Roaming",
+      ProgramFiles: "/tmp/oc-win-posix/ProgramFiles",
+    },
+  });
+  assert.ok(
+    posixWinCandidates.includes("/tmp/oc-win-posix/AppData/Local/Programs/@opencode-aidesktop/opencode-cli.exe"),
+    "must preserve POSIX separators when win32 candidate lookup uses POSIX home/env"
+  );
+  assert.ok(
+    !posixWinCandidates.some((p) => p.includes("\\")),
+    "win32 candidate lookup on POSIX home/env must not mix backslashes"
+  );
+
+  // Verify Linux XDG paths use POSIX separators
+  const linuxCandidates = findBundledOpenCodeCandidates({
+    platform: "linux",
+    home: "/home/tester",
+    env: {
+      XDG_CACHE_HOME: "/home/tester/.cache",
+      XDG_DATA_HOME: "/home/tester/.local/share",
+    },
+  });
+  assert.ok(linuxCandidates.includes("/home/tester/.opencode/bin/opencode"));
+  assert.ok(linuxCandidates.includes("/home/tester/.cache/opencode/bin/opencode-cli"));
+  assert.ok(
+    !linuxCandidates.some((p) => p.includes("\\")),
+    "linux candidates must use POSIX separators"
+  );
 
   assert.equal(inferEngineFromBinNames(["opencode-cli"]), "opencode");
 

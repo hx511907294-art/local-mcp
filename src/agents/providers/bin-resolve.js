@@ -525,7 +525,9 @@ export function findBundledOpenCodeCandidates({
   home = os.homedir(),
   env = process.env,
 } = {}) {
-  const pathApi = platform === "win32" ? path.win32 : path.posix;
+  const isWinStyle = (p) => /^[a-zA-Z]:[\\/]/.test(p) || p.includes("\\");
+  const sampleWinPath = String(env?.LOCALAPPDATA || env?.APPDATA || home || "");
+  const pathApi = platform === "win32" && isWinStyle(sampleWinPath) ? path.win32 : path.posix;
   const list = [];
   const pushUnique = (p) => {
     const clean = String(p || "").trim();
