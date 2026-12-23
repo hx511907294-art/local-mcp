@@ -3654,7 +3654,12 @@ html.dark .md-img-fallback {
   word-break: normal;
 }
 
-.md-table .md-file-link {
+.md-table-wide > .md-table {
+  min-width: 560px;
+}
+
+.md-table .md-file-link,
+.md-table .md-inline-code {
   overflow-wrap: break-word;
   word-break: normal;
 }
