@@ -3481,6 +3481,7 @@ export function createUiRouter({
       const isReadonlySafePost =
         cleanMethod === "POST" &&
         (pathname === "/api/ui/stream/subscribe" ||
+          pathname === "/api/ui/sessions/preload" ||
           (pathname === "/api/ui/media-ticket" && !isEarlyContact));
       if (
         cleanMethod !== "GET" &&
@@ -3785,7 +3786,12 @@ export function createUiRouter({
       req.method !== "HEAD" &&
       peerAuth.permission !== "full" &&
       peerAuth.permission !== "readwrite" &&
-      !(req.method === "POST" && (pathname === "/api/ui/stream/subscribe" || pathname === "/api/ui/media-ticket"))
+      !(
+        req.method === "POST" &&
+        (pathname === "/api/ui/stream/subscribe" ||
+          pathname === "/api/ui/media-ticket" ||
+          pathname === "/api/ui/sessions/preload")
+      )
     ) {
       sendJson(
         res,
@@ -4869,6 +4875,61 @@ export function createUiRouter({
         stream.pipe(res);
       } catch (err) {
         sendJson(res, 404, { ok: false, error: err?.message || "Attachment unavailable" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if ((req.method === "GET" || req.method === "POST") && pathname === "/api/ui/sessions/preload") {
+      try {
+        let ids = [];
+        let rawLimit = 0;
+        let versions = null;
+        if (req.method === "GET") {
+          for (const raw of url.searchParams.getAll("id")) {
+            const clean = String(raw || "").trim();
+            if (clean) ids.push(clean);
+          }
+          const csv = String(url.searchParams.get("ids") || "").trim();
+          if (csv) {
+            for (const part of csv.split(",")) {
+              const clean = part.trim();
+              if (clean) ids.push(clean);
+            }
+          }
+          ids = ids.slice(0, 12);
+          rawLimit = Number(url.searchParams.get("limit") || 0);
+          const vParams = url.searchParams.getAll("v");
+          if (vParams.length > 0) {
+            versions = {};
+            for (const pair of vParams) {
+              const sep = pair.indexOf("=");
+              if (sep > 0) {
+                const k = pair.slice(0, sep).trim();
+                const val = pair.slice(sep + 1).trim();
+                if (k && val) versions[k] = val;
+              }
+            }
+          }
+        } else {
+          const body = await readJsonBody(req, 64 * 1024);
+          ids = Array.isArray(body?.ids) ? body.ids.slice(0, 12) : [];
+          rawLimit = Number(body?.limit || 0);
+          versions = body?.versions && typeof body.versions === "object" ? body.versions : null;
+        }
+        const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(15, Math.floor(rawLimit)) : 12;
+        if (typeof sessionCtl.preloadSessions !== "function") {
+          sendJson(res, 200, { ok: true, sessions: {}, unchangedIds: [], skippedIds: ids }, { ...SECURITY_HEADERS, "Cache-Control": "no-store" });
+          return true;
+        }
+        const result = sessionCtl.preloadSessions(ids, { limit, versions });
+        sendJson(
+          res,
+          200,
+          { ok: true, ...result },
+          { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+        );
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || "Preload failed" }, SECURITY_HEADERS);
       }
       return true;
     }

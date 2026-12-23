@@ -253,6 +253,7 @@ export function createDetailLoader({
       includeStepDetails = false,
       bypassTurnCache = false,
       forceFullParse = false,
+      cacheOrTailOnly = false,
     } = {}
   ) {
     let cleanId = normalizeSessionLookupId(id);
@@ -533,7 +534,7 @@ export function createDetailLoader({
         delete merged.parentTitle;
         delete merged.parentEngine;
       }
-      if (isDoubaoNoTranscript && mergedStatus !== "running" && mergedStatus !== "waiting") {
+      if (!cacheOrTailOnly && isDoubaoNoTranscript && mergedStatus !== "running" && mergedStatus !== "waiting") {
         const cachedTurnsMtimeMs = Math.max(
           Number(dbRow.turnsMtimeMs || 0),
           Number(doubaoExportCache.get(cleanId)?.exportedAtMs || 0)
@@ -590,6 +591,9 @@ export function createDetailLoader({
     // 3. Cache miss or source updated -> tail fast-path / byte-offset incremental / full streaming parse
     const cursorBefore = Number(before) || 0;
     const isJsonlEngine = JSONL_TAIL_ENGINES.has(engine);
+    if (cacheOrTailOnly && (isDoubaoNoTranscript || (!isJsonlEngine && fp.size > TAIL_FAST_PATH_MIN_BYTES))) {
+      return { session: null, unchanged: false, skipped: true };
+    }
     const canTailFastPath =
       isJsonlEngine &&
       cursorBefore === 0 &&
@@ -673,13 +677,13 @@ export function createDetailLoader({
         fullTimeline = cachedExport.timeline;
         liveFallbackMtimeMs = Math.max(liveFallbackMtimeMs, Number(cachedExport.exportedAtMs || 0));
         liveFallbackSize = Math.max(liveFallbackSize, Number(cachedExport.exportedSize || 0));
-        if (doubaoLatestFinishedTaskMs > Number(cachedExport.exportedAtMs || 0)) {
+        if (!cacheOrTailOnly && doubaoLatestFinishedTaskMs > Number(cachedExport.exportedAtMs || 0)) {
           scheduleDoubaoAsyncExport(cleanId, sid, merged, {
             snap,
             latestFinishedTaskMs: doubaoLatestFinishedTaskMs,
           });
         }
-      } else {
+      } else if (!cacheOrTailOnly) {
         scheduleDoubaoAsyncExport(cleanId, sid, merged, {
           snap,
           latestFinishedTaskMs: doubaoLatestFinishedTaskMs,

@@ -2813,7 +2813,7 @@ export function createSessionController({
   function loadSingleSessionDetailWithOverlay(targetId, snap, engines, opts = {}) {
     if (String(targetId).startsWith("opencode:")) void refreshOpenCodeReplyCapability(snap, targetId);
     const isAg = String(targetId || "").startsWith("antigravity:");
-    if (isAg) {
+    if (isAg && !opts.cacheOrTailOnly) {
       void refreshAntigravityInteraction(targetId);
     }
     const liveAg = isAg ? antigravityLiveCache.get(extractAntigravitySid(targetId)) : null;
@@ -2826,6 +2826,9 @@ export function createSessionController({
     );
     const effectiveOpts = hasLiveSigMismatch ? { ...opts, version: "" } : opts;
     const res = detailLoader.loadSingleSessionDetail(targetId, snap, effectiveOpts);
+    if (res.skipped) {
+      return { unchanged: false, skipped: true, session: null, engines };
+    }
     if (res.unchanged) {
       return { unchanged: true, version: res.version, id: res.id, engines };
     }
@@ -3284,6 +3287,66 @@ export function createSessionController({
     listSessions: (opts) => collectAll(opts),
     searchSessions,
     getSessionDetail: loadMergedSessionDetail,
+    preloadSessions: (ids = [], { limit = 12, versions = null } = {}) => {
+      const MAX_PRELOAD_IDS = 12;
+      const MAX_COLD_PARSES = 4;
+      const SOFT_BUDGET_MS = 400;
+      const effLimit = Math.max(1, Math.min(15, Math.floor(Number(limit) || 12)));
+      const seen = new Set();
+      const targetIds = [];
+      for (const rawId of Array.isArray(ids) ? ids : []) {
+        const clean = String(rawId || "").trim();
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        targetIds.push(clean);
+        if (targetIds.length >= MAX_PRELOAD_IDS) break;
+      }
+      const sessions = {};
+      const unchangedIds = [];
+      const skippedIds = [];
+      if (targetIds.length === 0) return { sessions, unchangedIds, skippedIds };
+      const startedAt = Date.now();
+      let coldParses = 0;
+      for (let i = 0; i < targetIds.length; i += 1) {
+        const id = targetIds[i];
+        if (i > 0 && Date.now() - startedAt > SOFT_BUDGET_MS) {
+          skippedIds.push(...targetIds.slice(i));
+          break;
+        }
+        const prevVer =
+          versions && typeof versions === "object" && typeof versions[id] === "string"
+            ? versions[id].trim()
+            : "";
+        try {
+          const t0 = Date.now();
+          const hasSqlCache = Boolean(uiDb?.getSession?.(normalizeSessionLookupId(id))?.totalTurns > 0);
+          if (!hasSqlCache && coldParses >= MAX_COLD_PARSES) {
+            skippedIds.push(id);
+            continue;
+          }
+          const detail = loadMergedSessionDetail(id, {
+            limit: effLimit,
+            version: prevVer,
+            cacheOrTailOnly: true,
+          });
+          if (!hasSqlCache && Date.now() - t0 > 5) {
+            coldParses += 1;
+          }
+          if (detail?.skipped) {
+            skippedIds.push(id);
+          } else if (detail?.unchanged) {
+            unchangedIds.push(id);
+          } else if (detail?.session) {
+            sessions[id] = detail.session;
+          } else {
+            skippedIds.push(id);
+          }
+        } catch {
+          skippedIds.push(id);
+        }
+      }
+      return { sessions, unchangedIds, skippedIds };
+    },
     refreshAntigravityInteraction,
     shouldAwaitAntigravityInteraction,
     getAntigravityPermissionSettings,

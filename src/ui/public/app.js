@@ -1655,11 +1655,23 @@ let warmTopSessionTimer = null;
 let detailLoadSeq = 0;
 let detailAbort = null;
 let olderAbort = null;
-let activePrefetchCtl = null;
-let activePrefetchId = "";
+const PRELOAD_BATCH_MAX_IDS = 12;
+const PRELOAD_CONCURRENCY = 2;
+const PRELOAD_COOLDOWN_MS = 10_000;
+const activePrefetchCtls = new Map();
+const batchPreloadSupportedByDevice = new Map();
 let detailSkeletonTimer = null;
 let prefetchTimer = null;
+let viewportPreloadTimer = null;
 let listSentinelObserver = null;
+
+function abortPrefetches({ backgroundOnly = false } = {}) {
+  for (const [key, entry] of activePrefetchCtls.entries()) {
+    if (backgroundOnly && entry?.priority === "high") continue;
+    try { entry?.ctl?.abort?.(); } catch {}
+    activePrefetchCtls.delete(key);
+  }
+}
 let anchorPersistTimer = null;
 let rightScrollPersistTimer = null;
 let filterRefreshTimer = null;
@@ -8176,7 +8188,10 @@ let bootedMobileOrigin = "";
 
 async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "", { hasPendingRoute = false } = {}) {
   abortAttachmentUploads();
-  activePrefetchCtl?.abort();
+  abortPrefetches();
+  clearTimeout(prefetchTimer);
+  clearTimeout(warmTopSessionTimer);
+  clearTimeout(viewportPreloadTimer);
   stopExternalContactCamera();
   const cleanId = String(nextDeviceId || "").trim();
   stopLiveTransport();
@@ -11556,27 +11571,20 @@ async function bootstrap() {
 
 function scheduleInitialTopPrefetch() {
   clearTimeout(prefetchTimer);
-  if (isWeakOrSaveDataNetwork()) return;
-  const runPrefetch = async () => {
-    if (document.hidden || isWeakOrSaveDataNetwork()) return;
-    const visible = getFilteredSessions();
-    const candidates = visible
-      .filter((s) => s && s.id && s.id !== state.selectedId && !getDetailCache(s.id)?.session)
-      .slice(0, 2);
-    for (const item of candidates) {
-      if (state.selectedId && state.loadingDetailFor) break;
-      await prefetchSessionDetail(item.id);
-    }
+  if (document.hidden || isWeakOrSaveDataNetwork()) return;
+  const runPrefetch = () => {
+    if (document.hidden || isWeakOrSaveDataNetwork() || activeForegroundDetailFetch || state.batchMode) return;
+    const visible = getFilteredSessions().slice(0, PRELOAD_BATCH_MAX_IDS);
+    if (visible.length === 0) return;
+    void batchPreloadSessions(visible);
   };
   prefetchTimer = setTimeout(() => {
     if (typeof window.requestIdleCallback === "function") {
-      window.requestIdleCallback(() => {
-        void runPrefetch();
-      }, { timeout: 2500 });
+      window.requestIdleCallback(runPrefetch, { timeout: 600 });
     } else {
-      void runPrefetch();
+      runPrefetch();
     }
-  }, 2500);
+  }, 200);
 }
 
 function buildSessionListQueryParams({ offset = 0, limit = 0, projectOverride = "", targetDeviceId = "" } = {}) {
@@ -12769,34 +12777,14 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
 
 function scheduleWarmTopVisibleSession() {
   clearTimeout(warmTopSessionTimer);
-  warmTopSessionTimer = setTimeout(async () => {
+  if (document.hidden || isWeakOrSaveDataNetwork()) return;
+  warmTopSessionTimer = setTimeout(() => {
     warmTopSessionTimer = null;
-    if (activeForegroundDetailFetch || state.batchMode) return;
-    const warmLimit = isPhoneViewport() ? 4 : 6;
-    const candidates = (state.sessions || [])
-      .filter((s) => {
-        const sDev = resolveSessionDeviceId(s);
-        return (
-          s?.id &&
-          !(s.id === state.selectedId && sDev === activeDetailDeviceId()) &&
-          !getDetailCache(s.id, sDev)?.session
-        );
-      })
-      .slice(0, warmLimit);
-    for (const candidate of candidates) {
-      if (activeForegroundDetailFetch || state.batchMode) return;
-      const cDev = resolveSessionDeviceId(candidate);
-      const scope = msgCacheScopeForDevice(cDev);
-      if (scope) {
-        const idbHit = await getCachedSessionDetail(scope, candidate.id);
-        if (idbHit && !getDetailCache(candidate.id, cDev)?.session) {
-          putDetailCache(candidate.id, { session: idbHit, skipPersist: true }, cDev);
-          continue;
-        }
-      }
-      await prefetchSessionDetail(candidate.id, cDev);
-    }
-  }, 350);
+    if (document.hidden || isWeakOrSaveDataNetwork() || activeForegroundDetailFetch || state.batchMode) return;
+    const candidates = (state.sessions || []).slice(0, PRELOAD_BATCH_MAX_IDS);
+    if (candidates.length === 0) return;
+    void batchPreloadSessions(candidates);
+  }, 220);
 }
 
 async function loadMoreRecentSessions() {
@@ -13075,22 +13063,266 @@ async function fetchSessionDetail(sessionId, opts = {}) {
   }
 }
 
-async function prefetchSessionDetail(sessionId, explicitDeviceId = "") {
+function sessionRecencyMs(item) {
+  if (!item || typeof item !== "object") return 0;
+  const direct = Number(item.mtimeMs || 0);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  const parsed = Date.parse(item.updatedAt || "");
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function isCachedSessionStale(cachedDetail, listItem) {
+  if (!cachedDetail) return true;
+  if (!listItem || typeof listItem !== "object") return false;
+  if (cachedDetail._snapshotHydrated && !cachedDetail.version) return true;
+  if (cachedDetail.version && listItem.version) {
+    return String(cachedDetail.version) !== String(listItem.version);
+  }
+  const listTs = sessionRecencyMs(listItem);
+  const cachedTs = sessionRecencyMs(cachedDetail);
+  return listTs > 0 && cachedTs > 0 && listTs > cachedTs + 1000;
+}
+
+function recordPrefetchCooldown(key) {
+  if (!key) return;
+  prefetchCooldown.set(key, Date.now());
+  while (prefetchCooldown.size > 240) {
+    const oldest = prefetchCooldown.keys().next().value;
+    if (oldest === undefined) break;
+    prefetchCooldown.delete(oldest);
+  }
+}
+
+function canStartBackgroundPrefetch() {
+  return Boolean(
+    state.authenticated &&
+      !document.hidden &&
+      !isWeakOrSaveDataNetwork() &&
+      !activeForegroundDetailFetch &&
+      !state.batchMode
+  );
+}
+
+async function batchPreloadSessions(candidates = []) {
+  if (!canStartBackgroundPrefetch() || !Array.isArray(candidates) || candidates.length === 0) {
+    return 0;
+  }
+  const nowMs = Date.now();
+  const byDevice = new Map();
+  let hydratedFromIdb = 0;
+
+  for (const item of candidates) {
+    const sid = typeof item === "string" ? item : String(item?.id || "").trim();
+    if (!sid || isDraftSessionId(sid) || isBotDraftSessionId(sid)) continue;
+    const sObj = typeof item === "object" && item ? item : findSessionByIdAndDevice(sid, "") || null;
+    const devId = String(
+      (sObj && resolveSessionDeviceId(sObj)) || resolveSessionDeviceId(sid) || activeUiDeviceId()
+    ).trim();
+    if (!devId) continue;
+    if (sid === state.selectedId && devId === activeDetailDeviceId()) continue;
+
+    const prefetchKey = sessionPrefetchKey(devId, sid);
+    if (inflightPrefetch.has(prefetchKey)) continue;
+
+    let cached = getDetailCache(sid, devId)?.session || null;
+    if (!cached) {
+      const scope = msgCacheScopeForDevice(devId);
+      if (scope) {
+        try {
+          const idbHit = await getCachedSessionDetail(scope, sid);
+          if (!canStartBackgroundPrefetch()) return hydratedFromIdb;
+          if (idbHit && !getDetailCache(sid, devId)?.session) {
+            putDetailCache(sid, { session: idbHit, skipPersist: true }, devId);
+            cached = idbHit;
+            hydratedFromIdb += 1;
+          }
+        } catch {}
+      }
+    }
+
+    const stale = !cached || isCachedSessionStale(cached, sObj);
+    if (!stale) continue;
+    const lastTry = prefetchCooldown.get(prefetchKey) || 0;
+    if (nowMs - lastTry < PRELOAD_COOLDOWN_MS) continue;
+
+    if (!byDevice.has(devId)) byDevice.set(devId, []);
+    const bucket = byDevice.get(devId);
+    if (bucket.length < PRELOAD_BATCH_MAX_IDS && !bucket.some((x) => x.id === sid)) {
+      bucket.push({ id: sid, version: cached && !cached._snapshotHydrated ? String(cached.version || "") : "" });
+    }
+  }
+
+  let totalLoaded = hydratedFromIdb;
+  const deviceEntries = Array.from(byDevice.entries());
+  let cursor = 0;
+
+  const runDeviceBatch = async () => {
+    while (cursor < deviceEntries.length) {
+      if (!canStartBackgroundPrefetch()) return;
+      const [devId, items] = deviceEntries[cursor++];
+      if (!items || items.length === 0) continue;
+
+      if (batchPreloadSupportedByDevice.get(devId) === false) {
+        for (const it of items) {
+          if (!canStartBackgroundPrefetch()) return;
+          const loaded = await prefetchSessionDetail(it.id, devId, { priority: "normal" });
+          if (loaded) totalLoaded += 1;
+        }
+        continue;
+      }
+
+      if (activePrefetchCtls.size >= PRELOAD_CONCURRENCY) {
+        return;
+      }
+
+      const batchKey = `batch:${devId}:${items.map((x) => x.id).join(",")}`;
+      const ctl = new AbortController();
+      activePrefetchCtls.set(batchKey, { ctl, priority: "normal" });
+
+      const resolvers = new Map();
+      const itemKeys = [];
+      const versions = {};
+      for (const it of items) {
+        const pKey = sessionPrefetchKey(devId, it.id);
+        itemKeys.push({ id: it.id, pKey });
+        inflightPrefetch.add(pKey);
+        const itemPromise = new Promise((resolve) => {
+          resolvers.set(it.id, resolve);
+        });
+        inflightPrefetchPromises.set(pKey, itemPromise);
+        if (it.version) versions[it.id] = it.version;
+      }
+
+      let resolvedCount = 0;
+      try {
+        const preloadQs = new URLSearchParams({ limit: String(DEFAULT_DETAIL_LIMIT) });
+        for (const it of items) preloadQs.append("id", it.id);
+        for (const [k, v] of Object.entries(versions)) preloadQs.append("v", `${k}=${v}`);
+        const res = await apiFetch(`/api/ui/sessions/preload?${preloadQs.toString()}`, {
+          deviceId: devId,
+          signal: ctl.signal,
+        });
+        if (ctl.signal.aborted) {
+          for (const [, resolve] of resolvers) resolve(null);
+          return;
+        }
+        if (res.status === 404 || res.status === 405) {
+          batchPreloadSupportedByDevice.set(devId, false);
+          for (const [, resolve] of resolvers) resolve(null);
+          continue;
+        }
+        if (res.ok && res.data) {
+          const loadedMap = res.data.sessions && typeof res.data.sessions === "object" ? res.data.sessions : {};
+          const devMeta = getDeviceMetaById(devId);
+          for (const { id, pKey } of itemKeys) {
+            recordPrefetchCooldown(pKey);
+            const rawSess = loadedMap[id];
+            if (rawSess) {
+              const tagged = tagSessionWithDevice(rawSess, devMeta);
+              const existing = getDetailCache(id, devId)?.session || null;
+              const merged = existing && !existing._snapshotHydrated ? mergeDetailPreservingPrefix(existing, tagged) : tagged;
+              putDetailCache(id, { session: merged }, devId);
+              resolvedCount += 1;
+              resolvers.get(id)?.(merged);
+            } else {
+              resolvers.get(id)?.(null);
+            }
+          }
+          totalLoaded += resolvedCount;
+          if (resolvedCount > 0) {
+            schedulePersistBootSnapshot();
+          }
+        } else {
+          for (const { id, pKey } of itemKeys) {
+            recordPrefetchCooldown(pKey);
+            resolvers.get(id)?.(null);
+          }
+        }
+      } catch {
+        if (!ctl.signal.aborted) {
+          for (const { pKey } of itemKeys) recordPrefetchCooldown(pKey);
+        }
+        for (const [, resolve] of resolvers) resolve(null);
+      } finally {
+        activePrefetchCtls.delete(batchKey);
+        for (const { pKey } of itemKeys) {
+          inflightPrefetch.delete(pKey);
+          inflightPrefetchPromises.delete(pKey);
+        }
+      }
+    }
+  };
+
+  const workers = Array.from(
+    { length: Math.min(PRELOAD_CONCURRENCY, deviceEntries.length) },
+    () => runDeviceBatch()
+  );
+  await Promise.allSettled(workers);
+  return totalLoaded;
+}
+
+function scheduleViewportSessionPreload(sessListEl) {
+  clearTimeout(viewportPreloadTimer);
+  if (!sessListEl || !canStartBackgroundPrefetch()) return;
+  viewportPreloadTimer = setTimeout(() => {
+    viewportPreloadTimer = null;
+    if (!canStartBackgroundPrefetch() || !sessListEl.isConnected) return;
+    const containerRect = sessListEl.getBoundingClientRect();
+    if (!containerRect || containerRect.height <= 0) return;
+    const bufferPx = 120;
+    const topEdge = containerRect.top - bufferPx;
+    const bottomEdge = containerRect.bottom + bufferPx;
+    const rows = sessListEl.querySelectorAll('.session-item[data-action="select-session"]');
+    const visibleItems = [];
+    for (const row of rows) {
+      if (visibleItems.length >= PRELOAD_BATCH_MAX_IDS) break;
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom < topEdge || rect.top > bottomEdge) continue;
+      const sid = row.dataset.id || "";
+      if (!sid) continue;
+      const sDevId = row.dataset.deviceId || "";
+      const obj = findSessionByIdAndDevice(sid, sDevId);
+      visibleItems.push(obj || { id: sid, sourceDeviceId: sDevId });
+    }
+    if (visibleItems.length > 0) {
+      void batchPreloadSessions(visibleItems);
+    }
+  }, 220);
+}
+
+async function prefetchSessionDetail(sessionId, explicitDeviceId = "", { priority = "normal" } = {}) {
   const deviceId = String(explicitDeviceId || resolveSessionDeviceId(sessionId) || activeUiDeviceId()).trim();
   const prefetchKey = sessionPrefetchKey(deviceId, sessionId);
   if (!sessionId || !deviceId || getDetailCache(sessionId, deviceId)?.session || inflightPrefetch.has(prefetchKey)) {
     return getDetailCache(sessionId, deviceId)?.session || null;
   }
+  if (priority !== "high" && !canStartBackgroundPrefetch()) return null;
   const lastTry = prefetchCooldown.get(prefetchKey) || 0;
-  if (Date.now() - lastTry < 10_000) return null;
-  if (activePrefetchCtl && activePrefetchId !== prefetchKey) {
-    try { activePrefetchCtl.abort(); } catch {}
+  if (Date.now() - lastTry < PRELOAD_COOLDOWN_MS) return null;
+
+  if (activePrefetchCtls.size >= PRELOAD_CONCURRENCY) {
+    let victimKey = "";
+    for (const [k, entry] of activePrefetchCtls.entries()) {
+      if (k === prefetchKey) continue;
+      if (entry?.priority === "normal") {
+        victimKey = k;
+        break;
+      }
+    }
+    if (!victimKey && priority === "high") {
+      victimKey = activePrefetchCtls.keys().next().value || "";
+    }
+    if (victimKey) {
+      try { activePrefetchCtls.get(victimKey)?.ctl?.abort?.(); } catch {}
+      activePrefetchCtls.delete(victimKey);
+    } else if (priority !== "high") {
+      return null;
+    }
   }
+
   const ctl = new AbortController();
-  activePrefetchCtl = ctl;
-  activePrefetchId = prefetchKey;
+  activePrefetchCtls.set(prefetchKey, { ctl, priority });
   inflightPrefetch.add(prefetchKey);
-  prefetchCooldown.set(prefetchKey, Date.now());
   const promise = (async () => {
     try {
       const res = await apiFetch(
@@ -13101,22 +13333,24 @@ async function prefetchSessionDetail(sessionId, explicitDeviceId = "") {
         }
       );
       if (ctl.signal.aborted) return null;
+      recordPrefetchCooldown(prefetchKey);
       if (res.ok && res.data?.session && !getDetailCache(sessionId, deviceId)?.session) {
         const tagged = tagSessionWithDevice(res.data.session, getDeviceMetaById(deviceId));
         putDetailCache(sessionId, { session: tagged }, deviceId);
+        schedulePersistBootSnapshot();
         return tagged;
       }
       return res.ok && res.data?.session
         ? tagSessionWithDevice(res.data.session, getDeviceMetaById(deviceId))
         : null;
     } catch {
+      if (!ctl.signal.aborted) recordPrefetchCooldown(prefetchKey);
       return null;
     } finally {
       inflightPrefetch.delete(prefetchKey);
       inflightPrefetchPromises.delete(prefetchKey);
-      if (activePrefetchCtl === ctl) {
-        activePrefetchCtl = null;
-        activePrefetchId = "";
+      if (activePrefetchCtls.get(prefetchKey)?.ctl === ctl) {
+        activePrefetchCtls.delete(prefetchKey);
       }
     }
   })();
@@ -16759,6 +16993,10 @@ function bindVisibilitySyncEngine() {
   document.addEventListener("visibilitychange", () => {
     syncConnectLanDiscoveryLifecycle();
     if (document.hidden) {
+      clearTimeout(prefetchTimer);
+      clearTimeout(warmTopSessionTimer);
+      clearTimeout(viewportPreloadTimer);
+      abortPrefetches({ backgroundOnly: true });
       captureAndPersistActiveTimelineAnchor();
       persistActiveRightWorkspaceState();
       persistBootSnapshotNow();
@@ -32513,11 +32751,15 @@ function render({ skipHistorySync = false } = {}) {
         }
         const sDevId = rowBtn.dataset.deviceId || "";
         if ((sid === state.selectedId && (!sDevId || sDevId === activeDetailDeviceId())) || getDetailCache(sid, sDevId)?.session) return;
+        if (ev.pointerType !== "touch") {
+          void prefetchSessionDetail(sid, sDevId, { priority: "high" });
+          return;
+        }
         const timer = setTimeout(() => {
           if (pointerPrefetchState && pointerPrefetchState.id === sid && pointerPrefetchState.deviceId === sDevId) {
-            void prefetchSessionDetail(sid, sDevId);
+            void prefetchSessionDetail(sid, sDevId, { priority: "high" });
           }
-        }, 20);
+        }, 15);
         pointerPrefetchState = { id: sid, deviceId: sDevId, startX, startY, timer };
       },
       { passive: true }
@@ -32590,6 +32832,7 @@ function render({ skipHistorySync = false } = {}) {
         if (remainPx < 180) {
           advanceSessionListWindow(sessListEl);
         }
+        scheduleViewportSessionPreload(sessListEl);
       },
       { passive: true }
     );
@@ -32729,8 +32972,8 @@ document.addEventListener("pointerover", (e) => {
   if (!id || (id === state.selectedId && (!devId || devId === activeDetailDeviceId())) || getDetailCache(id, devId)?.session) return;
   clearTimeout(prefetchTimer);
   prefetchTimer = setTimeout(() => {
-    void prefetchSessionDetail(id, devId);
-  }, 120);
+    void prefetchSessionDetail(id, devId, { priority: "high" });
+  }, 80);
 });
 
 document.addEventListener("focusin", (e) => {
@@ -32742,8 +32985,8 @@ document.addEventListener("focusin", (e) => {
   if (!id || (id === state.selectedId && (!devId || devId === activeDetailDeviceId())) || getDetailCache(id, devId)?.session) return;
   clearTimeout(prefetchTimer);
   prefetchTimer = setTimeout(() => {
-    void prefetchSessionDetail(id, devId);
-  }, 120);
+    void prefetchSessionDetail(id, devId, { priority: "high" });
+  }, 80);
 });
 
 // Event delegation
@@ -38070,7 +38313,12 @@ document.addEventListener("click", async (e) => {
 
   if (action === "logout") {
     abortAttachmentUploads();
-    activePrefetchCtl?.abort();
+    abortPrefetches();
+    clearTimeout(prefetchTimer);
+    clearTimeout(warmTopSessionTimer);
+    clearTimeout(viewportPreloadTimer);
+    prefetchCooldown.clear();
+    batchPreloadSupportedByDevice.clear();
     clearBootSnapshot(getSafeLocalStorage(), collectBootSnapshotHints());
     void clearMsgCacheForScope(msgCacheScopeForDevice());
     try { navigator.serviceWorker?.controller?.postMessage?.({ type: "lmcp-clear-media-cache" }); } catch {}
