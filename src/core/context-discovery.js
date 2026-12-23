@@ -261,6 +261,124 @@ export function extractSkillDescription(rawMarkdown) {
 }
 
 export const MAX_PINNED_SKILLS = 10;
+export const MAX_INSTRUCTIONS_SKILLS = 100;
+export const MAX_INSTRUCTIONS_SKILL_DESC_CHARS = 60;
+export const MAX_INSTRUCTIONS_SKILLS_CHARS = 8000;
+
+export function truncateSkillDescription(description, maxChars = MAX_INSTRUCTIONS_SKILL_DESC_CHARS) {
+  const clean = String(description || "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  const limit = Math.max(0, Number(maxChars) || 0);
+  if (limit === 0) return "";
+  if (clean.length <= limit) return clean;
+  if (limit <= 3) return clean.slice(0, limit);
+  return `${clean.slice(0, limit - 3).trimEnd()}...`;
+}
+
+export function formatInstructionsSkillsSection({
+  skills,
+  instrLocale = "zh",
+  maxSkills = MAX_INSTRUCTIONS_SKILLS,
+  maxDescChars = MAX_INSTRUCTIONS_SKILL_DESC_CHARS,
+  maxSectionChars = MAX_INSTRUCTIONS_SKILLS_CHARS,
+} = {}) {
+  const all = Array.isArray(skills?.skills) ? skills.skills : [];
+  if (all.length === 0) return "";
+
+  const primaryPath = String(skills?.activeDirectory?.path || "").trim();
+  const header = primaryPath
+    ? `Local skills (${all.length} total, primary: ${primaryPath}):`
+    : `Local skills (${all.length}):`;
+  const hintLine =
+    instrLocale === "en"
+      ? "Read a matching skill's SKILL.md via read_file before acting; call computer_status(includeSkillDetails=true) for full paths and descriptions."
+      : instrLocale === "ja"
+      ? "該当スキルは実行前に read_file で SKILL.md を確認し、全パスと説明は computer_status(includeSkillDetails=true) で取得してください。"
+      : "匹配到相关技能时先用 read_file 读对应 SKILL.md；查完整路径与描述请调 computer_status(includeSkillDetails=true)。";
+
+  const formatMoreLine = (count) =>
+    `... (+${count} more; call computer_status(includeSkillDetails=true) for full list)`;
+  const formatOmittedDescLine = (count) =>
+    `(${count} description(s) omitted for budget; call computer_status(includeSkillDetails=true) for full list)`;
+
+  // discoverLocalSkills returns pinned-first, then stable alphabetical by name.
+  const entries = all
+    .slice(0, maxSkills)
+    .map((sk) => {
+      const name = String(sk?.name || "").trim();
+      if (!name) return null;
+      const desc = truncateSkillDescription(sk?.description, maxDescChars);
+      return {
+        name,
+        desc,
+        fullLine: desc ? `- ${name}: ${desc}` : `- ${name}`,
+      };
+    })
+    .filter(Boolean);
+
+  if (entries.length === 0) return "";
+
+  const extraCount = Math.max(0, all.length - Math.min(all.length, maxSkills));
+  const fullTextParts = [header, hintLine, ...entries.map((e) => e.fullLine)];
+  if (extraCount > 0) fullTextParts.push(formatMoreLine(extraCount));
+  const fullText = fullTextParts.join("\n");
+  if (fullText.length <= maxSectionChars) {
+    return fullText;
+  }
+
+  // Budget exceeded: maximize full (name + desc) lines while keeping tail skills as names-only.
+  let bestSplit = -1;
+  let bestText = "";
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const headLines = entries.slice(0, i).map((e) => e.fullLine);
+    const tailEntries = entries.slice(i);
+    const omittedDesc = tailEntries.filter((e) => Boolean(e.desc)).length;
+    const tailLines = [];
+    if (tailEntries.length > 0) {
+      tailLines.push(`More skills (names only): ${tailEntries.map((e) => e.name).join(", ")}`);
+    }
+    if (omittedDesc > 0) {
+      tailLines.push(formatOmittedDescLine(omittedDesc));
+    }
+    if (extraCount > 0) {
+      tailLines.push(formatMoreLine(extraCount));
+    }
+    const candidate = [header, hintLine, ...headLines, ...tailLines].join("\n");
+    if (candidate.length <= maxSectionChars) {
+      bestSplit = i;
+      bestText = candidate;
+      break;
+    }
+  }
+  if (bestSplit >= 0) {
+    return bestText;
+  }
+
+  // Extreme fallback: even names-only for all capped skills exceeds budget; trim tail names.
+  const keptNames = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const nextNames = [...keptNames, entries[i].name];
+    const hiddenCount = extraCount + (entries.length - nextNames.length);
+    const candidateLines = [header, hintLine, `Skills (names only): ${nextNames.join(", ")}`];
+    if (hiddenCount > 0) {
+      candidateLines.push(formatMoreLine(hiddenCount));
+    }
+    if (candidateLines.join("\n").length <= maxSectionChars) {
+      keptNames.push(entries[i].name);
+    } else {
+      break;
+    }
+  }
+  const hiddenTotal = extraCount + (entries.length - keptNames.length);
+  const fallbackLines = [header, hintLine];
+  if (keptNames.length > 0) {
+    fallbackLines.push(`Skills (names only): ${keptNames.join(", ")}`);
+  }
+  if (hiddenTotal > 0) {
+    fallbackLines.push(formatMoreLine(hiddenTotal));
+  }
+  return fallbackLines.join("\n");
+}
 
 function normalizeDisabledSkills(disabledSkills) {
   const set = new Set();
@@ -866,10 +984,10 @@ export function buildServerInstructions({ config, guideRawOverride, peerGateway 
         })
       : { mode: "none", activeFile: null, raw: "", files: [] };
   const skills = discoverLocalSkills({
+    homedir: config.state.homedir || os.homedir(),
     primarySkillDir: config.state.primarySkillDir,
     disabledSkills: config.state.disabledSkills || [],
     pinnedSkills: config.state.pinnedSkills || [],
-    maxSkillsPreview: 10,
     useCache: true,
   });
   const shellInfo = resolveActiveShellInfo(config.state);
@@ -961,15 +1079,9 @@ export function buildServerInstructions({ config, guideRawOverride, peerGateway 
     lines.push(`- ${handoffHint}`, `- ${cuaCallbackHint}`);
   }
 
-  if (skills.skills.length > 0) {
-    const preview =
-      skills.activeDirectory.skills.length > 0
-        ? skills.activeDirectory.skills
-        : skills.skills.slice(0, 10).map((s) => s.name);
-    lines.push(
-      "",
-      `Local skills (${skills.skills.length} in ${skills.activeDirectory.path}): ${preview.join(", ")}`
-    );
+  const skillsSection = formatInstructionsSkillsSection({ skills, instrLocale });
+  if (skillsSection) {
+    lines.push("", skillsSection);
   }
 
   return lines.join("\n");
