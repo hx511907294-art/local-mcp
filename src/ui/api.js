@@ -75,6 +75,7 @@ import { createPeerStore } from "../peers/store.js";
 import { createRoomsHttpHandler } from "../rooms/router.js";
 import { createRoomService } from "../rooms/service.js";
 import { createBotsHttpHandler } from "../bots/router.js";
+import { resolveTerminalDeliveryStatusFromTask } from "../bots/store.js";
 
 // Preview hides group rooms; keep src/rooms intact and disconnect route exposure here.
 const ROOMS_FEATURE_ENABLED = false;
@@ -2358,13 +2359,11 @@ export function createUiRouter({
         botStore = createBotStore({ dataDir, deviceId: String(config?.state?.deviceId || "local"), now });
         reconcilePrivateMemory(botStore);
         for (const bot of botStore.list()) {
-          for (const delivery of botStore.listOpenDeliveries(bot.botId)) {
-            const task = delivery.task_id && agentHub?.store?.getTask?.(delivery.task_id);
-            if (task) { try { botStore.bindCreatedTask(task); } catch {} }
-            if (task && ["completed", "failed", "cancelled"].includes(task.status)) {
-              try { botStore.completeDeliveryByTask(delivery.task_id, task.status); } catch {}
-            }
-          }
+          botStore.reconcileOpenDeliveries(bot.botId, {
+            getTask: (taskId) => agentHub?.store?.getTask?.(taskId) || null,
+            peekTask: (taskId) => agentHub?.store?.peekTask?.(taskId) || null,
+            getSession: (key) => sessionCtl?.resolveSessionTarget?.(key)?.session || null,
+          });
         }
         return botStore;
       }).catch((error) => { botStorePromise = null; throw error; });
@@ -2378,6 +2377,7 @@ export function createUiRouter({
     sessionCtl,
     config,
     getTask: (taskId) => agentHub?.store?.getTask?.(taskId) || null,
+    peekTask: (taskId) => agentHub?.store?.peekTask?.(taskId) || null,
     recoverPrivateMemory,
     summarizeMemory: botMemorySummarize || createCodexMemorySummarizer({ agentHub, sessionCtl, getBotStore }),
     resolveAllowedPath: async (candidate, opts = {}) => config.resolveAllowedPath(candidate, { mustExist: opts.mustExist !== false }),
@@ -2389,8 +2389,9 @@ export function createUiRouter({
     if (botStore && task?.taskId) {
       try { botStore.resolvePrivateTask(task); } catch {}
       try { botStore.bindCreatedTask(task); } catch {}
-      if (["completed", "failed", "cancelled"].includes(task.status)) {
-        try { botStore.completeDeliveryByTask(task.taskId, task.status); } catch {}
+      const terminalDeliveryStatus = resolveTerminalDeliveryStatusFromTask(task);
+      if (terminalDeliveryStatus) {
+        try { botStore.completeDeliveryByTask(task.taskId, terminalDeliveryStatus); } catch {}
       }
       try { broadcastLiveEvent({ type: "bots_updated" }); } catch {}
     }

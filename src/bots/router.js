@@ -12,10 +12,11 @@ import { BOT_IMPORT_EXPORT_PROMPT, applyImportPlan, buildImportPlan, findBotImpo
 import { buildBotPreamble, engineSupportsNativeLocalMcp, resolveLocalMcpHostEndpoint } from "./cli-inject.js";
 import { sendExternalDirectMessage } from "./direct-inbox.js";
 import { attachExternalContactProfile } from "./contact-profile.js";
+import { resolveTerminalDeliveryStatusFromTask } from "./store.js";
 
 function deliveryResult(delivery) {
   const status = delivery.status === "running" && !delivery.task_id ? "uncertain" : delivery.status;
-  return { ok: status !== "failed" && status !== "cancelled" && status !== "uncertain", deduplicated: true, deliveryId: delivery.delivery_id, status, taskId: delivery.task_id };
+  return { ok: status !== "failed" && status !== "cancelled" && status !== "uncertain" && status !== "expired", deduplicated: true, deliveryId: delivery.delivery_id, status, taskId: delivery.task_id };
 }
 
 function renderBotContext(store, id, { engine = "", config = null, isAcp = false } = {}) {
@@ -65,8 +66,16 @@ function buildBotDispatchContext(store, id, { engine = "", preamble = "", config
   };
 }
 
-export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdapter = null, sessionCtl, config = null, getTask = () => null, recoverPrivateMemory = null, summarizeMemory = null, resolveAllowedPath = null, broadcastBotUpdate = null, readJsonBody, sendJson }) {
+export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdapter = null, sessionCtl, config = null, getTask = () => null, peekTask = null, recoverPrivateMemory = null, summarizeMemory = null, resolveAllowedPath = null, broadcastBotUpdate = null, readJsonBody, sendJson }) {
   const distillers = new WeakMap();
+  function reconcileBotDeliveries(store, botId) {
+    if (typeof store?.reconcileOpenDeliveries !== "function") return 0;
+    return store.reconcileOpenDeliveries(botId, {
+      getTask,
+      peekTask,
+      getSession: (key) => sessionCtl?.resolveSessionTarget?.(key)?.session || null,
+    });
+  }
   async function normalizeBotCwd(rawCwd) {
     const clean = String(rawCwd || "").trim();
     if (!clean) return "";
@@ -287,6 +296,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           } catch {}
         }
         const bots = rawBots.map((bot) => {
+          reconcileBotDeliveries(store, bot.botId);
           const runtime = store.runtime(bot.botId);
           const delivery = store.latestDelivery(bot.botId);
           const task = delivery?.task_id ? getTask(delivery.task_id) : null;
@@ -353,6 +363,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           sendJson(res, 200, { ok: true, ...delivery });
           return true;
         }
+        if (bot) reconcileBotDeliveries(store, id);
         const delivery = bot && store.getDelivery(id, deliveryId);
         if (!delivery) { sendJson(res, 404, { ok: false, error: "Delivery not found." }); return true; }
         const view = deliveryResult(delivery);
@@ -443,6 +454,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         }
         if (bot.runtimeKind === "external" && match[2] === "messages") throw new Error("This operation is not available for external bots.");
         if (!match[2] && req.method === "GET") {
+          reconcileBotDeliveries(store, id);
           const runtime = store.runtime(id);
           const delivery = store.latestDelivery(id);
           const task = delivery?.task_id ? getTask(delivery.task_id) : null;
@@ -554,6 +566,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           if (!engine || !mode) throw new Error("Select an engine and its permission mode before starting.");
           const permission = await sessionCtl.getPermissionMode({ engine });
           if (!permission?.available || !permission.options?.some((option) => option.id === mode)) throw new Error("Engine permission mode is unavailable.");
+          reconcileBotDeliveries(store, id);
           const reservation = store.beginDelivery(id, { deliveryId: body.deliveryId, contentHash, binding: { intent: "create", engine, contextGeneration: runtime.contextGeneration } });
           if (!reservation.inserted) { sendJson(res, 200, deliveryResult(reservation.delivery)); return true; }
           if (reservation.delivery.pointer_revision !== runtime.pointerRevision) {
@@ -580,8 +593,9 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           store.recordInteraction(id);
           const latestTask = { ...task, ...(getTask(taskId) || {}) };
           const pointer = store.bindCreatedTask(latestTask);
-          if (["completed", "failed", "cancelled"].includes(latestTask.status)) {
-            store.completeDeliveryByTask(taskId, latestTask.status);
+          const terminalDeliveryStatus = resolveTerminalDeliveryStatusFromTask(latestTask);
+          if (terminalDeliveryStatus) {
+            store.completeDeliveryByTask(taskId, terminalDeliveryStatus);
             completeFirstRunIfEligible(store, id, latestTask.status);
           }
           const currentRuntime = pointer || store.runtime(id);
@@ -594,6 +608,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           const key = String(body?.sessionKey || "").trim();
           const session = key && sessionCtl.resolveSessionTarget(key)?.session;
           if (!session?.engine || !session?.sessionId) throw new Error("Local session not found.");
+          reconcileBotDeliveries(store, id);
           const runtime = store.switchPointer(id, { deviceId: bot.homeDeviceId, engine: String(session.engine), sessionId: String(session.sessionId) }, body?.pointerRevision, { requireIdle: true });
           sendJson(res, 200, { ok: true, runtime });
           return true;
@@ -623,6 +638,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           }
           const session = sessionCtl.resolveSessionTarget(sessionKey)?.session;
           if (!session || ["running", "waiting"].includes(session.status)) throw new Error("Session is busy or unavailable.");
+          reconcileBotDeliveries(store, id);
           const reservation = store.beginDelivery(id, { deliveryId: body.deliveryId, contentHash });
           if (!reservation.inserted) {
             sendJson(res, 200, deliveryResult(reservation.delivery));
@@ -663,7 +679,8 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           if (!pointerConflict) store.markContextInjected(id, injectedRevision, runtime.contextGeneration);
           store.recordInteraction(id);
           const task = getTask(taskId);
-          if (task && ["completed", "failed", "cancelled"].includes(task.status)) store.completeDeliveryByTask(taskId, task.status);
+          const terminalDeliveryStatus = task ? resolveTerminalDeliveryStatusFromTask(task) : "";
+          if (terminalDeliveryStatus) store.completeDeliveryByTask(taskId, terminalDeliveryStatus);
           const status = store.getDelivery(id, body.deliveryId).status;
           sendJson(res, 200, { ok: !["failed", "cancelled"].includes(status), deliveryId: body.deliveryId, taskId, pointerRevision: injectedRevision, pointerConflict, status });
           return true;
@@ -689,6 +706,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           if (!mode) throw new Error("Select the target engine permission mode before handoff.");
           const permission = await sessionCtl.getPermissionMode({ engine: targetEngine });
           if (!permission?.available || !permission.options?.some((option) => option.id === mode)) throw new Error("Target engine permission mode is unavailable.");
+          reconcileBotDeliveries(store, id);
           const reservation = store.beginDelivery(id, { deliveryId: body.deliveryId, contentHash, binding: { intent: "handoff", engine: targetEngine, contextGeneration: runtime.contextGeneration } });
           if (!reservation.inserted) { sendJson(res, 200, deliveryResult(reservation.delivery)); return true; }
           if (reservation.delivery.pointer_revision !== runtime.pointerRevision) {
@@ -715,7 +733,8 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           store.recordInteraction(id);
           const latestTask = { ...task, ...(getTask(taskId) || {}) };
           const pointer = store.bindCreatedTask(latestTask);
-          if (["completed", "failed", "cancelled"].includes(latestTask.status)) store.completeDeliveryByTask(taskId, latestTask.status);
+          const terminalDeliveryStatus = resolveTerminalDeliveryStatusFromTask(latestTask);
+          if (terminalDeliveryStatus) store.completeDeliveryByTask(taskId, terminalDeliveryStatus);
           if (!["failed", "cancelled"].includes(latestTask.status)) {
             store.update(id, {
               defaultEngine: targetEngine,

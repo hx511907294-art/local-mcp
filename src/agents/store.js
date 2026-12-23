@@ -32,6 +32,13 @@ export const TERMINAL_TASK_STATUSES = new Set([
   "cancelled",
 ]);
 
+export function isResultVerificationOnlyTask(task) {
+  const reqs = task?.inputRequests;
+  if (!reqs || typeof reqs !== "object") return false;
+  const keys = Object.keys(reqs).filter((k) => Boolean(reqs[k]));
+  return keys.length > 0 && keys.every((k) => k === "result_verification");
+}
+
 export const DEFAULT_AGENT_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_TASK_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_POLL_INTERVAL_MS = 3000;
@@ -490,7 +497,7 @@ export class AgentStore {
     return this._liveTaskPrompts.get(String(taskId || "")) || "";
   }
 
-  getTask(taskId) {
+  _readTaskMeta(taskId) {
     const dir = this._taskDir(taskId);
     const metaPath = path.join(dir, "meta.json");
     const sig = this._fileSig(metaPath);
@@ -499,24 +506,33 @@ export class AgentStore {
       return null;
     }
     const cached = this._taskMetaCache.get(taskId);
-    let meta;
     if (cached && cached.sig === sig) {
-      meta = cached.meta;
+      return cached.meta;
+    }
+    const meta = safeReadJson(metaPath, null);
+    if (meta) {
+      this._setTaskMetaCache(taskId, meta, sig);
     } else {
-      meta = safeReadJson(metaPath, null);
-      if (meta) {
-        this._setTaskMetaCache(taskId, meta, sig);
-      } else {
-        this._taskMetaCache.delete(taskId);
-      }
+      this._taskMetaCache.delete(taskId);
     }
-    if (!meta) return null;
-    if (meta.ttlMs !== null && typeof meta.ttlMs === "number") {
-      const created = Date.parse(meta.createdAt);
-      if (Number.isFinite(created) && created + meta.ttlMs <= Date.now()) {
-        return null;
-      }
-    }
+    return meta || null;
+  }
+
+  _isTaskExpired(meta, nowMs = Date.now()) {
+    if (!meta || meta.ttlMs === null || typeof meta.ttlMs !== "number") return false;
+    const created = Date.parse(meta.createdAt);
+    return Number.isFinite(created) && created + meta.ttlMs <= nowMs;
+  }
+
+  peekTask(taskId) {
+    const meta = this._readTaskMeta(taskId);
+    if (!meta) return { exists: false, expired: false, task: null };
+    return { exists: true, expired: this._isTaskExpired(meta), task: meta };
+  }
+
+  getTask(taskId) {
+    const meta = this._readTaskMeta(taskId);
+    if (!meta || this._isTaskExpired(meta)) return null;
     return meta;
   }
 

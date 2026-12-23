@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { AgentStore, DEFAULT_TASK_TTL_MS, TERMINAL_TASK_STATUSES } from "./store.js";
+import { AgentStore, DEFAULT_TASK_TTL_MS, TERMINAL_TASK_STATUSES, isResultVerificationOnlyTask } from "./store.js";
 import { detectQuotaSignal, exhaustedQuotaForModel, formatQuotaSystemMessage } from "./quota-signal.js";
 
 export function markTaskResultUnverified(store, task, reason = "") {
@@ -17,13 +17,6 @@ export function markTaskResultUnverified(store, task, reason = "") {
     pid: null,
     inputRequests: { result_verification: { kind: "result_verification", requestId: randomUUID(), taskId: task.taskId, summary: message } },
   });
-}
-
-function isResultVerificationOnlyTask(task) {
-  const reqs = task?.inputRequests;
-  if (!reqs || typeof reqs !== "object") return false;
-  const keys = Object.keys(reqs).filter((k) => Boolean(reqs[k]));
-  return keys.length > 0 && keys.every((k) => k === "result_verification");
 }
 import {
   createOrRegisterAgentProject,

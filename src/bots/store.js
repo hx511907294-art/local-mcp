@@ -15,7 +15,29 @@ import { createBotWorkerRegistry } from "./workers.js";
 import { createBotConnectorStore } from "./connectors.js";
 import { normalizeBotMcpServers } from "./cli-inject.js";
 
+import { isResultVerificationOnlyTask } from "../agents/store.js";
+
 export const BOT_MEMORY_LIMIT = 8000;
+export const BOT_DELIVERY_TERMINAL_STATUSES = Object.freeze([
+  "completed",
+  "failed",
+  "cancelled",
+  "unverified",
+  "expired",
+]);
+const ACTIVE_SESSION_STATUSES = new Set(["running", "waiting", "queued", "busy", "working"]);
+export const DEFAULT_MISSING_TASK_GRACE_MS = 60_000;
+
+export function resolveTerminalDeliveryStatusFromTask(task) {
+  const status = String(task?.status || "").toLowerCase();
+  if (status === "completed" || status === "failed" || status === "cancelled") {
+    return status;
+  }
+  if (status === "input_required" && isResultVerificationOnlyTask(task)) {
+    return "unverified";
+  }
+  return "";
+}
 
 function validId(id) {
   if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(id)) throw new Error("Invalid bot id");
@@ -400,7 +422,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     });
   }
   function completeDeliveryByTask(taskId, status = "completed") {
-    if (!["completed", "failed", "cancelled"].includes(status)) throw new Error("Invalid terminal status");
+    if (!BOT_DELIVERY_TERMINAL_STATUSES.includes(status)) throw new Error("Invalid terminal status");
     const row = db.prepare("SELECT bot_id, delivery_id FROM bot_deliveries WHERE task_id = ? AND status = 'running'").get(taskId);
     if (!row) return false;
     return withWriteLock(() => {
@@ -408,6 +430,79 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       return db.prepare("UPDATE bot_deliveries SET status = ?, updated_at = ? WHERE bot_id = ? AND delivery_id = ? AND status = 'running' AND task_id = ?")
         .run(status, now(), row.bot_id, row.delivery_id, taskId).changes === 1;
     });
+  }
+  function reconcileOpenDeliveries(
+    id,
+    { getTask = null, peekTask = null, getSession = null, missingGraceMs = DEFAULT_MISSING_TASK_GRACE_MS } = {}
+  ) {
+    validId(id);
+    const bot = get(id);
+    if (!bot || bot.homeDeviceId !== deviceId) return 0;
+    const open = db
+      .prepare("SELECT * FROM bot_deliveries WHERE bot_id = ? AND status = 'running' AND task_id != '' ORDER BY created_at, rowid")
+      .all(id);
+    if (open.length === 0) return 0;
+    const nowMs = now();
+    let changed = 0;
+    let sessionChecked = false;
+    let sessionActive = false;
+    const isSessionActive = () => {
+      if (sessionChecked) return sessionActive;
+      sessionChecked = true;
+      if (typeof getSession !== "function") return false;
+      const rt = runtime(id);
+      if (!rt?.engine || !rt?.sessionId) return false;
+      try {
+        const sess = getSession(`${rt.engine}:${rt.sessionId}`);
+        sessionActive = Boolean(sess && ACTIVE_SESSION_STATUSES.has(String(sess.status || "").toLowerCase()));
+      } catch {
+        sessionActive = false;
+      }
+      return sessionActive;
+    };
+    for (const delivery of open) {
+      const taskId = String(delivery.task_id || "");
+      if (!taskId) continue;
+      let peek = null;
+      if (typeof peekTask === "function") {
+        try { peek = peekTask(taskId) || null; } catch { peek = null; }
+      }
+      let task = null;
+      if (peek) {
+        task = peek.expired ? null : peek.task;
+      } else if (typeof getTask === "function") {
+        try { task = getTask(taskId) || null; } catch { task = null; }
+      }
+      if (task) {
+        try { bindCreatedTask(task); } catch {}
+        const terminal = resolveTerminalDeliveryStatusFromTask(task);
+        if (terminal) {
+          try { if (completeDeliveryByTask(taskId, terminal)) changed += 1; } catch {}
+        }
+        continue;
+      }
+      if (!peek) continue;
+      if (peek.exists && peek.expired && peek.task) {
+        const terminal = resolveTerminalDeliveryStatusFromTask(peek.task);
+        if (terminal) {
+          try { bindCreatedTask(peek.task); } catch {}
+          try { if (completeDeliveryByTask(taskId, terminal)) changed += 1; } catch {}
+          continue;
+        }
+        if (!isSessionActive()) {
+          try { bindCreatedTask(peek.task); } catch {}
+          try { if (completeDeliveryByTask(taskId, "expired")) changed += 1; } catch {}
+        }
+        continue;
+      }
+      if (!peek.exists) {
+        const ageMs = nowMs - Number(delivery.updated_at || delivery.created_at || 0);
+        if (ageMs >= missingGraceMs && !isSessionActive()) {
+          try { if (completeDeliveryByTask(taskId, "expired")) changed += 1; } catch {}
+        }
+      }
+    }
+    return changed;
   }
   function bindCreatedTask(task) {
     if (!task?.taskId || !task?.sessionId || !task?.engine) return null;
@@ -601,7 +696,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     } catch (error) { db.exec("ROLLBACK"); throw error; }
   }
   return {
-    create, findByRequestId, get, update, writeDocument, compareAndSetMemory, migrateHomeDevice, createShare, verifyShare, listShares, revokeShare, cacheSnapshot, queueMemoryProposal, listMemoryProposals, mergeMemoryProposal, runtime, switchPointer, markContextInjected, recordInteraction, recordMemoryStatus, beginPrivateMemory, recordPrivateSession, attachPrivateTask, resolvePrivateTask, beginDelivery, bindCreatedTask, completeDeliveryByTask, enqueueDelivery, getDelivery, claimDelivery, reserveNextDelivery, attachDeliveryTask, completeDelivery, failUnsentDelivery,
+    create, findByRequestId, get, update, writeDocument, compareAndSetMemory, migrateHomeDevice, createShare, verifyShare, listShares, revokeShare, cacheSnapshot, queueMemoryProposal, listMemoryProposals, mergeMemoryProposal, runtime, switchPointer, markContextInjected, recordInteraction, recordMemoryStatus, beginPrivateMemory, recordPrivateSession, attachPrivateTask, resolvePrivateTask, beginDelivery, bindCreatedTask, completeDeliveryByTask, reconcileOpenDeliveries, enqueueDelivery, getDelivery, claimDelivery, reserveNextDelivery, attachDeliveryTask, completeDelivery, failUnsentDelivery,
     listPendingPrivateTasks() { return db.prepare("SELECT id, bot_id, task_id, created_at FROM bot_private_pending ORDER BY created_at, id").all(); },
     hasPendingMemoryPrivacy() { return Boolean(db.prepare("SELECT 1 FROM bot_private_pending LIMIT 1").get()); },
     isPrivateSession(key) {

@@ -5,7 +5,7 @@ import { createReplyTicketStore, REPLY_TICKET_SIGNATURE_HEADER } from "../core/r
 import { isHandoffAnchorRef, readHandoffSnapshot, resolveDefaultHandoffDir } from "../ui/handoff.js";
 import { resolveAndReadSession } from "../agents/session-read.js";
 import { readBotCatalog, resolveBotDataDir } from "../bots/catalog.js";
-import { createBotStore } from "../bots/store.js";
+import { createBotStore, resolveTerminalDeliveryStatusFromTask } from "../bots/store.js";
 import { readExternalDirectResult, sendExternalDirectMessage } from "../bots/direct-inbox.js";
 
 function withTaskRemoteLinks(result, { config, authContext, fallbackEngine = "" } = {}) {
@@ -299,6 +299,10 @@ export function createAgentTools({ config, auth, audit = null, agentHub, getAgen
                   : "";
                 const deliveryId = `mcp_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
                 const contentHash = createHash("sha256").update(String(args.prompt || ""), "utf8").digest("hex");
+                store.reconcileOpenDeliveries?.(bot.botId, {
+                  getTask: (taskId) => hub?.store?.getTask?.(taskId) || null,
+                  peekTask: (taskId) => hub?.store?.peekTask?.(taskId) || null,
+                });
                 const reservation = store.beginDelivery(bot.botId, {
                   deliveryId,
                   contentHash,
@@ -333,8 +337,9 @@ export function createAgentTools({ config, auth, audit = null, agentHub, getAgen
                   } else if (hasSession) {
                     try { store.markContextInjected(bot.botId, runtime.pointerRevision, runtime.contextGeneration); } catch {}
                   }
-                  if (["completed", "failed", "cancelled"].includes(task.status)) {
-                    try { store.completeDeliveryByTask(String(task.taskId), task.status); } catch {}
+                  const terminalDeliveryStatus = resolveTerminalDeliveryStatusFromTask(task);
+                  if (terminalDeliveryStatus) {
+                    try { store.completeDeliveryByTask(String(task.taskId), terminalDeliveryStatus); } catch {}
                   }
                 } else if (reservation.inserted) {
                   try { store.failUnsentDelivery(bot.botId, deliveryId); } catch {}

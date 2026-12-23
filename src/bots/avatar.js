@@ -1,4 +1,5 @@
 import { validateAvatar } from "../ui/public/bot-avatar-runtime.js";
+import { isResultVerificationOnlyTask } from "../agents/store.js";
 import {
   BOT_AVATAR_MATERIALS,
   BOT_AVATAR_STATES,
@@ -106,8 +107,9 @@ export function mapBotRuntimeToAvatarState({
     return "blocked";
   }
 
+  const taskWaiting = taskStatus === "input_required" && !isResultVerificationOnlyTask(task);
   if (
-    taskStatus === "input_required" ||
+    taskWaiting ||
     sessionStatus === "waiting" ||
     sessionStatus === "input_required" ||
     memberStatus === "waiting" ||
