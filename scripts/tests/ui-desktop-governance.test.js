@@ -2488,7 +2488,10 @@ test("root favicon routes, custom icon override, and MCP serverInfo.icons", asyn
 
   // 4. End-to-end HTTP check against live src/server.js
   const secretKey = randomUUID();
-  const port = 34000 + Math.floor(Math.random() * 10000);
+  const probeServer = createHttpServer();
+  await new Promise((resolve) => probeServer.listen(0, "127.0.0.1", resolve));
+  const port = probeServer.address().port;
+  await new Promise((resolve) => probeServer.close(resolve));
   const child = spawn(process.execPath, [path.resolve("src/server.js")], {
     env: {
       ...process.env,

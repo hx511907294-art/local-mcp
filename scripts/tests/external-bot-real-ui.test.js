@@ -220,12 +220,24 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
       const name = names.includes(error.name) ? error.name : messageName || "unknown";
       recordDiagnostic("page-error", error.message, `name=${name}`, safeStackLocation(error.stack));
     });
+    const switchTab = async (tab) => {
+      const btn = page.locator(`[data-action="mobile-switch-tab"][data-mobile-tab="${tab}"]:visible`).first();
+      await btn.waitFor({ state: "visible", timeout: 10000 });
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await btn.click();
+        if ((await btn.getAttribute("aria-selected")) === "true") return;
+        await page.waitForTimeout(100);
+      }
+      assert.equal(await btn.getAttribute("aria-selected"), "true", `tab ${tab} did not become active`);
+    };
     phase("create-viewports");
     await page.goto(`${origin}/remote/chat`, { waitUntil: "domcontentloaded" });
-    await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
+    await page.locator("#desktop-left-rail, #mobile-bottom-nav").first().waitFor({ state: "visible", timeout: 15000 });
+    await switchTab("contacts");
+    await page.locator('[data-tab-panel="contacts"]').waitFor({ state: "visible", timeout: 10000 });
     for (const [width, height] of viewports) {
       await page.setViewportSize({ width, height });
-      await page.locator('[data-action="open-bot-manager"]').first().click();
+      await page.locator('[data-action="open-bot-manager"]:visible').first().click();
       await page.locator('[data-action="create-external-bot"]').click();
       await page.locator("#external-bot-create-form").waitFor();
       const modal = page.locator("#bot-manager-modal");
@@ -336,7 +348,7 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
     assert.equal(storageCheck.leaked, false, "sensitive pairing material was persisted in browser storage");
     await page.locator('#bot-manager-modal [data-action="close-modals"]').first().click();
     assert.equal(await page.locator("#external-bot-guide").count(), 0, "guide remained visible after close");
-    await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
+    await switchTab("contacts");
     const contactRow = page.locator(`[data-contact-key="bot:${registration.botId}"]`);
     await contactRow.waitFor();
     const contactText = await contactRow.innerText();
@@ -374,8 +386,10 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
     }
     phase("live-direct-chat-reply");
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="messages"]').first().evaluate((button) => button.click());
-    await page.locator(`[data-bot-pin-row="1"][data-action="chat-bot"][data-bot-id="${registration.botId}"]`).first().click();
+    await switchTab("messages");
+    const botPinRow = page.locator(`[data-bot-pin-row="1"][data-action="chat-bot"][data-bot-id="${registration.botId}"]`).first();
+    await botPinRow.waitFor({ state: "visible", timeout: 10000 });
+    await botPinRow.click();
     await page.locator("#composer-input").waitFor({ timeout: 10000 });
     await page.locator("#composer-input").fill("Live SSE reply check");
     await page.locator('#composer-action-group button[type="submit"]').click();
@@ -406,8 +420,8 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, `chat overflow at ${width}x${height}`);
     }
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
-    await page.locator('[data-action="open-bot-manager"]').first().click();
+    await switchTab("contacts");
+    await page.locator('[data-action="open-bot-manager"]:visible').first().click();
     phase("reset-poll-revoke");
     await page.locator('#bot-manager-modal [data-action="open-external-bot-details"]').waitFor();
     await page.locator(`#bot-manager-modal [data-action="open-external-bot-details"][data-bot-id="${registration.botId}"]`).click();
@@ -477,8 +491,23 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
     const serverOutput = serverChunks.join("");
     assert.equal(secretValues.some((secret) => secret && serverOutput.includes(secret)), false, "sensitive pairing material reached service logs");
   } catch (error) {
-    let message = String(error?.message || "isolated UI verification failed");
-    for (const secret of [...secretValues, ...redactionOnly].filter(Boolean)) message = message.replaceAll(secret, "[redacted]");
-    throw new Error(message);
+    const redact = (value) => {
+      let text = String(value ?? "");
+      for (const secret of [...secretValues, ...redactionOnly].filter(Boolean)) {
+        text = text.replaceAll(secret, "[redacted]");
+      }
+      return text;
+    };
+    const message = `${redact(error?.message || "isolated UI verification failed")} (${diagnosticContext()})`;
+    const wrapped = new Error(message);
+    if (error?.name) wrapped.name = error.name;
+    if (error?.stack) {
+      const stackLines = redact(error.stack).split(/\r?\n/);
+      const firstFrameIdx = stackLines.findIndex((line) => /^\s*at\s+/.test(line));
+      wrapped.stack = firstFrameIdx >= 0
+        ? [`${wrapped.name}: ${message}`, ...stackLines.slice(firstFrameIdx)].join("\n")
+        : `${wrapped.name}: ${message}\n${redact(error.stack)}`;
+    }
+    throw wrapped;
   }
 });

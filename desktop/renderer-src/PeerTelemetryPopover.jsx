@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { RefreshCw, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -152,15 +152,28 @@ export function PeerTelemetryPopover({
   const [selectedId, setSelectedId] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [probingId, setProbingId] = useState("");
+  const appliedSelectionRef = useRef({ open: false, initialSelectedId: "" });
 
   useEffect(() => {
-    if (!open || peers.length === 0) return;
-    if (initialSelectedId && peers.some((p) => p.deviceId === initialSelectedId)) {
-      setSelectedId(initialSelectedId);
+    if (!open || peers.length === 0) {
+      if (!open) appliedSelectionRef.current = { open: false, initialSelectedId: "" };
       return;
+    }
+    const shouldApplyInitial =
+      !appliedSelectionRef.current.open ||
+      appliedSelectionRef.current.initialSelectedId !== initialSelectedId;
+    if (shouldApplyInitial) {
+      appliedSelectionRef.current = { open: true, initialSelectedId };
+      if (initialSelectedId && peers.some((p) => p.deviceId === initialSelectedId)) {
+        setSelectedId(initialSelectedId);
+        return;
+      }
     }
     setSelectedId((prev) => {
       if (prev && peers.some((p) => p.deviceId === prev)) return prev;
+      if (initialSelectedId && peers.some((p) => p.deviceId === initialSelectedId)) {
+        return initialSelectedId;
+      }
       const firstOnline = peers.find((p) => p?.online || p?.status === "online");
       return (firstOnline || peers[0]).deviceId;
     });

@@ -287,7 +287,13 @@ test("Codex observer stops autonomous retries when failing files remain unchange
   });
   t.after(async () => { await observer.close(); removeUsageFixture(home, ["codex-retry-cap-"]); });
   observer.getSnapshot();
-  await new Promise((r) => setTimeout(r, 350));
+  const pollDeadline = Date.now() + 5000;
+  while (updates < 1 && Date.now() < pollDeadline) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.ok(updates >= 1, "expected codex observer to emit at least one update before timeout");
+  // Allow a brief window past retryIntervalMs (15ms) to catch any runaway autonomous retries.
+  await new Promise((r) => setTimeout(r, 100));
   // Pass 1 (scannedFiles=1) + 1 retry pass (scannedFiles=0 -> stops autonomous retry)
   assert.ok(updates >= 1 && updates <= 3, `expected bounded retries on static broken file, got ${updates}`);
 });
