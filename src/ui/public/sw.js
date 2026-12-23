@@ -1,8 +1,11 @@
 const CACHE_NAME = "lmcp-ui-shell-v1";
 const MEDIA_CACHE_NAME = "lmcp-media-cache-v1";
+const SHARE_CACHE_NAME = "lmcp-share-intake-v1";
+const SHARE_TARGET_PATH = "/remote/chat/share-target";
 const MAX_CACHED_ENTRIES = 64;
 const MAX_MEDIA_CACHE_ENTRIES = 2000;
 const MEDIA_CACHE_SOFT_BYTES = 1024 * 1024 * 1024; // 1 GiB soft cap
+const MAX_SHARED_FILES = 12;
 
 self.addEventListener("install", () => {
   self.skipWaiting();
@@ -15,7 +18,7 @@ self.addEventListener("activate", (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k !== CACHE_NAME && k !== MEDIA_CACHE_NAME)
+            .filter((k) => k !== CACHE_NAME && k !== MEDIA_CACHE_NAME && k !== SHARE_CACHE_NAME)
             .map((k) => caches.delete(k))
         )
       )
@@ -78,9 +81,55 @@ async function trimMediaCache(cache) {
   } catch {}
 }
 
+async function handleShareTargetPost(request) {
+  try {
+    const formData = await request.formData();
+    const title = String(formData.get("title") || "").trim();
+    const text = String(formData.get("text") || "").trim();
+    const url = String(formData.get("url") || "").trim();
+    const texts = [];
+    const primary = title && text && !text.includes(title) ? `${title}\n${text}` : text || title;
+    if (primary) texts.push(primary);
+    if (url && !texts.some((t) => t.includes(url))) texts.push(url);
+
+    const rawFiles = formData.getAll("files").filter((f) => f && typeof f === "object" && Number(f.size || 0) > 0 && typeof f.arrayBuffer === "function");
+    const capped = rawFiles.slice(0, MAX_SHARED_FILES);
+    const skippedCount = Math.max(0, rawFiles.length - capped.length);
+
+    await caches.delete(SHARE_CACHE_NAME);
+    const shareCache = await caches.open(SHARE_CACHE_NAME);
+    const filesMeta = [];
+    for (let i = 0; i < capped.length; i += 1) {
+      const f = capped[i];
+      const key = `/__lmcp_sw_share/file/${i}`;
+      const mimeType = String(f.type || "application/octet-stream").trim() || "application/octet-stream";
+      const name = String(f.name || `shared-${i + 1}.bin`).trim() || `shared-${i + 1}.bin`;
+      await shareCache.put(
+        key,
+        new Response(f, {
+          headers: {
+            "content-type": mimeType,
+            "cache-control": "no-store",
+          },
+        })
+      );
+      filesMeta.push({ key, name, mimeType, size: Number(f.size || 0) });
+    }
+    await shareCache.put(
+      "/__lmcp_sw_share/meta",
+      new Response(JSON.stringify({ texts, files: filesMeta, skippedCount, createdAt: Date.now() }), {
+        headers: { "content-type": "application/json", "cache-control": "no-store" },
+      })
+    );
+    return Response.redirect("/remote/chat?lmcp_share=1", 303);
+  } catch {
+    return Response.redirect("/remote/chat?lmcp_share_error=1", 303);
+  }
+}
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
-  if (!req || req.method !== "GET") return;
+  if (!req) return;
   let url;
   try {
     url = new URL(req.url);
@@ -88,6 +137,11 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   if (url.origin !== self.location.origin) return;
+  if (req.method === "POST" && url.pathname === SHARE_TARGET_PATH) {
+    event.respondWith(handleShareTargetPost(req));
+    return;
+  }
+  if (req.method !== "GET") return;
 
   if (isCacheableMediaRequest(req, url)) {
     event.respondWith(

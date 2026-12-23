@@ -278,6 +278,31 @@ export function consumePendingNativeDrop() {
   }
 }
 
+export function consumePendingNativeShare() {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.consumePendingNativeShareJson !== "function") return null;
+  try {
+    const raw = String(bridge.consumePendingNativeShareJson() || "").trim();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function releaseNativeShareBatch(batchId) {
+  const bridge = getNativeBridge();
+  const cleanId = String(batchId || "").trim();
+  if (!bridge || typeof bridge.releaseNativeShareBatch !== "function" || !cleanId) return false;
+  try {
+    bridge.releaseNativeShareBatch(cleanId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function listSavedMobileDevices() {
   const bridge = getNativeBridge();
   if (!bridge || typeof bridge.listDevicesJson !== "function") return [];

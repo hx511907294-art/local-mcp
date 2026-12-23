@@ -7,6 +7,9 @@
  */
 
 const INTERNAL_DRAG_MIME = "application/x-lmcp-internal";
+const NATIVE_SHARE_URL_PREFIX = "https://appassets.androidplatform.net/__lmcp_share/";
+const WEB_SHARE_CACHE_NAME = "lmcp-share-intake-v1";
+const WEB_SHARE_META_KEY = "/__lmcp_sw_share/meta";
 
 export function base64ToFile(base64Data, fileName = "dropped.bin", mimeType = "application/octet-stream") {
   const cleanB64 = String(base64Data || "").replace(/^data:[^;]+;base64,/, "").trim();
@@ -124,6 +127,126 @@ export function resolveDropTargetAtPoint(clientX, clientY, { canDropOnSession = 
   return null;
 }
 
+export async function extractNativeSharePayload(rawPayload, { fetchImpl = globalThis.fetch } = {}) {
+  if (!rawPayload || typeof rawPayload !== "object") {
+    return { batchId: "", files: [], texts: [], skippedLarge: 0, skippedCount: 0 };
+  }
+  const batchId = String(rawPayload.batchId || "").trim();
+  const files = [];
+  let skippedLarge = Math.max(0, Number(rawPayload.skippedLarge || 0));
+  const skippedCount = Math.max(0, Number(rawPayload.skippedCount || 0));
+  for (const item of Array.isArray(rawPayload.files) ? rawPayload.files : []) {
+    if (!item || typeof item !== "object") continue;
+    const safeName = String(item.name || "shared.bin").trim() || "shared.bin";
+    const safeMime = String(item.mimeType || "application/octet-stream").trim() || "application/octet-stream";
+    if (item.shareUrl && typeof fetchImpl === "function") {
+      const shareUrl = String(item.shareUrl || "").trim();
+      if (!shareUrl.startsWith(NATIVE_SHARE_URL_PREFIX)) {
+        skippedLarge += 1;
+        continue;
+      }
+      try {
+        const res = await fetchImpl(shareUrl, { cache: "no-store" });
+        if (!res || !res.ok) {
+          skippedLarge += 1;
+          continue;
+        }
+        const blob = await res.blob();
+        if (!blob || blob.size <= 0) {
+          skippedLarge += 1;
+          continue;
+        }
+        const fileObj =
+          typeof File === "function"
+            ? new File([blob], safeName, { type: safeMime, lastModified: Date.now() })
+            : { name: safeName, type: safeMime, size: Number(blob.size || 0), _blob: blob };
+        files.push(fileObj);
+      } catch {
+        skippedLarge += 1;
+      }
+      continue;
+    }
+    if (item.base64) {
+      const f = base64ToFile(item.base64, safeName, safeMime);
+      if (f) files.push(f);
+    }
+  }
+  const texts = (Array.isArray(rawPayload.texts) ? rawPayload.texts : [])
+    .map((t) => String(t || "").trim())
+    .filter(Boolean);
+  return { batchId, files, texts, skippedLarge, skippedCount };
+}
+
+export async function consumeWebShareTarget({
+  locationHref = typeof window !== "undefined" ? window.location.href : "",
+  cachesImpl = typeof caches !== "undefined" ? caches : null,
+  historyImpl = typeof window !== "undefined" ? window.history : null,
+} = {}) {
+  if (!locationHref) return null;
+  let url;
+  try {
+    url = new URL(locationHref);
+  } catch {
+    return null;
+  }
+  const hasShareFlag = url.searchParams.get("lmcp_share") === "1";
+  const hasErrorFlag = url.searchParams.get("lmcp_share_error") === "1";
+  if (!hasShareFlag && !hasErrorFlag) return null;
+  url.searchParams.delete("lmcp_share");
+  url.searchParams.delete("lmcp_share_error");
+  try {
+    historyImpl?.replaceState?.(historyImpl.state ?? null, "", `${url.pathname}${url.search}${url.hash}`);
+  } catch {}
+  if (hasErrorFlag) {
+    return { files: [], texts: [], skippedLarge: 0, skippedCount: 0, failed: true };
+  }
+  if (!cachesImpl || typeof cachesImpl.open !== "function") return null;
+  try {
+    const cache = await cachesImpl.open(WEB_SHARE_CACHE_NAME);
+    const metaRes = await cache.match(WEB_SHARE_META_KEY);
+    if (!metaRes) return null;
+    const meta = await metaRes.json();
+    const files = [];
+    let skippedLarge = 0;
+    for (const item of Array.isArray(meta?.files) ? meta.files : []) {
+      if (!item || !item.key) continue;
+      const fileRes = await cache.match(item.key);
+      if (!fileRes) {
+        skippedLarge += 1;
+        continue;
+      }
+      const blob = await fileRes.blob();
+      if (!blob || blob.size <= 0) {
+        skippedLarge += 1;
+        continue;
+      }
+      const safeName = String(item.name || "shared.bin").trim() || "shared.bin";
+      const safeMime = String(item.mimeType || blob.type || "application/octet-stream").trim() || "application/octet-stream";
+      const fileObj =
+        typeof File === "function"
+          ? new File([blob], safeName, { type: safeMime, lastModified: Date.now() })
+          : { name: safeName, type: safeMime, size: Number(blob.size || 0), _blob: blob };
+      files.push(fileObj);
+    }
+    try {
+      await cachesImpl.delete(WEB_SHARE_CACHE_NAME);
+    } catch {}
+    const texts = (Array.isArray(meta?.texts) ? meta.texts : [])
+      .map((t) => String(t || "").trim())
+      .filter(Boolean);
+    return {
+      batchId: "",
+      files,
+      texts,
+      skippedLarge,
+      skippedCount: Math.max(0, Number(meta?.skippedCount || 0)),
+      failed: false,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function shouldRouteDropDirectly({
   isPhone = false,
   mobileDetailOpen = false,
@@ -199,7 +322,10 @@ export function revokeDropIntakePreviews(intake) {
 
 export function renderDropTargetModalMarkup({
   intake,
+  mode = "drop",
   sessions = [],
+  rooms = [],
+  activeTarget = null,
   searchQuery = "",
   engineLabel = (e) => e,
   shortPath = (p) => p,
@@ -208,6 +334,7 @@ export function renderDropTargetModalMarkup({
   esc = (v) => String(v ?? ""),
 } = {}) {
   if (!intake) return "";
+  const isShare = mode === "share";
   const fileItems = Array.isArray(intake.fileItems) ? intake.fileItems : [];
   const previewChips = fileItems
     .slice(0, 4)
@@ -223,6 +350,22 @@ export function renderDropTargetModalMarkup({
     : "";
 
   const q = String(searchQuery || "").trim().toLowerCase();
+  const currentKind = activeTarget?.kind || "";
+  const currentId = String(activeTarget?.id || "").trim();
+  const roomMetaText = copy.sharePickerRoomMeta || "Group";
+  const currentBadgeText = copy.sharePickerCurrentBadge || "Current";
+
+  const matchedRooms = isShare
+    ? (Array.isArray(rooms) ? rooms : [])
+        .filter((r) => r && r.id)
+        .filter((r) => {
+          if (!q) return true;
+          const title = String(r.title || "").toLowerCase();
+          return title.includes(q) || roomMetaText.toLowerCase().includes(q);
+        })
+        .slice(0, 8)
+    : [];
+
   const replyable = (Array.isArray(sessions) ? sessions : [])
     .filter((s) => s && s.id && s.canReply !== false && !s.archived)
     .filter((s) => {
@@ -234,30 +377,85 @@ export function renderDropTargetModalMarkup({
     })
     .slice(0, 12);
 
+  const renderRow = ({ action, id, title, meta, isCurrent }) => `
+    <button type="button" class="drop-target-session-row${isCurrent ? " is-current" : ""}" data-action="${esc(action)}" data-id="${esc(id)}">
+      <div class="drop-target-session-main">
+        <span class="drop-target-session-title-row">
+          <span class="drop-target-session-title">${esc(title)}</span>
+          ${isCurrent ? `<span class="drop-target-badge">${esc(currentBadgeText)}</span>` : ""}
+        </span>
+        <span class="drop-target-session-meta">${esc(meta)}</span>
+      </div>
+      <span class="drop-target-session-arrow">${icons.chevronRight || ""}</span>
+    </button>
+  `;
+
+  const roomRowsHtml = matchedRooms.map((r) =>
+    renderRow({
+      action: "drop-pick-room",
+      id: r.id,
+      title: r.title || r.id,
+      meta: roomMetaText,
+      isCurrent: currentKind === "room" && currentId === r.id,
+    })
+  );
+  const sessionRowsHtml = replyable.map((s) =>
+    renderRow({
+      action: "drop-pick-session",
+      id: s.id,
+      title: s.title || copy.untitled || "Untitled",
+      meta: `${engineLabel(s.engine)}${s.cwd ? ` · ${shortPath(s.cwd)}` : ""}`,
+      isCurrent: currentKind === "session" && currentId === s.id,
+    })
+  );
+
+  const sortedPinnedRows = [];
+  if (isShare && currentId && !q) {
+    const pinnedRoomIdx = matchedRooms.findIndex((r) => currentKind === "room" && r.id === currentId);
+    if (pinnedRoomIdx >= 0) {
+      sortedPinnedRows.push(roomRowsHtml.splice(pinnedRoomIdx, 1)[0]);
+    }
+    const pinnedSessIdx = replyable.findIndex((s) => currentKind === "session" && s.id === currentId);
+    if (pinnedSessIdx >= 0) {
+      sortedPinnedRows.push(sessionRowsHtml.splice(pinnedSessIdx, 1)[0]);
+    }
+  }
+
+  const listParts = [];
+  if (sortedPinnedRows.length > 0) {
+    listParts.push(sortedPinnedRows.join(""));
+  }
+  if (roomRowsHtml.length > 0) {
+    listParts.push(`<div class="drop-target-group-label">${esc(copy.sharePickerRoomsTitle || "Group Rooms")}</div>`);
+    listParts.push(roomRowsHtml.join(""));
+  }
+  if (sessionRowsHtml.length > 0) {
+    if (roomRowsHtml.length > 0 || sortedPinnedRows.length > 0) {
+      listParts.push(`<div class="drop-target-group-label">${esc(copy.dropPickerRecentTitle || "Existing Conversations")}</div>`);
+    }
+    listParts.push(sessionRowsHtml.join(""));
+  }
+
   const listHtml =
-    replyable.length > 0
-      ? replyable
-          .map(
-            (s) => `
-              <button type="button" class="drop-target-session-row" data-action="drop-pick-session" data-id="${esc(s.id)}">
-                <div class="drop-target-session-main">
-                  <span class="drop-target-session-title">${esc(s.title || copy.untitled || "Untitled")}</span>
-                  <span class="drop-target-session-meta">${esc(engineLabel(s.engine))}${s.cwd ? ` · ${esc(shortPath(s.cwd))}` : ""}</span>
-                </div>
-                <span class="drop-target-session-arrow">${icons.chevronRight || ""}</span>
-              </button>
-            `
-          )
-          .join("")
+    listParts.length > 0
+      ? listParts.join("")
       : `<div class="empty-hint drop-target-empty">${esc(copy.dropPickerNoSessions || "No active conversations")}</div>`;
+
+  const tagText = isShare ? copy.sharePickerTag || "SHARE // ROUTE" : copy.dropPickerTag || "DROP // ROUTE";
+  const titleText = isShare
+    ? copy.sharePickerTitle || "Share to Conversation"
+    : copy.dropPickerTitle || "Send Dropped Content To";
+  const newBtnText = isShare
+    ? copy.sharePickerNewSession || "New Conversation with Content"
+    : copy.dropPickerNewSession || "New Conversation with Content";
 
   return `
     <div class="modal-backdrop" data-action="drop-cancel">
       <div class="modal-card drop-target-modal" data-stop-prop="1">
         <div class="modal-head hg-hatch">
           <div class="modal-head-left">
-            <span class="modal-tag">[ ${esc(copy.dropPickerTag || "DROP // TARGET")} ]</span>
-            <h3 class="modal-title">${esc(copy.dropPickerTitle || "Send Dropped Content To")}</h3>
+            <span class="modal-tag">[ ${esc(tagText)} ]</span>
+            <h3 class="modal-title">${esc(titleText)}</h3>
           </div>
           <button type="button" class="btn btn-icon btn-compact" data-action="drop-cancel" aria-label="${esc(copy.closePopover || "Close")}">${icons.close || ""}</button>
         </div>
@@ -269,7 +467,7 @@ export function renderDropTargetModalMarkup({
           }
           <button type="button" class="btn btn-gold drop-target-new-btn" data-action="drop-pick-new-session">
             ${icons.plus || ""}
-            <span>${esc(copy.dropPickerNewSession || "New Conversation with Content")}</span>
+            <span>${esc(newBtnText)}</span>
           </button>
           <div class="drop-target-section-head">
             <span class="composer-section-label">${esc(copy.dropPickerRecentTitle || "Existing Conversations")}</span>
@@ -293,6 +491,7 @@ export function createDropIntakeController({
   onDeliverToNewSession = () => {},
   onRequestPicker = () => {},
   onSkippedLarge = () => {},
+  onShareIntakeReady = () => {},
   consumeNativeDrop = () => null,
 } = {}) {
   const OVERLAY_ID = "global-drop-overlay";
@@ -497,12 +696,19 @@ export function createDropIntakeController({
     routePayload({ ...parsed, target });
   }
 
+  function handleNativeShareReady() {
+    dragDepth = 0;
+    updateOverlay(false);
+    onShareIntakeReady();
+  }
+
   function bind() {
     if (bound) return;
     bound = true;
 
     window.__lmcpOnNativeDragState = handleNativeDragState;
     window.__lmcpOnNativeDropReady = handleNativeDropReady;
+    window.__lmcpOnNativeShareReady = handleNativeShareReady;
 
     document.addEventListener("dragstart", () => {
       internalDragActive = true;

@@ -25,6 +25,7 @@ import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.text.Html
 import android.util.Base64
 import android.util.Log
 import android.view.ActionMode
@@ -62,10 +63,13 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
+import java.security.SecureRandom
 import kotlin.math.abs
 import kotlin.math.ceil
 
@@ -91,6 +95,10 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     private var lastDragMoveDispatchAt = 0L
     private var lastDragMoveNormX = -1f
     private var lastDragMoveNormY = -1f
+    private val pendingNativeShareJson = AtomicReference("")
+    private val shareMimeByRelPath = ConcurrentHashMap<String, String>()
+    private val shareRandom = SecureRandom()
+    private lateinit var shareCacheRoot: File
     private var lastBackExitPromptMs = 0L
     private var hasLoadedInitialPage = false
     private var wasPaused = false
@@ -268,6 +276,8 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             }
         )
         assetLoader = buildWebAssetLoader()
+        shareCacheRoot = File(cacheDir, "incoming-share")
+        cleanupStaleShareBatches()
 
         val isSystemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val initialBgColor = Color.parseColor(if (isSystemDark) "#111110" else "#F5F4F1")
@@ -338,7 +348,9 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         requestNotificationPermissionIfNeeded()
         captureIncomingIntent(intent, fromNewIntent = false)
 
+        val isIncomingShare = isShareIntent(intent)
         val initialUrl = when {
+            isIncomingShare && deviceStore.getActiveDevice() != null -> WORKBENCH_URL
             pendingDeepLink.isNotEmpty() -> CONNECT_URL
             pendingWorkbenchUrl.isNotEmpty() -> {
                 val target = pendingWorkbenchUrl
@@ -496,8 +508,36 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                 null
             }
         }
+        val sharePathHandler = WebViewAssetLoader.PathHandler { rawPath ->
+            val clean = rawPath.trimStart('/')
+            val slash = clean.indexOf('/')
+            if (slash <= 0 || slash >= clean.length - 1) return@PathHandler null
+            val batchId = clean.substring(0, slash)
+            val fileName = clean.substring(slash + 1)
+            if (!SHARE_BATCH_ID_RE.matches(batchId)) return@PathHandler null
+            if (fileName.isBlank() || fileName == "." || fileName == ".." || fileName.contains('/') || fileName.contains('\\')) {
+                return@PathHandler null
+            }
+            try {
+                val rootCanon = shareCacheRoot.canonicalPath
+                val target = File(File(shareCacheRoot, batchId), fileName)
+                val targetCanon = target.canonicalPath
+                if (!targetCanon.startsWith(rootCanon + File.separator) || !target.isFile || !target.canRead()) {
+                    return@PathHandler null
+                }
+                val mime = shareMimeByRelPath["$batchId/$fileName"] ?: guessMimeType(fileName)
+                val headers = mapOf(
+                    "Cache-Control" to "no-store",
+                    "X-Content-Type-Options" to "nosniff"
+                )
+                WebResourceResponse(mime, null, 200, "OK", headers, FileInputStream(target))
+            } catch (_: Exception) {
+                null
+            }
+        }
         return WebViewAssetLoader.Builder()
             .setDomain(EndpointPolicy.EMBEDDED_ASSET_HOST)
+            .addPathHandler("/$SHARE_ROUTE_PREFIX/", sharePathHandler)
             .addPathHandler("/", webAssetsHandler)
             .build()
     }
@@ -617,6 +657,9 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                         val sid = pendingSessionId
                         pendingSessionId = ""
                         dispatchPendingSessionToWebView(sid)
+                    }
+                    if (pendingNativeShareJson.get().isNotEmpty() && currentUrl.contains("/remote/chat")) {
+                        dispatchPendingShareToWebView()
                     }
                     dispatchJsCall("window.__lmcpOnAppUpdateState", appUpdater.getStateJson())
                 }
@@ -1160,6 +1203,11 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
 
     private fun captureIncomingIntent(incoming: Intent?, fromNewIntent: Boolean) {
         if (incoming == null) return
+        if ((incoming.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+        if (isShareIntent(incoming)) {
+            captureIncomingShareIntent(incoming, fromNewIntent = fromNewIntent)
+            return
+        }
         val sessionId = incoming.getStringExtra(EXTRA_SESSION_ID)?.trim() ?: ""
         if (sessionId.isNotEmpty()) {
             pendingSessionId = sessionId
@@ -1419,6 +1467,278 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         val current = pendingNativeDropJson
         pendingNativeDropJson = ""
         return current
+    }
+
+    override fun consumePendingNativeShareJson(): String {
+        return pendingNativeShareJson.getAndSet("")
+    }
+
+    override fun releaseNativeShareBatch(batchId: String) {
+        val cleanId = batchId.trim()
+        if (!SHARE_BATCH_ID_RE.matches(cleanId)) return
+        val prefix = "$cleanId/"
+        shareMimeByRelPath.keys.removeIf { it.startsWith(prefix) }
+        Thread {
+            try {
+                val rootCanon = shareCacheRoot.canonicalPath
+                val dir = File(shareCacheRoot, cleanId)
+                if (dir.canonicalPath.startsWith(rootCanon + File.separator)) {
+                    dir.deleteRecursively()
+                }
+            } catch (_: Exception) {
+            }
+        }.start()
+    }
+
+    private fun isShareIntent(intent: Intent?): Boolean {
+        val action = intent?.action ?: return false
+        return action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE
+    }
+
+    private fun cleanupStaleShareBatches() {
+        Thread {
+            try {
+                if (!shareCacheRoot.exists()) return@Thread
+                val cutoff = System.currentTimeMillis() - SHARE_CACHE_TTL_MS
+                val dirs = shareCacheRoot.listFiles() ?: return@Thread
+                for (dir in dirs) {
+                    if (dir.lastModified() < cutoff) {
+                        dir.deleteRecursively()
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }.start()
+    }
+
+    private fun generateShareBatchId(): String {
+        val bytes = ByteArray(12)
+        shareRandom.nextBytes(bytes)
+        val sb = StringBuilder(24)
+        for (b in bytes) {
+            sb.append(String.format(Locale.US, "%02x", b))
+        }
+        return sb.toString()
+    }
+
+    private fun isPrivateAppFileUri(uri: Uri): Boolean {
+        if (!uri.scheme.equals("file", ignoreCase = true)) return false
+        val rawPath = uri.path ?: return true
+        return try {
+            val targetCanon = File(rawPath).canonicalPath
+            val privateRoots = listOfNotNull(
+                applicationInfo.dataDir,
+                filesDir.canonicalPath,
+                cacheDir.canonicalPath,
+                noBackupFilesDir.canonicalPath
+            )
+            privateRoots.any { root ->
+                val cleanRoot = root.trimEnd(File.separatorChar)
+                targetCanon == cleanRoot || targetCanon.startsWith(cleanRoot + File.separator)
+            }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun dispatchPendingShareToWebView() {
+        val js = "(function(){if(typeof window.__lmcpOnNativeShareReady==='function'){window.__lmcpOnNativeShareReady();}else{window.__lmcpPendingNativeShare=true;}})();"
+        webView.post {
+            webView.evaluateJavascript(js, null)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractShareStreamUris(intent: Intent): List<Uri> {
+        val out = ArrayList<Uri>()
+        if (intent.action == Intent.ACTION_SEND) {
+            val single = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+            }
+            if (single != null) out.add(single)
+        } else if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+            }
+            if (list != null) {
+                for (u in list) {
+                    if (u != null) out.add(u)
+                }
+            }
+        }
+        val clip = intent.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                val u = clip.getItemAt(i)?.uri ?: continue
+                out.add(u)
+            }
+        }
+        return out
+    }
+
+    private fun extractShareTexts(intent: Intent): List<String> {
+        val texts = ArrayList<String>()
+        val subject = (intent.getStringExtra(Intent.EXTRA_SUBJECT)
+            ?: intent.getStringExtra(Intent.EXTRA_TITLE)
+            ?: "").trim()
+        val rawExtraText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val htmlFallback = if (rawExtraText.isEmpty()) {
+            val rawHtml = intent.getStringExtra(Intent.EXTRA_HTML_TEXT)?.trim().orEmpty()
+            if (rawHtml.isNotEmpty()) {
+                Html.fromHtml(rawHtml, Html.FROM_HTML_MODE_LEGACY).toString().trim()
+            } else {
+                ""
+            }
+        } else {
+            ""
+        }
+        val bodyText = rawExtraText.ifEmpty { htmlFallback }
+        val primary = when {
+            subject.isNotEmpty() && bodyText.isNotEmpty() && !bodyText.contains(subject) -> "$subject\n$bodyText"
+            bodyText.isNotEmpty() -> bodyText
+            subject.isNotEmpty() -> subject
+            else -> ""
+        }
+        if (primary.isNotEmpty()) {
+            texts.add(primary)
+        }
+        val clip = intent.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                val item = clip.getItemAt(i) ?: continue
+                if (item.uri != null) continue
+                val txt = item.coerceToText(this)?.toString()?.trim().orEmpty()
+                if (txt.isEmpty()) continue
+                val dup = txt == subject || txt == bodyText || txt == primary || (primary.isNotEmpty() && primary.contains(txt))
+                if (!dup && !texts.contains(txt)) {
+                    texts.add(txt)
+                }
+            }
+        }
+        return texts
+    }
+
+    private fun stageSharedContentUri(batchId: String, batchDir: File, uri: Uri, idx: Int): JSONObject? {
+        if (isPrivateAppFileUri(uri)) return null
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme != "content" && scheme != "file") return null
+        return try {
+            val rawMime = contentResolver.getType(uri)?.trim().orEmpty()
+            val seedMime = rawMime.ifBlank { "application/octet-stream" }
+            val displayName = queryContentDisplayName(uri, seedMime, idx)
+            val mime = if (rawMime.isNotBlank()) rawMime else guessMimeType(displayName)
+            val safeDiskName = "${idx}_${sanitizeFileName(displayName)}"
+            val destFile = File(batchDir, safeDiskName)
+            var totalBytes = 0L
+            val ok = contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        totalBytes += read
+                        if (totalBytes > MAX_NATIVE_SHARE_BYTES) {
+                            return@use false
+                        }
+                        output.write(buf, 0, read)
+                    }
+                    true
+                }
+            } ?: false
+            if (!ok || totalBytes <= 0L) {
+                runCatching { destFile.delete() }
+                return null
+            }
+            shareMimeByRelPath["$batchId/$safeDiskName"] = mime
+            val shareUrl = "${EndpointPolicy.EMBEDDED_ORIGIN}/$SHARE_ROUTE_PREFIX/$batchId/${Uri.encode(safeDiskName)}"
+            JSONObject().apply {
+                put("name", displayName)
+                put("mimeType", mime)
+                put("size", totalBytes)
+                put("shareUrl", shareUrl)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun captureIncomingShareIntent(incoming: Intent, fromNewIntent: Boolean) {
+        val texts = extractShareTexts(incoming).toMutableList()
+        val seenUris = LinkedHashSet<String>()
+        val rawUris = ArrayList<Uri>()
+        for (uri in extractShareStreamUris(incoming)) {
+            val key = uri.toString()
+            if (key.startsWith("http://", ignoreCase = true) || key.startsWith("https://", ignoreCase = true)) {
+                if (!texts.any { it.contains(key) }) texts.add(key)
+                continue
+            }
+            if (seenUris.add(key)) rawUris.add(uri)
+        }
+        if (rawUris.isEmpty() && texts.isEmpty()) return
+
+        val prevBatchId = try {
+            val prev = pendingNativeShareJson.get()
+            if (prev.isNotEmpty()) JSONObject(prev).optString("batchId", "") else ""
+        } catch (_: Exception) {
+            ""
+        }
+
+        val cappedUris = rawUris.take(MAX_NATIVE_SHARE_ITEMS)
+        var skippedCount = maxOf(0, rawUris.size - cappedUris.size)
+        val batchId = if (cappedUris.isNotEmpty()) generateShareBatchId() else ""
+
+        Thread {
+            val filesArr = JSONArray()
+            var skippedLarge = 0
+            if (cappedUris.isNotEmpty()) {
+                val batchDir = File(shareCacheRoot, batchId)
+                batchDir.mkdirs()
+                for ((idx, uri) in cappedUris.withIndex()) {
+                    val staged = stageSharedContentUri(batchId, batchDir, uri, idx)
+                    if (staged == null) {
+                        skippedLarge += 1
+                    } else {
+                        filesArr.put(staged)
+                    }
+                }
+                if (filesArr.length() == 0) {
+                    runCatching { batchDir.deleteRecursively() }
+                }
+            }
+            val textsArr = JSONArray()
+            for (t in texts) {
+                if (t.isNotBlank()) textsArr.put(t)
+            }
+            if (filesArr.length() == 0 && textsArr.length() == 0 && skippedLarge == 0 && skippedCount == 0) {
+                return@Thread
+            }
+            val payload = JSONObject().apply {
+                put("batchId", if (filesArr.length() > 0) batchId else "")
+                put("source", "android_share")
+                put("files", filesArr)
+                put("texts", textsArr)
+                put("skippedLarge", skippedLarge)
+                put("skippedCount", skippedCount)
+            }.toString()
+            if (prevBatchId.isNotEmpty()) {
+                releaseNativeShareBatch(prevBatchId)
+            }
+            pendingNativeShareJson.set(payload)
+            runOnUiThread {
+                val currentUrl = webView.url ?: ""
+                if (currentUrl.contains("/remote/chat")) {
+                    if (fromNewIntent || hasLoadedInitialPage) {
+                        dispatchPendingShareToWebView()
+                    }
+                } else if (fromNewIntent && deviceStore.getActiveDevice() != null) {
+                    webView.loadUrl(WORKBENCH_URL)
+                }
+            }
+        }.start()
     }
 
     private fun dispatchNativeDragState(phase: String, normX: Float? = null, normY: Float? = null) {
@@ -1816,6 +2136,11 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         const val EXTRA_SESSION_ID = "localmcp.extra.session_id"
         private const val MAX_NATIVE_DROP_ITEMS = 12
         private const val MAX_NATIVE_DROP_BYTES = 10 * 1024 * 1024
+        private const val MAX_NATIVE_SHARE_ITEMS = 12
+        private const val MAX_NATIVE_SHARE_BYTES = 100L * 1024L * 1024L
+        private const val SHARE_CACHE_TTL_MS = 2L * 60L * 60L * 1000L
+        private const val SHARE_ROUTE_PREFIX = "__lmcp_share"
+        private val SHARE_BATCH_ID_RE = Regex("^[a-f0-9]{16,32}$")
         private const val WORKBENCH_URL = "${EndpointPolicy.EMBEDDED_ORIGIN}/remote/chat"
         private const val CONNECT_URL = "${EndpointPolicy.EMBEDDED_ORIGIN}/connect.html"
     }

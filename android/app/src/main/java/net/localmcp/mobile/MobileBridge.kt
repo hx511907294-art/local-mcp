@@ -22,6 +22,8 @@ class MobileBridge(
         fun onHasClipboardText(): Boolean
         fun onReadClipboardText(): String
         fun consumePendingNativeDropJson(): String
+        fun consumePendingNativeShareJson(): String
+        fun releaseNativeShareBatch(batchId: String)
         fun getSafeInsetsJson(): String
         fun onSaveBase64Download(base64Data: String, fileName: String, mimeType: String): Boolean
         fun onDownloadUrl(url: String, fileName: String, mimeType: String): Boolean
@@ -205,6 +207,16 @@ class MobileBridge(
     @JavascriptInterface
     fun consumePendingNativeDropJson(): String {
         return host.consumePendingNativeDropJson()
+    }
+
+    @JavascriptInterface
+    fun consumePendingNativeShareJson(): String {
+        return host.consumePendingNativeShareJson()
+    }
+
+    @JavascriptInterface
+    fun releaseNativeShareBatch(batchId: String) {
+        host.releaseNativeShareBatch(batchId)
     }
 
     @JavascriptInterface

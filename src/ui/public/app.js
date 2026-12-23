@@ -48,6 +48,7 @@ import {
   consumePendingMobileRoute,
   consumePendingMobileSessionId,
   consumePendingNativeDrop,
+  consumePendingNativeShare,
   exportBlobUrlToNative,
   hasMobileClipboardText,
   isAndroidMobileShell,
@@ -60,6 +61,7 @@ import {
   readAndroidNodeCapabilities,
   readMobileClipboardText,
   readMobileLanPeers,
+  releaseNativeShareBatch,
   removeSavedMobileDevice,
   saveAndConnectMobileDevice,
   savePendingMobileRoute,
@@ -1531,7 +1533,9 @@ const state = {
   createEffort: "",
   createPrompt: "",
   pendingDropIntake: null,
+  pendingDropMode: "drop",
   dropTargetSearch: "",
+  bootCapsReady: false,
   showProjectModal: false,
   creatingProject: false,
   projectNameInput: "",
@@ -3713,6 +3717,7 @@ function clearPendingDropIntake() {
     interactionKitMod?.revokeDropIntakePreviews?.(state.pendingDropIntake);
     state.pendingDropIntake = null;
   }
+  state.pendingDropMode = "drop";
   state.dropTargetSearch = "";
 }
 
@@ -9437,6 +9442,15 @@ if (typeof window !== "undefined") {
   };
   window.__lmcpOpenRemoteChatUrl = (rawTarget) => openRemoteChatByUrlOrTarget(rawTarget);
   window.__lmcpOnAppUpdateState = (rawState) => applyNativeAppUpdateState(rawState);
+  window.__lmcpOnNativeShareReady = () => {
+    window.__lmcpPendingNativeShare = true;
+    void ensureInteractionKit()
+      .then((kit) => {
+        bindGlobalDropIntakeEngine(kit);
+        return flushPendingMobileShareIntake(kit);
+      })
+      .catch(() => {});
+  };
 }
 
 function matchSessionForRoute(route, sessions) {
@@ -10688,6 +10702,7 @@ async function bootstrap() {
       .then((kit) => {
         bindSelectionQuoteEngine(kit);
         bindGlobalDropIntakeEngine(kit);
+        void flushPendingMobileShareIntake(kit);
         if (!protocolInterceptor && typeof kit?.installProtocolPasteInterceptor === "function") {
           protocolInterceptor = kit.installProtocolPasteInterceptor({
             root: document,
@@ -10862,6 +10877,7 @@ async function bootstrap() {
       }
     }
     state.listLoading = false;
+    state.bootCapsReady = true;
     if (!state.authenticated) return false;
     if (state.authenticated) void refreshBotList();
     if (loaded) {
@@ -10875,6 +10891,7 @@ async function bootstrap() {
       patchSessionListOnly({ force: true });
       patchLoadingBarsOnly();
     }
+    void flushPendingMobileShareIntake();
     return loaded;
   })();
 
@@ -25600,6 +25617,7 @@ function appendToRoomDraft(snippet) {
     }
     input.selectionStart = input.selectionEnd = next.length;
   }
+  patchRoomComposerSendButton();
 }
 
 function bindSelectionQuoteEngine(kit = interactionKitMod) {
@@ -25676,14 +25694,146 @@ function deliverDroppedContentToActiveTarget({ files = [], texts = [] } = {}) {
   }
 }
 
-async function deliverDroppedContentToSession({ files = [], texts = [], sessionId = "" } = {}) {
+async function deliverDroppedContentToSession({
+  files = [],
+  texts = [],
+  sessionId = "",
+  isShare = false,
+} = {}) {
   const targetId = String(sessionId || "").trim();
   if (!targetId) return;
+  state.mobileTab = "messages";
+  state.meSubView = "";
+  state.mobileDetailOpen = true;
+  render();
   await selectSessionById(targetId);
   if (state.activeDetail?.id === targetId && state.activeDetail?.canReply) {
     const joinedText = texts.join("\n\n");
     if (joinedText) appendToComposerDraft(joinedText);
     if (files.length > 0) void handleComposerFiles(files, targetId);
+    if (isShare) pushToast(wbCopy().shareFilledToast || "Added to conversation draft");
+  } else if (isShare && state.activeDetail?.id === targetId) {
+    pushToast(wbCopy().shareReadOnlyToast || "This conversation is read-only", true);
+  }
+}
+
+let shareIntakeFlushInFlight = false;
+let shareIntakeFlushQueued = false;
+let pendingSharePayloads = [];
+
+function notifySkippedShareFiles(skippedTotal) {
+  const count = Math.max(0, Number(skippedTotal || 0));
+  if (count <= 0) return;
+  const tpl = wbCopy().shareSkippedToast || "Skipped {count} oversized or unreadable file(s)";
+  pushToast(tpl.replace("{count}", String(count)), true);
+}
+
+function getActiveDropTargetDescriptor() {
+  if (state.activeRoomId) {
+    return { kind: "room", id: state.activeRoomId };
+  }
+  if (state.activeDetail?.id && state.activeDetail.canReply && !isDraftSessionDetail(state.activeDetail)) {
+    return { kind: "session", id: state.activeDetail.id };
+  }
+  return null;
+}
+
+function renderActiveDropTargetModalMarkup() {
+  if (!state.pendingDropIntake || !interactionKitMod?.renderDropTargetModalMarkup) return "";
+  return interactionKitMod.renderDropTargetModalMarkup({
+    intake: state.pendingDropIntake,
+    mode: state.pendingDropMode || "drop",
+    sessions: state.sessions,
+    rooms: state.rooms || [],
+    activeTarget: getActiveDropTargetDescriptor(),
+    searchQuery: state.dropTargetSearch,
+    engineLabel,
+    shortPath,
+    copy: {
+      ...(wbCopy() || {}),
+      untitled: UI_COPY.session?.untitled || "Untitled",
+    },
+    icons: ICONS,
+    esc,
+  });
+}
+
+function openShareTargetPicker(payload, kit = interactionKitMod) {
+  if (!kit?.buildDropIntakePreview || !payload) return;
+  const skippedTotal = Number(payload.skippedLarge || 0) + Number(payload.skippedCount || 0);
+  if (payload.failed) {
+    pushToast(wbCopy().uploadFailed || "Failed to read shared content", true);
+    return;
+  }
+  const files = Array.isArray(payload.files) ? payload.files.filter(Boolean) : [];
+  const texts = Array.isArray(payload.texts) ? payload.texts.map((t) => String(t || "").trim()).filter(Boolean) : [];
+  if (files.length === 0 && texts.length === 0) {
+    if (skippedTotal > 0) notifySkippedShareFiles(skippedTotal);
+    return;
+  }
+  if (!state.bootCapsReady && !state.capabilities?.agents) {
+    pendingSharePayloads.push({ files, texts, skippedLarge: skippedTotal });
+    return;
+  }
+  if (!state.capabilities?.agents) {
+    pushToast(wbCopy().shareAgentsDisabledToast || "Chat is disabled on this device", true);
+    return;
+  }
+  if (skippedTotal > 0) notifySkippedShareFiles(skippedTotal);
+  triggerMobileHapticTick();
+  clearPendingDropIntake();
+  state.pendingDropIntake = kit.buildDropIntakePreview(files, texts);
+  state.pendingDropMode = "share";
+  state.dropTargetSearch = "";
+  state.openCombo = "";
+  state.comboQuery = "";
+  state.showCreateModal = false;
+  state.showProjectModal = false;
+  state.showPermsModal = false;
+  state.showQuotaModal = false;
+  render();
+}
+
+async function flushPendingMobileShareIntake(kit = interactionKitMod) {
+  if (!kit?.buildDropIntakePreview) return;
+  if (shareIntakeFlushInFlight) {
+    shareIntakeFlushQueued = true;
+    return;
+  }
+  shareIntakeFlushInFlight = true;
+  try {
+    const rawNative = consumePendingNativeShare();
+    if (rawNative) {
+      window.__lmcpPendingNativeShare = false;
+      const extracted = await (kit.extractNativeSharePayload
+        ? kit.extractNativeSharePayload(rawNative)
+        : Promise.resolve({ batchId: "", files: [], texts: [], skippedLarge: 0, skippedCount: 0 }));
+      if (extracted?.batchId) {
+        releaseNativeShareBatch(extracted.batchId);
+      }
+      pendingSharePayloads.push(extracted);
+    } else if (window.__lmcpPendingNativeShare) {
+      window.__lmcpPendingNativeShare = false;
+    }
+
+    if (typeof kit.consumeWebShareTarget === "function") {
+      const webShare = await kit.consumeWebShareTarget();
+      if (webShare) {
+        pendingSharePayloads.push(webShare);
+      }
+    }
+
+    if (pendingSharePayloads.length > 0 && (state.bootCapsReady || state.capabilities?.agents)) {
+      const latest = pendingSharePayloads.pop();
+      pendingSharePayloads = [];
+      openShareTargetPicker(latest, kit);
+    }
+  } finally {
+    shareIntakeFlushInFlight = false;
+    if (shareIntakeFlushQueued) {
+      shareIntakeFlushQueued = false;
+      void flushPendingMobileShareIntake(kit);
+    }
   }
 }
 
@@ -25706,6 +25856,9 @@ function bindGlobalDropIntakeEngine(kit = interactionKitMod) {
       return match ? match.canReply !== false && !match.archived : true;
     },
     consumeNativeDrop: consumePendingNativeDrop,
+    onShareIntakeReady: () => {
+      void flushPendingMobileShareIntake(kit);
+    },
     onSkippedLarge: () => {
       pushToast(wbCopy().uploadTooLarge || "File exceeds 10 MB limit", true);
     },
@@ -25729,6 +25882,7 @@ function bindGlobalDropIntakeEngine(kit = interactionKitMod) {
       triggerMobileHapticTick();
       clearPendingDropIntake();
       state.pendingDropIntake = kit.buildDropIntakePreview(files, texts);
+      state.pendingDropMode = "drop";
       state.dropTargetSearch = "";
       state.openCombo = "";
       state.comboQuery = "";
@@ -29260,19 +29414,7 @@ function renderModalsMarkup() {
   }
 
   if (state.pendingDropIntake && interactionKitMod?.renderDropTargetModalMarkup) {
-    return interactionKitMod.renderDropTargetModalMarkup({
-      intake: state.pendingDropIntake,
-      sessions: state.sessions,
-      searchQuery: state.dropTargetSearch,
-      engineLabel,
-      shortPath,
-      copy: {
-        ...(wbCopy() || {}),
-        untitled: UI_COPY.session?.untitled || "Untitled",
-      },
-      icons: ICONS,
-      esc,
-    });
+    return renderActiveDropTargetModalMarkup();
   }
 
   if (state.showCreateModal) {
@@ -36539,6 +36681,7 @@ document.addEventListener("click", async (e) => {
   if (action === "drop-pick-session") {
     const targetId = String(actionEl.dataset.id || "").trim();
     const intake = state.pendingDropIntake;
+    const isShare = state.pendingDropMode === "share";
     const files = intake ? [...intake.files] : [];
     const text = intake ? String(intake.combinedText || "") : "";
     clearPendingDropIntake();
@@ -36550,7 +36693,32 @@ document.addEventListener("click", async (e) => {
       files,
       texts: text ? [text] : [],
       sessionId: targetId,
+      isShare,
     });
+    return;
+  }
+
+  if (action === "drop-pick-room") {
+    const targetId = String(actionEl.dataset.id || "").trim();
+    const intake = state.pendingDropIntake;
+    const isShare = state.pendingDropMode === "share";
+    const files = intake ? [...intake.files] : [];
+    const text = intake ? String(intake.combinedText || "") : "";
+    clearPendingDropIntake();
+    if (!targetId) {
+      render();
+      return;
+    }
+    state.mobileTab = "messages";
+    state.meSubView = "";
+    state.mobileDetailOpen = true;
+    render();
+    await selectRoomById(targetId);
+    if (state.activeRoomId === targetId) {
+      if (text) appendToRoomDraft(text);
+      if (files.length > 0) void handleRoomComposerFiles(files, targetId);
+      if (isShare) pushToast(wbCopy().shareFilledToast || "Added to conversation draft");
+    }
     return;
   }
 
@@ -37317,19 +37485,7 @@ document.addEventListener("input", async (e) => {
     const listEl = document.getElementById("drop-target-list");
     if (listEl && state.pendingDropIntake && interactionKitMod?.renderDropTargetModalMarkup) {
       const tmp = document.createElement("div");
-      tmp.innerHTML = interactionKitMod.renderDropTargetModalMarkup({
-        intake: state.pendingDropIntake,
-        sessions: state.sessions,
-        searchQuery: state.dropTargetSearch,
-        engineLabel,
-        shortPath,
-        copy: {
-          ...(wbCopy() || {}),
-          untitled: UI_COPY.session?.untitled || "Untitled",
-        },
-        icons: ICONS,
-        esc,
-      });
+      tmp.innerHTML = renderActiveDropTargetModalMarkup();
       const nextList = tmp.querySelector("#drop-target-list");
       if (nextList) listEl.innerHTML = nextList.innerHTML;
     }
