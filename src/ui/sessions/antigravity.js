@@ -9,6 +9,7 @@ import {
   feedBackgroundTaskTracker,
   findActiveAntigravityHub,
   findAntigravityTranscriptLocation,
+  preferFullAntigravityTranscriptPath,
   resolveAntigravityBrainDirs,
 } from "../../agents/providers/antigravity-transcript.js";
 import { isUuid } from "../../agents/providers/bin-resolve.js";
@@ -998,7 +999,10 @@ export function loadAntigravitySessionDetail(
 ) {
   const located =
     existingMeta?.sourcePath && existsSync(existingMeta.sourcePath)
-      ? { filePath: existingMeta.sourcePath, storage: detectAntigravityStorageFromPath(existingMeta.sourcePath) }
+      ? {
+          filePath: preferFullAntigravityTranscriptPath(existingMeta.sourcePath),
+          storage: detectAntigravityStorageFromPath(existingMeta.sourcePath),
+        }
       : findAntigravityTranscriptLocation(sessionId, { homeDir });
   const logFile = located?.filePath || "";
   if (!logFile) return null;
@@ -1111,9 +1115,17 @@ export function scanAntigravitySessions(homeDir, detailTargetId = "") {
         let size = 0;
 
         if (cached && cached.logFile) {
-          const st = statQuiet(cached.logFile);
+          let candidate = cached.logFile;
+          if (path.basename(candidate) === "transcript.jsonl") {
+            const promoted = preferFullAntigravityTranscriptPath(candidate);
+            if (promoted !== candidate) {
+              candidate = promoted;
+              dirCache.set(name, { logFile: candidate, dirMtimeMs: 0 });
+            }
+          }
+          const st = statQuiet(candidate);
           if (st) {
-            logFile = cached.logFile;
+            logFile = candidate;
             mtimeMs = st.mtimeMs;
             size = st.size || 0;
           }
@@ -1125,17 +1137,17 @@ export function scanAntigravitySessions(homeDir, detailTargetId = "") {
         }
 
         if (!logFile) {
-          const logCompact = path.join(full, ".system_generated", "logs", "transcript.jsonl");
-          let st = statQuiet(logCompact);
+          const logFull = path.join(full, ".system_generated", "logs", "transcript_full.jsonl");
+          let st = statQuiet(logFull);
           if (st) {
-            logFile = logCompact;
+            logFile = logFull;
             mtimeMs = st.mtimeMs;
             size = st.size || 0;
           } else {
-            const logFull = path.join(full, ".system_generated", "logs", "transcript_full.jsonl");
-            st = statQuiet(logFull);
+            const logCompact = path.join(full, ".system_generated", "logs", "transcript.jsonl");
+            st = statQuiet(logCompact);
             if (st) {
-              logFile = logFull;
+              logFile = logCompact;
               mtimeMs = st.mtimeMs;
               size = st.size || 0;
             }

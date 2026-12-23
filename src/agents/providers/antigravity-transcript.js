@@ -240,6 +240,16 @@ export function detectAntigravityStorageFromPath(filePath = "") {
     : "desktop";
 }
 
+export function preferFullAntigravityTranscriptPath(filePath = "") {
+  const clean = String(filePath || "").trim();
+  if (!clean) return "";
+  if (path.basename(clean) === "transcript.jsonl") {
+    const fullPath = path.join(path.dirname(clean), "transcript_full.jsonl");
+    if (existsSync(fullPath)) return fullPath;
+  }
+  return clean;
+}
+
 export function findAntigravityTranscriptLocation(conversationId, { homeDir = os.homedir(), brainDir = "" } = {}) {
   const cleanId = String(conversationId || "").trim();
   if (!cleanId) return null;
@@ -248,13 +258,13 @@ export function findAntigravityTranscriptLocation(conversationId, { homeDir = os
     : resolveAntigravityBrainDirs(homeDir);
   for (const cand of candidates) {
     const base = path.join(cand.dir, cleanId, ".system_generated", "logs");
-    const compactPath = path.join(base, "transcript.jsonl");
-    if (existsSync(compactPath)) {
-      return { filePath: compactPath, brainDir: cand.dir, storage: cand.storage };
-    }
     const fullPath = path.join(base, "transcript_full.jsonl");
     if (existsSync(fullPath)) {
       return { filePath: fullPath, brainDir: cand.dir, storage: cand.storage };
+    }
+    const compactPath = path.join(base, "transcript.jsonl");
+    if (existsSync(compactPath)) {
+      return { filePath: compactPath, brainDir: cand.dir, storage: cand.storage };
     }
   }
   return null;
