@@ -1,0 +1,68 @@
+name: Sync to AtomGit
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+      - "!v*-*"
+  workflow_dispatch:
+
+concurrency:
+  group: sync-atomgit
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: Mirror main and stable tags to AtomGit
+    if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Sync to AtomGit
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+          ATOMGIT_USER: weixin_44093752
+          ATOMGIT_REPO: weixin_44093752/local-mcp
+        run: |
+          set -euo pipefail
+          if [ -z "${ATOMGIT_TOKEN:-}" ]; then
+            echo "ATOMGIT_TOKEN secret is not set; aborting AtomGit sync." >&2
+            exit 1
+          fi
+
+          AUTH_HEADER=$(printf '%s:%s' "$ATOMGIT_USER" "$ATOMGIT_TOKEN" | base64 -w 0)
+          ATOMGIT_URL="https://atomgit.com/${ATOMGIT_REPO}.git"
+
+          git fetch origin +refs/heads/main:refs/remotes/origin/main || true
+          git fetch origin --tags --force || true
+
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push "$ATOMGIT_URL" refs/remotes/origin/main:refs/heads/main
+            REFSPECS=()
+            while IFS= read -r tag; do
+              if printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+                REFSPECS+=("refs/tags/${tag}:refs/tags/${tag}")
+              fi
+            done < <(git tag --list 'v*')
+            if [ "${#REFSPECS[@]}" -gt 0 ]; then
+              git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push --force "$ATOMGIT_URL" "${REFSPECS[@]}"
+            fi
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if ! printf '%s\n' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "Skipping non-stable tag: ${GITHUB_REF_NAME}"
+              exit 0
+            fi
+            git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push --force "$ATOMGIT_URL" "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          else
+            git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push "$ATOMGIT_URL" "HEAD:refs/heads/main"
+          fi
