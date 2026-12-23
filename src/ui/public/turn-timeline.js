@@ -497,9 +497,19 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
   const hasDetail = Boolean(step.hasDetail || detailEntry?.data || hasInlineEvents);
   const open = hasDetail && expandedStepDetails.has(stepKey);
 
-  const local = engineLabel(detailId.split(":")[0]) || "AI";
+  const localEngine = detailId ? detailId.split(":")[0] : "";
+  const localEngineName = engineLabel(localEngine) || "AI";
   const inbound = c.direction === "inbound";
+  const currentLabel = cCopy.currentSession || "Current session";
+  const cleanCurrentTitle = normalizeCurrentSessionTitle(stateCtx.currentSessionTitle, detailId);
+  const local = inbound ? currentLabel : localEngineName;
+  const localTooltip = inbound
+    ? cleanCurrentTitle
+      ? `${currentLabel} — ${cleanCurrentTitle} (${localEngineName})`
+      : `${currentLabel} (${localEngineName})`
+    : localEngineName;
   const peer = c.peerTitle || step.target || step.summary || "Agent";
+  const peerIconHtml = resolveCollabEngineIconMarkup(c.peerEngine, stateCtx.renderEngineIcon, "", 14);
   const direction = inbound ? cCopy.inbound : cCopy.outbound;
   const rawStatusKey = c.status || step.status || "ok";
   const activeSubIds = stateCtx.activeSubagentIds;
@@ -518,8 +528,9 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
     : inbound ? "inbound" : "sent";
   const statusText = cCopy[statusKey] || statusKey;
   const route = `<span class="collab-route">
-    <span class="collab-local">${esc(local)}</span>
+    <span class="collab-local" title="${esc(localTooltip)}">${esc(local)}</span>
     <span class="collab-path" role="img" aria-label="${esc(direction || "")}"></span>
+    ${peerIconHtml ? `<span class="collab-peer-icon" aria-hidden="true">${peerIconHtml}</span>` : ""}
     <span class="collab-peer-title" title="${esc(peer)}">${esc(peer)}</span>
   </span>`;
   const message = c.promptPreview || c.inboundPreview;
@@ -887,24 +898,65 @@ export function renderProcessGroupMarkup(detailId, group, idx, stateCtx) {
   `;
 }
 
-export function renderInboundCollabMarkup(inboundCollab, { UI_COPY, ICONS, engineLabel, detailId }) {
+const COLLAB_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const COLLAB_PREFIXED_UUID_RE = /^[a-z0-9_-]+:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const COLLAB_GENERIC_ENGINES = new Set(["", "agent", "subagent", "assistant", "worker", "unknown", "custom", "auto"]);
+
+function resolveCollabEngineIconMarkup(rawEngine, renderEngineIcon, fallbackIcon = "", size = 14) {
+  const cleanEng = String(rawEngine || "").trim().toLowerCase();
+  if (!COLLAB_GENERIC_ENGINES.has(cleanEng)) {
+    const fn = typeof renderEngineIcon === "function" ? renderEngineIcon : globalThis?.__lmcpRenderEngineIcon;
+    if (typeof fn === "function") {
+      const html = fn(cleanEng, { size, className: "collab-engine-svg" });
+      if (html) return html;
+    }
+  }
+  return fallbackIcon || "";
+}
+
+function normalizeCurrentSessionTitle(rawTitle, detailId = "") {
+  const clean = String(rawTitle || "").trim().replace(/\s+/g, " ");
+  if (!clean) return "";
+  const cleanId = String(detailId || "").trim();
+  const sidPart = cleanId.includes(":") ? cleanId.slice(cleanId.indexOf(":") + 1).trim() : cleanId;
+  if (cleanId && clean.toLowerCase() === cleanId.toLowerCase()) return "";
+  if (sidPart && clean.toLowerCase() === sidPart.toLowerCase()) return "";
+  if (COLLAB_UUID_RE.test(clean) || COLLAB_PREFIXED_UUID_RE.test(clean)) return "";
+  return clean;
+}
+
+export function renderInboundCollabMarkup(
+  inboundCollab,
+  { UI_COPY, ICONS, engineLabel, detailId, currentSessionTitle = "", renderEngineIcon = null }
+) {
   if (!inboundCollab) return "";
   const cCopy = UI_COPY?.session?.collab || {};
-  const eng = inboundCollab.fromEngine ? `<span class="collab-engine-badge">${esc(engineLabel(inboundCollab.fromEngine))}</span>` : "";
+  const fromEng = String(inboundCollab.fromEngine || "").trim();
+  const senderEngineIcon = resolveCollabEngineIconMarkup(fromEng, renderEngineIcon, "", 15);
+  const iconHtml = senderEngineIcon || ICONS.agent || "";
+  const eng = fromEng ? `<span class="collab-engine-badge">${esc(engineLabel(fromEng))}</span>` : "";
   const peerLabel = String(inboundCollab.fromTitle || inboundCollab.fromRef || "Agent");
   const rawRef = String(inboundCollab.fromRef || inboundCollab.fromId || "").trim();
   const peerTooltip = rawRef && rawRef !== peerLabel ? `${peerLabel} (${rawRef})` : peerLabel;
+  const targetEngineName = detailId ? engineLabel(detailId.split(":")[0]) : "";
+  const currentLabel = cCopy.currentSession || "Current session";
+  const cleanCurTitle = normalizeCurrentSessionTitle(currentSessionTitle, detailId);
+  const targetTooltip = cleanCurTitle
+    ? `${currentLabel} — ${cleanCurTitle}${targetEngineName ? ` (${targetEngineName})` : ""}`
+    : targetEngineName
+    ? `${currentLabel} (${targetEngineName})`
+    : currentLabel;
   const jumpBtn =
     inboundCollab.canNavigate && inboundCollab.fromId
       ? `<button type="button" class="collab-jump-btn" data-action="jump-session" data-session-id="${esc(inboundCollab.fromId)}"><span>${esc(cCopy.openSession || "Open")}</span><span aria-hidden="true">↗</span></button>`
       : "";
   return `
     <div class="inbound-collab-bar">
-      <span class="inbound-collab-icon">${ICONS.agent}</span>
+      <span class="inbound-collab-icon${senderEngineIcon ? " is-engine-icon" : ""}" aria-hidden="true">${iconHtml}</span>
       <span class="collab-dir-label">${esc(cCopy.inbound || "From")}</span>
       <span class="collab-peer-title" title="${esc(peerTooltip)}">${esc(peerLabel)}</span>
       ${eng}
-      ${detailId ? `<span class="inbound-collab-target"><span class="collab-path" aria-hidden="true"></span><span>${esc(engineLabel(detailId.split(":")[0]))}</span></span>` : ""}
+      ${detailId ? `<span class="inbound-collab-target" title="${esc(targetTooltip)}"><span class="collab-path" aria-hidden="true"></span><span class="inbound-collab-target-label">${esc(currentLabel)}</span>${cleanCurTitle ? `<span class="inbound-collab-target-sep" aria-hidden="true">—</span><span class="inbound-collab-target-title">${esc(cleanCurTitle)}</span>` : ""}</span>` : ""}
       ${jumpBtn}
     </div>
   `;

@@ -11595,7 +11595,25 @@ html.dark .toast-item.is-error {
 
 .inbound-collab-icon {
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   color: var(--gold);
+}
+
+.inbound-collab-icon.is-engine-icon {
+  color: var(--fg);
+}
+
+.collab-peer-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.collab-engine-svg {
+  display: block;
 }
 
 /* Centered Cross-Session Exchange Card (visually separated from right-aligned user prompts) */
@@ -11619,8 +11637,30 @@ html.dark .toast-item.is-error {
 .turn-user.has-inbound-collab .inbound-collab-target {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  flex-shrink: 1;
+}
+
+.inbound-collab-target-label {
   flex-shrink: 0;
+  font-weight: 500;
+  color: var(--fg);
+}
+
+.inbound-collab-target-sep {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.inbound-collab-target-title {
+  min-width: 0;
+  max-width: min(200px, 46vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
 }
 
 .turn-user.has-inbound-collab .collab-peer-title {

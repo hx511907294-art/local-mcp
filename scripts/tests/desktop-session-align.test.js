@@ -1,8 +1,27 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "/assets/markdown.js") {
+      return {
+        shortCircuit: true,
+        url: new URL("../../src/ui/public/markdown.js", import.meta.url).href,
+      };
+    }
+    if (specifier === "/assets/a2ui-renderer.js") {
+      return {
+        shortCircuit: true,
+        url: new URL("../../src/ui/public/a2ui-renderer.js", import.meta.url).href,
+      };
+    }
+    return nextResolve(specifier, context);
+  },
+});
 
 import { readFileSync } from "node:fs";
 import { createRuntimeConfig } from "../../src/core/config.js";
@@ -679,4 +698,69 @@ test("inboundCollab hydration resolves cached UUIDs to live titles, stays idempo
     /const inboundParts = \[\];[\s\S]*const inboundSig = inboundParts\.length > 0/,
     "computeTimelineSignature must include inboundCollab signature so title updates repaint immediately"
   );
+});
+
+test("renderInboundCollabMarkup uses real sender engine icon (fallback ICONS.agent) and displays currentSession — <title>", async () => {
+  const { renderInboundCollabMarkup } = await import("../../src/ui/public/turn-timeline.js");
+  const senderId = "antigravity:1d5697be-b379-40f9-b0da-60de35f78cb4";
+  const receiverId = "antigravity:02b37308-686e-4840-ae45-5a6c991bf899";
+  const fakeIcons = { agent: '<svg data-fallback="agent"></svg>' };
+  const fakeEngineIcon = (eng, opts) => `<svg data-engine="${eng}" width="${opts?.size || 14}"></svg>`;
+  const fakeCopy = {
+    session: {
+      collab: { inbound: "来自", currentSession: "当前会话", openSession: "打开会话" },
+    },
+  };
+  const withEngineAndTitle = renderInboundCollabMarkup(
+    {
+      fromId: senderId,
+      fromEngine: "antigravity",
+      fromTitle: "这个ui显示 没修好吗",
+      fromRef: senderId,
+      canNavigate: true,
+    },
+    {
+      UI_COPY: fakeCopy,
+      ICONS: fakeIcons,
+      engineLabel: (e) => (e === "antigravity" ? "Antigravity" : e),
+      detailId: receiverId,
+      currentSessionTitle: "Git 修正裁决会话",
+      renderEngineIcon: fakeEngineIcon,
+    }
+  );
+  assert.match(withEngineAndTitle, /inbound-collab-icon is-engine-icon[\s\S]*data-engine="antigravity"/);
+  assert.doesNotMatch(withEngineAndTitle, /data-fallback="agent"/);
+  assert.match(withEngineAndTitle, /inbound-collab-target-label">当前会话</);
+  assert.match(withEngineAndTitle, /inbound-collab-target-sep[^>]*>—</);
+  assert.match(withEngineAndTitle, /inbound-collab-target-title">Git 修正裁决会话</);
+
+  const uuidTargetFallback = renderInboundCollabMarkup(
+    { fromEngine: "unknown", fromTitle: "外部发送者", canNavigate: false },
+    {
+      UI_COPY: fakeCopy,
+      ICONS: fakeIcons,
+      engineLabel: (e) => e,
+      detailId: receiverId,
+      currentSessionTitle: receiverId,
+      renderEngineIcon: fakeEngineIcon,
+    }
+  );
+  assert.match(uuidTargetFallback, /data-fallback="agent"/, "unknown engine must fall back to ICONS.agent");
+  assert.match(uuidTargetFallback, /inbound-collab-target-label">当前会话</);
+  assert.doesNotMatch(uuidTargetFallback, /inbound-collab-target-title/, "raw session ID must not render as target title");
+  assert.doesNotMatch(uuidTargetFallback, /inbound-collab-target-sep/);
+
+  const xssEscaped = renderInboundCollabMarkup(
+    { fromEngine: "codex", fromTitle: "A", canNavigate: false },
+    {
+      UI_COPY: fakeCopy,
+      ICONS: fakeIcons,
+      engineLabel: () => "Codex",
+      detailId: receiverId,
+      currentSessionTitle: "<script>alert(1)</script>",
+      renderEngineIcon: fakeEngineIcon,
+    }
+  );
+  assert.doesNotMatch(xssEscaped, /<script>/);
+  assert.match(xssEscaped, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
 });

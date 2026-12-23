@@ -20844,6 +20844,8 @@ function renderProcessGroupMarkup(detailId, group, idx) {
     localizeToolMeta,
     formatDurationMs,
     engineLabel,
+    currentSessionTitle: state.activeDetail?.id === detailId ? state.activeDetail?.title || "" : "",
+    renderEngineIcon: renderEngineIconMarkup,
     userToggledGroups: state.userToggledGroups,
     expandedStepDetails: state.expandedStepDetails,
     stepDetailCache: state.stepDetailCache,
@@ -20900,7 +20902,15 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
   }
   if (item.kind === "user") {
     const rel = formatRelativeTime(item.time);
-    const inboundHtml = renderInboundCollabMarkup(item.inboundCollab, { UI_COPY, ICONS, engineLabel, detailId });
+    const currentSessionTitle = state.activeDetail?.id === detailId ? state.activeDetail?.title || "" : "";
+    const inboundHtml = renderInboundCollabMarkup(item.inboundCollab, {
+      UI_COPY,
+      ICONS,
+      engineLabel,
+      detailId,
+      currentSessionTitle,
+      renderEngineIcon: renderEngineIconMarkup,
+    });
     const stripped = stripLeadingHandoffShortcutUi(item.text);
     const afterHandoffText = stripped.text || String(item.text || "");
     const replyEnv = stripExternalReplyEnvelopeUi(afterHandoffText);
@@ -20993,7 +21003,7 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     const collapsible = shouldCollapseUserMessage(userBodyText, { isInboundCollab });
     const userMsgKey = getUserMessageCollapseKey(detailId, item, idx);
     const inboundCollabSig = item.inboundCollab
-      ? `${item.inboundCollab.fromId || ""}|${item.inboundCollab.fromEngine || ""}|${item.inboundCollab.canNavigate ? 1 : 0}|${item.inboundCollab.fromTitle || ""}|${item.inboundCollab.fromRef || ""}`
+      ? `${item.inboundCollab.fromId || ""}|${item.inboundCollab.fromEngine || ""}|${item.inboundCollab.canNavigate ? 1 : 0}|${item.inboundCollab.fromTitle || ""}|${item.inboundCollab.fromRef || ""}|${currentSessionTitle}`
       : "";
     const userSig = hashTextFnv1a(
       `${rawText}\0${mergedSkills.map((s) => `${s.name}|${s.path}|${s.description}`).join("\x1f")}\0${inboundCollabSig}`
@@ -21202,7 +21212,7 @@ function computeTimelineSignature(detail) {
     const ic = it?.inboundCollab;
     if (!ic) continue;
     inboundParts.push(
-      `${it.seq ?? ""}:${ic.fromId || ""}:${ic.fromEngine || ""}:${ic.canNavigate ? 1 : 0}:${ic.fromTitle || ""}:${ic.fromRef || ""}`
+      `${it.seq ?? ""}:${ic.fromId || ""}:${ic.fromEngine || ""}:${ic.canNavigate ? 1 : 0}:${ic.fromTitle || ""}:${ic.fromRef || ""}:${detail.title || ""}`
     );
   }
   const inboundSig = inboundParts.length > 0 ? hashTextFnv1a(inboundParts.join("|")) : "";
@@ -27767,8 +27777,9 @@ function patchTimelineIncremental(
       const nextParsedSkills = parseUserMessageSkillReferences(nextRawText);
       const nextMergedSkills = mergeUserMessageSkills(nextParsedSkills.skills, item.skills);
       const nextText = nextParsedSkills.cleanText;
+      const nextCurrentTitle = state.activeDetail?.id === detail.id ? state.activeDetail?.title || "" : detail.title || "";
       const nextInboundCollabSig = item.inboundCollab
-        ? `${item.inboundCollab.fromId || ""}|${item.inboundCollab.fromEngine || ""}|${item.inboundCollab.canNavigate ? 1 : 0}|${item.inboundCollab.fromTitle || ""}|${item.inboundCollab.fromRef || ""}`
+        ? `${item.inboundCollab.fromId || ""}|${item.inboundCollab.fromEngine || ""}|${item.inboundCollab.canNavigate ? 1 : 0}|${item.inboundCollab.fromTitle || ""}|${item.inboundCollab.fromRef || ""}|${nextCurrentTitle}`
         : "";
       const nextSig = hashTextFnv1a(
         `${nextRawText}\0${nextMergedSkills.map((s) => `${s.name}|${s.path}|${s.description}`).join("\x1f")}\0${nextInboundCollabSig}`
