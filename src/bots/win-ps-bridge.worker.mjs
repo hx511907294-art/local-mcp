@@ -77,6 +77,7 @@ child.stdout.on("data", (chunk) => {
     const line = buffer.slice(0, nl).replace(/\r$/, "");
     buffer = buffer.slice(nl + 1);
     if (!ready) {
+      if (exited) return;
       if (line === "READY") {
         ready = true;
         Atomics.store(ctrl, 2, 9); // ps ready handshake complete
@@ -99,10 +100,11 @@ child.stdout.on("data", (chunk) => {
 });
 
 const failPending = (code = 1) => {
+  const firstExit = !exited;
   exited = true;
   pendingMessage = null;
   Atomics.store(ctrl, 3, (Atomics.load(ctrl, 3) & 0x10000) | (Number(code) & 0xffff));
-  if (!ready) {
+  if (!ready && firstExit) {
     try { parentPort.postMessage({ type: "ready-failed" }); } catch {}
   }
   if (pendingResolve) {

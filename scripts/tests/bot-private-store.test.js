@@ -208,3 +208,106 @@ test("openPrivateBotAuthorityAsync enforces the same path boundary without freez
     assert.ok(ticks > 0, "Expected event loop timers to keep firing while Windows bridge initializes");
   }
 });
+
+test("openPrivateBotAuthorityAsync logs waitReady diagnostics and retries once only on timeout", (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows bridge waitReady retry only applies on win32");
+    return;
+  }
+  const moduleUrl = new URL("../../src/bots/private-store.js", import.meta.url).href;
+  const runScenario = (actions) => {
+    const script = [
+      `import { registerHooks } from "node:module";`,
+      `import os from "node:os";`,
+      `const actions = ${JSON.stringify(actions)};`,
+      `const delays = [];`,
+      `const workers = [];`,
+      `const origSetTimeout = globalThis.setTimeout;`,
+      `globalThis.setTimeout = (fn, ms, ...args) => {`,
+      `  if (ms >= 1000) { delays.push(ms); return origSetTimeout(fn, 15, ...args); }`,
+      `  return origSetTimeout(fn, ms, ...args);`,
+      `};`,
+      `globalThis.__winPsTest = { actions, workers, origSetTimeout };`,
+      `const fakeSource = [`,
+      `  'import { EventEmitter } from "node:events";',`,
+      `  'export class Worker extends EventEmitter {',`,
+      `  '  constructor(_url, opts) {',`,
+      `  '    super();',`,
+      `  '    this.terminated = false;',`,
+      `  '    this.idx = globalThis.__winPsTest.workers.length;',`,
+      `  '    globalThis.__winPsTest.workers.push(this);',`,
+      `  '    const ctrl = new Int32Array(opts.workerData.sab, 0, 8);',`,
+      `  '    Atomics.store(ctrl, 2, 2);',`,
+      `  '    const action = globalThis.__winPsTest.actions[this.idx] || "timeout";',`,
+      `  '    const later = (fn) => globalThis.__winPsTest.origSetTimeout(fn, 2);',`,
+      `  '    if (action === "ready") later(() => { Atomics.store(ctrl, 2, 9); this.emit("message", { type: "ready" }); });',`,
+      `  '    else if (action === "ready-failed") later(() => { Atomics.store(ctrl, 3, 7); this.emit("message", { type: "ready-failed" }); });',`,
+      `  '    else if (action === "worker-error") later(() => this.emit("error", new Error("boom")));',`,
+      `  '    else if (action === "worker-exit") later(() => this.emit("exit", 1));',`,
+      `  '    else if (action === "ready-then-exit") later(() => { Atomics.store(ctrl, 2, 9); this.emit("message", { type: "ready" }); this.emit("exit", 1); });',`,
+      `  '  }',`,
+      `  '  unref() {}',`,
+      `  '  postMessage() {}',`,
+      `  '  terminate() { this.terminated = true; return Promise.resolve(0); }',`,
+      `  '}',`,
+      `].join("\\n");`,
+      `const fakeUrl = "data:text/javascript;base64," + Buffer.from(fakeSource, "utf8").toString("base64");`,
+      `registerHooks({`,
+      `  resolve(specifier, context, nextResolve) {`,
+      `    if (specifier === "node:worker_threads") return { url: fakeUrl, shortCircuit: true };`,
+      `    return nextResolve(specifier, context);`,
+      `  },`,
+      `});`,
+      `const { openPrivateBotAuthorityAsync } = await import(${JSON.stringify(moduleUrl)});`,
+      `const keepAlive = globalThis.setInterval(() => {}, 50);`,
+      `let code = "";`,
+      `try { await openPrivateBotAuthorityAsync({ homeDir: os.tmpdir() }); } catch (err) { code = err?.code || ""; } finally { clearInterval(keepAlive); }`,
+      `console.log(JSON.stringify({ code, delays, workerCount: workers.length, allTerminated: workers.every((w) => w.terminated) }));`,
+    ].join("\n");
+    const res = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      env: { ...process.env, LOCALMCP_TEST_BOT_NAMESPACE: "0".repeat(32) },
+      encoding: "utf8",
+      timeout: 15000,
+      windowsHide: true,
+    });
+    assert.equal(res.status, 0, `scenario ${JSON.stringify(actions)} crashed: ${res.stderr}`);
+    const diagLines = res.stderr.split(/\r?\n/).filter((l) => l.startsWith("[win-ps-bridge]"));
+    return { summary: JSON.parse(res.stdout.trim()), diagLines };
+  };
+
+  const retryOk = runScenario(["timeout", "ready"]);
+  assert.equal(retryOk.summary.code, "BOT_PRIVATE_AUTHORITY_UNAVAILABLE");
+  assert.deepEqual(retryOk.summary.delays, [30000, 45000]);
+  assert.equal(retryOk.summary.workerCount, 2);
+  assert.equal(retryOk.summary.allTerminated, true);
+  assert.deepEqual(retryOk.diagLines, [
+    "[win-ps-bridge] op=waitReady wait=timed-out status=timed-out stage=2 exit=0",
+  ]);
+
+  const doubleTimeout = runScenario(["timeout", "timeout"]);
+  assert.equal(doubleTimeout.summary.code, "BOT_PRIVATE_AUTHORITY_UNAVAILABLE");
+  assert.deepEqual(doubleTimeout.summary.delays, [30000, 45000]);
+  assert.equal(doubleTimeout.summary.workerCount, 2);
+  assert.equal(doubleTimeout.summary.allTerminated, true);
+  assert.equal(doubleTimeout.diagLines.length, 2);
+
+  for (const [action, expectedStatus, expectedExit, expectedTerminated] of [
+    ["ready-failed", "ready-failed", "7", true],
+    ["worker-error", "worker-error", "0", false],
+    ["worker-exit", "worker-exit", "0", false],
+  ]) {
+    const failed = runScenario([action]);
+    assert.equal(failed.summary.code, "BOT_PRIVATE_AUTHORITY_UNAVAILABLE");
+    assert.deepEqual(failed.summary.delays, [30000]);
+    assert.equal(failed.summary.workerCount, 1);
+    assert.equal(failed.summary.allTerminated, expectedTerminated);
+    assert.deepEqual(failed.diagLines, [
+      `[win-ps-bridge] op=waitReady wait=failed status=${expectedStatus} stage=2 exit=${expectedExit}`,
+    ]);
+  }
+
+  const readyThenExit = runScenario(["ready-then-exit"]);
+  assert.equal(readyThenExit.summary.code, "BOT_PRIVATE_AUTHORITY_UNAVAILABLE");
+  assert.equal(readyThenExit.summary.workerCount, 1);
+  assert.equal(readyThenExit.summary.allTerminated, false);
+});

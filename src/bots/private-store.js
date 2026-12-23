@@ -223,6 +223,8 @@ function buildWindowsDiagScript(baseScript) {
     );
 }
 
+const WINDOWS_READY_TIMEOUTS_MS = [30000, 45000];
+
 function createWindowsBridge() {
   const systemRoot = process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows";
   const diag = Boolean(process.env.LOCALMCP_TEST_BOT_NAMESPACE);
@@ -233,46 +235,63 @@ function createWindowsBridge() {
   const payload = new Uint8Array(sab, 32);
   let closed = false;
   let readyState = "pending";
+  let readyReason = "";
   const readyWaiters = new Set();
-  const settleReady = (ok) => {
+  const settleReady = (ok, reason) => {
     if (readyState !== "pending") return;
     readyState = ok ? "ready" : "failed";
-    for (const waiter of readyWaiters) waiter(ok);
+    readyReason = reason || (ok ? "ready" : "failed");
+    for (const waiter of readyWaiters) waiter(ok, readyReason);
     readyWaiters.clear();
+  };
+  const logWaitReadyFailure = (wait, status) => {
+    if (diag) {
+      console.error(`[win-ps-bridge] op=waitReady wait=${wait} status=${status} stage=${Atomics.load(ctrl, 2)} exit=${Atomics.load(ctrl, 3)}`);
+    }
   };
   const worker = new Worker(new URL("./win-ps-bridge.worker.mjs", import.meta.url), {
     workerData: { sab, systemRoot, scriptEncoded, diag },
     execArgv: [],
   });
-  const wakeFailed = () => {
+  const wakeFailed = (reason = "worker-exit") => {
     closed = true;
-    settleReady(false);
+    settleReady(false, reason);
     Atomics.store(ctrl, 1, 0);
     Atomics.store(ctrl, 0, 3);
     Atomics.notify(ctrl, 0, 1);
   };
   worker.unref();
   worker.on("message", (msg) => {
-    if (msg?.type === "ready") settleReady(true);
-    else if (msg?.type === "ready-failed") settleReady(false);
+    if (msg?.type === "ready") settleReady(true, "ready");
+    else if (msg?.type === "ready-failed") settleReady(false, "ready-failed");
   });
-  worker.on("error", wakeFailed);
-  worker.on("exit", wakeFailed);
+  worker.on("error", () => wakeFailed("worker-error"));
+  worker.on("exit", () => wakeFailed("worker-exit"));
   let warmed = false;
   return {
     waitReady(timeoutMs = 30000) {
-      if (readyState === "ready") return Promise.resolve(true);
-      if (closed || readyState === "failed") return Promise.resolve(false);
+      if (closed) {
+        const status = readyState === "failed" && readyReason ? readyReason : "closed";
+        logWaitReadyFailure("failed", status);
+        return Promise.resolve({ ready: false, reason: status });
+      }
+      if (readyState === "ready") return Promise.resolve({ ready: true, reason: "ready" });
+      if (readyState === "failed") {
+        const status = readyReason || "failed";
+        logWaitReadyFailure("failed", status);
+        return Promise.resolve({ ready: false, reason: status });
+      }
       return new Promise((resolve) => {
         let done = false;
-        const finish = (ok) => {
+        const finish = (ok, reason) => {
           if (done) return;
           done = true;
           clearTimeout(timer);
           readyWaiters.delete(finish);
-          resolve(Boolean(ok));
+          if (!ok) logWaitReadyFailure(reason === "timed-out" ? "timed-out" : "failed", reason);
+          resolve({ ready: Boolean(ok), reason });
         };
-        const timer = setTimeout(() => finish(false), Math.max(100, Number(timeoutMs) || 30000));
+        const timer = setTimeout(() => finish(false, "timed-out"), Math.max(100, Number(timeoutMs) || 30000));
         timer.unref?.();
         readyWaiters.add(finish);
       });
@@ -304,7 +323,7 @@ function createWindowsBridge() {
     close() {
       if (closed) return;
       closed = true;
-      settleReady(false);
+      settleReady(false, "closed");
       const childPid = Atomics.load(ctrl, 4);
       try { worker.postMessage(null); } catch {}
       if (childPid > 0) {
@@ -606,12 +625,21 @@ export function openPrivateBotAuthority(options = {}) {
  */
 export async function openPrivateBotAuthorityAsync(options = {}) {
   if (process.platform === "win32") {
-    const bridge = createWindowsBridge();
-    const ready = await bridge.waitReady(30000);
-    if (!ready) {
-      bridge.close();
-      throw unavailable();
+    let bridge = null;
+    for (let attempt = 0; attempt < WINDOWS_READY_TIMEOUTS_MS.length; attempt += 1) {
+      const candidate = createWindowsBridge();
+      const result = await candidate.waitReady(WINDOWS_READY_TIMEOUTS_MS[attempt]);
+      if (result?.ready) {
+        bridge = candidate;
+        break;
+      }
+      candidate.close();
+      // Only retry once on cold-start timeout; explicit ready-failed or worker exit fails closed.
+      if (result?.reason !== "timed-out" || attempt === WINDOWS_READY_TIMEOUTS_MS.length - 1) {
+        throw unavailable();
+      }
     }
+    if (!bridge) throw unavailable();
     const prev = pendingPreWarmedBridge;
     pendingPreWarmedBridge = bridge;
     try {
