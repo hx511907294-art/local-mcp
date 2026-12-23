@@ -3,8 +3,22 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - ".editorconfig"
+      - "LICENSE"
+      - ".gitignore"
+      - ".gitattributes"
   pull_request:
     branches: [main, preview]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - ".editorconfig"
+      - "LICENSE"
+      - ".gitignore"
+      - ".gitattributes"
   workflow_dispatch:
 
 concurrency:
@@ -15,17 +29,120 @@ permissions:
   contents: read
 
 jobs:
+  build-ui:
+    name: Build UI Bundles (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      run_browser: ${{ steps.gate.outputs.run_browser }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Evaluate whether browser E2E pool is required
+        id: gate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "run_browser=true" >> "$GITHUB_OUTPUT"
+            echo "workflow_dispatch: running full browser E2E pool"
+            exit 0
+          fi
+          DIFF_RANGE=""
+          if [ "${EVENT_NAME}" = "pull_request" ] && git rev-parse --verify -q HEAD^1 >/dev/null 2>&1; then
+            DIFF_RANGE="HEAD^1..HEAD"
+          elif [ "${EVENT_NAME}" = "push" ] && [ -n "${BEFORE_SHA:-}" ] && [ "${BEFORE_SHA}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            DIFF_RANGE="${BEFORE_SHA}..HEAD"
+          fi
+          if [ -z "${DIFF_RANGE}" ]; then
+            echo "run_browser=true" >> "$GITHUB_OUTPUT"
+            echo "No reliable diff base; conservatively running browser E2E pool"
+            exit 0
+          fi
+          CHANGED="$(git diff --name-only "${DIFF_RANGE}" || true)"
+          if [ -z "${CHANGED}" ]; then
+            echo "run_browser=true" >> "$GITHUB_OUTPUT"
+            echo "Empty diff list; conservatively running browser E2E pool"
+            exit 0
+          fi
+          echo "Changed files (${DIFF_RANGE}):"
+          echo "${CHANGED}"
+          RUN_BROWSER="$(CHANGED_FILES="${CHANGED}" node --input-type=module -e '
+            import { isBrowserTestFile } from "./scripts/run-tests.mjs";
+            const files = String(process.env.CHANGED_FILES || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+            const skipPatterns = [
+              /^docs\//,
+              /\.md$/i,
+              /^\.(?:editorconfig|gitignore|gitattributes)$/,
+              /^LICENSE$/,
+              /^src\/providers\//,
+              /^scripts\/cli\.(?:ps1|sh)$/,
+              /^scripts\/(?:format-release-notes|sync-r2-mirror|push-cms-release|prune-old-releases|mcp-registry|pack-app-delta|git-hook)\.mjs$/,
+              /^scripts\/pack-npm\.js$/,
+              /^\.github\/workflows\/(?:sync-.*\.yml|mcp-registry\.yml)$/,
+            ];
+            const needsBrowser = files.some((f) => {
+              if (skipPatterns.some((re) => re.test(f))) return false;
+              if (/^scripts\/tests\/[^/]+\.test\.js$/.test(f)) {
+                return isBrowserTestFile(f);
+              }
+              return true;
+            });
+            console.log(needsBrowser ? "true" : "false");
+          ')"
+          echo "run_browser=${RUN_BROWSER}" >> "$GITHUB_OUTPUT"
+          echo "run_browser=${RUN_BROWSER}"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies (skip Electron binary download)
+        run: npm ci --ignore-scripts
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build desktop renderer UI & Web bundle
+        run: |
+          npm run desktop:ui
+          npm run ui:web
+
+      - name: Upload prebuilt UI bundles
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-bundles
+          path: |
+            desktop/renderer-dist
+            src/ui/public-dist
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
   fast-unit:
-    name: Fast Unit, Check & UI Build (${{ matrix.os }})
+    name: Fast Unit & Check (${{ matrix.os }} ${{ matrix.shard }})
+    needs: [build-ui]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 15
     env:
       LOCALMCP_TEST_POOL: "fast"
+      LOCALMCP_TEST_SHARD: ${{ matrix.shard }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15]
+        include: ${{ fromJSON(github.event_name == 'push' && '[{"os":"ubuntu-latest","shard":"1/2"},{"os":"ubuntu-latest","shard":"2/2"}]' || '[{"os":"ubuntu-latest","shard":"1/2"},{"os":"ubuntu-latest","shard":"2/2"},{"os":"windows-latest","shard":"1/1"},{"os":"macos-15","shard":"1/1"}]') }}
     steps:
+      - name: Disable CRLF conversion on Windows for cross-OS UI digest parity
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
       - name: Checkout repository
         uses: actions/checkout@v7
 
@@ -44,29 +161,38 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build desktop renderer UI & Web bundle
-        run: |
-          npm run desktop:ui
-          npm run ui:web
+      - name: Download prebuilt UI bundles
+        uses: actions/download-artifact@v8
+        with:
+          name: ui-bundles
+          path: .
 
       - name: Syntax check & test registration gate
+        if: startsWith(matrix.shard, '1/')
         run: npm run check
 
       - name: Run fast Node test pool
         run: npm test
 
   browser-e2e:
-    name: Browser & Electron E2E (${{ matrix.os }})
+    name: Browser & Electron E2E (${{ matrix.os }} ${{ matrix.shard }})
+    needs: [build-ui, fast-unit]
+    if: ${{ needs.build-ui.outputs.run_browser == 'true' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 18
     env:
       LOCALMCP_TEST_POOL: "browser"
       LOCALMCP_TEST_BROWSER_CONCURRENCY: "1"
+      LOCALMCP_TEST_SHARD: ${{ matrix.shard }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15]
+        include: ${{ fromJSON(github.event_name == 'push' && '[{"os":"ubuntu-latest","shard":"1/6"},{"os":"ubuntu-latest","shard":"2/6"},{"os":"ubuntu-latest","shard":"3/6"},{"os":"ubuntu-latest","shard":"4/6"},{"os":"ubuntu-latest","shard":"5/6"},{"os":"ubuntu-latest","shard":"6/6"}]' || '[{"os":"ubuntu-latest","shard":"1/4"},{"os":"ubuntu-latest","shard":"2/4"},{"os":"ubuntu-latest","shard":"3/4"},{"os":"ubuntu-latest","shard":"4/4"},{"os":"windows-latest","shard":"1/2"},{"os":"windows-latest","shard":"2/2"},{"os":"macos-15","shard":"1/1"}]') }}
     steps:
+      - name: Disable CRLF conversion on Windows for cross-OS UI digest parity
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
       - name: Checkout repository
         uses: actions/checkout@v7
 
@@ -81,40 +207,62 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Keep Python Playwright pinned alongside Node playwright-core (34/48 browser tests require Python).
       - name: Install Python Playwright
-        run: python -m pip install --upgrade pip playwright==1.66.1
+        run: python -m pip install playwright==1.66.1
 
       - name: Install dependencies
         run: npm ci
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Download prebuilt UI bundles
+        uses: actions/download-artifact@v8
+        with:
+          name: ui-bundles
+          path: .
+
+      - name: Resolve Playwright browser cache key
+        id: pw-meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS}" = "Windows" ]; then PY_BIN="python"; else PY_BIN="python3"; fi
+          NODE_REV="$(node -e "const b=require('./node_modules/playwright-core/browsers.json').browsers.find(x=>x.name==='chromium'); console.log(b?b.revision:'unknown')")"
+          PY_REV="$("${PY_BIN}" -c "import json,pathlib,playwright; b=[x for x in json.loads((pathlib.Path(playwright.__file__).parent/'driver'/'package'/'browsers.json').read_text(encoding='utf-8'))['browsers'] if x['name']=='chromium']; print(b[0]['revision'] if b else 'unknown')")"
+          echo "node_chromium_rev=${NODE_REV}" >> "$GITHUB_OUTPUT"
+          echo "py_chromium_rev=${PY_REV}" >> "$GITHUB_OUTPUT"
+          echo "cache_key=playwright-${{ runner.os }}-node-${NODE_REV}-py-${PY_REV}" >> "$GITHUB_OUTPUT"
+          echo "Node chromium rev: ${NODE_REV}, Python chromium rev: ${PY_REV}"
+
       - name: Cache Playwright browsers
+        id: pw-cache
         uses: actions/cache@v4
         with:
           path: |
             ~/.cache/ms-playwright
             ~/Library/Caches/ms-playwright
             ~/AppData/Local/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json', '.github/workflows/ci.yml') }}
+          key: ${{ steps.pw-meta.outputs.cache_key }}
+          restore-keys: |
+            playwright-${{ runner.os }}-
 
-      - name: Install Chromium and Linux system dependencies
+      - name: Install Linux system dependencies for Playwright
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends acl fonts-noto-cjk
-          npx playwright install --with-deps chromium
-          python -m playwright install chromium
+          npx playwright install-deps chromium
 
-      - name: Install Chromium
-        if: runner.os != 'Linux'
+      - name: Install Chromium (Node and Python share ms-playwright when revisions match)
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        shell: bash
         run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS}" = "Windows" ]; then PY_BIN="python"; else PY_BIN="python3"; fi
           npx playwright install chromium
-          python -m playwright install chromium
-
-      - name: Build desktop renderer UI & Web bundle
-        run: |
-          npm run desktop:ui
-          npm run ui:web
+          if [ "${{ steps.pw-meta.outputs.py_chromium_rev }}" != "${{ steps.pw-meta.outputs.node_chromium_rev }}" ]; then
+            "${PY_BIN}" -m playwright install chromium
+          fi
 
       - name: Run browser & Electron E2E test pool
         run: npm test

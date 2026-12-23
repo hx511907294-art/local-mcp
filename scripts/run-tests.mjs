@@ -11,7 +11,11 @@ const BROWSER_TEST_RE =
 // so slow stragglers start at t=0 and never drag the tail of either test pool.
 const LPT_WEIGHT_SEC = new Map([
   // Browser & real Electron E2E pool
-  ["scripts/tests/ui-desktop-governance-shift.test.js", 45],
+  ["scripts/tests/multidevice-ui.test.js", 105],
+  ["scripts/tests/i18n-coverage.test.js", 90],
+  ["scripts/tests/ui-desktop-governance-shift.test.js", 80],
+  ["scripts/tests/external-bot-real-ui.test.js", 45],
+  ["scripts/tests/contact-add-ui.test.js", 40],
   ["scripts/tests/ui-desktop-governance-shelf.test.js", 35],
   ["scripts/tests/ui-desktop-governance-pin.test.js", 30],
   ["scripts/tests/group-mesh-phase1.test.js", 43],
@@ -21,9 +25,7 @@ const LPT_WEIGHT_SEC = new Map([
   ["scripts/ui-layout-gate-steer.test.js", 15],
   ["scripts/ui-workbench-files-snap.test.js", 30],
   ["scripts/ui-workbench-perf-sse-stop-model.test.js", 25],
-  ["scripts/tests/multidevice-ui.test.js", 41],
   ["scripts/tests/mobile-ux-bugs-regression.test.js", 40],
-  ["scripts/tests/i18n-coverage.test.js", 38],
   ["scripts/tests/ws-multiplex-calm-net.test.js", 38],
   ["scripts/tests/pane-scroll-gesture-anchor.test.js", 27],
   ["scripts/tests/mobile-back-and-swipe-nav.test.js", 24],
@@ -45,8 +47,8 @@ const LPT_WEIGHT_SEC = new Map([
   ["scripts/tests/boot-recovery-guard.test.js", 8],
   // Fast Node pool
   ["scripts/tests/hermes-session-filter.test.js", 55],
+  ["scripts/tests/external-bot-cross-db-race.test.js", 50],
   ["scripts/tests/ui-desktop-governance.test.js", 45],
-  ["scripts/tests/external-bot-cross-db-race.test.js", 25],
   ["scripts/tests/tunnel-lease.test.js", 30],
   ["scripts/tests/tunnel-lease-part2.test.js", 35],
   ["scripts/tests/tunnel-lease-part3.test.js", 35],
@@ -122,6 +124,36 @@ export function sortFilesByLpt(files) {
     }))
     .sort((a, b) => (b.weight - a.weight) || (a.idx - b.idx))
     .map((item) => item.file);
+}
+
+export function parseShardSpec(raw) {
+  const txt = String(raw || "").trim();
+  if (!txt) return null;
+  const m = txt.match(/^(\d+)\s*\/\s*(\d+)$/);
+  if (!m) {
+    throw new Error(`Invalid shard spec "${txt}": expected i/n (e.g. 1/6)`);
+  }
+  const index = Number.parseInt(m[1], 10);
+  const total = Number.parseInt(m[2], 10);
+  if (!Number.isFinite(index) || !Number.isFinite(total) || total < 1 || index < 1 || index > total) {
+    throw new Error(`Invalid shard spec "${txt}": require 1 <= i <= n and n >= 1`);
+  }
+  return { index, total };
+}
+
+export function selectTestShard(files, shardIndex, shardTotal) {
+  if (!shardTotal || shardTotal <= 1) return sortFilesByLpt(files);
+  const ordered = sortFilesByLpt(files);
+  const buckets = Array.from({ length: shardTotal }, () => ({ load: 0, files: [] }));
+  for (const file of ordered) {
+    let best = buckets[0];
+    for (let i = 1; i < buckets.length; i += 1) {
+      if (buckets[i].load < best.load) best = buckets[i];
+    }
+    best.files.push(file);
+    best.load += LPT_WEIGHT_SEC.get(normalizeRelTestPath(file)) ?? 1;
+  }
+  return buckets[shardIndex - 1]?.files || [];
 }
 
 function resolvePositiveInt(raw, fallback) {
@@ -271,13 +303,26 @@ function printSlowestSummary(results) {
 async function main() {
   const rawArgs = process.argv.slice(2);
   let pool = String(process.env.LOCALMCP_TEST_POOL || "all").trim().toLowerCase();
+  let rawShard = String(process.env.LOCALMCP_TEST_SHARD || "").trim();
   const files = [];
   for (const arg of rawArgs) {
     if (arg.startsWith("--pool=")) {
       pool = arg.slice("--pool=".length).trim().toLowerCase();
       continue;
     }
+    if (arg.startsWith("--shard=")) {
+      rawShard = arg.slice("--shard=".length).trim();
+      continue;
+    }
     files.push(arg);
+  }
+
+  let shard = null;
+  try {
+    shard = parseShardSpec(rawShard);
+  } catch (err) {
+    console.error(`[test-runner] ${err.message}`);
+    process.exit(1);
   }
 
   if (files.length === 0) {
@@ -296,8 +341,13 @@ async function main() {
   const browserConcurrency = resolvePositiveInt(process.env.LOCALMCP_TEST_BROWSER_CONCURRENCY, defaultBrowser);
 
   const { fastFiles: rawFastFiles, browserFiles: rawBrowserFiles } = partitionTestFiles(files);
-  const fastFiles = sortFilesByLpt(rawFastFiles);
-  const browserFiles = sortFilesByLpt(rawBrowserFiles);
+  const allFastFiles = sortFilesByLpt(rawFastFiles);
+  const allBrowserFiles = sortFilesByLpt(rawBrowserFiles);
+  const fastFiles = shard ? selectTestShard(allFastFiles, shard.index, shard.total) : allFastFiles;
+  const browserFiles = shard ? selectTestShard(allBrowserFiles, shard.index, shard.total) : allBrowserFiles;
+  if (shard && shard.total > 1) {
+    console.log(`[test-runner] shard=${shard.index}/${shard.total} (pool=${pool}, fast=${fastFiles.length}/${allFastFiles.length}, browser=${browserFiles.length}/${allBrowserFiles.length})`);
+  }
   const overallStart = Date.now();
 
   const runFastStage = async () => {
@@ -316,7 +366,7 @@ async function main() {
     const res = await runFastStage();
     printSlowestSummary(res.results);
     const totalSec = ((Date.now() - overallStart) / 1000).toFixed(1);
-    console.log(`[test-runner] fast pool finished in ${totalSec}s (skipped ${browserFiles.length} browser/Electron E2E files)`);
+    console.log(`[test-runner] fast pool finished in ${totalSec}s (skipped ${allBrowserFiles.length} browser/Electron E2E files)`);
     process.exit(res.code);
   }
 

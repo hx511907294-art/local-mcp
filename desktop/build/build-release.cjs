@@ -591,10 +591,21 @@ async function main() {
   }
 
   const skipSetup = process.argv.includes("--portable-only");
+  const skipUi = process.argv.includes("--skip-ui");
 
-  console.log("[release] Building renderer UI, Web UI bundle, and Windows icon...");
-  execSync("npm run desktop:ui", { cwd: ROOT_DIR, stdio: "inherit", windowsHide: true });
-  execSync("npm run ui:web", { cwd: ROOT_DIR, stdio: "inherit", windowsHide: true });
+  if (!skipUi) {
+    console.log("[release] Building renderer UI, Web UI bundle, and Windows icon...");
+    execSync("npm run desktop:ui", { cwd: ROOT_DIR, stdio: "inherit", windowsHide: true });
+    execSync("npm run ui:web", { cwd: ROOT_DIR, stdio: "inherit", windowsHide: true });
+  } else {
+    if (!fs.existsSync(path.join(ROOT_DIR, "desktop", "renderer-dist", "index.html"))) {
+      throw new Error("--skip-ui specified, but desktop/renderer-dist/index.html does not exist.");
+    }
+    if (!fs.existsSync(path.join(ROOT_DIR, "src", "ui", "public-dist", ".build-meta.json"))) {
+      throw new Error("--skip-ui specified, but src/ui/public-dist/.build-meta.json does not exist.");
+    }
+    console.log("[release] --skip-ui specified; reusing prebuilt renderer UI and Web UI bundle.");
+  }
   const icoPath = buildWindowsIcon();
 
   fs.mkdirSync(RELEASE_DIR, { recursive: true });
