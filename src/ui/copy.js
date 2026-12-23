@@ -3967,6 +3967,8 @@ const ZH_COPY = Object.freeze({
       dismissBtn: "已点过 / 不再提示",
       starredToast: "感谢支持，祝你用得顺手",
       dismissedToast: "已关闭提示，随时可在「更新 / 关于」找到 GitHub 仓库",
+      manualLabel: "Star 弹窗",
+      manualBtn: "打开弹窗",
     },
     quickGuide: {
       triggerLabel: "教程",
@@ -6835,6 +6837,8 @@ const ZH_HANT_COPY = Object.freeze({
       dismissBtn: "已點過 / 不再提示",
       starredToast: "感謝支持，祝你用得順手",
       dismissedToast: "已關閉提示，隨時可在「更新 / 關於」找到 GitHub 倉庫",
+      manualLabel: "Star 彈窗",
+      manualBtn: "開啟彈窗",
     },
     quickGuide: {
       triggerLabel: "教學",
@@ -9703,6 +9707,8 @@ const EN_COPY = Object.freeze({
       dismissBtn: "Already starred / Hide",
       starredToast: "Thanks for your support!",
       dismissedToast: "Dismissed; find the GitHub repo anytime in Update / About",
+      manualLabel: "Star Prompt",
+      manualBtn: "Open Prompt",
     },
     quickGuide: {
       triggerLabel: "TUTORIAL",
@@ -12576,6 +12582,8 @@ const JA_COPY = Object.freeze({
       dismissBtn: "Star 済み / 表示しない",
       starredToast: "応援ありがとうございます",
       dismissedToast: "非表示にしました。「更新 / 概要」からいつでも開けます",
+      manualLabel: "Star ポップアップ",
+      manualBtn: "開く",
     },
     quickGuide: {
       triggerLabel: "使い方",
@@ -15444,6 +15452,8 @@ const ES_COPY = Object.freeze({
       dismissBtn: "Ya la di / No mostrar",
       starredToast: "Gracias por tu apoyo",
       dismissedToast: "Ocultado; el repo sigue en Actualizar / Acerca de",
+      manualLabel: "Aviso de Star",
+      manualBtn: "Abrir aviso",
     },
     quickGuide: {
       triggerLabel: "GUÍA",
@@ -18312,6 +18322,8 @@ const KO_COPY = Object.freeze({
       dismissBtn: "이미 눌렀어요 / 숨기기",
       starredToast: "응원해 주셔서 감사합니다",
       dismissedToast: "숨겼습니다. '업데이트 / 정보'에서 언제든 열 수 있습니다",
+      manualLabel: "Star 팝업",
+      manualBtn: "열기",
     },
     quickGuide: {
       triggerLabel: "튜토리얼",
@@ -21180,6 +21192,8 @@ const FR_COPY = Object.freeze({
       dismissBtn: "Déjà fait / Masquer",
       starredToast: "Merci pour votre soutien",
       dismissedToast: "Masqué ; le dépôt reste accessible dans À propos",
+      manualLabel: "Rappel Star",
+      manualBtn: "Ouvrir",
     },
     quickGuide: {
       triggerLabel: "GUIDE",
@@ -24048,6 +24062,8 @@ const DE_COPY = Object.freeze({
       dismissBtn: "Schon erledigt / Ausblenden",
       starredToast: "Danke für deine Unterstützung",
       dismissedToast: "Ausgeblendet; Repo jederzeit unter Update / Info erreichbar",
+      manualLabel: "Star-Hinweis",
+      manualBtn: "Öffnen",
     },
     quickGuide: {
       triggerLabel: "GUIDE",
@@ -26916,6 +26932,8 @@ const PT_COPY = Object.freeze({
       dismissBtn: "Já dei / Ocultar",
       starredToast: "Obrigado pelo apoio",
       dismissedToast: "Ocultado; o repositório segue em Atualizar / Sobre",
+      manualLabel: "Aviso de Star",
+      manualBtn: "Abrir",
     },
     quickGuide: {
       triggerLabel: "GUIA",

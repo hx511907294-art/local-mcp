@@ -2301,6 +2301,7 @@ export default function App() {
   const [tempShelfPage, setTempShelfPage] = useState(0);
   const [fixedShelfPage, setFixedShelfPage] = useState(0);
   const [manualCommunityOpen, setManualCommunityOpen] = useState(false);
+  const [manualStarOpen, setManualStarOpen] = useState(false);
   const [manualGuideOpen, setManualGuideOpen] = useState(false);
   const [guideInitialStep, setGuideInitialStep] = useState("connect");
   const [autoGuideClosedSession, setAutoGuideClosedSession] = useState(false);
@@ -4499,7 +4500,7 @@ export default function App() {
   }, []);
 
   const communityModalOpen = Boolean(manualCommunityOpen || state?.communityPrompt?.shouldShow);
-  const starModalOpen = Boolean(!communityModalOpen && state?.starPrompt?.shouldShow);
+  const starModalOpen = Boolean(manualStarOpen || (!communityModalOpen && state?.starPrompt?.shouldShow));
   const starPromptBusyRef = useRef(false);
 
   const handleStarPromptAction = async (action, { openRepo = false, openCommunity = false, toast = "" } = {}) => {
@@ -4509,8 +4510,13 @@ export default function App() {
       if (openRepo) {
         await api.invoke("openExternalUrl", { url: "https://github.com/ssesweb/local-mcp" });
       }
-      const next = await api.invoke("respondStarPrompt", { action });
-      if (next) setState(next);
+      if (manualStarOpen && action === "snooze") {
+        setManualStarOpen(false);
+      } else {
+        const next = await api.invoke("respondStarPrompt", { action });
+        if (next) setState(next);
+        if (manualStarOpen) setManualStarOpen(false);
+      }
       if (toast) pushToast(toast);
       if (openCommunity) setManualCommunityOpen(true);
     } finally {
@@ -9900,6 +9906,19 @@ export default function App() {
                               copyToast: "",
                             },
                             {
+                              key: "starPrompt",
+                              label: dCopy.starPrompt.manualLabel,
+                              value: "ssesweb/local-mcp",
+                              actionLabel: dCopy.starPrompt.manualBtn,
+                              actionStar: true,
+                              onAction: () => {
+                                setManualCommunityOpen(false);
+                                setManualStarOpen(true);
+                              },
+                              copyText: "",
+                              copyToast: "",
+                            },
+                            {
                               key: "email",
                               label: dCopy.about.emailLabel,
                               value: getAuthorEmail(),
@@ -11283,7 +11302,7 @@ export default function App() {
               <button
                 type="button"
                 aria-label={dCopy.starPrompt.close}
-                title={dCopy.starPrompt.snoozeTitle}
+                title={manualStarOpen ? dCopy.starPrompt.close : dCopy.starPrompt.snoozeTitle}
                 className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 onClick={() => void handleStarPromptAction("snooze")}
               >
