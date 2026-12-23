@@ -1,4 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import {
+  buildBrowserIceServers,
+  normalizeTurnConfig,
+  sanitizeTurnConfigForDisplay,
+} from "../../core/endpoints.js";
 import { DtlsServerSession, generateSelfSignedDtlsCert } from "./dtls.js";
 import { SctpAssociation } from "./sctp.js";
 import { buildLocalSdpAnswer, formatIceCandidateString, parseIceCandidateString, parseRemoteSdpOffer } from "./sdp.js";
@@ -344,6 +349,7 @@ export class WebRtcPeerManager {
     maxPeersPerClient = 2,
     maxTotalPeers = 32,
     stunServers = DEFAULT_STUN_SERVERS,
+    turnConfig = null,
     enableIpv6 = true,
     enableStun = true,
     stunTimeoutMs = 2000,
@@ -353,6 +359,7 @@ export class WebRtcPeerManager {
     this.maxPeersPerClient = Math.max(1, Number(maxPeersPerClient) || 2);
     this.maxTotalPeers = Math.max(1, Number(maxTotalPeers) || 32);
     this.stunServers = stunServers;
+    this.turnConfig = normalizeTurnConfig(turnConfig);
     this.enableIpv6 = enableIpv6;
     this.enableStun = enableStun;
     this.stunTimeoutMs = stunTimeoutMs;
@@ -362,6 +369,59 @@ export class WebRtcPeerManager {
     this.cert = null;
     this.peers = new Map();
     this.peersByClient = new Map();
+    this.lastNatHint = "unknown";
+    this.lastSrflx = [];
+  }
+
+  getBrowserIceServers() {
+    const out = [];
+    if (this.enableStun !== false) {
+      for (const grp of DEFAULT_BROWSER_ICE_SERVERS) {
+        out.push({ urls: [...grp.urls] });
+      }
+    }
+    const turnServers = buildBrowserIceServers({
+      enableStun: false,
+      turnConfig: this.turnConfig,
+    });
+    for (const s of turnServers) out.push(s);
+    return out;
+  }
+
+  updateIceConfig({ stunServers = undefined, turnConfig = undefined, enableStun = undefined } = {}) {
+    if (Array.isArray(stunServers)) {
+      this.stunServers = stunServers;
+    }
+    if (turnConfig !== undefined) {
+      this.turnConfig = normalizeTurnConfig(turnConfig);
+    }
+    if (typeof enableStun === "boolean") {
+      this.enableStun = enableStun;
+    }
+  }
+
+  getDiagnostics() {
+    let natHint = this.lastNatHint || "unknown";
+    let srflx = this.lastSrflx || [];
+    for (const peer of this.peers.values()) {
+      const d = peer.ice?.getNatDiagnostics?.();
+      if (d && d.srflxCount > 0) {
+        natHint = d.natHint || natHint;
+        srflx = d.srflx;
+        this.lastNatHint = natHint;
+        this.lastSrflx = srflx;
+        break;
+      }
+    }
+    return {
+      enableStun: this.enableStun !== false,
+      enableIpv6: this.enableIpv6 !== false,
+      activePeers: this.peers.size,
+      openPeers: this.getOpenCount(),
+      natHint,
+      srflx,
+      turn: sanitizeTurnConfigForDisplay(this.turnConfig),
+    };
   }
 
   _getCert() {

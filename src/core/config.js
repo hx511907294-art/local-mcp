@@ -12,6 +12,7 @@ import { normalizeDefaultShell } from "./shell-resolve.js";
 import { resolveBotDataDir } from "../bots/catalog.js";
 import { tryResolveTempSessionRelativePath } from "./temp-sessions.js";
 import { normalizeBackupOrigins, normalizeHttpOrigin } from "./remote-links.js";
+import { normalizeTurnConfig } from "./endpoints.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(MODULE_DIR, "..", "..");
@@ -523,6 +524,11 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     publicMcpBackupUrls: normalizeBackupOrigins(env.PUBLIC_MCP_BACKUP_URLS ?? "", {
       primaryOrigin: normalizeHttpOrigin(env.PUBLIC_MCP_URL ?? ""),
     }),
+    turnConfig: normalizeTurnConfig({
+      urls: env.LOCAL_MCP_TURN_URLS ?? "",
+      username: env.LOCAL_MCP_TURN_USERNAME ?? "",
+      credential: env.LOCAL_MCP_TURN_CREDENTIAL ?? "",
+    }),
     customIconPath: expandHome(String(env.LOCAL_MCP_CUSTOM_ICON ?? "").trim()),
     tunnelMode: String(env.TUNNEL_MODE || "").trim().toLowerCase(),
     frpProxyType: String(env.FRP_PROXY_TYPE || "http").trim().toLowerCase() || "http",
@@ -607,6 +613,11 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
       state.publicMcpUrl = String(pick("PUBLIC_MCP_URL") ?? "").trim();
       state.publicMcpBackupUrls = normalizeBackupOrigins(pick("PUBLIC_MCP_BACKUP_URLS") ?? "", {
         primaryOrigin: normalizeHttpOrigin(state.publicMcpUrl),
+      });
+      state.turnConfig = normalizeTurnConfig({
+        urls: pick("LOCAL_MCP_TURN_URLS") ?? "",
+        username: pick("LOCAL_MCP_TURN_USERNAME") ?? "",
+        credential: pick("LOCAL_MCP_TURN_CREDENTIAL") ?? "",
       });
       state.customIconPath = expandHome(String(pick("LOCAL_MCP_CUSTOM_ICON") ?? "").trim());
       state.primarySkillDir = expandHome(pick("PRIMARY_SKILL_DIR") || "");

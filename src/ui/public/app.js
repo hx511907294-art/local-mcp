@@ -238,6 +238,7 @@ import {
   sortDevicesByOs,
 } from "/assets/mobile-tabs-module.js";
 import { buildReportIssueUrl, buildSanitizedDiagnostics } from "/assets/about-feedback.js";
+import { createMultipathEngine } from "/assets/path-engine.js";
 import {
   DEVICE_KEY_SEP,
   PEER_AGGREGATION_TIMEOUT_MS,
@@ -5157,6 +5158,14 @@ const liveP2p = createBrowserWebRtcP2pClient({
       pushToast(tpl.replace("{reason}", reasonText));
     }
   },
+  onAttemptFailed(info = {}) {
+    const ns = state.netStats;
+    const reason = String(info?.reason || "failed");
+    ns.lastP2pFailReason = reason;
+    ns.lastDowngradeReason = reason;
+    ns.lastDowngradeAt = Date.now();
+    syncNetMetricsSnapshot();
+  },
   onMessage(msg) {
     state.netStats.p2pEventCount += 1;
     void handleLiveServerMessage(msg);
@@ -6121,11 +6130,168 @@ async function probeSingleMobileEndpoint(originUrl, headers, timeoutMs = 2200) {
   }
 }
 
+function inferClientEndpointKind(originUrl, fallback = "custom") {
+  const clean = normalizeMobileEndpointOrigin(originUrl);
+  if (!clean) return fallback;
+  try {
+    const h = new URL(clean).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (h === "localhost" || h === "::1" || h.startsWith("127.")) return "local";
+    if (h.includes(":")) return "ipv6";
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(h)) {
+      const [a, b] = h.split(".").map(Number);
+      if (a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)) return "lan";
+    }
+    if (h.endsWith(".trycloudflare.com")) return "cf_temp";
+    if (h.endsWith(".ts.net")) return "ts";
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+let serverKnownPublicEndpoints = [];
+let serverKnownNatHint = "unknown";
+let serverKnownTurnStatus = null;
+
+function collectStructuredMultipathCandidates(dev) {
+  const byOrigin = new Map();
+  const push = (rawUrl, kindHint = "", priority = 50, temporary = false) => {
+    const origin = normalizeMobileEndpointOrigin(rawUrl);
+    if (!origin) return;
+    const kind = kindHint || inferClientEndpointKind(origin, "custom");
+    if (!byOrigin.has(origin)) {
+      byOrigin.set(origin, { origin, kind, priority, temporary });
+    }
+  };
+  if (dev) {
+    if (dev.publicEndpointsJson) {
+      try {
+        const parsed = JSON.parse(dev.publicEndpointsJson);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            push(item?.url || item?.origin || item, item?.kind || "", Number(item?.priority) || 50, Boolean(item?.temporary));
+          }
+        }
+      } catch {}
+    }
+    for (const u of collectMobileEndpointCandidates(dev)) {
+      push(u, "", inferClientEndpointKind(u) === "lan" ? 90 : 55, false);
+    }
+  }
+  for (const item of serverKnownPublicEndpoints) {
+    push(item?.url || item?.origin || item, item?.kind || "", Number(item?.priority) || 55, Boolean(item?.temporary));
+  }
+  return Array.from(byOrigin.values());
+}
+
+function readNativeNetworkProfile() {
+  try {
+    const bridge = getMobileBridge();
+    if (bridge && typeof bridge.getNetworkProfileJson === "function") {
+      const raw = bridge.getNetworkProfileJson();
+      if (raw) {
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj === "object") return obj;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+const multipathEngine = createMultipathEngine({
+  storage: typeof localStorage !== "undefined" ? localStorage : null,
+  getCandidates: () => collectStructuredMultipathCandidates(isAndroidMobileShell() ? readActiveMobileDevice() : null),
+  onPersist(payload) {
+    try {
+      const bridge = getMobileBridge();
+      const dev = readActiveMobileDevice();
+      if (bridge && typeof bridge.saveDevicePathStats === "function" && dev?.deviceId) {
+        bridge.saveDevicePathStats(dev.deviceId, payload);
+      }
+    } catch {}
+  },
+  async probeFn(originUrl, { timeoutMs = 2200 } = {}) {
+    const headers = buildUnifiedRequestHeaders({}, { includeJsonContentType: false });
+    const res = await probeSingleMobileEndpoint(originUrl, headers, timeoutMs);
+    if (!res.ok) return { ok: false, rttMs: Infinity };
+    return {
+      ok: true,
+      rttMs: res.rttMs,
+      identityMismatch: false,
+    };
+  },
+  onSwitch(result) {
+    const dev = isAndroidMobileShell() ? readActiveMobileDevice() : null;
+    if (!dev || !result?.origin) return;
+    if (activeAttachmentUploads.size > 0 && result.previousOrigin) return;
+    mobileActiveOriginOverride = { deviceId: dev.deviceId || "", origin: result.origin };
+    bootedMobileOrigin = result.origin;
+    selectMobileDeviceEndpoint(dev.deviceId, result.origin);
+    if (mobileRenewedTokenState.token) {
+      mobileRenewedTokenState.baseUrl = result.origin;
+    }
+    state.netStats.endpointKind = result.kind || inferClientEndpointKind(result.origin);
+    recordNetworkRtt(result.rttMs);
+    if (state.authenticated && !state.booting) {
+      liveReconnectAttempts = 0;
+      wsConsecutiveOpenFailures = 0;
+      wsSupported = true;
+      clearTimeout(liveReconnectTimer);
+      liveReconnectTimer = null;
+      liveP2p.resetRetries();
+      closeActiveSocketsOnly();
+      startLiveTransport();
+      void syncVisibleCockpitState({ reason: "endpoint_switch" });
+    }
+  },
+});
+
+function ingestServerEndpointsPayload(ep, webrtcInfo = null) {
+  if (!ep || typeof ep !== "object") return;
+  if (Array.isArray(ep.publicEndpoints)) {
+    serverKnownPublicEndpoints = ep.publicEndpoints.slice(0, 12);
+  }
+  const nat = String(ep.punchHints?.natHint || webrtcInfo?.natHint || ep.webrtc?.natHint || "").trim().toLowerCase();
+  if (nat && ["cone", "symmetric", "multi_ip", "unknown"].includes(nat)) {
+    serverKnownNatHint = nat;
+    state.netStats.natHint = nat;
+  }
+  if (ep.webrtc?.turn && typeof ep.webrtc.turn === "object") {
+    serverKnownTurnStatus = {
+      configured: Boolean(ep.webrtc.turn.configured),
+      hasUsername: Boolean(ep.webrtc.turn.hasUsername),
+      hasCredential: Boolean(ep.webrtc.turn.hasCredential),
+    };
+  }
+  if (isAndroidMobileShell()) {
+    try {
+      const bridge = getMobileBridge();
+      const dev = readActiveMobileDevice();
+      if (bridge && dev?.deviceId) {
+        if (typeof bridge.updateDeviceEndpoints === "function" && Array.isArray(ep.publicEndpoints)) {
+          const lanList = Array.isArray(ep.lanAddresses)
+            ? ep.lanAddresses.map((addr) => (String(addr).includes("://") ? String(addr) : `http://${addr}`))
+            : [];
+          bridge.updateDeviceEndpoints(
+            dev.deviceId,
+            JSON.stringify(ep.publicEndpoints),
+            JSON.stringify(lanList),
+            getMobileApiBaseUrl() || ""
+          );
+        }
+        if (typeof bridge.saveDevicePunchHints === "function" && ep.punchHints) {
+          bridge.saveDevicePunchHints(dev.deviceId, JSON.stringify(ep.punchHints));
+        }
+      }
+    } catch {}
+  }
+}
+
 async function probeAndSwitchMobileEndpoint({ reason = "auto", force = false } = {}) {
   if (!isAndroidMobileShell()) return { switched: false, origin: getMobileApiBaseUrl() };
   const dev = readActiveMobileDevice();
   if (!dev || !dev.origin) return { switched: false, origin: getMobileApiBaseUrl() };
-  const candidates = collectMobileEndpointCandidates(dev);
+  const candidates = collectStructuredMultipathCandidates(dev);
   const currentOrigin = getMobileApiBaseUrl() || normalizeMobileEndpointOrigin(dev.origin);
   if (candidates.length < 2) return { switched: false, origin: currentOrigin };
 
@@ -6138,82 +6304,27 @@ async function probeAndSwitchMobileEndpoint({ reason = "auto", force = false } =
   lastMobileEndpointRaceAt = nowTs;
   mobileEndpointRacePromise = (async () => {
     try {
-      const headers = buildUnifiedRequestHeaders({}, { includeJsonContentType: false });
-      const results = await new Promise((resolve) => {
-        const collected = [];
-        let settledCount = 0;
-        let finished = false;
-        let graceTimer = null;
-        const finishNow = () => {
-          if (finished) return;
-          finished = true;
-          clearTimeout(graceTimer);
-          resolve(collected);
-        };
-        for (const cand of candidates) {
-          void probeSingleMobileEndpoint(cand, headers, 2200).then((res) => {
-            collected.push(res);
-            settledCount += 1;
-            if (settledCount >= candidates.length) {
-              finishNow();
-              return;
-            }
-            // Once at least one endpoint responds OK, allow a short 350ms window for faster LAN candidates.
-            if (res.ok && !graceTimer) {
-              graceTimer = setTimeout(finishNow, 350);
-            }
-          });
-        }
-      });
-
-      const okList = results.filter((r) => r.ok);
-      if (okList.length === 0) {
+      const nativeProfile = readNativeNetworkProfile();
+      if (nativeProfile) {
+        multipathEngine.handleNetworkChange({
+          transport: nativeProfile.transport || "unknown",
+          hasVpn: Boolean(nativeProfile.hasVpn),
+          hasGlobalIpv6: Boolean(nativeProfile.hasGlobalIpv6),
+          online: nativeProfile.online !== false,
+          reason,
+          autoRace: false,
+        });
+      }
+      const res = await multipathEngine.race({ reason, currentOrigin, force });
+      if (!res || !res.ok) {
         return { switched: false, origin: currentOrigin, reason, unreachable: true };
       }
-      okList.sort((a, b) => {
-        const diff = a.rttMs - b.rttMs;
-        if (Math.abs(diff) <= 15 && a.isLocalOrLan !== b.isLocalOrLan) {
-          return a.isLocalOrLan ? -1 : 1;
-        }
-        return diff;
-      });
-      const best = okList[0];
-      const currentRes = okList.find((r) => r.origin === currentOrigin) || null;
-      const shouldSwitch = Boolean(
-        best.origin &&
-          best.origin !== currentOrigin &&
-          (!currentRes ||
-            best.rttMs + 25 < currentRes.rttMs ||
-            (best.isLocalOrLan && !currentRes.isLocalOrLan && best.rttMs <= currentRes.rttMs + 15))
-      );
-
-      if (!shouldSwitch) {
-        return { switched: false, origin: currentOrigin, bestRttMs: best.rttMs };
-      }
-      // Do not churn endpoints over small RTT jitter while attachment uploads are active.
-      if (activeAttachmentUploads.size > 0 && currentRes) {
-        return { switched: false, origin: currentOrigin, uploadActive: true };
-      }
-
-      mobileActiveOriginOverride = { deviceId: dev.deviceId || "", origin: best.origin };
-      bootedMobileOrigin = best.origin;
-      selectMobileDeviceEndpoint(dev.deviceId, best.origin);
-      if (mobileRenewedTokenState.token) {
-        mobileRenewedTokenState.baseUrl = best.origin;
-      }
-      recordNetworkRtt(best.rttMs);
-      if (state.authenticated && !state.booting) {
-        liveReconnectAttempts = 0;
-        wsConsecutiveOpenFailures = 0;
-        wsSupported = true;
-        clearTimeout(liveReconnectTimer);
-        liveReconnectTimer = null;
-        liveP2p.resetRetries();
-        closeActiveSocketsOnly();
-        startLiveTransport();
-        void syncVisibleCockpitState({ reason: "endpoint_switch" });
-      }
-      return { switched: true, origin: best.origin, prevOrigin: currentOrigin, rttMs: best.rttMs };
+      return {
+        switched: Boolean(res.switched),
+        origin: res.origin || currentOrigin,
+        prevOrigin: res.previousOrigin || currentOrigin,
+        rttMs: res.rttMs,
+      };
     } finally {
       mobileEndpointRacePromise = null;
     }
@@ -16764,6 +16875,14 @@ function bindVisibilitySyncEngine() {
     clearTimeout(liveReconnectTimer);
     liveReconnectTimer = null;
     liveP2p.resetRetries();
+    multipathEngine.handleNetworkChange({
+      transport: detail.transport || "unknown",
+      hasVpn: Boolean(detail.hasVpn),
+      hasGlobalIpv6: Boolean(detail.hasGlobalIpv6),
+      online: true,
+      reason: detail.reason || "network_changed",
+      autoRace: false,
+    });
     if (detail.reason === "transport_changed") {
       if (liveP2p.isActive()) {
         liveP2p.downgrade("transport_changed", { notifyServer: false, scheduleRetry: true });
@@ -18201,6 +18320,9 @@ async function handleLiveServerMessage(msg) {
       liveWebRtcEnabled = msg.webrtc.enabled !== false;
       liveWebRtcIceServers = Array.isArray(msg.webrtc.iceServers) ? msg.webrtc.iceServers : [];
     }
+    if (msg.endpoints && typeof msg.endpoints === "object") {
+      ingestServerEndpointsPayload(msg.endpoints, msg.webrtc);
+    }
     liveSubscribed = {
       sessionId: String(msg.sessionId || ""),
       terminalId: String(msg.terminalId || ""),
@@ -18226,6 +18348,10 @@ async function handleLiveServerMessage(msg) {
     ) {
       void syncVisibleCockpitState({ reason: "sse_reconnect" });
     }
+    return;
+  }
+  if (msg.type === "endpoints_updated" && msg.endpoints && typeof msg.endpoints === "object") {
+    ingestServerEndpointsPayload(msg.endpoints, msg.endpoints.webrtc);
     return;
   }
   if (msg.type === "auth_revoked") {
@@ -19063,6 +19189,15 @@ function connectWebSocket() {
       if (!openedThisAttempt) {
         wsConsecutiveOpenFailures += 1;
         if (wsConsecutiveOpenFailures >= 2) {
+          if (isAndroidMobileShell()) {
+            const dev = readActiveMobileDevice();
+            if (collectStructuredMultipathCandidates(dev).length >= 2) {
+              void multipathEngine.recordWsFailure({
+                currentOrigin: getMobileApiBaseUrl() || dev?.origin || "",
+                reason: "ws_open_fail",
+              });
+            }
+          }
           startSseFallback();
           return;
         }
@@ -19089,6 +19224,13 @@ function connectWebSocket() {
       openedThisAttempt = true;
       wsEverOpened = true;
       wsConsecutiveOpenFailures = 0;
+      if (isAndroidMobileShell()) {
+        const activeOrig = getMobileApiBaseUrl() || readActiveMobileDevice()?.origin || "";
+        multipathEngine.recordWsSuccess({
+          origin: activeOrig,
+          kind: inferClientEndpointKind(activeOrig),
+        });
+      }
       liveLastMessageAt = Date.now();
       state.transportState = "open";
       state.transportMode = "ws";
@@ -32595,6 +32737,9 @@ function currentFeedbackDiagnostics() {
   const bridge = isAndroid ? getMobileBridge() : null;
   const appVer = bridge && typeof bridge.getAppVersion === "function" ? String(bridge.getAppVersion() || "").trim() : "";
   const netView = resolveNetworkTelemetryView();
+  const p2pStatus = liveP2p.getStatus();
+  const mpSnap = multipathEngine.getSnapshot();
+  const activeOrig = isAndroid ? getMobileApiBaseUrl() || readActiveMobileDevice()?.origin || "" : "";
   return buildSanitizedDiagnostics({
     version: isAndroid ? appVer : state.serverVersion || state.version || "",
     platform: isAndroid ? "android" : "web",
@@ -32605,6 +32750,12 @@ function currentFeedbackDiagnostics() {
     latencyMs: state.netStats.lastRttMs,
     lang: resolveUiLocale(activeLangPref()),
     errors: [state.lastError, state.connectError].filter(Boolean).slice(0, 2),
+    endpointKind: state.netStats.endpointKind || (activeOrig ? inferClientEndpointKind(activeOrig) : ""),
+    netProfile: mpSnap.profileKey || "",
+    natHint: state.netStats.natHint || serverKnownNatHint || "unknown",
+    p2pState: p2pStatus.state || state.netStats.p2pState || "",
+    lastFailReason: p2pStatus.lastFailReason || state.netStats.lastP2pFailReason || state.netStats.lastDowngradeReason || "",
+    candidateCount: mpSnap.candidateCount || 0,
   });
 }
 
@@ -33033,6 +33184,10 @@ document.addEventListener("click", async (e) => {
   if (action === "force-reconnect-p2p") {
     if (state.routePref === "relay_only") return;
     liveP2p.resetRetries();
+    multipathEngine.resetCircuits();
+    if (isAndroidMobileShell()) {
+      void probeAndSwitchMobileEndpoint({ reason: "manual_reconnect", force: true });
+    }
     if (liveP2p.isActive() || liveP2p.getStatus().state === "connecting") {
       liveP2p.downgrade("manual_reconnect", { notifyServer: true, scheduleRetry: false });
     }
@@ -33041,6 +33196,37 @@ document.addEventListener("click", async (e) => {
     }
     pushToast(wbCopy().netReconnectP2pToast || "Reconnecting P2P direct link…");
     patchNetworkStatusPill();
+    return;
+  }
+
+  if (action === "mp-retest-endpoints") {
+    multipathEngine.resetCircuits();
+    void probeAndSwitchMobileEndpoint({ reason: "manual_refresh", force: true }).then((res) => {
+      if (res?.switched) {
+        pushToast(wbCopy().mpActiveBadge || "Active");
+      }
+      patchNetworkStatusPill();
+    });
+    return;
+  }
+
+  if (action === "mp-select-endpoint") {
+    const targetOrigin = normalizeMobileEndpointOrigin(actionEl.dataset.origin || "");
+    const dev = isAndroidMobileShell() ? readActiveMobileDevice() : null;
+    if (targetOrigin && dev?.deviceId) {
+      mobileActiveOriginOverride = { deviceId: dev.deviceId, origin: targetOrigin };
+      bootedMobileOrigin = targetOrigin;
+      selectMobileDeviceEndpoint(dev.deviceId, targetOrigin);
+      state.netStats.endpointKind = inferClientEndpointKind(targetOrigin);
+      liveReconnectAttempts = 0;
+      wsConsecutiveOpenFailures = 0;
+      wsSupported = true;
+      liveP2p.resetRetries();
+      closeActiveSocketsOnly();
+      startLiveTransport();
+      void syncVisibleCockpitState({ reason: "manual_endpoint_select" });
+      patchNetworkStatusPill();
+    }
     return;
   }
 

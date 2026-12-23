@@ -6,6 +6,11 @@ import { isQuickTunnelMode, resolveDefaultServerName } from "../core/config.js";
 import { generateRandomDeviceId, isValidDeviceId, resolveOrCreateDeviceId } from "../core/device-id.js";
 import { normalizeHttpOrigin } from "../core/remote-links.js";
 import { safeEqualStr as safeEqual } from "../core/safe-equal.js";
+import {
+  inferEndpointKindFromUrl,
+  mergePublicEndpoints,
+  normalizePunchHints,
+} from "../core/endpoints.js";
 
 const DEFAULT_INVITE_TTL_MS = 10 * 60 * 1000;
 const MIN_INVITE_TTL_MS = 15 * 1000;
@@ -371,17 +376,44 @@ export function normalizeEndpoints(rawEndpoints = {}, fallbackPort = 0) {
     backupWsUrls.push(ws);
     if (backupWsUrls.length >= 8) break;
   }
+  const rawPublicList = Array.isArray(rawEndpoints?.publicEndpoints) ? rawEndpoints.publicEndpoints : [];
+  const synthesizedPrimary = publicHttpUrl
+    ? [{ url: publicHttpUrl, wsUrl: publicWsUrl, kind: inferEndpointKindFromUrl(publicHttpUrl, "custom"), priority: 60 }]
+    : [];
+  const synthesizedBackups = backupHttpUrls.map((origin) => ({
+    url: origin,
+    wsUrl: httpOriginToWsUrl(origin),
+    kind: inferEndpointKindFromUrl(origin, "custom"),
+    priority: 50,
+  }));
+  const publicEndpoints = mergePublicEndpoints(
+    [...synthesizedPrimary, ...synthesizedBackups],
+    rawPublicList,
+    { maxItems: 12 }
+  );
+  const punchHints = normalizePunchHints({
+    ...(rawEndpoints?.punchHints && typeof rawEndpoints.punchHints === "object" ? rawEndpoints.punchHints : {}),
+    ...(directPort > 0 ? { directPort } : {}),
+    ...(directIpv6Port > 0 ? { directIpv6Port } : {}),
+  });
   return {
     publicWsUrl,
     ...(publicHttpUrl ? { publicHttpUrl } : {}),
     ...(backupHttpUrls.length > 0 ? { backupHttpUrls } : {}),
     ...(backupWsUrls.length > 0 ? { backupWsUrls } : {}),
+    ...(publicEndpoints.length > 0 ? { publicEndpoints } : {}),
     lanAddresses,
     ipv6Addresses,
     ...(directPort > 0 ? { directPort } : {}),
     ...(directIpv6Port > 0 ? { directIpv6Port } : {}),
     ...(directLanAddresses.length > 0 ? { directLanAddresses } : {}),
     ...(directIpv6Addresses.length > 0 ? { directIpv6Addresses } : {}),
+    ...(punchHints.directPort > 0 ||
+    punchHints.directIpv6Port > 0 ||
+    punchHints.srflx.length > 0 ||
+    punchHints.natHint !== "unknown"
+      ? { punchHints }
+      : {}),
   };
 }
 
@@ -823,6 +855,42 @@ export function createPeerStore({
               .filter(Boolean)
           : collectLocalNetworkCandidates({ port: directIpv6Port, interfacesFn }).ipv6Addresses
         : [];
+    const primaryKind =
+      tunnel.tunnelKind === "cloudflare_auth"
+        ? "cf_fixed"
+        : tunnel.tunnelKind === "cloudflare_temp" || tunnel.isTemporaryTunnel
+          ? "cf_temp"
+          : tunnel.tunnelKind === "tailscale" || tunnel.tunnelKind === "tsfunnel"
+            ? "ts"
+            : tunnel.tunnelKind === "frp" || tunnel.tunnelKind === "custom_frp"
+              ? "frp"
+              : inferEndpointKindFromUrl(tunnel.publicHttpUrl || "", "custom");
+    const primaryList = tunnel.publicHttpUrl
+      ? [
+          {
+            url: tunnel.publicHttpUrl,
+            wsUrl: tunnel.publicWsUrl,
+            kind: primaryKind,
+            temporary: Boolean(tunnel.isTemporaryTunnel),
+            priority: primaryKind === "frp" ? 70 : primaryKind === "ts" ? 65 : primaryKind === "cf_fixed" ? 60 : 30,
+          },
+        ]
+      : [];
+    const backupList = (Array.isArray(tunnel.backupHttpUrls) ? tunnel.backupHttpUrls : []).map((u) => ({
+      url: u,
+      wsUrl: httpOriginToWsUrl(u),
+      kind: inferEndpointKindFromUrl(u, "custom"),
+      priority: 50,
+    }));
+    const configuredExtra = Array.isArray(config?.state?.publicEndpoints) ? config.state.publicEndpoints : [];
+    const publicEndpoints = mergePublicEndpoints([...primaryList, ...backupList], configuredExtra, { maxItems: 12 });
+    const punchHints = normalizePunchHints({
+      ...(direct?.punchHints && typeof direct.punchHints === "object" ? direct.punchHints : {}),
+      ...(directPort > 0 ? { directPort } : {}),
+      ...(directIpv6Port > 0 ? { directIpv6Port } : {}),
+      ...(Array.isArray(direct?.srflx) ? { srflx: direct.srflx } : {}),
+      ...(direct?.natHint ? { natHint: direct.natHint } : {}),
+    });
     return {
       tunnel,
       port,
@@ -838,12 +906,19 @@ export function createPeerStore({
         ...(Array.isArray(tunnel.backupWsUrls) && tunnel.backupWsUrls.length > 0
           ? { backupWsUrls: [...tunnel.backupWsUrls] }
           : {}),
+        ...(publicEndpoints.length > 0 ? { publicEndpoints } : {}),
         lanAddresses: net.lanAddresses,
         ipv6Addresses: net.ipv6Addresses,
         ...(directPort > 0 ? { directPort } : {}),
         ...(directIpv6Port > 0 ? { directIpv6Port } : {}),
         ...(directLanAddresses.length > 0 ? { directLanAddresses } : {}),
         ...(directIpv6Addresses.length > 0 ? { directIpv6Addresses } : {}),
+        ...(punchHints.directPort > 0 ||
+        punchHints.directIpv6Port > 0 ||
+        punchHints.srflx.length > 0 ||
+        punchHints.natHint !== "unknown"
+          ? { punchHints }
+          : {}),
       },
     };
   }

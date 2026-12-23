@@ -6428,6 +6428,42 @@ class RuntimeManager extends EventEmitter {
     return this.settings.allowLanAccess !== false ? "0.0.0.0" : "127.0.0.1";
   }
 
+  getKnownPublicBackupUrls(primaryPublicMcpUrl = "") {
+    const s = this.settings || {};
+    let primaryOrigin = "";
+    if (primaryPublicMcpUrl) {
+      try {
+        primaryOrigin = new URL(String(primaryPublicMcpUrl).trim()).origin.toLowerCase();
+      } catch {}
+    }
+    const candidates = [];
+    const pushOrigin = (raw) => {
+      const val = String(raw || "").trim();
+      if (!val) return;
+      const withProto = /^https?:\/\//i.test(val) ? val : `https://${val}`;
+      try {
+        const u = new URL(withProto);
+        if (u.protocol !== "https:" && u.protocol !== "http:") return;
+        const origin = u.origin;
+        if (primaryOrigin && origin.toLowerCase() === primaryOrigin) return;
+        if (!candidates.includes(origin)) candidates.push(origin);
+      } catch {}
+    };
+    pushOrigin(s.cfAuthHostname);
+    pushOrigin(s.tsFqdn || s.tailscaleHostname);
+    pushOrigin(s.frpPublicUrl);
+    pushOrigin(s.frpCustomDomain);
+    if (s.frpSubdomain && s.frpServerAddr) {
+      pushOrigin(`${String(s.frpSubdomain).trim()}.${String(s.frpServerAddr).trim()}`);
+    }
+    if (Array.isArray(s.extraPublicEndpoints)) {
+      for (const item of s.extraPublicEndpoints) {
+        pushOrigin(typeof item === "string" ? item : item?.url || item?.origin || "");
+      }
+    }
+    return candidates.slice(0, 8);
+  }
+
   writeSessionEnvFile(port, secret, options = {}) {
     const p = this.settings.permissions;
     const effectiveLocal = this.isSessionLocalMode();
@@ -6447,6 +6483,10 @@ class RuntimeManager extends EventEmitter {
     ).trim();
     const bindHost = this.getBackendBindHost();
     this.backendBindHost = bindHost;
+    const backupUrls = this.getKnownPublicBackupUrls(publicMcpUrl);
+    const turnUrls = String(this.settings.turnUrls || "").trim();
+    const turnUsername = String(this.settings.turnUsername || "").trim();
+    const turnCredential = String(this.settings.turnCredential || "").trim();
     const lines = [
       `PORT=${port}`,
       `HOST=${bindHost}`,
@@ -6460,6 +6500,10 @@ class RuntimeManager extends EventEmitter {
       `TUNNEL_MODE=${tunnelMode}`,
       `FRP_PROXY_TYPE=${frpProxyType}`,
       `PUBLIC_MCP_URL=${publicMcpUrl}`,
+      ...(backupUrls.length > 0 ? [`PUBLIC_MCP_BACKUP_URLS=${JSON.stringify(backupUrls.join(","))}`] : []),
+      ...(turnUrls ? [`LOCAL_MCP_TURN_URLS=${JSON.stringify(turnUrls)}`] : []),
+      ...(turnUsername ? [`LOCAL_MCP_TURN_USERNAME=${JSON.stringify(turnUsername)}`] : []),
+      ...(turnCredential ? [`LOCAL_MCP_TURN_CREDENTIAL=${JSON.stringify(turnCredential)}`] : []),
       `SECRET_KEY=${secret}`,
       `MCP_SERVER_NAME=${String(this.settings.deviceName || "").trim()}`,
       `UI_LANGUAGE=${String(this.settings.language || "auto").trim()}`,
@@ -7002,6 +7046,9 @@ class RuntimeManager extends EventEmitter {
       SENSITIVE_PATH_GUARD: this.settings.permissions.SENSITIVE_PATH_GUARD !== false ? "1" : "0",
       ALLOW_PUBLIC_SHARE: this.settings.allowPublicShare !== false ? "1" : "0",
       LOCALMCP_AGY_OFFICIAL_ACP_ONLY: this.settings.antigravityOfficialAcpOnly ? "1" : "0",
+      ...(this.settings.turnUrls ? { LOCAL_MCP_TURN_URLS: String(this.settings.turnUrls).trim() } : {}),
+      ...(this.settings.turnUsername ? { LOCAL_MCP_TURN_USERNAME: String(this.settings.turnUsername).trim() } : {}),
+      ...(this.settings.turnCredential ? { LOCAL_MCP_TURN_CREDENTIAL: String(this.settings.turnCredential).trim() } : {}),
       FORCE_COLOR: "0",
     };
     if (useElectronAsNode) {

@@ -36,6 +36,7 @@ class MobileBridge(
         fun startAppUpdate()
         fun dismissAppUpdate()
         fun onActiveDeviceChanged()
+        fun getNetworkProfileJson(): String
     }
 
     @JavascriptInterface
@@ -122,6 +123,24 @@ class MobileBridge(
     @JavascriptInterface
     fun onTokenRenewedForDevice(deviceId: String, renewedToken: String, expiresAt: Long): Boolean {
         return deviceStore.updateRenewedToken(deviceId, renewedToken)
+    }
+
+    @JavascriptInterface
+    fun getNetworkProfileJson(): String = host.getNetworkProfileJson()
+
+    @JavascriptInterface
+    fun updateDeviceEndpoints(deviceId: String, publicEndpointsJson: String, lanCandidatesJson: String, lastWorkingOrigin: String): Boolean {
+        return deviceStore.updateDeviceEndpoints(deviceId, publicEndpointsJson, lanCandidatesJson, lastWorkingOrigin)
+    }
+
+    @JavascriptInterface
+    fun saveDevicePathStats(deviceId: String, pathStatsJson: String): Boolean {
+        return deviceStore.updateDevicePathStats(deviceId, pathStatsJson)
+    }
+
+    @JavascriptInterface
+    fun saveDevicePunchHints(deviceId: String, punchHintsJson: String): Boolean {
+        return deviceStore.updateDevicePunchHints(deviceId, punchHintsJson)
     }
 
     @JavascriptInterface

@@ -3,6 +3,7 @@ import dgram from "node:dgram";
 import dns from "node:dns";
 import net from "node:net";
 import os from "node:os";
+import { classifyNatMapping, isVirtualTunIpv4 } from "../../core/endpoints.js";
 import { detectDefaultGatewaySync, mapRouterUdpPort } from "../../peers/port-mapper.js";
 
 export const STUN_MAGIC_COOKIE = 0x2112a442;
@@ -112,8 +113,7 @@ export function isLoopbackIp(raw) {
 export function isBenchmarkTunIp(raw) {
   const ip = normalizeIp(raw);
   if (!ip || !net.isIPv4(ip)) return false;
-  const parts = ip.split(".").map((n) => Number(n));
-  return parts.length === 4 && parts[0] === 198 && (parts[1] === 18 || parts[1] === 19);
+  return isVirtualTunIpv4(ip);
 }
 
 export function isPrivateLanIp(raw) {
@@ -614,6 +614,8 @@ export class IceAgent {
     this.localPrimaryIpv6 = "";
     this.srflxCandidate = null;
     this.srflxCandidates = new Map();
+    this.srflxMappings = [];
+    this.natHint = "unknown";
     this._srflxSeq = 0;
     this._earlyStunResolve = null;
     this._adjacentProbedIps = new Set();
@@ -900,6 +902,17 @@ export class IceAgent {
     };
   }
 
+  getNatDiagnostics() {
+    const srflx = Array.from(this.srflxCandidates.values())
+      .slice(0, 6)
+      .map((c) => ({ ip: c.ip, port: c.port, ...(c.viaFakeIp ? { viaFakeIp: true } : {}) }));
+    return {
+      natHint: this.natHint || "unknown",
+      srflxCount: this.srflxCandidates.size,
+      srflx,
+    };
+  }
+
   async _startStunGathering() {
     if (this.closed || !this.udp4 || this.stunServers.length === 0) return;
     const dnsTimeoutMs = Math.min(1200, this.stunTimeoutMs);
@@ -1163,6 +1176,15 @@ export class IceAgent {
             const mappedPort = Number(parsed.xorMapped.port);
             if (mappedIp && net.isIPv4(mappedIp) && !isPrivateLanIp(mappedIp) && mappedPort > 0 && mappedPort <= 65535) {
               const viaFakeIp = Boolean(probeMeta?.isFakeIp);
+              if (!viaFakeIp) {
+                const srvLabel = probeMeta?.target?.host
+                  ? `${probeMeta.target.host}:${probeMeta.target.port}`
+                  : probeMeta?.target?.address
+                    ? `${probeMeta.target.address}:${probeMeta.target.port}`
+                    : "";
+                this.srflxMappings.push({ ip: mappedIp, port: mappedPort, server: srvLabel });
+                this.natHint = classifyNatMapping(this.srflxMappings);
+              }
               const srflxKey = `${mappedIp}:${mappedPort}`;
               const existing = this.srflxCandidates.get(srflxKey);
               if (!existing) {
