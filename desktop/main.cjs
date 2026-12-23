@@ -4030,7 +4030,14 @@ async function doOpenDir(){
       snapshot.phase === "connected" && (snapshot.tunnelWatchdog?.consecutiveFailures || 0) >= 2
         ? "connecting"
         : snapshot.phase;
-    const nextTooltip = `${trayPrefix} - ${t[trayPhase] || t.idle}`;
+    const isLocalMode = Boolean(snapshot.effectiveLocalMode ?? snapshot.settings?.connectionMode === "local");
+    const isTunnelOnlyIssue = !isLocalMode && Boolean(snapshot.localBackendOnline) && (trayPhase === "connecting" || trayPhase === "error");
+    const trayStatusText = isTunnelOnlyIssue
+      ? trayPhase === "error"
+        ? t.localOnlineTunnelOffline || t.error
+        : t.localOnlineTunnelReconnecting || t.connecting
+      : t[trayPhase] || t.idle;
+    const nextTooltip = `${trayPrefix} - ${trayStatusText}`;
     if (nextTooltip !== this.lastTrayTooltip) {
       this.tray.setToolTip(nextTooltip);
       this.lastTrayTooltip = nextTooltip;

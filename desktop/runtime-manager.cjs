@@ -464,6 +464,20 @@ function isCloudflaredProxyCancelBurstEvent(line) {
   return CLOUDFLARED_PROXY_CANCEL_BURST_EVENT_RE.test(String(line || ""));
 }
 
+function summarizeCloudflaredCancelLine(line) {
+  const stripped = stripLeadingIsoTimestamps(String(line || ""))
+    .replace(/(secret-key=|x-secret-key[=: ]+)[^\s&"']+/gi, "$1[REDACTED]")
+    .replace(/(token\s*[=:]\s*["']?)[^\s"']+/gi, "$1[REDACTED]")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!stripped) return "";
+  const originMatch = stripped.match(/\b(?:originURL|dest)=([^\s"']+)/i);
+  const errMatch = stripped.match(/failed to proxy HTTP:\s*(?:Incoming request ended abruptly:\s*)?([^\s"]+[^"]*?)(?:\s+[a-zA-Z0-9_]+=|$)/i);
+  const cause = (errMatch ? errMatch[1] : stripped).replace(/^ERR\s+/i, "").trim();
+  const compact = originMatch ? `${cause} (${originMatch[1]})` : cause;
+  return compact.length > 96 ? `${compact.slice(0, 93)}...` : compact;
+}
+
 function isCloudflaredFakeIpLog(line) {
   return CLOUDFLARED_FAKE_IP_RE.test(String(line || ""));
 }
@@ -1214,6 +1228,11 @@ class RuntimeManager extends EventEmitter {
       Number(options.tunnelCancelBurstMaxReconnects) > 0 ? Number(options.tunnelCancelBurstMaxReconnects) : 3;
     this.tunnelCancelBurstCapWindowMs =
       Number(options.tunnelCancelBurstCapWindowMs) > 0 ? Number(options.tunnelCancelBurstCapWindowMs) : 3600000;
+    this.tunnelCancelBurstHotReloadGraceMs =
+      options.tunnelCancelBurstHotReloadGraceMs !== undefined && Number(options.tunnelCancelBurstHotReloadGraceMs) >= 0
+        ? Number(options.tunnelCancelBurstHotReloadGraceMs)
+        : 8000;
+    this._tunnelCancelBurstSuppressUntil = 0;
     this.tunnelCancelBurstLastTriggeredAt = 0;
     this.tunnelCancelBurstLastReconnectAt = 0;
     this.tunnelCancelBurstReconnectTimestamps = [];
@@ -5812,8 +5831,42 @@ class RuntimeManager extends EventEmitter {
     return `${this.publicOrigin}/remote/chat#k=${encodeURIComponent(this.sessionSecret)}`;
   }
 
+  hasLiveBackendChild() {
+    return Boolean(
+      !this.disposed &&
+        this.backendChild &&
+        this.backendChild.exitCode === null &&
+        this.backendChild.signalCode === null &&
+        !this.backendChild.killed
+    );
+  }
+
+  isLocalBackendOnline() {
+    if (this.disposed) return false;
+    if (!(Number(this.sessionPort) > 0)) return false;
+    if (this.attachedHeadless) return true;
+    if (this.backendChild) {
+      return this.hasLiveBackendChild();
+    }
+    return this.phase === "connected";
+  }
+
+  getTunnelState() {
+    if (this.isSessionLocalMode()) return "local_only";
+    if (this.phase === "connected") {
+      return (this.tunnelWatchdogConsecutiveFailures || 0) >= 2 ? "rechecking" : "online";
+    }
+    if (this.phase === "connecting") {
+      return this.reconnectAttempt > 0 || this.isLocalBackendOnline() ? "reconnecting" : "connecting";
+    }
+    if (this.phase === "error") return "offline";
+    if (this.phase === "disconnecting") return "disconnecting";
+    return "idle";
+  }
+
   getWebUiEndpoints() {
     const connected = this.phase === "connected";
+    const localBackendAlive = this.isLocalBackendOnline();
     const localMode = this.isSessionLocalMode();
     const port = Number(this.sessionPort) || 0;
     const secret = String(this.sessionSecret || "");
@@ -5832,8 +5885,15 @@ class RuntimeManager extends EventEmitter {
         (typeof this.getBackendBindHost === "function" ? this.getBackendBindHost() : "127.0.0.1")
     ).trim();
     const lanBound = bindHost === "0.0.0.0" || bindHost === "::";
-    const hasLan = Boolean(connected && port > 0 && lan?.ip && lanBound);
-    const hasLocal = Boolean(connected && port > 0);
+    const hasLan = Boolean(localBackendAlive && port > 0 && lan?.ip && lanBound);
+    const hasLocal = Boolean(localBackendAlive && port > 0);
+    const publicDisabledReason = localMode
+      ? "tunnel_off"
+      : this.phase === "connecting"
+      ? "tunnel_reconnecting"
+      : this.phase === "error"
+      ? "tunnel_offline"
+      : "tunnel_off";
     return {
       public: hasPublic
         ? {
@@ -5850,7 +5910,7 @@ class RuntimeManager extends EventEmitter {
             available: false,
             url: "",
             maskedUrl: "",
-            reason: "tunnel_off",
+            reason: publicDisabledReason,
           },
       lan: hasLan
         ? {
@@ -5981,6 +6041,8 @@ class RuntimeManager extends EventEmitter {
       phase: this.phase,
       phaseDetail: this.phaseDetail,
       errorMessage: this.errorMessage,
+      localBackendOnline: this.isLocalBackendOnline(),
+      tunnelState: this.getTunnelState(),
       trayLevel: this.computeTrayLevel(),
       connectedAt: this.connectedAt,
       sessionPort: this.sessionPort,
@@ -6334,11 +6396,22 @@ class RuntimeManager extends EventEmitter {
     this.tunnelConflictNotice = null;
     this.sessionForcedLocal = false;
     this.generation += 1;
+    const prevPublicOrigin = String(this.publicOrigin || "").trim().replace(/\/+$/, "");
+    const prevActiveProvider = String(this.activeProvider || "").trim();
+    const canReuseLiveBackend =
+      !options.forceNew &&
+      !this.settings.rotateKeyEachSession &&
+      this.hasLiveBackendChild() &&
+      Number(this.sessionPort) > 0 &&
+      Boolean(this.sessionSecret) &&
+      (await this.isLocalBackendHealthy(this.sessionPort));
     const gen = this.generation;
     this._cutoverFallbackPort = 0;
-    await this.stopIdleWorkbench();
+    if (!canReuseLiveBackend) {
+      await this.stopIdleWorkbench();
+    }
     this.phase = "connecting";
-    this.phaseDetail = "正在启动本地 MCP 服务";
+    this.phaseDetail = canReuseLiveBackend ? "本地服务在线 · 正在重连公网隧道" : "正在启动本地 MCP 服务";
     this.errorMessage = "";
     this.publicOrigin = "";
     this.connectedAt = null;
@@ -6348,77 +6421,87 @@ class RuntimeManager extends EventEmitter {
     this.emitState();
 
     try {
-      const h = this.incomingCfHandoff;
-      const cutover = h?.until > Date.now() && /^[a-f0-9]{48}$/.test(h.key || "") &&
-        h.hostname === this.settings.cfAuthHostname && h.port === normalizePreferredLocalPort(this.settings.preferredLocalPort);
-      let port = cutover ? h.port : await this.resolveStickyLocalPort();
-      const secret = this.settings.rotateKeyEachSession
-        ? this.generateShortSecret()
-        : this.settings.persistedSecretKey && this.settings.persistedSecretKey.length >= 8
-        ? this.settings.persistedSecretKey
-        : this.generateShortSecret();
+      let port;
+      let secret;
+      if (canReuseLiveBackend) {
+        port = Number(this.sessionPort);
+        secret = this.sessionSecret;
+        await this.killTunnelOnly();
+        if (this.generation !== gen) return this.getSnapshot();
+        await fsp.writeFile(this.tunnelLogPath, "", "utf8").catch(() => {});
+      } else {
+        const h = this.incomingCfHandoff;
+        const cutover = h?.until > Date.now() && /^[a-f0-9]{48}$/.test(h.key || "") &&
+          h.hostname === this.settings.cfAuthHostname && h.port === normalizePreferredLocalPort(this.settings.preferredLocalPort);
+        port = cutover ? h.port : await this.resolveStickyLocalPort();
+        secret = this.settings.rotateKeyEachSession
+          ? this.generateShortSecret()
+          : this.settings.persistedSecretKey && this.settings.persistedSecretKey.length >= 8
+          ? this.settings.persistedSecretKey
+          : this.generateShortSecret();
 
-      this.sessionPort = port;
-      this.sessionSecret = secret;
-      this.writeSessionEnvFile(port, secret);
+        this.sessionPort = port;
+        this.sessionSecret = secret;
+        this.writeSessionEnvFile(port, secret);
 
-      await fsp.writeFile(this.serverLogPath, "", "utf8").catch(() => {});
-      await fsp.writeFile(this.tunnelLogPath, "", "utf8").catch(() => {});
+        await fsp.writeFile(this.serverLogPath, "", "utf8").catch(() => {});
+        await fsp.writeFile(this.tunnelLogPath, "", "utf8").catch(() => {});
 
-      for (let bindTry = 0; bindTry < 4; bindTry += 1) {
-        try {
-          await this.spawnBackend(gen, port, cutover && bindTry === 0 ? h.key : "");
-          break;
-        } catch (bindErr) {
-          if (cutover && bindTry === 0 && bindErr?.code === "BACKEND_CUTOVER_FAILED" && this.generation === gen && !this.disposed) {
+        for (let bindTry = 0; bindTry < 4; bindTry += 1) {
+          try {
+            await this.spawnBackend(gen, port, cutover && bindTry === 0 ? h.key : "");
+            break;
+          } catch (bindErr) {
+            if (cutover && bindTry === 0 && bindErr?.code === "BACKEND_CUTOVER_FAILED" && this.generation === gen && !this.disposed) {
+              const nextPort = await this.pickFreePort({ excludePort: port });
+              this.writeAppLog("warn", `Backend cutover failed; reconnecting on port ${nextPort}`);
+              port = nextPort;
+              this.sessionPort = port;
+              this._cutoverFallbackPort = port;
+              this.saveSettings({ preferredLocalPort: port });
+              this.writeSessionEnvFile(port, secret);
+              continue;
+            }
+            const errMsg = String(bindErr?.message || "");
+            if (!/EADDRINUSE/i.test(errMsg) || bindTry === 3 || this.generation !== gen || this.disposed) {
+              throw bindErr;
+            }
+            const conflict = await inspectPortConflict({
+              port,
+              host: "127.0.0.1",
+              coordDir: this.coordDir,
+              selfPid: process.pid,
+              selfDataDir: this.dataDir,
+            }).catch(() => ({ ownerKind: "external", ownerInfo: null }));
             const nextPort = await this.pickFreePort({ excludePort: port });
-            this.writeAppLog("warn", `Backend cutover failed; reconnecting on port ${nextPort}`);
+            this.saveSettings({ preferredLocalPort: nextPort });
+            this.emit("local-port-changed", {
+              previousPort: port,
+              nextPort,
+              reason: "EADDRINUSE",
+              ownerKind: conflict?.ownerKind || "external",
+              ownerInfo: conflict?.ownerInfo || null,
+            });
             port = nextPort;
             this.sessionPort = port;
-            this._cutoverFallbackPort = port;
-            this.saveSettings({ preferredLocalPort: port });
+            if (this._cutoverFallbackPort) this._cutoverFallbackPort = port;
             this.writeSessionEnvFile(port, secret);
-            continue;
           }
-          const errMsg = String(bindErr?.message || "");
-          if (!/EADDRINUSE/i.test(errMsg) || bindTry === 3 || this.generation !== gen || this.disposed) {
-            throw bindErr;
-          }
-          const conflict = await inspectPortConflict({
-            port,
-            host: "127.0.0.1",
-            coordDir: this.coordDir,
-            selfPid: process.pid,
-            selfDataDir: this.dataDir,
-          }).catch(() => ({ ownerKind: "external", ownerInfo: null }));
-          const nextPort = await this.pickFreePort({ excludePort: port });
-          this.saveSettings({ preferredLocalPort: nextPort });
-          this.emit("local-port-changed", {
-            previousPort: port,
-            nextPort,
-            reason: "EADDRINUSE",
-            ownerKind: conflict?.ownerKind || "external",
-            ownerInfo: conflict?.ownerInfo || null,
-          });
-          port = nextPort;
-          this.sessionPort = port;
-          if (this._cutoverFallbackPort) this._cutoverFallbackPort = port;
-          this.writeSessionEnvFile(port, secret);
         }
+        if (this.generation !== gen) return this.getSnapshot();
+        registerActiveInstancePort({
+          coordDir: this.coordDir,
+          instanceKey: this.dataDir,
+          pid: process.pid,
+          backendPid: this.backendChild?.pid || 0,
+          mode: "desktop",
+          instanceId: this.instanceId,
+          deviceId: this._deviceId || "",
+          dataDir: this.dataDir,
+          port,
+        });
+        this.ensureBackendSse(port, secret);
       }
-      if (this.generation !== gen) return this.getSnapshot();
-      registerActiveInstancePort({
-        coordDir: this.coordDir,
-        instanceKey: this.dataDir,
-        pid: process.pid,
-        backendPid: this.backendChild?.pid || 0,
-        mode: "desktop",
-        instanceId: this.instanceId,
-        deviceId: this._deviceId || "",
-        dataDir: this.dataDir,
-        port,
-      });
-      this.ensureBackendSse(port, secret);
 
       const provider = this.settings.tunnelProvider || "auto";
       this.activeProvider = "";
@@ -6430,25 +6513,35 @@ class RuntimeManager extends EventEmitter {
         : await this.connectAndVerifyTunnel(provider, gen, port, secret);
       if (this.generation !== gen) return this.getSnapshot();
 
+      const nextOriginNorm = String(origin || "").trim().replace(/\/+$/, "");
+      const nextProviderNorm = this.isSessionLocalMode() ? "local" : String(this.activeProvider || "cloudflare_quick").trim();
+      const shouldReloadBackend =
+        !canReuseLiveBackend ||
+        Boolean(options.permissions || options.allowedRoots) ||
+        nextOriginNorm !== prevPublicOrigin ||
+        nextProviderNorm !== prevActiveProvider;
+
       this.publicOrigin = origin;
-      this.writeSessionEnvFile(port, secret, {
-        tunnelMode: this.isSessionLocalMode() ? "local" : this.activeProvider || "cloudflare_quick",
-        publicMcpUrl: this.isSessionLocalMode() || !origin ? "" : `${origin}/mcp`,
-      });
-      registerActiveInstancePort({
-        coordDir: this.coordDir,
-        instanceKey: this.dataDir,
-        pid: process.pid,
-        backendPid: this.backendChild?.pid || 0,
-        mode: "desktop",
-        instanceId: this.instanceId,
-        deviceId: this._deviceId || "",
-        dataDir: this.dataDir,
-        port,
-        publicOrigin: this.isSessionLocalMode() ? "" : origin,
-        provider: this.isSessionLocalMode() ? "local" : this.activeProvider || "",
-      });
-      await this.notifyBackendReload(port, secret);
+      if (shouldReloadBackend) {
+        this.writeSessionEnvFile(port, secret, {
+          tunnelMode: this.isSessionLocalMode() ? "local" : this.activeProvider || "cloudflare_quick",
+          publicMcpUrl: this.isSessionLocalMode() || !origin ? "" : `${origin}/mcp`,
+        });
+        registerActiveInstancePort({
+          coordDir: this.coordDir,
+          instanceKey: this.dataDir,
+          pid: process.pid,
+          backendPid: this.backendChild?.pid || 0,
+          mode: "desktop",
+          instanceId: this.instanceId,
+          deviceId: this._deviceId || "",
+          dataDir: this.dataDir,
+          port,
+          publicOrigin: this.isSessionLocalMode() ? "" : origin,
+          provider: this.isSessionLocalMode() ? "local" : this.activeProvider || "",
+        });
+        await this.notifyBackendReload(port, secret);
+      }
       this.clearErrorRecovery();
       this.phase = "connected";
       this.phaseDetail = "";
@@ -6478,7 +6571,15 @@ class RuntimeManager extends EventEmitter {
     } catch (err) {
       if (this.generation === gen) {
         const msg = err instanceof Error ? err.message : String(err);
-        await this.cleanupChildrenOnly();
+        if (canReuseLiveBackend || (options._autoRecover && this.hasLiveBackendChild())) {
+          await this.killTunnelOnly();
+          this.writeAppLog(
+            "warn",
+            `Public tunnel recovery failed (${msg}); keeping local/LAN backend online on port ${this.sessionPort}`
+          );
+        } else {
+          await this.cleanupChildrenOnly();
+        }
         this.resetTailscaleStateForUi();
         this.phase = "error";
         this.phaseDetail = "";
@@ -6527,6 +6628,7 @@ class RuntimeManager extends EventEmitter {
     this.tunnelCancelBurstLastTriggeredAt = 0;
     this.tunnelCancelBurstLastReconnectAt = 0;
     this.tunnelCancelBurstReconnectTimestamps = [];
+    this._tunnelCancelBurstSuppressUntil = 0;
     this.resetTailscaleStateForUi();
     this.writeAppLog("info", "Quick tunnel session stopped");
     this.emitState();
@@ -7476,6 +7578,7 @@ class RuntimeManager extends EventEmitter {
           `In-place reloaded MCP backend v${this.appVersion} on port ${this.sessionPort} preserving tunnel ${this.publicOrigin || "local"}`
         );
       } finally {
+        this.markBackendReloadCancelGrace();
         this.backendHotSwapping = false;
       }
     }
@@ -9491,7 +9594,13 @@ class RuntimeManager extends EventEmitter {
       this.phaseDetail = "";
       const exhaustedTpl = connectCopy?.reconnectExhausted || "自动重连失败 ({max}/{max})";
       this.errorMessage = `${reason}（${exhaustedTpl.replace(/\{max\}/g, String(delays.length))}）`;
-      void this.cleanupChildrenOnly();
+      void this.killTunnelOnly();
+      if (this.isLocalBackendOnline()) {
+        this.writeAppLog(
+          "warn",
+          `[Watchdog] Tunnel reconnect exhausted; keeping local/LAN backend online on port ${this.sessionPort} while public tunnel waits for recovery`
+        );
+      }
       if (!this.disposed && this.settings.connectionMode !== "local") {
         this.autoRecoverableError = true;
         this.scheduleErrorRecovery(reason);
@@ -9522,6 +9631,8 @@ class RuntimeManager extends EventEmitter {
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = null;
       if (this.generation !== gen || !this.sessionPort) return;
+      const prevOrigin = String(this.publicOrigin || "").trim().replace(/\/+$/, "");
+      const prevProvider = String(this.activeProvider || "").trim();
       try {
         await this.killTunnelOnly();
         if (this.generation !== gen || !this.sessionPort) return;
@@ -9530,19 +9641,40 @@ class RuntimeManager extends EventEmitter {
           await this.killTunnelOnly();
           return;
         }
+        const nextOrigin = String(origin || "").trim().replace(/\/+$/, "");
+        const nextProvider = String(this.activeProvider || "cloudflare_quick").trim();
+        const originOrProviderChanged = nextOrigin !== prevOrigin || nextProvider !== prevProvider;
         this.reconnectAttempt = 0;
         this.reconnectWaitSec = 0;
         this.publicOrigin = origin;
-        this.writeSessionEnvFile(this.sessionPort, this.sessionSecret, {
-          tunnelMode: this.activeProvider || "cloudflare_quick",
-          publicMcpUrl: origin ? `${origin}/mcp` : "",
-        });
-        await this.notifyBackendReload(this.sessionPort, this.sessionSecret);
+        if (originOrProviderChanged) {
+          this.writeSessionEnvFile(this.sessionPort, this.sessionSecret, {
+            tunnelMode: nextProvider || "cloudflare_quick",
+            publicMcpUrl: origin ? `${origin}/mcp` : "",
+          });
+          registerActiveInstancePort({
+            coordDir: this.coordDir,
+            instanceKey: this.dataDir,
+            pid: process.pid,
+            backendPid: this.backendChild?.pid || 0,
+            mode: "desktop",
+            instanceId: this.instanceId,
+            deviceId: this._deviceId || "",
+            dataDir: this.dataDir,
+            port: this.sessionPort,
+            publicOrigin: origin || "",
+            provider: nextProvider || "",
+          });
+          await this.notifyBackendReload(this.sessionPort, this.sessionSecret);
+        }
         this.phase = "connected";
         this.phaseDetail = "";
         this.errorMessage = "";
         this.startTunnelWatchdog(gen);
-        this.writeAppLog("info", `Tunnel auto-reconnected on ${origin} (${this.activeProvider})`);
+        this.writeAppLog(
+          "info",
+          `Tunnel auto-reconnected on ${origin} (${this.activeProvider})${originOrProviderChanged ? "" : " (origin unchanged; skipped backend reload)"}`
+        );
         this.emitState();
       } catch (err) {
         await this.killTunnelOnly();
@@ -10628,7 +10760,8 @@ class RuntimeManager extends EventEmitter {
         options.tunActive !== undefined ? Boolean(options.tunActive) : Boolean(this.hasActiveTunInterfaceFn());
       if (tunActive && isTransport) {
         const childAlive = !child || (child.exitCode === null && child.signalCode === null);
-        const localOk = await this.isLocalBackendHealthy(localPort);
+        const localOk =
+          options.localHealthy !== undefined ? Boolean(options.localHealthy) : await this.isLocalBackendHealthy(localPort);
         const metricsHealthy = !metrics?.available || metrics.ok;
         const burstActive = Boolean(options.proxyCancelBurstActive);
         const burstReconnectAllowed = burstActive && this.canTriggerBurstReconnect();
@@ -10670,6 +10803,28 @@ class RuntimeManager extends EventEmitter {
       return { ok: false, reason: "tunnel_process_exited" };
     }
 
+    let localHealthy = undefined;
+    if (this.hasLiveBackendChild() && Number(this.sessionPort) > 0) {
+      const sameLoopbackOrigin = new RegExp(
+        `^https?:\\/\\/(?:127\\.0\\.0\\.1|localhost|\\[::1\\]):${Number(this.sessionPort)}(?:\\/|$)`,
+        "i"
+      ).test(String(resolvedOrigin || "").trim());
+      if (!sameLoopbackOrigin) {
+        localHealthy = await this.isLocalBackendHealthy(this.sessionPort);
+        if (!localHealthy) {
+          this.writeAppLog(
+            "warn",
+            `[Watchdog] Local loopback http://127.0.0.1:${this.sessionPort}/health did not respond; skipping public tunnel fault probe`
+          );
+          return {
+            ok: true,
+            localUnhealthySkipped: true,
+            reason: "local_backend_unhealthy_skipped",
+          };
+        }
+      }
+    }
+
     let metrics = null;
     if (resolvedPolicy.checkLocalMetrics) {
       metrics = await this.probeCloudflaredMetrics(child, { signal });
@@ -10689,6 +10844,7 @@ class RuntimeManager extends EventEmitter {
       policy: resolvedPolicy,
       metrics,
       localPort: this.sessionPort,
+      localHealthy,
       child,
       proxyCancelBurstActive,
       signal,
@@ -10701,6 +10857,20 @@ class RuntimeManager extends EventEmitter {
 
   isTunnelProxyCancelBurstActive(child = this.tunnelChild, now = Date.now()) {
     return Boolean(child && Number(child._cfCancelBurstActiveUntil) > now);
+  }
+
+  markBackendReloadCancelGrace(now = Date.now()) {
+    const graceMs = Math.max(0, Number(this.tunnelCancelBurstHotReloadGraceMs) || 0);
+    if (graceMs > 0) {
+      this._tunnelCancelBurstSuppressUntil = Math.max(
+        Number(this._tunnelCancelBurstSuppressUntil) || 0,
+        now + graceMs
+      );
+    }
+    if (this.tunnelChild) {
+      this.tunnelChild._cfProxyCancelTimestamps = [];
+      this.tunnelChild._cfProxyCancelLastSample = "";
+    }
   }
 
   canTriggerBurstReconnect(now = Date.now()) {
@@ -10726,6 +10896,7 @@ class RuntimeManager extends EventEmitter {
     if (!child) return;
     child._cfCancelBurstActiveUntil = 0;
     child._cfProxyCancelTimestamps = [];
+    child._cfProxyCancelLastSample = "";
   }
 
   writeTunnelDiagnosticLine(level, message) {
@@ -10759,9 +10930,16 @@ class RuntimeManager extends EventEmitter {
     return diag;
   }
 
-  recordTunnelProxyCancelEvent(child, _line, now = Date.now()) {
+  recordTunnelProxyCancelEvent(child, line, now = Date.now()) {
     if (this.disposed || this.phase !== "connected" || !child || child !== this.tunnelChild) {
       return { triggered: false, reason: "inactive" };
+    }
+    if (this.backendHotSwapping || now < (Number(this._tunnelCancelBurstSuppressUntil) || 0)) {
+      return { triggered: false, reason: "hot_reload_grace" };
+    }
+    const sample = summarizeCloudflaredCancelLine(line);
+    if (sample) {
+      child._cfProxyCancelLastSample = sample;
     }
     const cutoff = now - this.tunnelCancelBurstWindowMs;
     const list = Array.isArray(child._cfProxyCancelTimestamps)
@@ -10786,11 +10964,13 @@ class RuntimeManager extends EventEmitter {
     child._cfProxyCancelTimestamps = [];
     this.tunnelCancelBurstLastTriggeredAt = now;
     const envHint = child._cfFakeIpDetected ? "（Fake-IP/TUN 代理链路）" : "";
-    const diagMsg = `[Watchdog] 检测到短时高频请求中断${envHint}（${Math.round(this.tunnelCancelBurstWindowMs / 1000)}s 内 ${list.length} 次），正在主动复检隧道连通性`;
+    const summarySample = sample || child._cfProxyCancelLastSample || "";
+    const sampleHint = summarySample ? `；触发样本: ${summarySample}` : "";
+    const diagMsg = `[Watchdog] 检测到短时高频请求中断${envHint}（${Math.round(this.tunnelCancelBurstWindowMs / 1000)}s 内 ${list.length} 次${sampleHint}），正在主动复检隧道连通性`;
     this.writeAppLog("warn", diagMsg);
     this.writeTunnelDiagnosticLine("warn", diagMsg);
     void this.triggerTunnelHealthCheck("proxy_cancel_burst");
-    return { triggered: true, count: list.length, fakeIp: Boolean(child._cfFakeIpDetected) };
+    return { triggered: true, count: list.length, fakeIp: Boolean(child._cfFakeIpDetected), sample: summarySample };
   }
 
   startTunnelWatchdog(gen = this.generation) {

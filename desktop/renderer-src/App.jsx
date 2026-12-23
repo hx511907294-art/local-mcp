@@ -4436,7 +4436,12 @@ export default function App() {
         key: "public",
         label: UI_COPY.remoteModal.endpointPublic || "公网",
         ...pub,
-        disabledText: UI_COPY.remoteModal.tunnelOff || "未开启公网隧道",
+        disabledText:
+          pub.reason === "tunnel_reconnecting"
+            ? UI_COPY.remoteModal.tunnelReconnecting || "公网隧道重连中"
+            : pub.reason === "tunnel_offline"
+            ? UI_COPY.remoteModal.tunnelOffline || "公网隧道已断开"
+            : UI_COPY.remoteModal.tunnelOff || "未开启公网隧道",
       },
       {
         key: "lan",
@@ -4947,6 +4952,13 @@ export default function App() {
   const watchdogFailures = Number(state.tunnelWatchdog?.consecutiveFailures) || 0;
   const watchdogMaxStrikes = Number(state.tunnelWatchdog?.maxStrikes) || 3;
   const isWatchdogSyncing = state.phase === "connected" && watchdogFailures >= 2;
+  const localBackendOnline = Boolean(
+    state.localBackendOnline ?? (state.phase === "connected" && Number(state.sessionPort) > 0)
+  );
+  const isTunnelOnlyReconnect =
+    !local && localBackendOnline && (isWatchdogSyncing || state.phase === "connecting");
+  const isTunnelOnlyError = !local && localBackendOnline && state.phase === "error";
+  const hasAvailableRemoteEndpoint = remoteEndpoints.some((ep) => ep.available);
   const isSyncingState =
     isWatchdogSyncing || state.phase === "connecting" || state.phase === "disconnecting";
   const showOptics = !liteEffective;
@@ -4962,7 +4974,11 @@ export default function App() {
       : "hg-core-frame";
 
   const statusTag =
-    isWatchdogSyncing || state.phase === "connecting"
+    isTunnelOnlyReconnect
+      ? dCopy.connect.statusLocalTunnelReconnecting || UI_COPY.connection.connecting
+      : isTunnelOnlyError
+      ? dCopy.connect.statusLocalTunnelOffline || UI_COPY.connection.error
+      : isWatchdogSyncing || state.phase === "connecting"
       ? UI_COPY.connection.connecting
       : state.phase === "connected"
       ? UI_COPY.connection.connected
@@ -4982,22 +4998,28 @@ export default function App() {
       : dCopy.connect.coreStart;
 
   const reconnectInfo = state.reconnectState;
+  const localOnlinePrefix =
+    !local && localBackendOnline && dCopy.connect.localOnlineTag
+      ? `${dCopy.connect.localOnlineTag} · `
+      : "";
   const coreHint =
     isWatchdogSyncing
-      ? dCopy.connect.watchdogRecheck
+      ? `${localOnlinePrefix}${dCopy.connect.watchdogRecheck
           .replace("{strike}", String(watchdogFailures))
-          .replace("{max}", String(watchdogMaxStrikes))
+          .replace("{max}", String(watchdogMaxStrikes))}`
       : state.phase === "connected"
       ? state.tunnelConflict?.message || dCopy.connect.hintConnected
       : state.phase === "connecting"
       ? reconnectInfo
-        ? dCopy.connect.reconnecting
+        ? `${localOnlinePrefix}${dCopy.connect.reconnecting
             .replace("{attempt}", String(reconnectInfo.attempt))
             .replace("{max}", String(reconnectInfo.maxAttempts))
-            .replace("{sec}", String(reconnectInfo.waitSec))
+            .replace("{sec}", String(reconnectInfo.waitSec))}`
         : state.phaseDetail || (local ? dCopy.connect.hintStartingLocal : dCopy.connect.hintStartingTunnel)
       : state.phase === "disconnecting"
       ? dCopy.connect.hintStopping
+      : isTunnelOnlyError
+      ? dCopy.connect.tunnelOfflineHint || state.errorMessage || dCopy.connect.hintError
       : state.phase === "error"
       ? state.errorMessage || dCopy.connect.hintError
       : dCopy.connect.hintIdle;
@@ -5774,7 +5796,10 @@ export default function App() {
                             <span ref={dividerRef} className="hg-core-divider relative z-10" aria-hidden="true" />
                           )}
 
-                          <span className="hg-core-hint relative z-10 max-w-[78%] truncate opacity-75">
+                          <span
+                            className="hg-core-hint relative z-10 max-w-[78%] truncate opacity-75"
+                            title={isTunnelOnlyError && state.errorMessage ? state.errorMessage : coreHint}
+                          >
                             {coreHint}
                           </span>
                         </button>
@@ -6491,7 +6516,7 @@ export default function App() {
                               variant="outline"
                               size="sm"
                               data-remote-workbench-trigger="true"
-                              disabled={state.phase !== "connected"}
+                              disabled={!hasAvailableRemoteEndpoint}
                               className="h-8 w-[128px] shrink-0 justify-center gap-1.5 px-1.5 font-medium"
                               onClick={openWorkbench}
                             >
