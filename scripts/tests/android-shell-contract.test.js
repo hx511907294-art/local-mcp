@@ -753,7 +753,9 @@ test("Node protocol recognizes Android standalone deviceId prefix, label, and ph
 test("Android standalone node keeps zero-CGo Go sidecar, ignores prebuilt .so, and satisfies W^X & SPECIAL_USE", () => {
   const goMod = readRepoFile("tools/mobile-node/go.mod");
   assert.match(goMod, /module github\.com\/ssesweb\/local-mcp\/tools\/mobile-node/);
-  assert.doesNotMatch(goMod, /\brequire\b/, "tools/mobile-node must remain zero external deps (stdlib only)");
+  assert.match(goMod, /golang\.org\/x\/crypto/);
+  const reqMatches = goMod.match(/require\s+([^\s]+)/g) || [];
+  assert.ok(reqMatches.every((r) => /golang\.org\/x\/(crypto|sys)/.test(r)), `unexpected Go deps in mobile-node: ${reqMatches}`);
 
   const gitignore = readRepoFile(".gitignore");
   assert.match(gitignore, /android\/app\/src\/main\/jniLibs\//);

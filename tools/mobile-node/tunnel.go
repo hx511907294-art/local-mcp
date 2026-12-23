@@ -16,11 +16,14 @@ import (
 )
 
 const (
-	tunnelModeNone      = "none"
-	tunnelModeCFQuick   = "cloudflare_quick"
-	tunnelModeCFToken   = "cloudflare_token"
-	tunnelModeFRP       = "frp"
-	tunnelModeTSFunnel  = "tailscale_funnel"
+	tunnelModeNone         = "none"
+	tunnelModeAuto         = "auto"
+	tunnelModeCFQuick      = "cloudflare_quick"
+	tunnelModeTunnlGG      = "tunnl_gg"
+	tunnelModeLocalhostRun = "localhost_run"
+	tunnelModeCFAuth       = "cloudflare_auth"
+	tunnelModeTSFunnel     = "tailscale_funnel"
+	tunnelModeFRPCustom    = "frp_custom"
 )
 
 var tryCloudflareURLRe = regexp.MustCompile(`https://[a-z0-9.-]+\.trycloudflare\.com`)
@@ -64,12 +67,18 @@ func normalizeTunnelMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "none", "local", "off":
 		return tunnelModeNone
+	case "auto":
+		return tunnelModeAuto
 	case "cloudflare_quick", "cf_quick", "quick", "cloudflared":
 		return tunnelModeCFQuick
-	case "cloudflare_token", "cf_token", "cf_named":
-		return tunnelModeCFToken
-	case "frp", "frpc", "frp_custom":
-		return tunnelModeFRP
+	case "tunnl_gg", "tunnl", "tunnl.gg":
+		return tunnelModeTunnlGG
+	case "localhost_run", "localhost.run", "lhr":
+		return tunnelModeLocalhostRun
+	case "cloudflare_auth", "cloudflare_token", "cf_token", "cf_named":
+		return tunnelModeCFAuth
+	case "frp_custom", "frp", "frpc":
+		return tunnelModeFRPCustom
 	case "tailscale_funnel", "tsfunnel", "ts_funnel", "tailscale":
 		return tunnelModeTSFunnel
 	default:
@@ -202,7 +211,7 @@ func (m *tunnelManager) buildCommand(ctx context.Context, mode string) (*exec.Cm
 		cmd.Dir = m.artifactDir
 		return cmd, "https://" + qt.Hostname, nil
 
-	case tunnelModeCFToken:
+	case tunnelModeCFAuth:
 		bin := resolveBundledBinary(m.nativeLibDir, "cloudflared")
 		if bin == "" {
 			return nil, "", fmt.Errorf("cloudflared binary (libcloudflared.so) not bundled")
@@ -226,7 +235,7 @@ func (m *tunnelManager) buildCommand(ctx context.Context, mode string) (*exec.Cm
 		cmd.Dir = m.artifactDir
 		return cmd, "", nil
 
-	case tunnelModeFRP:
+	case tunnelModeFRPCustom:
 		bin := resolveBundledBinary(m.nativeLibDir, "frpc")
 		if bin == "" {
 			return nil, "", fmt.Errorf("frpc binary (libfrpc.so) not bundled")
@@ -278,58 +287,35 @@ func (m *tunnelManager) buildCommand(ctx context.Context, mode string) (*exec.Cm
 }
 
 func (m *tunnelManager) runLoop(ctx context.Context, mode string) {
+	if mode == tunnelModeAuto {
+		candidates := []string{tunnelModeCFQuick, tunnelModeTunnlGG, tunnelModeLocalhostRun}
+		idx := 0
+		for ctx.Err() == nil {
+			cand := candidates[idx%len(candidates)]
+			idx++
+			if err := m.runSingleAttempt(ctx, mode, cand); err != nil && ctx.Err() == nil {
+				m.setError(mode, fmt.Sprintf("%s: %s", cand, err.Error()))
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(3 * time.Second):
+			}
+		}
+		return
+	}
+
 	backoff := 2 * time.Second
 	for ctx.Err() == nil {
-		cmd, presetURL, err := m.buildCommand(ctx, mode)
+		err := m.runSingleAttempt(ctx, mode, mode)
+		if ctx.Err() != nil {
+			return
+		}
 		if err != nil {
 			m.setError(mode, err.Error())
 		} else {
-			stdout, _ := cmd.StdoutPipe()
-			stderr, _ := cmd.StderrPipe()
-			if startErr := cmd.Start(); startErr != nil {
-				m.setError(mode, startErr.Error())
-			} else {
-				m.mu.Lock()
-				m.cmd = cmd
-				if presetURL != "" {
-					m.st.PublicURL = presetURL
-					m.st.State = "connected"
-					m.st.LastError = ""
-				}
-				m.mu.Unlock()
-				if presetURL != "" {
-					m.emitter.emit(nodeEvent{Event: "tunnel_ready", Mode: mode, URL: presetURL})
-				}
-
-				var wg sync.WaitGroup
-				if stdout != nil {
-					wg.Add(1)
-					go func() { defer wg.Done(); m.scanOutput(mode, stdout) }()
-				}
-				if stderr != nil {
-					wg.Add(1)
-					go func() { defer wg.Done(); m.scanOutput(mode, stderr) }()
-				}
-				waitErr := cmd.Wait()
-				wg.Wait()
-
-				m.mu.Lock()
-				if m.cmd == cmd {
-					m.cmd = nil
-				}
-				m.mu.Unlock()
-
-				if ctx.Err() != nil {
-					return
-				}
-				if waitErr != nil {
-					m.setError(mode, waitErr.Error())
-				} else {
-					backoff = 2 * time.Second
-				}
-			}
+			backoff = 2 * time.Second
 		}
-
 		select {
 		case <-ctx.Done():
 			return
@@ -340,6 +326,60 @@ func (m *tunnelManager) runLoop(ctx context.Context, mode string) {
 			}
 		}
 	}
+}
+
+func (m *tunnelManager) runSingleAttempt(ctx context.Context, stateMode, provider string) error {
+	if spec, ok := getSSHTunnelSpec(provider); ok {
+		return runSSHTunnelOnce(ctx, spec, m.localPort, func(u string) {
+			m.mu.Lock()
+			already := m.st.PublicURL == u && m.st.State == "connected"
+			m.st.PublicURL = u
+			m.st.State = "connected"
+			m.st.LastError = ""
+			m.mu.Unlock()
+			if !already {
+				m.emitter.emit(nodeEvent{Event: "tunnel_ready", Mode: provider, URL: u})
+			}
+		})
+	}
+	cmd, presetURL, err := m.buildCommand(ctx, provider)
+	if err != nil {
+		return err
+	}
+	stdout, _ := cmd.StdoutPipe()
+	stderr, _ := cmd.StderrPipe()
+	if startErr := cmd.Start(); startErr != nil {
+		return startErr
+	}
+	m.mu.Lock()
+	m.cmd = cmd
+	if presetURL != "" {
+		m.st.PublicURL = presetURL
+		m.st.State = "connected"
+		m.st.LastError = ""
+	}
+	m.mu.Unlock()
+	if presetURL != "" {
+		m.emitter.emit(nodeEvent{Event: "tunnel_ready", Mode: provider, URL: presetURL})
+	}
+	var wg sync.WaitGroup
+	if stdout != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); m.scanOutput(provider, stdout) }()
+	}
+	if stderr != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); m.scanOutput(provider, stderr) }()
+	}
+	waitErr := cmd.Wait()
+	wg.Wait()
+	m.mu.Lock()
+	if m.cmd == cmd {
+		m.cmd = nil
+	}
+	m.mu.Unlock()
+	_ = stateMode
+	return waitErr
 }
 
 func (m *tunnelManager) setError(mode, msg string) {

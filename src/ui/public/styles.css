@@ -15991,6 +15991,25 @@ html.dark [data-member-tone="5"] {
   font-weight: 600;
 }
 
+.connect-node-select {
+  flex: 1;
+  min-width: 0;
+  max-width: 220px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 13px;
+  outline: none;
+  cursor: pointer;
+}
+
+.connect-node-select:focus {
+  border-color: var(--gold);
+}
+
 .connect-node-meta {
   display: flex;
   align-items: center;

@@ -33259,13 +33259,13 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "node-toggle-enabled") {
-    const cur = state.standaloneNodeDraft || readStandaloneNodeStatus() || { enabled: false, tunnelMode: "cloudflare_quick", permission: "readonly" };
+    const cur = state.standaloneNodeDraft || readStandaloneNodeStatus() || { enabled: false, tunnelMode: "auto", permission: "readonly" };
     const nextEnabled = !cur.enabled;
-    const nextMode = cur.tunnelMode && cur.tunnelMode !== "none" ? cur.tunnelMode : "cloudflare_quick";
+    const nextMode = cur.tunnelMode ? cur.tunnelMode : "auto";
     state.standaloneNodeDraft = {
       ...cur,
       enabled: nextEnabled,
-      tunnelMode: nextEnabled ? nextMode : cur.tunnelMode || "none",
+      tunnelMode: nextMode,
       running: nextEnabled ? Boolean(cur.running) : false,
       mcpUrl: nextEnabled ? cur.mcpUrl || "" : "",
       lastError: "",
@@ -39453,6 +39453,14 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("change", async (e) => {
+  if (e.target instanceof HTMLSelectElement && e.target.dataset?.nodeTunnelSelect === "1") {
+    const mode = String(e.target.value || "auto").trim();
+    const cur = state.standaloneNodeDraft || readStandaloneNodeStatus() || { enabled: false, tunnelMode: "auto", permission: "readonly" };
+    state.standaloneNodeDraft = { ...cur, tunnelMode: mode, mcpUrl: mode === cur.tunnelMode ? cur.mcpUrl || "" : "", lastError: "" };
+    setStandaloneNodeTunnelMode(mode);
+    patchSessionListOnly({ force: true });
+    return;
+  }
   if (e.target.id === "temp-file-onetime-chk") {
     state.tempFiles.draftOneTime = Boolean(e.target.checked);
     return;

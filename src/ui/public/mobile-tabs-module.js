@@ -868,11 +868,34 @@ export function renderMobileConnectTabMarkup({
     `;
   }
 
-  const tunnelOpts = [
-    { id: "none", label: c.nodeTunnelLocal || "LAN" },
-    { id: "cloudflare_quick", label: c.nodeTunnelCf || "CF" },
-    { id: "frp", label: c.nodeTunnelFrp || "FRP" },
-    { id: "tailscale_funnel", label: c.nodeTunnelFunnel || "Funnel" },
+  const normalizedMode =
+    nodeMode === "cloudflare_token"
+      ? "cloudflare_auth"
+      : nodeMode === "frp"
+        ? "frp_custom"
+        : nodeMode;
+  const tunnelGroups = [
+    {
+      label: c.nodeTunnelGroupTemp || "Temporary",
+      options: [
+        { id: "auto", label: c.nodeTunnelAuto || "Auto" },
+        { id: "cloudflare_quick", label: c.nodeTunnelCf || "Cloudflare Quick" },
+        { id: "tunnl_gg", label: "Tunnl.gg (SSH)" },
+        { id: "localhost_run", label: "localhost.run (SSH)" },
+      ],
+    },
+    {
+      label: c.nodeTunnelGroupFixed || "Fixed Domain",
+      options: [
+        { id: "cloudflare_auth", label: c.nodeTunnelCfAuth || "Cloudflare Domain" },
+        { id: "tailscale_funnel", label: c.nodeTunnelFunnel || "Tailscale Funnel" },
+        { id: "frp_custom", label: c.nodeTunnelFrp || "Custom FRP" },
+      ],
+    },
+    {
+      label: c.nodeTunnelGroupLocal || "Local",
+      options: [{ id: "none", label: c.nodeTunnelLocal || "LAN Only" }],
+    },
   ];
   const nodeAuthUrl = String(node?.authUrl || "").trim();
   const nodeCardHtml = isAndroid
@@ -898,13 +921,17 @@ export function renderMobileConnectTabMarkup({
           <div class="connect-node-controls">
             <div class="connect-node-row">
               <span class="connect-node-row-label">${esc(c.nodeTunnelLabel || "Tunnel")}</span>
-              <div class="connect-node-seg" role="group">
-                ${tunnelOpts
+              <select class="connect-node-select" data-node-tunnel-select="1" aria-label="${esc(c.nodeTunnelLabel || "Tunnel")}">
+                ${tunnelGroups
                   .map(
-                    (opt) => `<button type="button" class="connect-node-seg-btn${nodeMode === opt.id ? " is-active" : ""}" data-action="node-select-tunnel" data-tunnel-mode="${esc(opt.id)}">${esc(opt.label)}</button>`
+                    (grp) => `<optgroup label="${esc(grp.label)}">${grp.options
+                      .map(
+                        (opt) => `<option value="${esc(opt.id)}"${normalizedMode === opt.id ? " selected" : ""}>${esc(opt.label)}</option>`
+                      )
+                      .join("")}</optgroup>`
                   )
                   .join("")}
-              </div>
+              </select>
             </div>
             ${
               nodeMode === "tailscale_funnel" && nodeAuthUrl
