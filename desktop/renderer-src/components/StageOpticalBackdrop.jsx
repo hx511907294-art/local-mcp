@@ -902,9 +902,10 @@ export function StageOpticalBackdrop({ isDark, energy = 0.72, connected = false,
         Math.abs(targetConnectedRef.current - currentConnected) > 0.005 ||
         Math.abs(targetSubtleRef.current - currentSubtle) > 0.004;
 
-      // Once settled on any secondary tab (subtle === 1), freeze the canvas as a crisp static frame (0% GPU!)
+      // Once settled on any secondary tab (subtle === 1) or while unfocused, freeze on a crisp static frame (0% GPU)
       const frozenOnSecondary = targetSubtleRef.current > 0.5 && !settling && !wavesLive;
-      if (frozenOnSecondary) {
+      const frozenUnfocused = unfocused && !settling && !wavesLive;
+      if (frozenOnSecondary || frozenUnfocused) {
         drawFrame(ms);
         return;
       }
@@ -927,7 +928,7 @@ export function StageOpticalBackdrop({ isDark, energy = 0.72, connected = false,
       if (!lastDrawMs || ms - lastDrawMs >= effectiveInterval) {
         drawFrame(ms, ecoActive, ramping);
       }
-      if ((!paused && (!reducedMotion.matches || settling)) || hasActiveWaves()) {
+      if ((!paused && (!unfocused || settling) && (!reducedMotion.matches || settling)) || hasActiveWaves()) {
         raf = requestAnimationFrame(tick);
       }
     };
@@ -1001,25 +1002,23 @@ export function StageOpticalBackdrop({ isDark, energy = 0.72, connected = false,
     const onPerfPause = (e) => {
       const nextPaused = Boolean(e?.detail?.paused);
       const nextUnfocused = Boolean(e?.detail?.unfocused);
-      const enteringEco = nextUnfocused && !unfocused;
+      const enteringUnfocused = nextUnfocused && !unfocused;
       paused = nextPaused;
       unfocused = nextUnfocused;
       if (unfocused) {
         pointer = null;
       }
-      if (paused && !hasActiveWaves() && raf) {
-        cancelAnimationFrame(raf);
-        raf = 0;
-        lastMs = null;
-        lastTickMs = 0;
-      } else if (!paused) {
-        if (enteringEco) {
-          if (currentIntervalMs < nativeFrameMs) currentIntervalMs = nativeFrameMs;
-          ecoSampleCount = 0;
-          ecoSampleCursor = 0;
-          ecoWarmup = 2;
-          lastEcoEmitMs = 0;
+      if ((paused || unfocused) && !hasActiveWaves()) {
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+          lastMs = null;
+          lastTickMs = 0;
         }
+        if (!paused && enteringUnfocused) {
+          drawFrame(performance.now());
+        }
+      } else if (!paused) {
         wake();
       }
     };
@@ -1064,7 +1063,7 @@ export function StageOpticalBackdrop({ isDark, energy = 0.72, connected = false,
     window.addEventListener("localmcp:color-tuner-shader", onColorTunerShader);
     reducedMotion.addEventListener?.("change", onMotionChange);
 
-    if (!paused && !reducedMotion.matches) {
+    if (!paused && !unfocused && !reducedMotion.matches) {
       raf = requestAnimationFrame(tick);
     }
 

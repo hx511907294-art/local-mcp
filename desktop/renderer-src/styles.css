@@ -1576,7 +1576,16 @@ html.perf-paused .hg-signal-ring,
 html.perf-paused .hg-core-disc,
 html.perf-paused .hg-core-frame::after,
 html.perf-paused .hg-progress-flow::after,
-html.perf-paused .hg-progress-indeterminate::after {
+html.perf-paused .hg-progress-indeterminate::after,
+html.perf-unfocused .hg-comet-arc,
+html.perf-unfocused .hg-ring-vernier,
+html.perf-unfocused .hg-eq-bar,
+html.perf-unfocused .hg-ripple-ring,
+html.perf-unfocused .hg-signal-ring,
+html.perf-unfocused .hg-core-disc,
+html.perf-unfocused .hg-core-frame::after,
+html.perf-unfocused .hg-progress-flow::after,
+html.perf-unfocused .hg-progress-indeterminate::after {
   animation-play-state: paused !important;
 }
 

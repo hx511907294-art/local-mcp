@@ -90,6 +90,7 @@ export function listAllCodexRolloutFiles(codexRoot) {
 const codexSqliteCache = new Map();
 const codexArchivedCache = new Map();
 const codexTitleCache = new Map();
+const MAX_CODEX_TITLE_CACHE = 32;
 
 export function codexHome(homeDir = os.homedir()) {
   return process.env.CODEX_HOME || path.join(homeDir, ".codex");
@@ -104,7 +105,11 @@ export function readCodexNativeTitles(homeDir = os.homedir()) {
   const filePath = path.join(codexHome(homeDir), "session_index.jsonl");
   const sig = fileMtimeSig(filePath);
   const cached = codexTitleCache.get(filePath);
-  if (cached && cached.sig === sig) return cached.titles;
+  if (cached && cached.sig === sig) {
+    codexTitleCache.delete(filePath);
+    codexTitleCache.set(filePath, cached);
+    return cached.titles;
+  }
   const titles = new Map();
   if (sig) {
     try {
@@ -118,7 +123,13 @@ export function readCodexNativeTitles(homeDir = os.homedir()) {
       }
     } catch {}
   }
+  if (codexTitleCache.has(filePath)) codexTitleCache.delete(filePath);
   codexTitleCache.set(filePath, { sig, titles });
+  while (codexTitleCache.size > MAX_CODEX_TITLE_CACHE) {
+    const oldest = codexTitleCache.keys().next().value;
+    if (oldest === undefined) break;
+    codexTitleCache.delete(oldest);
+  }
   return titles;
 }
 

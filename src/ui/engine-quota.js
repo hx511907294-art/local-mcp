@@ -2239,6 +2239,7 @@ function parseAntigravityModelConfigs(rawConfigs) {
 
 const AGY_USAGE_CACHE_TTL_MS = 10 * 60_000;
 const AGY_USAGE_FAILURE_COOLDOWN_MS = 5 * 60_000;
+const MAX_AGY_USAGE_CACHE = 32;
 const agyUsageCache = new Map();
 
 function parseAntigravityQuotaGroups(rawGroups) {
@@ -2439,7 +2440,13 @@ export async function collectAntigravityQuota({
       });
       if (useCliCache) {
         const ok = cliRes?.quotaStatus === "ok" && cliRes.groups.length > 0;
+        if (agyUsageCache.has(agyBin)) agyUsageCache.delete(agyBin);
         agyUsageCache.set(agyBin, { at: now, ok, value: cliRes });
+        while (agyUsageCache.size > MAX_AGY_USAGE_CACHE) {
+          const oldest = agyUsageCache.keys().next().value;
+          if (oldest === undefined) break;
+          agyUsageCache.delete(oldest);
+        }
       }
     }
     if (cliRes?.quotaStatus === "ok" && cliRes.groups.length > 0) {

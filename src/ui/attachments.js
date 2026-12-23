@@ -209,8 +209,19 @@ export function createAttachmentStore({
   const indexFilePath = path.join(rootDir, "index.json");
   const MAX_PERSISTED_INDEX_ENTRIES = 2000;
   const MAX_SUBDIR_SCAN_ENTRIES = 200;
+  const MAX_KNOWN_WORKSPACE_DIRS = 128;
   const registry = new Map();
   const knownWorkspaceDirs = new Set();
+  function rememberWorkspaceDir(dir) {
+    if (!dir) return;
+    if (knownWorkspaceDirs.has(dir)) knownWorkspaceDirs.delete(dir);
+    knownWorkspaceDirs.add(dir);
+    while (knownWorkspaceDirs.size > MAX_KNOWN_WORKSPACE_DIRS) {
+      const oldest = knownWorkspaceDirs.values().next().value;
+      if (oldest === undefined) break;
+      knownWorkspaceDirs.delete(oldest);
+    }
+  }
   let persistedIndex = null;
   let persistWriteChain = Promise.resolve();
   let lastPruneAt = 0;
@@ -314,7 +325,7 @@ export function createAttachmentStore({
         err.statusCode = 403;
         throw err;
       }
-      knownWorkspaceDirs.add(wsRoot);
+      rememberWorkspaceDir(wsRoot);
       return {
         id,
         bucket,
@@ -542,7 +553,7 @@ export function createAttachmentStore({
       if (!isPathInside(wsRoot, uploadsDir)) continue;
       const found = await findInDirectoryById(uploadsDir, id, { workspaceDir: wsRoot });
       if (found) {
-        knownWorkspaceDirs.add(wsRoot);
+        rememberWorkspaceDir(wsRoot);
         return found;
       }
     }
@@ -585,7 +596,7 @@ export function createAttachmentStore({
             previewUrl: `/api/ui/attachments/file?id=${encodeURIComponent(id)}`,
             createdAt: st.mtimeMs,
           };
-          knownWorkspaceDirs.add(wsRoot);
+          rememberWorkspaceDir(wsRoot);
           registry.set(id, rec);
           return rec;
         }
@@ -609,7 +620,7 @@ export function createAttachmentStore({
         if (!existsSync(uploadsDir) || !isPathInside(childWs, uploadsDir)) continue;
         const found = await findInDirectoryById(uploadsDir, id, { workspaceDir: childWs });
         if (found) {
-          knownWorkspaceDirs.add(childWs);
+          rememberWorkspaceDir(childWs);
           persistIndexRecord(found);
           return found;
         }

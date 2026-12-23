@@ -42,6 +42,7 @@ const PROJECTS_CACHE_TTL_MS = 60_000;
 const ECO_CACHE_TTL_MS = 60_000;
 const BG_SYNC_MIN_GAP_MS = 4_000;
 const PROBE_REUSE_BG_MS = 60_000;
+const BG_WORKER_IDLE_TTL_MS = 120_000;
 const WAL_CHECKPOINT_INTERVAL_MS = 10 * 60_000;
 export const DOUBAO_CLI_REFRESH_TTL_MS = 30 * 60 * 1000;
 const SNAPSHOT_WORKER_URL = new URL("./snapshot-worker.js", import.meta.url);
@@ -77,6 +78,7 @@ export function createSnapshotStore({
   applyLiveStatusOverlay = null,
   isClosed,
   now = () => Date.now(),
+  bgWorkerIdleMs = BG_WORKER_IDLE_TTL_MS,
 }) {
   let snapshotCache = null;
   let projectsCache = null;
@@ -84,6 +86,8 @@ export function createSnapshotStore({
   let bgSyncTimer = null;
   let bgSyncRunning = false;
   let bgWorker = null;
+  let bgWorkerIdleTimer = null;
+  let lastCommittedBucketSig = "";
   let bgSyncPending = false;
   let bgSyncPendingForceProjects = false;
   let lastBgSyncFinishedAt = 0;
@@ -91,6 +95,7 @@ export function createSnapshotStore({
   let lastWalMaintenanceAt = 0;
   let lastDoubaoCliRefreshAt = 0;
   let doubaoCliRefreshInflight = false;
+  const workerIdleTtlMs = Math.max(0, Number.isFinite(Number(bgWorkerIdleMs)) ? Math.floor(Number(bgWorkerIdleMs)) : BG_WORKER_IDLE_TTL_MS);
 
   function resolveDisabledSpec() {
     const disabledList = (Array.isArray(config?.state?.disabledSessionEngines) ? config.state.disabledSessionEngines : [])
@@ -513,6 +518,43 @@ export function createSnapshotStore({
     }
     pruneEmptyVirtualShells(byKey);
 
+    const activeTaskOverlay = (() => {
+      const list = [];
+      try {
+        for (const t of agentHub.store.listTasks({ limit: 80 })) {
+          if (t?.status === "working" || t?.status === "input_required" || t?.sessionId) {
+            list.push(`${t.id || ""}:${t.status || ""}:${t.sessionId || ""}`);
+          }
+        }
+      } catch {}
+      return list.join(",");
+    })();
+    const rawBucketSig =
+      uiDb && !forceProjects
+        ? [
+            disabledSig,
+            registered.length,
+            Array.isArray(projectsOverride) ? `po:${projectsOverride.map((p) => p?.key || p?.path || "").join(",")}` : "po:cache",
+            activeTaskOverlay,
+            ...mergedBuckets.map(([eng, list]) => `${eng}#${list.length}:${list.map((s) => `${s?.id || ""}|${s?.sourceMtimeMs ?? s?.mtimeMs ?? 0}|${s?.sourceSize ?? s?._dshMeta?.size ?? 0}|${s?.mtimeMs ?? 0}|${s?.status || "ready"}|${s?.title || ""}|${s?.preview || ""}|${s?.cwd || ""}|${s?.isSubagent ? 1 : 0}|${s?.parentSessionId || ""}|${s?.collabSummary?.runningSubagentCount || 0}`).join(";")}`),
+            `acp:${rawList.length - mergedBuckets.reduce((acc, [, list]) => acc + list.length, 0)}`,
+          ].join("\n")
+        : "";
+    if (
+      rawBucketSig &&
+      rawBucketSig === lastCommittedBucketSig &&
+      snapshotCache &&
+      !snapshotCache.stale &&
+      snapshotCache.disabledSig === disabledSig
+    ) {
+      snapshotCache.at = Date.now();
+      snapshotCache.probes = probes;
+      snapshotCache.probeMap = probeMap;
+      snapshotCache.registered = registered;
+      snapshotCache.changedDuringSync = false;
+      return snapshotCache;
+    }
+
     const sortedList = Array.from(byKey.values())
       .filter((s) => !disabledSet.has(String(s.engine || "").toLowerCase()))
       .filter((s) => hasSessionDiskBacking(s) || isActiveTaskStatus(s.status))
@@ -639,6 +681,7 @@ export function createSnapshotStore({
           if (annotated[i].worktreeName) sortedList[i].worktreeName = annotated[i].worktreeName;
         }
       }
+      lastCommittedBucketSig = rawBucketSig || "";
       snapshotCache = {
         at: Date.now(),
         stale: false,
@@ -723,6 +766,29 @@ export function createSnapshotStore({
   let bgWorkerSeq = 0;
   let bgWorkerPendingCtx = null;
 
+  function clearBgWorkerIdleTimer() {
+    if (bgWorkerIdleTimer) {
+      clearTimeout(bgWorkerIdleTimer);
+      bgWorkerIdleTimer = null;
+    }
+  }
+
+  function scheduleBgWorkerIdleTerminate() {
+    clearBgWorkerIdleTimer();
+    if (isClosed() || !bgWorker || bgSyncRunning || bgSyncPending || bgSyncTimer || !(workerIdleTtlMs > 0)) return;
+    bgWorkerIdleTimer = setTimeout(() => {
+      bgWorkerIdleTimer = null;
+      if (isClosed() || !bgWorker || bgSyncRunning || bgSyncPending || bgSyncTimer) return;
+      const idleWorker = bgWorker;
+      bgWorker = null;
+      try {
+        const terminating = idleWorker.terminate();
+        terminating?.catch?.(() => {});
+      } catch {}
+    }, workerIdleTtlMs);
+    bgWorkerIdleTimer.unref?.();
+  }
+
   function ensurePersistentBgWorker() {
     if (bgWorker) return bgWorker;
     const w = new Worker(SNAPSHOT_WORKER_URL, {
@@ -740,10 +806,13 @@ export function createSnapshotStore({
         bgSyncPending = false;
         bgSyncPendingForceProjects = false;
         scheduleBackgroundSync({ forceProjects: nextForceProjects });
+      } else {
+        scheduleBgWorkerIdleTerminate();
       }
     };
 
     w.on("message", (msg) => {
+      if (bgWorker !== w) return;
       const ctx = bgWorkerPendingCtx;
       if (!ctx || (msg?.seq && msg.seq !== ctx.seq)) return;
       if (isClosed() || !msg || !msg.ok || !Array.isArray(msg.engineBuckets)) {
@@ -776,7 +845,9 @@ export function createSnapshotStore({
     });
 
     const handleWorkerDown = () => {
-      if (bgWorker === w) bgWorker = null;
+      if (bgWorker !== w) return;
+      bgWorker = null;
+      clearBgWorkerIdleTimer();
       if (bgWorkerPendingCtx) finishActiveSync();
     };
     w.on("error", handleWorkerDown);
@@ -786,6 +857,7 @@ export function createSnapshotStore({
 
   function runBackgroundSyncWorker({ forceProjects = false } = {}) {
     if (isClosed() || !uiDb || bgSyncRunning) return;
+    clearBgWorkerIdleTimer();
     bgSyncRunning = true;
     const { disabledList, disabledSig, disabledSet } = resolveDisabledSpec();
     const roots = Array.isArray(config.state.allowedRoots) ? config.state.allowedRoots : [];
@@ -815,6 +887,7 @@ export function createSnapshotStore({
       });
     } catch {
       if (bgWorker === w) bgWorker = null;
+      clearBgWorkerIdleTimer();
       bgWorkerPendingCtx = null;
       bgSyncRunning = false;
       try {
@@ -936,10 +1009,12 @@ export function createSnapshotStore({
           }
         }
       } catch {}
+      lastCommittedBucketSig = "";
       snapshotCache.stale = true;
       scheduleBackgroundSync({ forceProjects: includeProjects, immediate: true });
       return;
     }
+    lastCommittedBucketSig = "";
     snapshotCache = null;
   }
 
@@ -948,6 +1023,7 @@ export function createSnapshotStore({
     try {
       const touched = applyLiveStatusOverlay(snapshotCache.byKey) || [];
       if (touched.length === 0) return false;
+      lastCommittedBucketSig = "";
       snapshotCache.sortedList = Array.from(snapshotCache.byKey.values()).sort((a, b) => {
         const ra = sessionStatusSortRank(a.status);
         const rb = sessionStatusSortRank(b.status);
@@ -1131,16 +1207,19 @@ export function createSnapshotStore({
   function stopBackgroundSync() {
     bgSyncPending = false;
     bgSyncPendingForceProjects = false;
+    clearBgWorkerIdleTimer();
     if (bgSyncTimer) {
       clearTimeout(bgSyncTimer);
       bgSyncTimer = null;
     }
+    bgWorkerPendingCtx = null;
     if (bgWorker) {
       const w = bgWorker;
       bgWorker = null;
       bgSyncRunning = false;
       try {
-        void w.terminate();
+        const terminating = w.terminate();
+        terminating?.catch?.(() => {});
       } catch {}
     }
   }

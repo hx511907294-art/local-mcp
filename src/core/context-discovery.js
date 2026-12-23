@@ -11,9 +11,21 @@ import { scanAgentEcosystem } from "../agents/ecosystem-discovery.js";
 const SKILLS_CACHE_TTL_MS = 15000;
 const SKILL_MD_HEAD_BYTES = 4096;
 const MAX_SKILL_MD_META_CACHE = 2000;
+const MAX_SKILLS_CACHE = 64;
+const MAX_GUIDE_CACHE = 128;
 const skillsCache = new Map();
 const guideCache = new Map();
 const skillMdMetaCache = new Map();
+
+function setBoundedMapEntry(map, key, value, maxSize) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 export function invalidateDiscoveryCache() {
   skillsCache.clear();
@@ -307,6 +319,7 @@ export function discoverLocalSkills({
       safeMtimeMs(primaryPath) === hit.primaryMtimeMs &&
       allDirMtimesMatch(hit.dirMtimes)
     ) {
+      setBoundedMapEntry(skillsCache, cacheKey, hit, MAX_SKILLS_CACHE);
       return hit.value;
     }
   }
@@ -511,12 +524,17 @@ export function discoverLocalSkills({
   };
 
   if (useCache) {
-    skillsCache.set(cacheKey, {
-      cachedAt: Date.now(),
-      primaryMtimeMs: safeMtimeMs(primaryPath),
-      dirMtimes,
-      value: result,
-    });
+    setBoundedMapEntry(
+      skillsCache,
+      cacheKey,
+      {
+        cachedAt: Date.now(),
+        primaryMtimeMs: safeMtimeMs(primaryPath),
+        dirMtimes,
+        value: result,
+      },
+      MAX_SKILLS_CACHE
+    );
   }
   return result;
 }
@@ -549,9 +567,12 @@ export function loadGuideState(guideFilePath) {
     const mtimeMs = st.mtimeMs;
     const size = st.size;
     const hit = guideCache.get(guideFilePath);
-    if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit.value;
+    if (hit && hit.mtimeMs === mtimeMs && hit.size === size) {
+      setBoundedMapEntry(guideCache, guideFilePath, hit, MAX_GUIDE_CACHE);
+      return hit.value;
+    }
     const parsed = parseGuideRaw(readFileSync(guideFilePath, "utf8"), guideFilePath);
-    guideCache.set(guideFilePath, { mtimeMs, size, value: parsed });
+    setBoundedMapEntry(guideCache, guideFilePath, { mtimeMs, size, value: parsed }, MAX_GUIDE_CACHE);
     return parsed;
   } catch (err) {
     return {

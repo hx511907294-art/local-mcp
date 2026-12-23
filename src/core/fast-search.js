@@ -106,6 +106,7 @@ let rgBinCache = null;
 let resolvedTempDirsCache = null;
 const localHttpProbeFailureCache = new Map();
 const LOCAL_HTTP_PROBE_FAIL_TTL_MS = 30_000;
+const MAX_LOCAL_HTTP_PROBE_FAIL_CACHE = 64;
 
 function sha256FileSync(filePath) {
   return createHash("sha256").update(readFileSync(filePath)).digest("hex").toLowerCase();
@@ -1031,7 +1032,13 @@ async function createEverythingSession({
         useLocalHttp = true;
       } else {
         if (!isExplicitEnvHttp) {
+          if (localHttpProbeFailureCache.has(baseUrl)) localHttpProbeFailureCache.delete(baseUrl);
           localHttpProbeFailureCache.set(baseUrl, Date.now());
+          while (localHttpProbeFailureCache.size > MAX_LOCAL_HTTP_PROBE_FAIL_CACHE) {
+            const oldest = localHttpProbeFailureCache.keys().next().value;
+            if (oldest === undefined) break;
+            localHttpProbeFailureCache.delete(oldest);
+          }
         }
         baseUrl = "";
       }

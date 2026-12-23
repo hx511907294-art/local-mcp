@@ -17,7 +17,20 @@ const PLATFORM = os.platform();
 const authStatusCache = new Map();
 const everythingCache = new Map();
 const globalBinDirsCache = new Map();
+const AUTH_STATUS_CACHE_TTL_MS = 60_000;
+const MAX_AUTH_STATUS_CACHE = 64;
+const MAX_EVERYTHING_CACHE = 128;
 const GLOBAL_BIN_DIRS_TTL_MS = 5000;
+
+function setBoundedMapEntry(map, key, value, maxSize) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 let activeExecLookupBatch = null;
 let activeExecLookupDepth = 0;
 
@@ -326,13 +339,16 @@ export function findExecutableViaEverything(
   if (String(env?.LOCALMCP_DISABLE_EVERYTHING_PROBE || "") === "1") return "";
   const cacheKey = `${filename}:${String(env?.LOCALMCP_EVERYTHING_SEARCH_SCRIPT || "")}`;
   const cached = everythingCache.get(cacheKey);
-  if (cached && Date.now() - cached.at < 60_000) return cached.value;
+  if (cached && Date.now() - cached.at < 60_000) {
+    setBoundedMapEntry(everythingCache, cacheKey, cached, MAX_EVERYTHING_CACHE);
+    return cached.value;
+  }
 
   const scriptPath =
     String(env?.LOCALMCP_EVERYTHING_SEARCH_SCRIPT || "").trim() ||
     path.join(home, ".codex", "skills", "everything-search", "scripts", "search.py");
   if (!existsSync(scriptPath)) {
-    everythingCache.set(cacheKey, { at: Date.now(), value: "" });
+    setBoundedMapEntry(everythingCache, cacheKey, { at: Date.now(), value: "" }, MAX_EVERYTHING_CACHE);
     return "";
   }
   let found = "";
@@ -351,7 +367,7 @@ export function findExecutableViaEverything(
   } catch {
     found = "";
   }
-  everythingCache.set(cacheKey, { at: Date.now(), value: found });
+  setBoundedMapEntry(everythingCache, cacheKey, { at: Date.now(), value: found }, MAX_EVERYTHING_CACHE);
   return found;
 }
 
@@ -1459,7 +1475,10 @@ export function inspectClaudeAuth({
   }
 
   const cached = authStatusCache.get(bin);
-  if (cached && Date.now() - cached.at < 15_000) return cached.value;
+  if (cached && Date.now() - cached.at < AUTH_STATUS_CACHE_TTL_MS) {
+    setBoundedMapEntry(authStatusCache, bin, cached, MAX_AUTH_STATUS_CACHE);
+    return cached.value;
+  }
 
   let result = { loggedIn: false, reason: "auth_status_unknown" };
   try {
@@ -1475,7 +1494,7 @@ export function inspectClaudeAuth({
   } catch {
     result = { loggedIn: false, reason: "auth_status_failed" };
   }
-  authStatusCache.set(bin, { at: Date.now(), value: result });
+  setBoundedMapEntry(authStatusCache, bin, { at: Date.now(), value: result }, MAX_AUTH_STATUS_CACHE);
   return result;
 }
 
@@ -1583,7 +1602,10 @@ export function inspectDoubaoAuth({
 
   const cacheKey = `doubao:${bin}`;
   const cached = authStatusCache.get(cacheKey);
-  if (cached && Date.now() - cached.at < 15_000) return cached.value;
+  if (cached && Date.now() - cached.at < AUTH_STATUS_CACHE_TTL_MS) {
+    setBoundedMapEntry(authStatusCache, cacheKey, cached, MAX_AUTH_STATUS_CACHE);
+    return cached.value;
+  }
 
   let result = { loggedIn: false, reason: "auth_status_unknown" };
   try {
@@ -1600,7 +1622,7 @@ export function inspectDoubaoAuth({
   } catch {
     result = { loggedIn: false, reason: "not_logged_in" };
   }
-  authStatusCache.set(cacheKey, { at: Date.now(), value: result });
+  setBoundedMapEntry(authStatusCache, cacheKey, { at: Date.now(), value: result }, MAX_AUTH_STATUS_CACHE);
   return result;
 }
 

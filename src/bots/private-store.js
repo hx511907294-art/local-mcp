@@ -447,25 +447,60 @@ function loadPrivateFileKey(directory) {
 
 let pendingPreWarmedBridge = null;
 
-function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "", testSandboxRoot = "" } = {}) {
+const DEFAULT_WIN_BRIDGE_IDLE_TTL_MS = 5 * 60_000;
+
+function openAuthority({
+  homeDir = os.userInfo().homedir,
+  testNamespace = "",
+  testSandboxRoot = "",
+  idleBridgeTtlMs = DEFAULT_WIN_BRIDGE_IDLE_TTL_MS,
+} = {}) {
   let db;
   let fileKey;
+  let authorityClosed = false;
   let winBridge = pendingPreWarmedBridge;
+  let winBridgeIdleTimer = null;
   if (winBridge) pendingPreWarmedBridge = null;
+  const bridgeIdleMs = Math.max(0, Number.isFinite(Number(idleBridgeTtlMs)) ? Math.floor(Number(idleBridgeTtlMs)) : DEFAULT_WIN_BRIDGE_IDLE_TTL_MS);
+  const clearWinBridgeIdleTimer = () => {
+    if (winBridgeIdleTimer) {
+      clearTimeout(winBridgeIdleTimer);
+      winBridgeIdleTimer = null;
+    }
+  };
+  const scheduleWinBridgeIdleClose = () => {
+    clearWinBridgeIdleTimer();
+    if (authorityClosed || !winBridge || !(bridgeIdleMs > 0)) return;
+    winBridgeIdleTimer = setTimeout(() => {
+      winBridgeIdleTimer = null;
+      if (authorityClosed || !winBridge) return;
+      const idleBridge = winBridge;
+      winBridge = null;
+      try { idleBridge.close(); } catch {}
+    }, bridgeIdleMs);
+    winBridgeIdleTimer.unref?.();
+  };
   const runWindows = (input) => {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (!winBridge) winBridge = createWindowsBridge();
-      try {
-        const waitMs = attempt === 0 ? (winBridge.isWarmed() ? 15000 : 30000) : 45000;
-        return winBridge.call(input, waitMs);
-      } catch (err) {
-        // Security rejections (ERR) fail closed immediately; retry once only if PowerShell stalled.
-        if (!err?.bridgeTimedOut || attempt === 1) throw err;
-        try { winBridge.close(); } catch {}
-        winBridge = null;
+    clearWinBridgeIdleTimer();
+    try {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (!winBridge) winBridge = createWindowsBridge();
+        try {
+          const waitMs = attempt === 0 ? (winBridge.isWarmed() ? 15000 : 30000) : 45000;
+          return winBridge.call(input, waitMs);
+        } catch (err) {
+          // Security rejections (ERR) fail closed immediately; retry once only if PowerShell stalled.
+          if (!err?.bridgeTimedOut || attempt === 1) throw err;
+          try { winBridge.close(); } catch {}
+          winBridge = null;
+        }
+      }
+      throw unavailable();
+    } finally {
+      if (!authorityClosed && winBridge) {
+        scheduleWinBridgeIdleClose();
       }
     }
-    throw unavailable();
   };
   try {
     const realHome = realpathSync(os.userInfo().homedir);
@@ -509,10 +544,9 @@ function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "", te
     } else throw unavailable();
     const identities = new Map();
     let attachedUiDb = null;
-    let closed = false;
     const verify = () => {
       try {
-        if (closed) throw unavailable();
+        if (authorityClosed) throw unavailable();
         if (process.platform === "win32") {
           if (runWindows({ operation: "verify", home: profile, directory, testNamespace, testSandboxRoot: verifiedSandbox }) !== "ok") throw unavailable();
           privateFiles(directory);
@@ -604,10 +638,31 @@ function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "", te
       verify();
       return true;
     };
-    return { db, filePath, verify, seal, unseal, attachRoomDb, isRoomDbAttached: () => Boolean(attachedUiDb), close() { if (!closed) { closed = true; try { db.close(); } finally { fileKey?.fill(0); winBridge?.close(); } } } };
+    return {
+      db,
+      filePath,
+      verify,
+      seal,
+      unseal,
+      attachRoomDb,
+      isRoomDbAttached: () => Boolean(attachedUiDb),
+      close() {
+        if (!authorityClosed) {
+          authorityClosed = true;
+          clearWinBridgeIdleTimer();
+          const activeBridge = winBridge;
+          winBridge = null;
+          try { db.close(); } finally { fileKey?.fill(0); activeBridge?.close(); }
+        }
+      },
+    };
   } catch {
+    authorityClosed = true;
+    clearWinBridgeIdleTimer();
+    const activeBridge = winBridge;
+    winBridge = null;
     try { db?.close(); } catch {}
-    winBridge?.close();
+    activeBridge?.close();
     fileKey?.fill(0);
     throw unavailable();
   }
@@ -666,7 +721,7 @@ export function hasPrivateBotAuthority() {
 
 // Test sandboxes use an explicit verified temporary directory and never
 // touch the real OS user profile. The production entry point never accepts these.
-export function openPrivateBotAuthorityTestSandbox(testNamespace, { sandboxRoot = "" } = {}) {
+export function openPrivateBotAuthorityTestSandbox(testNamespace, { sandboxRoot = "", idleBridgeTtlMs } = {}) {
   if (!/^[a-f0-9]{32}$/.test(String(testNamespace || "")) || typeof sandboxRoot !== "string" || !sandboxRoot.trim()) throw unavailable();
-  return openAuthority({ testNamespace, testSandboxRoot: sandboxRoot });
+  return openAuthority({ testNamespace, testSandboxRoot: sandboxRoot, ...(idleBridgeTtlMs !== undefined ? { idleBridgeTtlMs } : {}) });
 }

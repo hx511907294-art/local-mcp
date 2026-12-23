@@ -2635,16 +2635,34 @@ export function createSessionController({
     });
   }
 
+  const STATS_ACTIVE_INTERVAL_MS = 15_000;
+  const STATS_IDLE_MAX_INTERVAL_MS = 60_000;
+  let idleStatsNextDelayMs = STATS_ACTIVE_INTERVAL_MS;
+  let lastStatsSyncAttemptAt = 0;
   const statsTimer = enableBackgroundSync
     ? setInterval(() => {
         try {
           if (!snapshotStore.hasSnapshotCache()) return;
-          if (typeof hasActiveConsumers === "function" && !hasActiveConsumers() && !snapshotStore.hasActiveSessions()) {
+          const active = snapshotStore.hasActiveSessions();
+          const consumers = typeof hasActiveConsumers === "function" ? hasActiveConsumers() : true;
+          if (!active && !consumers) {
+            idleStatsNextDelayMs = STATS_ACTIVE_INTERVAL_MS;
             return;
           }
+          const curNow = Date.now();
+          const cached = snapshotStore.getCachedSnapshot?.() || null;
+          if (active || cached?.changedDuringSync) {
+            idleStatsNextDelayMs = STATS_ACTIVE_INTERVAL_MS;
+          } else {
+            if (lastStatsSyncAttemptAt > 0 && curNow - lastStatsSyncAttemptAt < idleStatsNextDelayMs - 500) {
+              return;
+            }
+            idleStatsNextDelayMs = Math.min(STATS_IDLE_MAX_INTERVAL_MS, idleStatsNextDelayMs * 2);
+          }
+          lastStatsSyncAttemptAt = curNow;
           snapshotStore.scheduleBackgroundSync();
         } catch {}
-      }, 15_000)
+      }, STATS_ACTIVE_INTERVAL_MS)
     : null;
   statsTimer?.unref?.();
 
