@@ -4764,16 +4764,46 @@ function clearEngineLaunchPoll(engine) {
   }
 }
 
+function mergePreservingCatalogEngines(prevEngines, nextEngines) {
+  const prevList = Array.isArray(prevEngines) ? prevEngines : [];
+  const nextList = Array.isArray(nextEngines) ? nextEngines : [];
+  if (nextList.some((e) => e && e.inCatalog)) return nextList;
+  const prevById = new Map();
+  const cachedCatalogTail = [];
+  for (const prev of prevList) {
+    if (!prev || !prev.engine) continue;
+    prevById.set(prev.engine, prev);
+    if (prev.inCatalog) cachedCatalogTail.push(prev);
+  }
+  const seen = new Set();
+  const merged = nextList.map((next) => {
+    if (!next || !next.engine) return next;
+    seen.add(next.engine);
+    const prev = prevById.get(next.engine);
+    if (!prev) return next;
+    return {
+      ...prev,
+      ...next,
+      inCatalog: prev.inCatalog || next.inCatalog,
+    };
+  });
+  for (const cat of cachedCatalogTail) {
+    if (!seen.has(cat.engine)) merged.push(cat);
+  }
+  return merged;
+}
+
 function applyEnginesUpdateFromServer(nextEngines, { silentToast = false, deviceId = "" } = {}) {
   if (!Array.isArray(nextEngines)) return false;
   const prevSig = buildEnginesSignature(state.engines);
-  const nextSig = buildEnginesSignature(nextEngines);
-  state.engines = nextEngines;
+  const mergedEngines = mergePreservingCatalogEngines(state.engines, nextEngines);
+  const nextSig = buildEnginesSignature(mergedEngines);
+  state.engines = mergedEngines;
   const targetDev = String(deviceId || hostUiDeviceId() || "").trim();
   if (targetDev && state.peerContextById instanceof Map) {
     const cachedCtx = state.peerContextById.get(targetDev);
     if (cachedCtx && typeof cachedCtx === "object") {
-      cachedCtx.engines = nextEngines;
+      cachedCtx.engines = mergedEngines;
     }
   }
   const rc = roomCopy();

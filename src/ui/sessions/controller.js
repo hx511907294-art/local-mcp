@@ -901,6 +901,7 @@ export function createSessionController({
     ungroupedLimit = 20,
     detailId = "",
     force = false,
+    includeEngineCatalog = false,
   } = {}) {
     const snap = snapshotStore.getSnapshot({ force });
     snapshotStore.applyLiveOverlayNow?.();
@@ -1049,7 +1050,7 @@ export function createSessionController({
     return {
       projects,
       sessions,
-      engines: formatEngineViews(snap.probes),
+      engines: formatEngineViews(snap.probes, { includeCatalog: Boolean(includeEngineCatalog) }),
       stats,
       ...(snap.truncatedEngines?.length ? { truncatedEngines: snap.truncatedEngines } : {}),
       totalMatching: paged.totalMatching,

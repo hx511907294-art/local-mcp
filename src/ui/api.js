@@ -4077,7 +4077,7 @@ export function createUiRouter({
     if (req.method === "GET" && pathname === "/api/ui/bootstrap") {
       await sessionCtl.ensureFreshLiveStatuses?.({ maxWaitMs: 400 });
       const listQuery = buildSessionListQuery(url.searchParams);
-      const listing = sessionCtl.listSessions({ ...listQuery, detailId: "" });
+      const listing = sessionCtl.listSessions({ ...listQuery, detailId: "", includeEngineCatalog: true });
       const updateStatus = await resolveUiUpdateStatus({ live: false, req });
       const explicitDetailId = String(url.searchParams.get("detailId") || "").trim();
       const autoDetail = url.searchParams.get("autoDetail") === "1";
