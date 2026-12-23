@@ -6,7 +6,7 @@
 
 <p><strong>ゼロ中央サーバー LocalMCP — 全端末からローカル AI へ。</strong></p>
 
-<p>公式アカウント不要・台数制限なし・テレメトリゼロ。ChatGPT / Gemini Web から 30 種のローカルシステム MCP へ直結し、PC・Mac・スマホ・Linux で 67+ 純正 AI を一元操作。</p>
+<p>公式アカウント不要・台数制限なし・テレメトリゼロ。ChatGPT / Gemini Web から 21 種のローカルシステム MCP へ直結し、PC・Mac・スマホ・Linux で 67+ 純正 AI を一元操作。</p>
 
 <p>
   <a href="https://localmcp.net/ja/"><img src="https://img.shields.io/badge/Website-localmcp.net-dfb053?labelColor=151412" alt="localmcp.net" /></a>
@@ -110,13 +110,13 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を
 </picture></p>
 <p align="center"><sub><code>↖ クラウド AI</code> · <code>↙ ローカル端末</code> · <code>↗ マルチエージェント協調</code> · <code>↘ ユーザー間相互接続</code> — <strong>ローカル機能を標準外部 MCP へ</strong>。許可フォルダ制限と鍵の即時無効化に対応。</sub></p>
 
-- **30 種のローカル MCP ツール**：高速検索、許可範囲編集、端末実行、背景操作、ポート公開、ファイル共有。
+- **21 種のローカル MCP ツール**：高速検索、許可範囲編集、厳格シェル、統合 `computer` 操作、ポート公開、ファイル共有、Bot 作成。
 - **67+ 純正 AI エンジン**：`Antigravity`、`Claude Code`、`Codex`、`Gemini CLI` と 50+ ACP CLI を一括管理。
 - **三端統一ワークベンチ**：PC・Web（`/remote/chat`）・Android を統合し、LAN/WebRTC 直結とタスク委任に対応。
-- **9 言語スキル同期**：`GUIDE.md`、ローカルスキル、内蔵連携・カレンダーパックを自動同期。
+- **9 言語スキル同期**：`GUIDE.md`、ローカルスキル、内蔵連携・カレンダー・Windows PowerShell パックを自動同期。
 
 <details>
-<summary><strong>全 30 種の内蔵 MCP ツール・スキル一覧を見る</strong></summary>
+<summary><strong>全 21 種の内蔵 MCP ツール・スキル一覧を見る</strong></summary>
 
 | カテゴリ | ツール / スキル | 説明 |
 | :--- | :--- | :--- |
@@ -129,18 +129,15 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を
 | ファイル・検索 | `search_files` | Windows Everything や macOS Spotlight でローカルファイルを高速検索 |
 | シェル・中継 | `computer_status` | ホスト状態・許可ルート・権限・GUIDE ルール・スキル一覧を取得 |
 | シェル・中継 | `code_diagnostics` | TypeScript (tsc)・ESLint・Ruff の静的解析を実行してエラーを報告 |
-| シェル・中継 | `run_shell` / `run_powershell` / `run_command` | 許可ワークスペース内でシェルスクリプトを実行し結果を取得 |
+| シェル・中継 | `run_shell` / `run_command` | 許可範囲内で厳格シェル（`shell` で PowerShell / Bash / Zsh / AppleScript を統合）または argv コマンドを実行（旧 `run_powershell` / `run_applescript` は非表示別名） |
 | シェル・中継 | `expose_port` | 既存トンネルを再利用し SSH 不要で localhost ポートを公開・中継；単一ファイル共有は `/f/<token>`（LAN 直結 → WebRTC DataChannel 64KB 分割 → トンネル HTTP Range 回退）で **設定 → 一時ファイル** から管理 |
 | シェル・中継 | `localmcp_info` | バージョン・公開 URL・呼び出し統計・更新状態の確認や無停止リロード |
-| 背景デスクトップ操作 | `desktop_inspect` | フォーカスを奪わずバックグラウンドでウィンドウと UI ツリーを解析 |
-| 背景デスクトップ操作 | `desktop_act` | フォーカスを奪わずにデスクトップアプリの UI 操作を実行 |
-| 背景デスクトップ操作 | `take_screenshot` | 現在のデスクトップ画面を PNG 画像としてキャプチャ |
-| 背景デスクトップ操作 | `open_target` | URL・ローカルパス・アプリを OS の既定ハンドラで開く |
-| 背景デスクトップ操作 | `run_applescript` | macOS 上で AppleScript を実行しネイティブアプリを自動操作 |
-| マルチエージェント | `agent_list` / `agent_project` / `agent_register` | ローカル AI エンジン・プロジェクト・セッション・タスクを一覧検索 · マルチエージェント連携用のワークスペースプロジェクトを作成・登録 |
-| マルチエージェント | `agent_dispatch` / `agent_result` / `agent_notify` | 指定エージェントへタスクを委任しライブ確認リンクを返却 · 進捗取得、セッション履歴読取（`session_read`）、結果回収、またはキャンセルを実行 |
+| 背景デスクトップ操作 | `computer` | 統合 18 アクションツール（UI 解析/操作・スクリーンショット・カーソル・URL/アプリ起動・キーボード/マウス・バッチ）。旧 `desktop_inspect` / `desktop_act` / `take_screenshot` / `open_target` は非表示別名 |
+| マルチエージェント & Bot | `agent_list` / `agent_project` / `agent_register` | ローカル AI エンジン・プロジェクト・セッション・タスクを一覧検索 · マルチエージェント連携用のワークスペースプロジェクトを作成・登録 |
+| マルチエージェント & Bot | `agent_dispatch` / `agent_result` / `agent_notify` / `bot_create` | タスク委任とライブ確認リンク返却 · 進捗・履歴読取（`session_read`）・結果回収・中止 · 外部 Bot 作成（所有者権限） |
 | スキルパック | `localmcp-mesh` | マルチエージェント協調スキルパック |
 | スキルパック | `localmcp-calendar` | Windows・macOS 対応：カレンダーへの予定追加、リマインダー設定、直近の予定確認（ICS 標準対応） |
+| スキルパック | `powershell-windows` | Windows 向け：PowerShell 安全実行（`-File`・`LiteralPath`・再帰削除ガード）と coreutils 代替ガイド |
 
 </details>
 

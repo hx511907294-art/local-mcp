@@ -6,7 +6,7 @@
 
 <p><strong>Serverloses LocalMCP — für jede lokale KI.</strong></p>
 
-<p>Kein zentraler Server, keine Konten, keine Telemetrie. Verbinde ChatGPT & Gemini Web mit 30 lokalen MCP-Tools und steuere 67+ KI-Engines auf PC, Mac, Handy & Linux.</p>
+<p>Kein zentraler Server, keine Konten, keine Telemetrie. Verbinde ChatGPT & Gemini Web mit 21 lokalen MCP-Tools und steuere 67+ KI-Engines auf PC, Mac, Handy & Linux.</p>
 
 <p>
   <a href="https://localmcp.net/de/"><img src="https://img.shields.io/badge/Website-localmcp.net-dfb053?labelColor=151412" alt="localmcp.net" /></a>
@@ -110,13 +110,13 @@ Lies https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
 </picture></p>
 <p align="center"><sub><code>↖ Cloud-KI</code> · <code>↙ Lokale Workstation</code> · <code>↗ Multi-Agent-Mesh</code> · <code>↘ Nutzerübergreifender Link</code> — <strong>Lokale Power als Standard-MCP</strong> mit Ordner-Whitelist und 1-Klick-Key-Reset.</sub></p>
 
-- **30 MCP-Tools**: Schnellsuche, sichere Edits, Shell, Hintergrund-Steuerung, Port-Relay & Dateifreigabe.
+- **21 MCP-Tools**: Schnellsuche, sichere Edits, strikte Shell, einheitliches `computer`-Tool, Port-Relay, Dateifreigabe & Bot-Erstellung.
 - **67+ KI-Engines**: `Antigravity`, `Claude Code`, `Codex`, `Gemini CLI` & 50+ ACP CLIs vereint.
 - **Einheitliche Workbench**: Desktop, Web (`/remote/chat`) & Android mit LAN/WebRTC und Dispatching.
-- **Skills in 9 Sprachen**: Synchronisiert `GUIDE.md`, lokale Skills sowie Mesh- & Kalender-Pakete.
+- **Skills in 9 Sprachen**: Synchronisiert `GUIDE.md`, lokale Skills sowie Mesh-, Kalender- & Windows-PowerShell-Pakete.
 
 <details>
-<summary><strong>Alle 30 integrierten MCP-Tools & Skill-Pakete anzeigen</strong></summary>
+<summary><strong>Alle 21 integrierten MCP-Tools & Skill-Pakete anzeigen</strong></summary>
 
 | Kategorie | Tool / Skill | Beschreibung |
 | :--- | :--- | :--- |
@@ -129,18 +129,15 @@ Lies https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
 | Dateien & Suche | `search_files` | Sofortige Dateisuche über Windows Everything oder Spotlight |
 | Shell & Tunnel | `computer_status` | Systeminfos, erlaubte Ordner, Rechte, Leitfaden und Skills prüfen |
 | Shell & Tunnel | `code_diagnostics` | TypeScript (tsc), ESLint und Ruff im Workspace ausführen |
-| Shell & Tunnel | `run_shell` / `run_powershell` / `run_command` | Shell-Skript in erlaubten Ordnern ausführen und Ausgabe lesen |
+| Shell & Tunnel | `run_shell` / `run_command` | Shell-Skripte (PowerShell, Bash/Zsh & AppleScript über `shell`) oder argv-Befehle ausführen; `run_powershell` / `run_applescript` bleiben versteckte Aliase |
 | Shell & Tunnel | `expose_port` | Localhost-Port oder Reverse-Relay ohne SSH über Tunnel freigeben; Einzeldatei-Links nutzen `/f/<token>` (LAN → WebRTC DataChannel 64KB-Chunks → Tunnel-Range-Fallback) unter **Einstellungen → Temporäre Dateien** |
 | Shell & Tunnel | `localmcp_info` | Version, öffentliche URL, Aufrufstatistik, Updates oder Live-Reload |
-| Hintergrund-UI-Steuerung | `desktop_inspect` | Fenster und Barrierefreiheitsbaum im Hintergrund prüfen |
-| Hintergrund-UI-Steuerung | `desktop_act` | Desktop-UI-Aktionen im Hintergrund ohne Fokusverlust ausführen |
-| Hintergrund-UI-Steuerung | `take_screenshot` | Aktuellen Desktop-Bildschirm als PNG-Bild erfassen |
-| Hintergrund-UI-Steuerung | `open_target` | URL, lokalen Pfad oder Anwendung mit Standardprogramm öffnen |
-| Hintergrund-UI-Steuerung | `run_applescript` | AppleScript-Automatisierung für native macOS-Apps ausführen |
-| Multi-Agent | `agent_list` / `agent_project` / `agent_register` | Lokale KI-Engines, Projekte, Sitzungen und Tasks auflisten · Workspace-Projekte für Multi-Agent-Workflows verwalten |
-| Multi-Agent | `agent_dispatch` / `agent_result` / `agent_notify` | Aufgabe mit Live-Vorschau senden · Status, Sitzungsverlauf (`session_read`), Ausgabe oder Abbruch abfragen |
+| Hintergrund-UI-Steuerung | `computer` | Einheitliches 18-Aktionen-Tool (Hintergrund-UI, Screenshot, Cursor, URL/App öffnen, Maus/Tastatur, Batch); `desktop_inspect` / `desktop_act` / `take_screenshot` / `open_target` bleiben versteckte Aliase |
+| Multi-Agent & Bots | `agent_list` / `agent_project` / `agent_register` | Lokale KI-Engines, Projekte, Sitzungen und Tasks auflisten · Workspace-Projekte für Multi-Agent-Workflows verwalten |
+| Multi-Agent & Bots | `agent_dispatch` / `agent_result` / `agent_notify` / `bot_create` | Aufgabe mit Live-Vorschau senden · Status, Verlauf (`session_read`), Ausgabe oder Abbruch · Externen Bot erstellen (nur Eigentümer) |
 | Skill-Pakete | `localmcp-mesh` | Lokales Multi-Agent-Kollaborations-Skill-Paket |
 | Skill-Pakete | `localmcp-calendar` | Kompatibel mit Windows & macOS: Termine anlegen, Erinnerungen setzen, anstehende Termine abrufen & ICS exportieren |
+| Skill-Pakete | `powershell-windows` | Windows: sicherer PowerShell-Aufruf (`-File`, `LiteralPath`, geschütztes Löschen) & coreutils-Alternativen |
 
 </details>
 
