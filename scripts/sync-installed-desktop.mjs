@@ -18,6 +18,236 @@ export function resolveDefaultInstalledAppDir({ platform = process.platform, env
   return "";
 }
 
+export const SYNC_META_FILENAME = ".lmcp-sync-meta.json";
+export const ALLOW_STALE_DESKTOP_SYNC_ENV = "LOCALMCP_ALLOW_STALE_DESKTOP_SYNC";
+
+const GIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+
+function isEnvFlagEnabled(value) {
+  return String(value ?? "").trim() === "1";
+}
+
+function resolveComparablePath(targetPath) {
+  const resolved = path.resolve(targetPath);
+  let normalized = resolved;
+  try {
+    normalized = (fs.realpathSync.native || fs.realpathSync)(resolved);
+  } catch {
+    try {
+      normalized = fs.realpathSync(resolved);
+    } catch {}
+  }
+  return process.platform === "win32" ? path.resolve(normalized).toLowerCase() : path.resolve(normalized);
+}
+
+function runGit(cwd, args, { env = process.env } = {}) {
+  try {
+    const stdout = execFileSync("git", args, {
+      cwd,
+      env,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    return { ok: true, status: 0, stdout: String(stdout || "").trim(), stderr: "" };
+  } catch (err) {
+    return {
+      ok: false,
+      status: typeof err?.status === "number" ? err.status : null,
+      code: err?.code || null,
+      stdout: String(err?.stdout || "").trim(),
+      stderr: String(err?.stderr || "").trim(),
+    };
+  }
+}
+
+function readPackageVersion(dirPath) {
+  const pkgPath = path.join(dirPath, "package.json");
+  if (!fs.existsSync(pkgPath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+    const ver = String(parsed?.version || "").trim();
+    return ver || null;
+  } catch {
+    return null;
+  }
+}
+
+export function readSyncMetadata(targetAppDir) {
+  const metaPath = path.join(path.resolve(String(targetAppDir || "")), SYNC_META_FILENAME);
+  if (!fs.existsSync(metaPath)) return { exists: false, valid: true, meta: null, error: null };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { exists: true, valid: false, meta: null, error: `${SYNC_META_FILENAME} is not a JSON object` };
+    }
+    return { exists: true, valid: true, meta: parsed, error: null };
+  } catch (err) {
+    return {
+      exists: true,
+      valid: false,
+      meta: null,
+      error: `Failed to parse ${SYNC_META_FILENAME}: ${err?.message || err}`,
+    };
+  }
+}
+
+function writeSyncMetadata(targetAppDir, meta) {
+  const metaPath = path.join(targetAppDir, SYNC_META_FILENAME);
+  const tmpPath = path.join(targetAppDir, `${SYNC_META_FILENAME}.tmp-${process.pid}-${Date.now()}`);
+  fs.writeFileSync(tmpPath, `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+  try {
+    fs.renameSync(tmpPath, metaPath);
+  } catch (err) {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {}
+    throw err;
+  }
+  return metaPath;
+}
+
+function countMissingCommits(cwd, baseSha, targetSha, env) {
+  const res = runGit(cwd, ["rev-list", "--count", `${baseSha}..${targetSha}`], { env });
+  if (!res.ok) return null;
+  const n = Number.parseInt(res.stdout, 10);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function formatCommitWithCount(count) {
+  return count === null ? "commits" : `${count} commit(s)`;
+}
+
+/**
+ * Check whether sourceRoot is safe to sync into targetAppDir without losing
+ * merged origin/main commits or downgrading an already-installed commit.
+ */
+export function evaluateDesktopSyncGuard({
+  sourceRoot = ROOT_DIR,
+  targetAppDir,
+  force = false,
+  env = process.env,
+} = {}) {
+  const srcRoot = path.resolve(String(sourceRoot || ROOT_DIR));
+  const dstApp = path.resolve(String(targetAppDir || ""));
+  const allowStale = Boolean(force) || isEnvFlagEnabled(env?.[ALLOW_STALE_DESKTOP_SYNC_ENV]);
+  const sourceVersion = readPackageVersion(srcRoot);
+  const warnings = [];
+  const blockers = [];
+
+  const metaState = readSyncMetadata(dstApp);
+  if (metaState.exists && !metaState.valid) {
+    warnings.push(`${metaState.error}; skipping installed-commit ancestry check.`);
+  }
+  const installedMeta = metaState.valid ? metaState.meta : null;
+
+  const topLevelRes = runGit(srcRoot, ["rev-parse", "--show-toplevel"], { env });
+  const insideRepoRoot =
+    topLevelRes.ok &&
+    topLevelRes.stdout &&
+    resolveComparablePath(topLevelRes.stdout) === resolveComparablePath(srcRoot);
+  const headRes = insideRepoRoot ? runGit(srcRoot, ["rev-parse", "--verify", "HEAD^{commit}"], { env }) : { ok: false };
+
+  if (!insideRepoRoot || !headRes.ok || !headRes.stdout) {
+    warnings.push(`Source directory is not a git worktree with a readable HEAD (${srcRoot}); skipping git ancestry guard.`);
+    return {
+      ok: true,
+      blocked: false,
+      overridden: false,
+      inGitRepo: false,
+      allowStale,
+      commitSha: null,
+      dirty: null,
+      dirtyCount: 0,
+      sourceVersion,
+      installedMeta,
+      blockers,
+      warnings,
+    };
+  }
+
+  const headSha = headRes.stdout;
+  const headShort = headSha.slice(0, 7);
+
+  const statusRes = runGit(srcRoot, ["status", "--porcelain"], { env });
+  const dirtyLines = statusRes.ok && statusRes.stdout ? statusRes.stdout.split(/\r?\n/).filter(Boolean) : [];
+  const dirty = statusRes.ok ? dirtyLines.length > 0 : null;
+  const dirtyCount = dirtyLines.length;
+
+  const originMainRes = runGit(srcRoot, ["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"], { env });
+  if (originMainRes.ok && originMainRes.stdout) {
+    const originMainSha = originMainRes.stdout;
+    const originMainShort = originMainSha.slice(0, 7);
+    const ancRes = runGit(srcRoot, ["merge-base", "--is-ancestor", originMainSha, headSha], { env });
+    if (!ancRes.ok) {
+      const behindCount = countMissingCommits(srcRoot, headSha, originMainSha, env);
+      blockers.push(
+        `Source HEAD (${headShort}) is missing ${formatCommitWithCount(behindCount)} from origin/main (${originMainShort}). Refusing to overwrite ${dstApp} from a stale worktree. Rebase/merge origin/main first (run git fetch origin main if outdated), or override with --force / ${ALLOW_STALE_DESKTOP_SYNC_ENV}=1.`
+      );
+    }
+  }
+
+  const rawInstalledSha =
+    typeof installedMeta?.commitSha === "string" ? installedMeta.commitSha.trim() : "";
+  if (rawInstalledSha) {
+    if (!GIT_SHA_RE.test(rawInstalledSha)) {
+      warnings.push(
+        `Installed ${SYNC_META_FILENAME} contains invalid commitSha "${rawInstalledSha}"; skipping installed-commit ancestry check.`
+      );
+    } else {
+      const installedRes = runGit(srcRoot, ["rev-parse", "--verify", `${rawInstalledSha}^{commit}`], { env });
+      if (!installedRes.ok || !installedRes.stdout) {
+        warnings.push(
+          `Installed commit ${rawInstalledSha.slice(0, 7)} is not resolvable in this git repository; unable to verify ancestry against installed build.`
+        );
+      } else {
+        const installedSha = installedRes.stdout;
+        const installedShort = installedSha.slice(0, 7);
+        const ancRes = runGit(srcRoot, ["merge-base", "--is-ancestor", installedSha, headSha], { env });
+        if (!ancRes.ok) {
+          const dropCount = countMissingCommits(srcRoot, headSha, installedSha, env);
+          const instVer =
+            typeof installedMeta?.version === "string" && installedMeta.version.trim()
+              ? ` v${installedMeta.version.trim()}`
+              : "";
+          const srcVer = sourceVersion ? ` v${sourceVersion}` : "";
+          blockers.push(
+            `Source HEAD (${headShort}${srcVer}) does not contain currently installed commit ${installedShort}${instVer} (${formatCommitWithCount(dropCount)} would be dropped). Refusing to downgrade ${dstApp}. Update your branch first, or override with --force / ${ALLOW_STALE_DESKTOP_SYNC_ENV}=1.`
+          );
+        }
+      }
+    }
+  }
+
+  if (dirty) {
+    warnings.push(
+      `Source worktree has uncommitted changes (${dirtyCount} path(s)); proceeding and recording dirty=true in ${SYNC_META_FILENAME}.`
+    );
+  }
+
+  const overridden = blockers.length > 0 && allowStale;
+  if (overridden) {
+    for (const reason of blockers) {
+      warnings.push(`Overriding anti-downgrade guard (--force / ${ALLOW_STALE_DESKTOP_SYNC_ENV}=1): ${reason}`);
+    }
+  }
+
+  return {
+    ok: blockers.length === 0 || allowStale,
+    blocked: blockers.length > 0 && !allowStale,
+    overridden,
+    inGitRepo: true,
+    allowStale,
+    commitSha: headSha,
+    dirty,
+    dirtyCount,
+    sourceVersion,
+    installedMeta,
+    blockers,
+    warnings,
+  };
+}
+
 function assertSafeTargetDir(targetAppDir) {
   const resolved = path.resolve(String(targetAppDir || ""));
   if (!resolved) {
@@ -25,6 +255,9 @@ function assertSafeTargetDir(targetAppDir) {
   }
   if (/\.local-mcp-stable/i.test(resolved)) {
     throw new Error(`Refusing to touch protected stable escape-hatch instance: ${resolved}`);
+  }
+  if (/\.local-mcp-cli-latest/i.test(resolved)) {
+    throw new Error(`Refusing to touch protected CLI-latest instance: ${resolved}`);
   }
   if (!fs.existsSync(resolved)) {
     throw new Error(`Installed desktop app directory does not exist: ${resolved}`);
@@ -49,6 +282,9 @@ export function syncInstalledDesktopApp({
   targetAppDir = resolveDefaultInstalledAppDir(),
   verifyOnly = false,
   skipSourceVerify = false,
+  force = false,
+  env = process.env,
+  warn = (msg) => console.warn(msg),
 } = {}) {
   const srcRoot = path.resolve(sourceRoot);
   const dstApp = assertSafeTargetDir(targetAppDir);
@@ -67,6 +303,20 @@ export function syncInstalledDesktopApp({
       targetAppDir: dstApp,
       checkedFiles: targetCheck.checkedFiles.length,
     };
+  }
+
+  const guard = evaluateDesktopSyncGuard({
+    sourceRoot: srcRoot,
+    targetAppDir: dstApp,
+    force,
+    env,
+  });
+  for (const w of guard.warnings) {
+    if (typeof warn === "function") warn(`[desktop:sync] WARNING: ${w}`);
+  }
+  if (!guard.ok) {
+    const details = guard.blockers.map((msg) => `  - ${msg}`).join("\n");
+    throw new Error(`Anti-downgrade guard blocked sync:\n${details}`);
   }
 
   if (!skipSourceVerify) {
@@ -127,6 +377,14 @@ export function syncInstalledDesktopApp({
     label: "installed-desktop-post-sync",
   });
 
+  const syncMeta = {
+    commitSha: guard.commitSha,
+    version: guard.sourceVersion,
+    syncedAt: new Date().toISOString(),
+    dirty: guard.dirty,
+  };
+  writeSyncMetadata(dstApp, syncMeta);
+
   return {
     ok: true,
     mode: "sync",
@@ -135,6 +393,9 @@ export function syncInstalledDesktopApp({
     syncedDesktopFiles,
     removedStaleDesktopFiles,
     checkedFiles: targetCheck.checkedFiles.length,
+    syncMeta,
+    guardWarnings: guard.warnings,
+    guardOverridden: guard.overridden,
   };
 }
 
@@ -235,17 +496,19 @@ function restartInstalledDesktopApp(targetAppDir) {
   throw new Error(`Unsupported restart platform: ${process.platform}`);
 }
 
-function parseCliArgs(argv) {
+function parseCliArgs(argv, env = process.env) {
   const opts = {
     sourceRoot: ROOT_DIR,
-    targetAppDir: resolveDefaultInstalledAppDir(),
+    targetAppDir: resolveDefaultInstalledAppDir({ env }),
     verifyOnly: false,
     restart: false,
+    force: isEnvFlagEnabled(env?.[ALLOW_STALE_DESKTOP_SYNC_ENV]),
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--verify-only") opts.verifyOnly = true;
     else if (arg === "--restart") opts.restart = true;
+    else if (arg === "--force") opts.force = true;
     else if (arg === "--source" && argv[i + 1]) opts.sourceRoot = path.resolve(argv[++i]);
     else if (arg === "--target" && argv[i + 1]) opts.targetAppDir = path.resolve(argv[++i]);
   }
@@ -265,11 +528,13 @@ const isDirectCliEntry = (() => {
 
 if (isDirectCliEntry) {
   try {
-    const opts = parseCliArgs(process.argv.slice(2));
+    const opts = parseCliArgs(process.argv.slice(2), process.env);
     const res = syncInstalledDesktopApp({
       sourceRoot: opts.sourceRoot,
       targetAppDir: opts.targetAppDir,
       verifyOnly: opts.verifyOnly,
+      force: opts.force,
+      env: process.env,
     });
     if (opts.verifyOnly) {
       console.log(`[desktop:sync] VERIFIED OK (${res.checkedFiles} modules) at ${res.targetAppDir}`);
