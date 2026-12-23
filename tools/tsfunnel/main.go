@@ -448,6 +448,8 @@ func run(ctx context.Context, emitter *eventEmitter, hostname, stateDir string, 
 }
 
 func main() {
+	configureAndroidDNS()
+
 	hostnameFlag := flag.String("hostname", "localmcp", "Tailscale machine hostname")
 	stateDirFlag := flag.String("state-dir", "", "Directory for persistent tsnet state")
 	targetFlag := flag.String("target", "http://127.0.0.1:8787", "Local HTTP backend URL to reverse proxy")

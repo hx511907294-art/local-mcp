@@ -1,6 +1,6 @@
 package net.localmcp.mobile.phone;
 
-/** LocalMCP Phase 1 minimal bridge state shim. */
+/** LocalMCP bridge state shared between DroidPod phone core and mobile-node sidecar. */
 final class BridgeState {
     private static final BridgeState INSTANCE = new BridgeState();
 
@@ -13,6 +13,8 @@ final class BridgeState {
     volatile long tsKeyExpiryAt = 0L;
     volatile boolean tsKeyExpiringSoon = false;
     volatile String mcpUrl = "";
+    volatile String deviceId = "";
+    volatile String tunnelMode = "none";
     volatile boolean powerSaveMode = false;
     volatile boolean backgroundDataRestricted = false;
 

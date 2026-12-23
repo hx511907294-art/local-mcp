@@ -49,6 +49,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Setup Go 1.27 for Android standalone node sidecars
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.x"
+
+      - name: Build & verify Android node Go sidecars (arm64-v8a)
+        run: node scripts/build-android-node-sidecars.mjs
+
       - name: Setup Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v6
         with:
@@ -100,7 +108,7 @@ jobs:
           ANDROID_UPDATE_CHANNEL: preview
         run: gradle testReleaseUnitTest assembleRelease --no-daemon --build-cache --stacktrace
 
-      - name: Verify APK size (< 8MB), signature & SHA-256
+      - name: Verify APK size (< 80MB), signature & SHA-256
         id: verify_apk
         env:
           SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
@@ -118,7 +126,7 @@ jobs:
           cp "${RAW_APK}" "${OUT_APK}"
 
           SIZE_BYTES=$(stat -c%s "${OUT_APK}")
-          MAX_BYTES=$((8 * 1024 * 1024))
+          MAX_BYTES=$((80 * 1024 * 1024))
           SIZE_MB=$(awk "BEGIN { printf \"%.2f\", ${SIZE_BYTES} / 1048576 }")
           SHA256=$(sha256sum "${OUT_APK}" | awk '{print $1}')
 
@@ -126,7 +134,7 @@ jobs:
           echo "APK SHA-256: ${SHA256}"
 
           if [ "${SIZE_BYTES}" -ge "${MAX_BYTES}" ]; then
-            echo "APK size gate failed: ${SIZE_BYTES} bytes >= ${MAX_BYTES} bytes (8 MB)" >&2
+            echo "APK size gate failed: ${SIZE_BYTES} bytes >= ${MAX_BYTES} bytes (80 MB)" >&2
             exit 1
           fi
 
@@ -165,7 +173,7 @@ jobs:
             echo ""
             echo "- **Artifact**: \`LocalMCP-android-preview.apk\` + \`android-version.json\`"
             echo "- **VersionCode**: \`${{ steps.signing.outputs.version_code }}\`"
-            echo "- **Size**: \`${SIZE_MB} MB\` (\`${SIZE_BYTES}\` bytes, gate \`< 8 MB\`)"
+            echo "- **Size**: \`${SIZE_MB} MB\` (\`${SIZE_BYTES}\` bytes, gate \`< 80 MB\`)"
             echo "- **Signing**: \`${{ steps.signing.outputs.signing_mode }}\`"
             echo "- **SHA-256**: \`${SHA256}\`"
           } >> "${GITHUB_STEP_SUMMARY}"

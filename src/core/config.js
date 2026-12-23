@@ -305,6 +305,7 @@ export function buildSilentCliEnv(baseEnv = process.env) {
 export function platformLabel(platform = process.platform) {
   if (platform === "darwin") return "macOS";
   if (platform === "win32") return "Windows";
+  if (platform === "android") return "Android";
   return platform;
 }
 

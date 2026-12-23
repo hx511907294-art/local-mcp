@@ -70,3 +70,21 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+## LocalMCP Go (`github.com/x500x/local-mcp-go`)
+
+Android DNS discovery/DoH fallback (`tools/mobile-node/android_dns.go`,
+`tools/tsfunnel/android_dns_android.go`), Cloudflare Quick Tunnel `--edge`
+bypass (`tools/mobile-node/tunnel_cf.go`), Android 10+ W^X `jniLibs`
+`useLegacyPackaging` bundling convention, and Android 14/15 `SPECIAL_USE`
+foreground service keep-alive patterns were adapted from `x500x/local-mcp-go`.
+
+Apache License 2.0
+
+Copyright (c) 2026 x500x and contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0.

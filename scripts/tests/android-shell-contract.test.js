@@ -2,7 +2,7 @@ import { skipOrFailPlaywright } from "./helpers/playwright-gate.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -14,8 +14,20 @@ import { createAgentHub } from "../../src/agents/hub.js";
 import { createAuditLogger } from "../../src/core/audit.js";
 import { createAuthService } from "../../src/core/auth.js";
 import { createRuntimeConfig } from "../../src/core/config.js";
+import { platformLabel } from "../../src/core/config.js";
+import {
+  DEVICE_ID_REGEX,
+  deriveDeviceIdFromMachineId,
+  getPlatformPrefix,
+  isValidDeviceId,
+} from "../../src/core/device-id.js";
+import { classifyToolPermission } from "../../src/peers/mcp-gateway.js";
 import { createUiRouter } from "../../src/ui/api.js";
 import { parseMobileConnectInput } from "../../src/ui/public/mobile-connect-helpers.js";
+import {
+  PINNED_SIDECAR_ASSETS,
+  verifySha256OrThrow,
+} from "../build-android-node-sidecars.mjs";
 import { syncAndroidAssets } from "../sync-android-assets.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -195,16 +207,22 @@ test("Android manifest, network security config, and Gradle build satisfy ultra-
   assert.match(appGradle, /isShrinkResources\s*=\s*true/);
   assert.doesNotMatch(appGradle, /flutter|react-native|mlkit|compose/i);
 
+  assert.match(appGradle, /useLegacyPackaging\s*=\s*true/);
+  assert.match(appGradle, /abiFilters\s*\+=\s*listOf\("arm64-v8a"\)/);
+  assert.match(manifest, /android\.permission\.FOREGROUND_SERVICE_SPECIAL_USE/);
+  assert.match(manifest, /PROPERTY_SPECIAL_USE_FGS_SUBTYPE/);
+
   const workflow = readRepoFile(".github/workflows/android-apk.yml");
   assert.match(workflow, /branches:\s*\[preview\]/);
   assert.match(workflow, /npm run ui:web/);
   assert.match(workflow, /node scripts\/sync-android-assets\.mjs/);
+  assert.match(workflow, /node scripts\/build-android-node-sidecars\.mjs/);
   assert.match(workflow, /LocalMCP-android-preview\.apk/);
   assert.match(workflow, /ANDROID_VERSION_CODE/);
   assert.match(workflow, /apksigner/);
   assert.match(workflow, /ANDROID_APP_SHA256_CERT_FINGERPRINTS/);
   assert.match(workflow, /rm -f "\$\{RUNNER_TEMP\}\/localmcp-release\.jks"/);
-  assert.match(workflow, /8 \* 1024 \* 1024/);
+  assert.match(workflow, /80 \* 1024 \* 1024/);
   assert.match(workflow, /testReleaseUnitTest\s+assembleRelease/);
 
   const previewReleaseWf = readRepoFile(".github/workflows/preview-release.yml");
@@ -698,4 +716,105 @@ with sync_playwright() as p:
     });
   });
   assert.equal(res.status, 0, `Android 4-tab E2E failed:\nSTDOUT:\n${res.stdout}\nSTDERR:\n${res.stderr}`);
+});
+
+test("Node protocol recognizes Android standalone deviceId prefix, label, and phone_* permission tiers", () => {
+  assert.equal(getPlatformPrefix("android"), "and");
+  assert.equal(platformLabel("android"), "Android");
+
+  const andId = deriveDeviceIdFromMachineId("android-pixel-9-id", "android");
+  assert.match(andId, DEVICE_ID_REGEX);
+  assert.equal(isValidDeviceId(andId, "android"), true);
+  assert.equal(isValidDeviceId(andId, "win32"), false);
+
+  for (const roTool of [
+    "phone_status",
+    "phone_get_tree",
+    "phone_find",
+    "phone_screenshot",
+    "phone_list_apps",
+    "phone_get_notifications",
+    "phone_wait",
+  ]) {
+    assert.equal(classifyToolPermission(roTool, {}).allowedInReadonly, true, `${roTool} should be allowed readonly`);
+  }
+
+  assert.equal(classifyToolPermission("phone_clipboard", { action: "get" }).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("phone_clipboard", { action: "set", text: "hi" }).allowedInReadonly, false);
+  assert.equal(classifyToolPermission("phone_files", { action: "list" }).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("phone_files", { action: "get", path: "a.txt" }).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("phone_files", { action: "put", path: "a.txt" }).allowedInReadonly, false);
+
+  for (const rwTool of ["phone_click", "phone_type", "phone_scroll", "phone_open_app", "phone_reply_notification"]) {
+    assert.equal(classifyToolPermission(rwTool, {}).allowedInReadonly, false, `${rwTool} must be blocked readonly`);
+  }
+});
+
+test("Android standalone node keeps zero-CGo Go sidecar, ignores prebuilt .so, and satisfies W^X & SPECIAL_USE", () => {
+  const goMod = readRepoFile("tools/mobile-node/go.mod");
+  assert.match(goMod, /module github\.com\/ssesweb\/local-mcp\/tools\/mobile-node/);
+  assert.doesNotMatch(goMod, /\brequire\b/, "tools/mobile-node must remain zero external deps (stdlib only)");
+
+  const gitignore = readRepoFile(".gitignore");
+  assert.match(gitignore, /android\/app\/src\/main\/jniLibs\//);
+  assert.match(gitignore, /dist-android-sidecars\//);
+
+  const buildScript = readRepoFile("scripts/build-android-node-sidecars.mjs");
+  assert.match(buildScript, /CGO_ENABLED:\s*"0"/);
+  assert.match(buildScript, /GOOS:\s*"android"/);
+  assert.match(buildScript, /GOARCH:\s*goarch/);
+  assert.match(buildScript, /liblocalmcp-node\.so/);
+  assert.match(buildScript, /libtsfunnel\.so/);
+  assert.match(buildScript, /libcloudflared\.so/);
+  assert.match(buildScript, /libfrpc\.so/);
+
+  assert.match(PINNED_SIDECAR_ASSETS.cloudflared.sha256, /^[0-9a-f]{64}$/);
+  assert.match(PINNED_SIDECAR_ASSETS.frpc.sha256, /^[0-9a-f]{64}$/);
+
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "lmcp-sidecar-sha-"));
+  try {
+    const sample = path.join(tmpDir, "sample.bin");
+    writeFileSync(sample, "localmcp");
+    assert.throws(() => verifySha256OrThrow(sample, "0".repeat(64), "sample"));
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const keepAlive = readRepoFile("android/app/src/main/java/net/localmcp/mobile/KeepAliveService.kt");
+  assert.match(keepAlive, /FOREGROUND_SERVICE_TYPE_SPECIAL_USE/);
+  assert.match(keepAlive, /START_STICKY/);
+  assert.match(keepAlive, /PARTIAL_WAKE_LOCK/);
+  assert.match(keepAlive, /WIFI_MODE_FULL_LOW_LATENCY/);
+  assert.match(keepAlive, /BridgeService\.startStandaloneNode/);
+  assert.match(keepAlive, /BridgeService\.stopStandaloneNode/);
+
+  const rpcServer = readRepoFile("android/app/src/main/java/net/localmcp/mobile/phone/PhoneLocalRpcServer.java");
+  assert.match(rpcServer, /127\.0\.0\.1/);
+  assert.match(rpcServer, /x-bridge-token/);
+  assert.match(rpcServer, /MessageDigest\.isEqual/);
+  assert.match(rpcServer, /dispatcher\.dispatch\(/);
+
+  const appUpdater = readRepoFile("android/app/src/main/java/net/localmcp/mobile/AppUpdater.kt");
+  assert.match(appUpdater, /MAX_APK_BYTES\s*=\s*80L\s*\*\s*1024L\s*\*\s*1024L/);
+
+  const rootNotices = readRepoFile("THIRD_PARTY_NOTICES.md");
+  const docsNotices = readRepoFile("docs/THIRD_PARTY_NOTICES.md");
+  assert.match(rootNotices, /x500x\/local-mcp-go/);
+  assert.match(rootNotices, /Apache License 2\.0/);
+  assert.match(docsNotices, /x500x\/local-mcp-go/);
+});
+
+test("tools/mobile-node Go unit tests pass when Go toolchain is installed", (t) => {
+  const probe = spawnSync("go", ["version"], { encoding: "utf8", windowsHide: true });
+  if (probe.status !== 0) {
+    t.skip("Go toolchain is not installed in this local environment; verified in CI build-android job.");
+    return;
+  }
+  const run = spawnSync("go", ["test", "./..."], {
+    cwd: path.join(REPO_ROOT, "tools", "mobile-node"),
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 120000,
+  });
+  assert.equal(run.status, 0, `go test failed:\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`);
 });

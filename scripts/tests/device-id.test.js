@@ -26,19 +26,25 @@ test("device-id alphabet, prefix mapping, and Base32 format validation", () => {
   assert.equal(getPlatformPrefix("win32"), "win");
   assert.equal(getPlatformPrefix("darwin"), "mac");
   assert.equal(getPlatformPrefix("linux"), "lnx");
+  assert.equal(getPlatformPrefix("android"), "and");
   assert.equal(getPlatformPrefix("freebsd"), "lnx");
 
   const winId = deriveDeviceIdFromMachineId("machine-uuid-alpha", "win32");
   const macId = deriveDeviceIdFromMachineId("machine-uuid-alpha", "darwin");
   const lnxId = deriveDeviceIdFromMachineId("machine-uuid-alpha", "linux");
+  const andId = deriveDeviceIdFromMachineId("machine-uuid-alpha", "android");
 
   assert.match(winId, /^win_[23456789abcdefghijkmnpqrstuvwxyz]{12}$/);
   assert.match(macId, /^mac_[23456789abcdefghijkmnpqrstuvwxyz]{12}$/);
   assert.match(lnxId, /^lnx_[23456789abcdefghijkmnpqrstuvwxyz]{12}$/);
+  assert.match(andId, /^and_[23456789abcdefghijkmnpqrstuvwxyz]{12}$/);
   assert.equal(winId.slice(4), macId.slice(4));
   assert.equal(macId.slice(4), lnxId.slice(4));
+  assert.equal(lnxId.slice(4), andId.slice(4));
 
   assert.equal(isValidDeviceId(winId, "win32"), true);
+  assert.equal(isValidDeviceId(andId, "android"), true);
+  assert.equal(isValidDeviceId(andId, "linux"), false);
   assert.equal(isValidDeviceId(winId, "darwin"), false);
   assert.equal(isValidDeviceId("win_01olabcd2345"), false);
   assert.equal(encodeBase32(Buffer.from([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]), 12), "zzzzzzzzzzzz");

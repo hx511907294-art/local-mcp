@@ -540,7 +540,7 @@ class AppUpdater(
     private fun streamResponseToFile(conn: HttpURLConnection, destFile: File, fallbackTotalBytes: Long) {
         val declaredLen = conn.contentLengthLong
         if (declaredLen > MAX_APK_BYTES) {
-            throw IOException("APK exceeds 8 MB limit")
+            throw IOException("APK exceeds 80 MB limit")
         }
         val expectedTotal = if (declaredLen > 0L) declaredLen else fallbackTotalBytes
         val buf = ByteArray(8192)
@@ -555,7 +555,7 @@ class AppUpdater(
                     if (read <= 0) break
                     written += read
                     if (written > MAX_APK_BYTES) {
-                        throw IOException("APK exceeds 8 MB limit")
+                        throw IOException("APK exceeds 80 MB limit")
                     }
                     output.write(buf, 0, read)
 
@@ -935,7 +935,7 @@ class AppUpdater(
         private const val AUTO_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
         private const val AUTO_RETRY_BACKOFF_MS = 5L * 60L * 1000L
         private const val MAX_MANIFEST_BYTES = 32 * 1024
-        private const val MAX_APK_BYTES = 8L * 1024L * 1024L
+        private const val MAX_APK_BYTES = 80L * 1024L * 1024L
         private const val MAX_REDIRECTS = 5
 
         private const val MAX_MIRROR_URLS = 16
