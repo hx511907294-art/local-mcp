@@ -1,6 +1,10 @@
 package net.localmcp.mobile.phone;
 
 import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.PowerManager;
+import android.provider.Settings;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
@@ -201,15 +205,51 @@ final class MobileNodeManager {
             out.put("enabled", TunnelEnvHelper.isNodeEnabled(ctx));
             out.put("deviceId", TunnelEnvHelper.getOrCreateDeviceId(ctx));
             out.put("port", activePort);
-            out.put("tunnelMode", st.tunnelMode);
+            out.put("tunnelMode", running.get() ? st.tunnelMode : TunnelEnvHelper.getTunnelMode(ctx));
+            out.put("permission", TunnelEnvHelper.getPermission(ctx));
             out.put("mcpUrl", st.mcpUrl);
             out.put("funnelReady", st.funnelReady);
             out.put("tsOnline", st.tsOnline);
             out.put("accessibility", PhoneAccessibilityService.instance != null);
+            out.put("batteryIgnored", isBatteryOptimizationIgnored(ctx));
+            out.put("notificationsEnabled", isNotificationListenerEnabled(ctx));
+            out.put("shizukuInstalled", isPackageInstalled(ctx, "moe.shizuku.privileged.api"));
             out.put("paused", st.paused);
             out.put("lastError", lastError);
         } catch (Exception ignored) {
         }
         return out;
+    }
+
+    private static boolean isBatteryOptimizationIgnored(Context ctx) {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                return true;
+            }
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isNotificationListenerEnabled(Context ctx) {
+        try {
+            String flat = Settings.Secure.getString(ctx.getContentResolver(), "enabled_notification_listeners");
+            return flat != null && flat.contains(ctx.getPackageName());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isPackageInstalled(Context ctx, String pkg) {
+        try {
+            ctx.getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return false;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 }

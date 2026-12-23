@@ -123,4 +123,14 @@ final class TunnelEnvHelper {
         String raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_PERMISSION, "readonly");
         return "readwrite".equalsIgnoreCase(raw) ? "readwrite" : "readonly";
     }
+
+    static void setPermission(Context ctx, String permission) {
+        String normalized = "readwrite".equalsIgnoreCase(permission == null ? "" : permission.trim())
+            ? "readwrite"
+            : "readonly";
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PERMISSION, normalized)
+            .apply();
+    }
 }

@@ -39,6 +39,34 @@ public final class BridgeService {
         return MobileNodeManager.get().getStatusJson(ctx);
     }
 
+    public static boolean setStandaloneNodeTunnelMode(Context ctx, String tunnelMode) {
+        if (ctx == null) {
+            return false;
+        }
+        Context appCtx = ctx.getApplicationContext();
+        String mode = tunnelMode == null ? "none" : tunnelMode.trim();
+        TunnelEnvHelper.setTunnelMode(appCtx, mode);
+        if (MobileNodeManager.get().isRunning()) {
+            MobileNodeManager.get().stop(appCtx, false);
+            return MobileNodeManager.get().start(appCtx, mode);
+        }
+        return true;
+    }
+
+    public static boolean setStandaloneNodePermission(Context ctx, String permission) {
+        if (ctx == null) {
+            return false;
+        }
+        Context appCtx = ctx.getApplicationContext();
+        TunnelEnvHelper.setPermission(appCtx, permission);
+        if (MobileNodeManager.get().isRunning()) {
+            String mode = TunnelEnvHelper.getTunnelMode(appCtx);
+            MobileNodeManager.get().stop(appCtx, false);
+            return MobileNodeManager.get().start(appCtx, mode);
+        }
+        return true;
+    }
+
     static void accessibilityChanged() {
         BridgeState.get().accessibilityConnected = PhoneAccessibilityService.instance != null;
         if (BridgeState.get().accessibilityConnected) {

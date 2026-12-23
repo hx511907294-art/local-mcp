@@ -37,6 +37,11 @@ class MobileBridge(
         fun dismissAppUpdate()
         fun onActiveDeviceChanged()
         fun getNetworkProfileJson(): String
+        fun getStandaloneNodeStatusJson(): String
+        fun setStandaloneNodeEnabled(enabled: Boolean, tunnelMode: String): Boolean
+        fun setStandaloneNodeTunnelMode(tunnelMode: String): Boolean
+        fun setStandaloneNodePermission(permission: String): Boolean
+        fun openSystemSetting(target: String): Boolean
     }
 
     @JavascriptInterface
@@ -242,4 +247,23 @@ class MobileBridge(
     fun notify(title: String, body: String, sessionId: String, kind: String) {
         host.onNotify(title, body, sessionId, kind)
     }
+
+    @JavascriptInterface
+    fun getStandaloneNodeStatusJson(): String = host.getStandaloneNodeStatusJson()
+
+    @JavascriptInterface
+    fun setStandaloneNodeEnabled(enabled: Boolean, tunnelMode: String): Boolean =
+        host.setStandaloneNodeEnabled(enabled, tunnelMode)
+
+    @JavascriptInterface
+    fun setStandaloneNodeTunnelMode(tunnelMode: String): Boolean =
+        host.setStandaloneNodeTunnelMode(tunnelMode)
+
+    @JavascriptInterface
+    fun setStandaloneNodePermission(permission: String): Boolean =
+        host.setStandaloneNodePermission(permission)
+
+    @JavascriptInterface
+    fun openSystemSetting(target: String): Boolean =
+        host.openSystemSetting(target)
 }

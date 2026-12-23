@@ -15881,6 +15881,250 @@ html.dark [data-member-tone="5"] {
   white-space: nowrap;
 }
 
+.connect-node-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.connect-node-state {
+  font-size: 13px;
+  color: var(--muted);
+  margin-left: 2px;
+  white-space: nowrap;
+}
+
+.connect-node-hero.is-enabled {
+  border-color: rgba(223, 176, 83, 0.45);
+}
+
+.connect-node-switch {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  padding: 2px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.connect-node-switch.is-on {
+  background: var(--gold);
+  border-color: var(--gold);
+}
+
+.connect-node-switch-knob {
+  width: 18px;
+  height: 18px;
+  border-radius: 2px;
+  background: var(--muted);
+  transform: translateX(0);
+  transition: transform 140ms ease, background 140ms ease;
+}
+
+.connect-node-switch.is-on .connect-node-switch-knob {
+  transform: translateX(20px);
+  background: #16130d;
+}
+
+.connect-node-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.connect-node-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.connect-node-row-label {
+  font-size: 13px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.connect-node-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.connect-node-seg-btn {
+  border: 0;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  padding: 6px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.connect-node-seg-btn:last-child {
+  border-right: 0;
+}
+
+.connect-node-seg-btn.is-active {
+  background: var(--gold);
+  color: #16130d;
+  font-weight: 600;
+}
+
+.connect-node-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg);
+}
+
+.connect-node-meta-text {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.connect-node-copy {
+  flex-shrink: 0;
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.connect-sec-head-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.connect-sec-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.connect-sec-icon-btn {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--card);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+}
+
+.connect-sec-icon-btn.is-add {
+  color: var(--gold);
+  border-color: rgba(223, 176, 83, 0.4);
+}
+
+.connect-sec-icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.connect-node-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 0 2px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg);
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.connect-node-link-label {
+  color: var(--fg);
+  font-size: 13px;
+}
+
+.connect-node-link-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.connect-node-link-meta .status-dot,
+.connect-node-sys-badge .status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+
+.connect-node-link-meta .status-dot.tone-ok,
+.connect-node-sys-badge .status-dot.tone-ok {
+  background: var(--ok);
+}
+
+.connect-node-link-meta .status-dot.tone-gold,
+.connect-node-sys-badge .status-dot.tone-gold {
+  background: var(--gold);
+}
+
+.connect-node-subcard {
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--card);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.connect-node-sys-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.connect-node-sys-badge.is-ok {
+  color: var(--ok);
+}
+
+.connect-node-sys-badge.is-warn {
+  color: var(--gold);
+}
+
 .connect-hero-status {
   display: inline-flex;
   align-items: center;
