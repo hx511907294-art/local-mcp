@@ -638,8 +638,12 @@ async def main():
                         if (hasText && parseFloat(st.fontSize) < 12.9) {
                             smallFonts.push([el.tagName, el.className, st.fontSize]);
                         }
+                        const isNativeRadio = el.tagName === 'INPUT' && el.type === 'radio' && st.appearance !== 'none';
                         for (const prop of ['borderTopLeftRadius','borderTopRightRadius','borderBottomLeftRadius','borderBottomRightRadius']) {
-                            if (parseFloat(st[prop]) > 3.1) badRadii.push([el.tagName, el.className, st[prop]]);
+                            const val = String(st[prop] || '');
+                            // Newer Chromium UA stylesheets compute 50% on native circular radios; keep <= 3px strict for all other elements.
+                            if (isNativeRadio && val === '50%') continue;
+                            if (parseFloat(val) > 3.1) badRadii.push([el.tagName, el.className, val]);
                         }
                     }
                     return {
