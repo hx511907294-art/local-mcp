@@ -817,63 +817,105 @@ export function createAttachmentStore({
     }
   }
 
-  async function completeChunkUpload({ uploadId = "", sessionId = "", workspaceDir = "" }) {
-    const { dir } = await resolveChunkUploadDir(uploadId);
-    const metaPath = path.join(dir, "meta.json");
-    if (!existsSync(metaPath)) {
-      const err = new Error("Chunk upload session not found.");
-      err.statusCode = 404;
-      throw err;
+  const completingChunkUploads = new Map();
+  const completedChunkUploads = new Map();
+  const COMPLETED_CHUNK_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
+  const COMPLETED_CHUNK_CACHE_MAX = 200;
+
+  function pruneCompletedChunkCache(now = Date.now()) {
+    for (const [key, entry] of completedChunkUploads) {
+      if (!entry || now - entry.completedAt > COMPLETED_CHUNK_CACHE_TTL_MS) {
+        completedChunkUploads.delete(key);
+      }
     }
-    const meta = JSON.parse(await readFile(metaPath, "utf8"));
-    const targetSessionId = String(sessionId || meta.sessionId || "").trim();
-    const targetWorkspace = String(workspaceDir || meta.workspaceDir || "").trim();
-    const target = prepareTarget({
-      sessionId: targetSessionId,
-      workspaceDir: targetWorkspace,
-      name: meta.name,
-      mimeType: meta.mimeType,
-    });
-    await mkdir(target.targetDir, { recursive: true });
-    const excludePromise = target.workspaceDir
-      ? ensureGitExcludeEntry(target.workspaceDir).catch(() => {})
-      : Promise.resolve();
+    while (completedChunkUploads.size > COMPLETED_CHUNK_CACHE_MAX) {
+      const oldestKey = completedChunkUploads.keys().next().value;
+      if (!oldestKey) break;
+      completedChunkUploads.delete(oldestKey);
+    }
+  }
 
-    const ws = createWriteStream(target.targetPath, { flags: "wx" });
-    const openErrorPromise = new Promise((_, reject) => {
-      ws.once("error", reject);
-    });
-    let mergedBytes = 0;
-
-    try {
-      for (let i = 0; i < meta.totalChunks; i += 1) {
-        const partPath = path.join(dir, `chunk_${i}.part`);
-        const expected = expectedChunkSize(meta, i);
-        const st = await stat(partPath).catch(() => null);
-        if (!st || st.size !== expected) {
-          throw new Error(`Missing or incomplete chunk ${i}.`);
+  async function completeChunkUpload({ uploadId = "", sessionId = "", workspaceDir = "" }) {
+    const cleanId = String(uploadId || "").trim();
+    pruneCompletedChunkCache();
+    const cached = completedChunkUploads.get(cleanId);
+    if (cached?.record?.path && existsSync(cached.record.path)) {
+      return cached.record;
+    }
+    if (completingChunkUploads.has(cleanId)) {
+      return completingChunkUploads.get(cleanId);
+    }
+    const task = (async () => {
+      const { dir } = await resolveChunkUploadDir(cleanId);
+      const metaPath = path.join(dir, "meta.json");
+      if (!existsSync(metaPath)) {
+        const retryCached = completedChunkUploads.get(cleanId);
+        if (retryCached?.record?.path && existsSync(retryCached.record.path)) {
+          return retryCached.record;
         }
-        const rs = createReadStream(partPath, { highWaterMark: 256 * 1024 });
-        for await (const buf of rs) {
-          mergedBytes += buf.length;
-          if (!ws.write(buf)) {
-            await Promise.race([once(ws, "drain"), openErrorPromise]);
+        const err = new Error("Chunk upload session not found.");
+        err.statusCode = 404;
+        throw err;
+      }
+      const meta = JSON.parse(await readFile(metaPath, "utf8"));
+      const targetSessionId = String(sessionId || meta.sessionId || "").trim();
+      const targetWorkspace = String(workspaceDir || meta.workspaceDir || "").trim();
+      const target = prepareTarget({
+        sessionId: targetSessionId,
+        workspaceDir: targetWorkspace,
+        name: meta.name,
+        mimeType: meta.mimeType,
+      });
+      await mkdir(target.targetDir, { recursive: true });
+      const excludePromise = target.workspaceDir
+        ? ensureGitExcludeEntry(target.workspaceDir).catch(() => {})
+        : Promise.resolve();
+
+      const ws = createWriteStream(target.targetPath, { flags: "wx" });
+      const openErrorPromise = new Promise((_, reject) => {
+        ws.once("error", reject);
+      });
+      let mergedBytes = 0;
+
+      try {
+        for (let i = 0; i < meta.totalChunks; i += 1) {
+          const partPath = path.join(dir, `chunk_${i}.part`);
+          const expected = expectedChunkSize(meta, i);
+          const st = await stat(partPath).catch(() => null);
+          if (!st || st.size !== expected) {
+            throw new Error(`Missing or incomplete chunk ${i}.`);
+          }
+          const rs = createReadStream(partPath, { highWaterMark: 256 * 1024 });
+          for await (const buf of rs) {
+            mergedBytes += buf.length;
+            if (!ws.write(buf)) {
+              await Promise.race([once(ws, "drain"), openErrorPromise]);
+            }
           }
         }
+        if (mergedBytes !== meta.totalSize) {
+          throw new Error(`Merged size mismatch: expected ${meta.totalSize}, got ${mergedBytes}.`);
+        }
+        ws.end();
+        await Promise.race([once(ws, "finish"), openErrorPromise]);
+        await excludePromise;
+        const record = await registerSavedRecord(target, { sessionId: targetSessionId, size: mergedBytes });
+        completedChunkUploads.set(cleanId, { record, completedAt: Date.now() });
+        pruneCompletedChunkCache();
+        await rm(dir, { recursive: true, force: true }).catch(() => {});
+        if (!target.workspaceDir) void pruneExpiredIfNeeded();
+        return record;
+      } catch (err) {
+        try { ws.destroy(); } catch {}
+        await rm(target.targetPath, { force: true }).catch(() => {});
+        throw err;
       }
-      if (mergedBytes !== meta.totalSize) {
-        throw new Error(`Merged size mismatch: expected ${meta.totalSize}, got ${mergedBytes}.`);
-      }
-      ws.end();
-      await Promise.race([once(ws, "finish"), openErrorPromise]);
-      await excludePromise;
-      await rm(dir, { recursive: true, force: true }).catch(() => {});
-      if (!target.workspaceDir) void pruneExpiredIfNeeded();
-      return registerSavedRecord(target, { sessionId: targetSessionId, size: mergedBytes });
-    } catch (err) {
-      try { ws.destroy(); } catch {}
-      await rm(target.targetPath, { force: true }).catch(() => {});
-      throw err;
+    })();
+    completingChunkUploads.set(cleanId, task);
+    try {
+      return await task;
+    } finally {
+      completingChunkUploads.delete(cleanId);
     }
   }
 

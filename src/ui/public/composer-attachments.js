@@ -53,7 +53,7 @@ export async function videoPoster(file) {
 
 // Some encoders finish with a non-empty audio-only file when video startup lags.
 async function verifyRecordedVideo(blob, duration, needsAudio) {
-  if (!blob.size) return false;
+  if (!blob.size) return "empty";
   const probe = document.createElement("video");
   const url = URL.createObjectURL(blob);
   let timer;
@@ -68,12 +68,12 @@ async function verifyRecordedVideo(blob, duration, needsAudio) {
       probe.src = url;
       probe.load();
     });
-    if (!loaded || !probe.videoWidth || !probe.videoHeight) return false;
+    if (!loaded || !probe.videoWidth || !probe.videoHeight) return "empty";
     // Live WebM recordings may report infinite duration until the first seek.
-    if (Number.isFinite(probe.duration) && probe.duration < duration * 0.95) return false;
-    if (!needsAudio) return true;
+    if (Number.isFinite(probe.duration) && probe.duration < duration * 0.85) return "short";
+    if (!needsAudio) return "ok";
     stream = probe.captureStream();
-    return stream.getAudioTracks().length > 0;
+    return stream.getAudioTracks().length > 0 ? "ok" : "no-audio";
   } finally {
     clearTimeout(timer);
     probe.onloadeddata = probe.onerror = null;
@@ -187,12 +187,16 @@ async function recordVideoForUpload(file, timeoutMs, canRetry, onProgress, signa
     clearInterval(drawTimer);
     if (blob.size >= originalSize) return original;
     const needsAudio = outputStream.getAudioTracks().length > 0;
-    if (!(await verifyRecordedVideo(blob, video.duration, needsAudio))) {
-      return canRetry && !timeoutMs && !document.hidden && video.duration <= 8 ? null : original;
+    const verdict = await verifyRecordedVideo(blob, video.duration, needsAudio);
+    if (verdict !== "ok") {
+      // Only retry once on genuine cold-encoder empty video output; never double-compress on duration jitter.
+      return verdict === "empty" && canRetry && !timeoutMs && !document.hidden && video.duration <= 6
+        ? null
+        : original;
     }
     const ext = blob.type === "video/mp4" ? ".mp4" : ".webm";
     const name = String(file.name || "video").replace(/\.[a-z0-9]{1,8}$/i, "") + ext;
-    const result = new File([blob], name, { type: blob.type, lastModified: file.lastModified || Date.now() });
+    const result = new File([blob], name, { type: blob.type, lastModified: file.lastModified || 0 });
     return { file: result, compressed: true, originalSize, finalSize: result.size };
   } catch {
     return original;
@@ -462,7 +466,7 @@ export async function compressImageFileForUpload(
     const outName = buildCompressedFileName(file.name, outMime);
     const outFile = new File([blob], outName, {
       type: outMime,
-      lastModified: Date.now(),
+      lastModified: file.lastModified || 0,
     });
     return {
       file: outFile,
@@ -494,6 +498,62 @@ function isNonRetryableUploadStatus(status) {
   return status === 400 || status === 401 || status === 403 || status === 404 || status === 413;
 }
 
+function sleepWithSignal(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    let timer = null;
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    timer = setTimeout(() => {
+      signal?.removeEventListener?.("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+  });
+}
+
+async function waitForOnlineBrief(signal, maxWaitMs = 6000) {
+  if (typeof navigator === "undefined" || navigator.onLine !== false) return;
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+  await new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      window.removeEventListener("online", done);
+      signal?.removeEventListener?.("abort", onAbort);
+      resolve();
+    };
+    const onAbort = () => {
+      clearTimeout(timer);
+      window.removeEventListener("online", done);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(done, maxWaitMs);
+    window.addEventListener("online", done, { once: true });
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+  });
+}
+
+function isRetryableUploadError(err) {
+  if (!err || err.noRetry || err.name === "AbortError") return false;
+  const status = Number(err.statusCode || 0);
+  if (status && isNonRetryableUploadStatus(status)) return false;
+  return true;
+}
+
+function computeUploadRetryDelay(attempt, baseMs = 500, capMs = 8000) {
+  const exp = Math.min(capMs, baseMs * (2 ** attempt));
+  return exp + Math.floor(Math.random() * 250);
+}
+
 export async function uploadFileWithChunks({
   file,
   sessionId = "",
@@ -502,9 +562,12 @@ export async function uploadFileWithChunks({
   toUrl = (p) => p,
   fetchFn = fetch,
   onProgress = null,
+  onStatus = null,
   signal = undefined,
   chunkSizeOverride = 0,
-  maxChunkRetries = 3,
+  maxChunkRetries = 6,
+  fingerprintOverride = "",
+  completeTimeoutMs = 120000,
 } = {}) {
   if (!file || typeof file.slice !== "function") {
     throw new Error("Invalid file for chunked upload");
@@ -518,26 +581,44 @@ export async function uploadFileWithChunks({
         : CHUNK_SIZE_NORMAL;
   const nextName = file.name || "attachment";
   const nextMime = file.type || "application/octet-stream";
+  const fingerprint = String(fingerprintOverride || "").trim() || buildUploadFingerprint(file);
 
-  const initResp = await fetchFn(toUrl("/api/ui/attachments/upload/init"), {
-    method: "POST",
-    signal,
-    body: JSON.stringify({
-      sessionId,
-      cwd,
-      name: nextName,
-      mimeType: nextMime,
-      totalSize,
-      chunkSize,
-      fingerprint: buildUploadFingerprint(file),
-    }),
-  });
-  const initData = await initResp.json().catch(() => ({}));
-  if (!initResp.ok || !initData?.ok || !initData?.uploadId) {
-    const err = new Error(initData?.error || "Chunk upload init failed");
-    err.statusCode = initResp.status;
-    throw err;
+  let initData = null;
+  let lastInitErr = null;
+  for (let attempt = 0; attempt <= 4; attempt += 1) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    try {
+      const initResp = await fetchFn(toUrl("/api/ui/attachments/upload/init"), {
+        method: "POST",
+        signal,
+        body: JSON.stringify({
+          sessionId,
+          cwd,
+          name: nextName,
+          mimeType: nextMime,
+          totalSize,
+          chunkSize,
+          fingerprint,
+        }),
+      });
+      const parsed = await initResp.json().catch(() => ({}));
+      if (!initResp.ok || !parsed?.ok || !parsed?.uploadId) {
+        const err = new Error(parsed?.error || "Chunk upload init failed");
+        err.statusCode = initResp.status;
+        if (isNonRetryableUploadStatus(initResp.status)) err.noRetry = true;
+        throw err;
+      }
+      initData = parsed;
+      break;
+    } catch (err) {
+      lastInitErr = err;
+      if (!isRetryableUploadError(err) || attempt >= 4) throw err;
+      onStatus?.({ state: "retrying", attempt: attempt + 1, percent: 0 });
+      await waitForOnlineBrief(signal);
+      await sleepWithSignal(computeUploadRetryDelay(attempt, 600, 5000), signal);
+    }
   }
+  if (!initData) throw lastInitErr || new Error("Chunk upload init failed");
 
   const uploadId = initData.uploadId;
   const effectiveChunkSize = Number(initData.chunkSize || chunkSize);
@@ -555,12 +636,15 @@ export async function uploadFileWithChunks({
     uploadedBytes += chunkBytes(idx);
   }
   const inFlight = new Map();
+  let lastReportedPercent = 0;
   const reportProgress = () => {
-    if (typeof onProgress !== "function") return;
     let loaded = uploadedBytes;
     for (const bytes of inFlight.values()) loaded += bytes;
     const percent = totalSize > 0 ? Math.min(99, Math.floor((loaded / totalSize) * 100)) : 0;
-    onProgress({ loaded, total: totalSize, percent, totalChunks });
+    lastReportedPercent = percent;
+    if (typeof onProgress === "function") {
+      onProgress({ loaded, total: totalSize, percent, totalChunks });
+    }
   };
   reportProgress();
 
@@ -612,11 +696,12 @@ export async function uploadFileWithChunks({
       } catch (err) {
         inFlight.delete(idx);
         lastErr = err;
-        if (err?.noRetry || err?.name === "AbortError" || attempt >= maxChunkRetries) {
+        if (!isRetryableUploadError(err) || attempt >= maxChunkRetries) {
           throw err;
         }
-        const delayMs = 400 * (2 ** attempt);
-        await new Promise((r) => setTimeout(r, delayMs));
+        onStatus?.({ state: "retrying", attempt: attempt + 1, percent: lastReportedPercent });
+        await waitForOnlineBrief(signal);
+        await sleepWithSignal(computeUploadRetryDelay(attempt, 500, 8000), signal);
       }
     }
     throw lastErr || new Error(`Chunk ${idx} upload failed`);
@@ -625,21 +710,39 @@ export async function uploadFileWithChunks({
   const failed = results.find((result) => result.status === "rejected");
   if (failed) throw failed.reason;
 
-  const completeResp = await fetchFn(toUrl("/api/ui/attachments/upload/complete"), {
-    method: "POST",
-    signal,
-    body: JSON.stringify({
-      uploadId,
-      sessionId,
-      cwd,
-    }),
-  });
-  const completeData = await completeResp.json().catch(() => ({}));
-  if (!completeResp.ok || !completeData?.ok || !completeData?.attachment?.id) {
-    const err = new Error(completeData?.error || "Chunk upload complete failed");
-    err.statusCode = completeResp.status;
-    throw err;
+  let completeData = null;
+  let lastCompleteErr = null;
+  for (let attempt = 0; attempt <= 5; attempt += 1) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    try {
+      const completeResp = await fetchFn(toUrl("/api/ui/attachments/upload/complete"), {
+        method: "POST",
+        signal,
+        timeoutMs: completeTimeoutMs,
+        body: JSON.stringify({
+          uploadId,
+          sessionId,
+          cwd,
+        }),
+      });
+      const parsed = await completeResp.json().catch(() => ({}));
+      if (!completeResp.ok || !parsed?.ok || !parsed?.attachment?.id) {
+        const err = new Error(parsed?.error || "Chunk upload complete failed");
+        err.statusCode = completeResp.status;
+        if (isNonRetryableUploadStatus(completeResp.status)) err.noRetry = true;
+        throw err;
+      }
+      completeData = parsed;
+      break;
+    } catch (err) {
+      lastCompleteErr = err;
+      if (!isRetryableUploadError(err) || attempt >= 5) throw err;
+      onStatus?.({ state: "retrying", attempt: attempt + 1, percent: 99 });
+      await waitForOnlineBrief(signal);
+      await sleepWithSignal(computeUploadRetryDelay(attempt, 600, 6000), signal);
+    }
   }
+  if (!completeData) throw lastCompleteErr || new Error("Chunk upload complete failed");
   if (typeof onProgress === "function") {
     onProgress({ loaded: totalSize, total: totalSize, percent: 100, totalChunks });
   }
