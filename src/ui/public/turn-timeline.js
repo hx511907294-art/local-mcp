@@ -1002,7 +1002,17 @@ function classifyRunningToolStep(step, sessCopy, { UI_COPY, localizeToolMeta } =
 /**
  * Infer the current live running phase label from the last active timeline item.
  */
-export function resolveRunningPhaseInfo(detail, { UI_COPY, localizeToolMeta } = {}) {
+export const EXTERNAL_BOT_LONG_WAIT_MS = 20_000;
+
+export function formatExternalBotWaitDuration(elapsedMs) {
+  const totalSec = Math.max(1, Math.floor(Number(elapsedMs || 0) / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
+export function resolveRunningPhaseInfo(detail, { UI_COPY, localizeToolMeta, now = Date.now() } = {}) {
   if (!detail || detail.status !== "running") return null;
   const sessCopy = UI_COPY?.session || {};
   const roomsCopy = UI_COPY?.workbench?.rooms || {};
@@ -1025,6 +1035,43 @@ export function resolveRunningPhaseInfo(detail, { UI_COPY, localizeToolMeta } = 
   }
   const toolOpts = { UI_COPY, localizeToolMeta };
   const items = Array.isArray(detail.timeline) ? detail.timeline : [];
+  const isExternalBot = Boolean(detail.isExternalBot || detail.runtimeKind === "external");
+  if (isExternalBot) {
+    const pendingStatuses = new Set(["queued", "waking", "claimed", "running"]);
+    const pendingUserItem =
+      [...items]
+        .reverse()
+        .find((it) => it && it.kind === "user" && (pendingStatuses.has(String(it.deliveryStatus || "").toLowerCase()) || it._optimistic)) ||
+      null;
+    const startedAt =
+      Number(pendingUserItem?.createdAt || 0) ||
+      (pendingUserItem?.time ? Date.parse(pendingUserItem.time) : 0) ||
+      0;
+    const elapsedMs = startedAt > 0 ? Math.max(0, Number(now) - startedAt) : 0;
+    if (elapsedMs >= EXTERNAL_BOT_LONG_WAIT_MS) {
+      const elapsed = formatExternalBotWaitDuration(elapsedMs);
+      const isQueuedNotWoken = pendingUserItem?._deliveryNotice === "queued_not_woken";
+      const tpl = isQueuedNotWoken
+        ? roomsCopy.externalBotWaitingLongQueued ||
+          "Message is queued while retrying wake ({elapsed} elapsed). The reply will appear automatically"
+        : roomsCopy.externalBotWaitingLong ||
+          "External Bot is still working ({elapsed} elapsed). The reply will appear automatically, no refresh needed";
+      return {
+        phase: "external_waiting_long",
+        label: String(tpl).replace("{elapsed}", elapsed),
+        toolName: "",
+        toolDisplayName: "",
+        toolDescription: "",
+      };
+    }
+    return {
+      phase: "external_waiting",
+      label: roomsCopy.externalBotWaitingShort || sessCopy.runningWaiting || "Sent to external Bot, waiting for reply...",
+      toolName: "",
+      toolDisplayName: "",
+      toolDescription: "",
+    };
+  }
   if (items.length === 0) {
     return {
       phase: "waiting",
@@ -1395,13 +1442,16 @@ export function renderPendingAskCardMarkup(
   `;
 }
 
-export function renderTimelineRunningBarMarkup(detail, { UI_COPY, localizeToolMeta } = {}) {
-  const info = resolveRunningPhaseInfo(detail, { UI_COPY, localizeToolMeta });
+export function renderTimelineRunningBarMarkup(detail, { UI_COPY, localizeToolMeta, now } = {}) {
+  const info = resolveRunningPhaseInfo(detail, { UI_COPY, localizeToolMeta, ...(now !== undefined ? { now } : {}) });
   if (!info) return "";
   const toolDisplay = info.toolDisplayName || info.toolName;
   const toolTitle = info.toolDescription || info.toolName;
   const toolHtml = toolDisplay
     ? `<span class="timeline-running-tool" title="${esc(toolTitle)}">${esc(toolDisplay)}</span>`
     : "";
-  return `<div class="timeline-running-bar" role="status" aria-live="polite" data-phase="${esc(info.phase)}" data-tool="${esc(info.toolName)}" data-tool-display="${esc(toolDisplay)}"><span class="timeline-running-dot" aria-hidden="true"></span><span class="timeline-running-label">${esc(info.label)}</span>${toolHtml}</div>`;
+  const isExternalWait = info.phase === "external_waiting" || info.phase === "external_waiting_long";
+  const isLongWait = info.phase === "external_waiting_long";
+  const extraClass = isExternalWait ? ` is-external-wait${isLongWait ? " is-long-wait" : ""}` : "";
+  return `<div class="timeline-running-bar${extraClass}" role="status" aria-live="polite" data-phase="${esc(info.phase)}" data-tool="${esc(info.toolName)}" data-tool-display="${esc(toolDisplay)}"><span class="timeline-running-dot" aria-hidden="true"></span><span class="timeline-running-label">${esc(info.label)}</span>${toolHtml}</div>`;
 }

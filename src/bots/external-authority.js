@@ -7,9 +7,50 @@ import { DIRECT_MEMBER_ID, directRoomId, isDirectInboxTarget, isDirectRoomId } f
 
 // Private external-bot authority shared by enrollment and reference delivery.
 // Public room messages are projections and must never authorize callbacks.
-export function createExternalBotAuthority(privateStore, { now = () => Date.now() } = {}) {
+export function createExternalBotAuthority(
+  privateStore,
+  {
+    now = () => Date.now(),
+    maxWakeAttempts = 6,
+    wakeRetryBaseMs = 60_000,
+    wakeRetryMaxMs = 10 * 60_000,
+    unclaimedTtlMs = 30 * 60_000,
+    claimTimeoutMs = 15 * 60_000,
+    executionTtlMs = 30 * 60_000,
+  } = {}
+) {
   if (!privateStore?.db || typeof privateStore.verify !== "function" || typeof privateStore.seal !== "function" || typeof privateStore.unseal !== "function") {
     throw new Error("Verified private bot storage is required");
+  }
+  const effectiveMaxWakeAttempts = Math.max(1, Math.min(50, Math.floor(Number(maxWakeAttempts) || 6)));
+  const effectiveWakeRetryBaseMs = Math.max(10, Number(wakeRetryBaseMs) || 60_000);
+  const effectiveWakeRetryMaxMs = Math.max(effectiveWakeRetryBaseMs, Number(wakeRetryMaxMs) || 10 * 60_000);
+  const effectiveUnclaimedTtlMs = Math.max(50, Number(unclaimedTtlMs) || 30 * 60_000);
+  const effectiveClaimTimeoutMs = Math.max(50, Number(claimTimeoutMs) || 15 * 60_000);
+  const effectiveExecutionTtlMs = Math.max(effectiveClaimTimeoutMs, Number(executionTtlMs) || 30 * 60_000);
+  const inboxListeners = new Set();
+  function onInboxEvent(listener) {
+    if (typeof listener !== "function") return () => {};
+    inboxListeners.add(listener);
+    return () => { inboxListeners.delete(listener); };
+  }
+  function hasInboxListeners() {
+    return inboxListeners.size > 0;
+  }
+  function emitInboxEvent(event) {
+    if (!event || inboxListeners.size === 0) return;
+    const payload = {
+      type: "external_bot_inbox_updated",
+      botId: String(event.botId || ""),
+      deliveryId: String(event.deliveryId || ""),
+      status: String(event.status || ""),
+      channel: event.channel === "room" ? "room" : "direct",
+      ...(event.reason ? { reason: String(event.reason) } : {}),
+      updatedAt: Number(event.updatedAt || now()),
+    };
+    for (const listener of Array.from(inboxListeners)) {
+      try { listener(payload); } catch {}
+    }
   }
   const { db } = privateStore;
   const verify = () => privateStore.verify();
@@ -114,6 +155,8 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
   if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "claim_key_hash")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN claim_key_hash TEXT NOT NULL DEFAULT ''");
   if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "display_content_sealed")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN display_content_sealed TEXT NOT NULL DEFAULT ''");
   if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "display_content_hash")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN display_content_hash TEXT NOT NULL DEFAULT ''");
+  if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "wake_attempts")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN wake_attempts INTEGER NOT NULL DEFAULT 0");
+  if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "failure_reason")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN failure_reason TEXT NOT NULL DEFAULT ''");
   if (!db.prepare("PRAGMA table_info(ext_bot_binding)").all().some((column) => column.name === "wake_secret_sealed")) db.exec("ALTER TABLE ext_bot_binding ADD COLUMN wake_secret_sealed TEXT NOT NULL DEFAULT ''");
   if (!db.prepare("PRAGMA table_info(ext_bot_wake_attempts)").all().some((column) => column.name === "error")) db.exec("ALTER TABLE ext_bot_wake_attempts ADD COLUMN error TEXT NOT NULL DEFAULT ''");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_ext_bot_claim_key ON ext_bot_inbox(bot_id,claim_key_hash) WHERE claim_key_hash != ''");
@@ -203,6 +246,7 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     });
   }
   function latestInboxStates() {
+    reapExpiredInbox();
     verify();
     const map = new Map();
     for (const row of db.prepare("SELECT bot_id,state,updated_at FROM ext_bot_inbox ORDER BY updated_at DESC,rowid DESC").all()) {
@@ -371,17 +415,32 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     return authorizedHash(botId, credentialHash, scope);
   }
   function heartbeatBot(botId, credentialHash, deliveryId = "", isCurrentMember = null) {
-    return transaction(() => {
+    if (deliveryId) reapExpiredInbox({ botId, deliveryId });
+    let emitted = null;
+    const outcome = transaction(() => {
       if (!authorizedHash(botId, credentialHash, "bot_heartbeat")) throw new Error("Bot heartbeat is not authorized");
+      const time = now();
       if (deliveryId) {
         const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
-        if (!row || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_inbox_claim") || !roomMemberExists({ botId, roomId: row.room_id, memberId: row.member_id }, isCurrentMember) || !["claimed", "running"].includes(row.state)) throw new Error("Inbox heartbeat is not authorized");
-        db.prepare("UPDATE ext_bot_inbox SET state='running',updated_at=? WHERE bot_id=? AND delivery_id=? AND state='claimed'").run(now(), botId, deliveryId);
+        if (!row || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_inbox_claim") || !roomMemberExists({ botId, roomId: row.room_id, memberId: row.member_id }, isCurrentMember)) {
+          throw new Error("Inbox heartbeat is not authorized");
+        }
+        if (row.state === "timed_out") {
+          db.prepare("INSERT INTO ext_bot_permissions (bot_id,scopes_json,heartbeat_at) VALUES (?,?,?) ON CONFLICT(bot_id) DO UPDATE SET heartbeat_at=excluded.heartbeat_at").run(botId, JSON.stringify(BOT_LIFECYCLE_TOOLS), time);
+          return { ok: false, expired: true, deliveryId, status: "timed_out", code: "INBOX_DELIVERY_TIMED_OUT", heartbeatAt: time };
+        }
+        if (!["claimed", "running"].includes(row.state)) throw new Error("Inbox heartbeat is not authorized");
+        const prevState = row.state;
+        db.prepare("UPDATE ext_bot_inbox SET state='running',updated_at=? WHERE bot_id=? AND delivery_id=? AND state IN ('claimed','running')").run(time, botId, deliveryId);
+        if (prevState === "claimed") {
+          emitted = { botId, deliveryId, status: "running", channel: isDirectRoomId(row.room_id, botId) ? "direct" : "room", updatedAt: time };
+        }
       }
-      const time = now();
       db.prepare("INSERT INTO ext_bot_permissions (bot_id,scopes_json,heartbeat_at) VALUES (?,?,?) ON CONFLICT(bot_id) DO UPDATE SET heartbeat_at=excluded.heartbeat_at").run(botId, JSON.stringify(BOT_LIFECYCLE_TOOLS), time);
       return { ok: true, heartbeatAt: time };
     });
+    if (emitted) emitInboxEvent(emitted);
+    return outcome;
   }
   function startChallenge(botId) {
     if (!validBotId(botId)) throw new Error("Invalid external bot identity");
@@ -616,13 +675,85 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     if (!Array.isArray(settings)) throw new Error("Invalid private wake settings");
     return settings;
   }
+  function wakeRetryDelayMs(attempts, overrideBaseMs = null) {
+    const base = overrideBaseMs !== null && overrideBaseMs !== undefined
+      ? Math.max(10, Number(overrideBaseMs) || effectiveWakeRetryBaseMs)
+      : effectiveWakeRetryBaseMs;
+    const exp = Math.min(Math.max(0, Number(attempts || 0) - 1), 10);
+    return Math.min(effectiveWakeRetryMaxMs, base * (2 ** exp));
+  }
+  function evaluateInboxExpiry(row, currentTime) {
+    if (!row) return null;
+    const state = String(row.state || "");
+    const createdAt = Number(row.created_at || 0);
+    const updatedAt = Number(row.updated_at || createdAt);
+    const wakeAttempts = Number(row.wake_attempts || 0);
+    if (state === "claimed" || state === "running") {
+      if (currentTime - updatedAt >= effectiveClaimTimeoutMs) {
+        return { nextState: "timed_out", reason: "claim_timeout" };
+      }
+      if (currentTime - createdAt >= effectiveExecutionTtlMs) {
+        return { nextState: "timed_out", reason: "execution_timeout" };
+      }
+      return null;
+    }
+    if (state === "queued" || state === "waking") {
+      if (currentTime - createdAt >= effectiveUnclaimedTtlMs) {
+        return { nextState: "timed_out", reason: "queue_timeout" };
+      }
+      if (wakeAttempts >= effectiveMaxWakeAttempts) {
+        return { nextState: "failed", reason: "wake_exhausted" };
+      }
+    }
+    return null;
+  }
+  function reapExpiredInbox({ botId = "", deliveryId = "" } = {}) {
+    verify();
+    const t = now();
+    let sql = "SELECT bot_id,delivery_id,room_id,state,wake_attempts,created_at,updated_at FROM ext_bot_inbox WHERE state IN ('queued','waking','claimed','running')";
+    const params = [];
+    if (botId) { sql += " AND bot_id=?"; params.push(botId); }
+    if (deliveryId) { sql += " AND delivery_id=?"; params.push(deliveryId); }
+    const rows = db.prepare(sql).all(...params);
+    const due = [];
+    for (const row of rows) {
+      const decision = evaluateInboxExpiry(row, t);
+      if (decision) due.push({ row, decision });
+    }
+    if (!due.length) return [];
+    const transitioned = transaction(() => {
+      const commitTime = now();
+      const updated = [];
+      for (const { row } of due) {
+        const fresh = db.prepare("SELECT bot_id,delivery_id,room_id,state,wake_attempts,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(row.bot_id, row.delivery_id);
+        const decision = evaluateInboxExpiry(fresh, commitTime);
+        if (!decision) continue;
+        const changes = db.prepare("UPDATE ext_bot_inbox SET state=?,failure_reason=?,updated_at=? WHERE bot_id=? AND delivery_id=? AND state=?")
+          .run(decision.nextState, decision.reason, commitTime, fresh.bot_id, fresh.delivery_id, fresh.state).changes;
+        if (changes === 1) {
+          updated.push({
+            botId: fresh.bot_id,
+            deliveryId: fresh.delivery_id,
+            status: decision.nextState,
+            reason: decision.reason,
+            channel: isDirectRoomId(fresh.room_id, fresh.bot_id) ? "direct" : "room",
+            updatedAt: commitTime,
+          });
+        }
+      }
+      return updated;
+    });
+    for (const item of transitioned) emitInboxEvent(item);
+    return transitioned;
+  }
   function countSignal(token, isCurrentMember = null) {
     if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) { verify(); return null; }
     return readTransaction(() => {
+      const t = now();
       const row = db.prepare("SELECT s.bot_id,s.signal_hash FROM ext_bot_wake_settings s JOIN ext_bot_identity i ON i.bot_id=s.bot_id WHERE s.signal_hash=? AND i.enabled=1").get(digest(token));
       if (!row || !sameDigest(row.signal_hash, digest(token))) return null;
       return db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND state IN ('queued','waking')").all(row.bot_id)
-        .filter((item) => inboxAuthority(item) && roomMemberExists({ botId: row.bot_id, roomId: item.room_id, memberId: item.member_id }, isCurrentMember)).length;
+        .filter((item) => !evaluateInboxExpiry(item, t) && inboxAuthority(item) && roomMemberExists({ botId: row.bot_id, roomId: item.room_id, memberId: item.member_id }, isCurrentMember)).length;
     });
   }
   function queueInbox({ botId, deliveryId, roomId, memberId, content, displayContent = undefined }) {
@@ -639,7 +770,8 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     const displayHash = hasDisplay ? digest(displayContent) : "";
     const displaySealed = hasDisplay ? privateStore.seal(displayContent) : "";
     if (hasDisplay && (!displaySealed || displaySealed === displayContent)) throw new Error("Private delivery sealing failed");
-    return transaction(() => {
+    let emitted = null;
+    const outcome = transaction(() => {
       const existing = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
       if (existing) {
         if (existing.room_id !== roomId || existing.member_id !== memberId || existing.content_hash !== contentHash) throw new Error("Inbox delivery id conflict");
@@ -655,8 +787,11 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       const time = now();
       db.prepare(`INSERT INTO ext_bot_inbox (bot_id,delivery_id,room_id,member_id,content_hash,content_sealed,display_content_hash,display_content_sealed,state,identity_revision,member_revision,callback_hash,created_at,updated_at)
         VALUES (?,?,?,?,?,?,?,?, 'queued',?,?,?,?,?)`).run(botId, deliveryId, roomId, memberId, contentHash, sealed, displayHash, displaySealed, current.revision, current.member_revision, current.callback_hash, time, time);
+      emitted = { botId, deliveryId, status: "queued", channel: isDirectRoomId(roomId, botId) ? "direct" : "room", updatedAt: time };
       return { inserted: true, state: "queued", deliveryId };
     });
+    if (emitted) emitInboxEvent(emitted);
+    return outcome;
   }
   function beginInboxWake(botId, deliveryId, transport) {
     if (!["webhook", "email", "signal_poll"].includes(transport)) throw new Error("Invalid wake transport");
@@ -690,25 +825,43 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     });
   }
   function requeueInboxWake(botId, deliveryId) {
-    return transaction(() => {
+    let emitted = null;
+    const nextState = transaction(() => {
       const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
       if (!row || !inboxAuthority(row)) throw new Error("Inbox delivery is not authorized");
       if (row.state === "waking") {
-        db.prepare("UPDATE ext_bot_inbox SET state='queued',updated_at=? WHERE bot_id=? AND delivery_id=? AND state='waking'").run(now(), botId, deliveryId);
+        const time = now();
+        const nextAttempts = Number(row.wake_attempts || 0) + 1;
+        if (nextAttempts >= effectiveMaxWakeAttempts) {
+          db.prepare("UPDATE ext_bot_inbox SET state='failed',wake_attempts=?,failure_reason='wake_exhausted',updated_at=? WHERE bot_id=? AND delivery_id=? AND state='waking'")
+            .run(nextAttempts, time, botId, deliveryId);
+          emitted = { botId, deliveryId, status: "failed", reason: "wake_exhausted", channel: isDirectRoomId(row.room_id, botId) ? "direct" : "room", updatedAt: time };
+          return "failed";
+        }
+        db.prepare("UPDATE ext_bot_inbox SET state='queued',wake_attempts=?,updated_at=? WHERE bot_id=? AND delivery_id=? AND state='waking'")
+          .run(nextAttempts, time, botId, deliveryId);
+        emitted = { botId, deliveryId, status: "queued", channel: isDirectRoomId(row.room_id, botId) ? "direct" : "room", updatedAt: time };
         return "queued";
       }
       return row.state;
     });
+    if (emitted) emitInboxEvent(emitted);
+    return nextState;
   }
-  function dueInboxWakes(isCurrentMember = null, retryAfterMs = 60000) {
+  function dueInboxWakes(isCurrentMember = null, retryAfterMs = null) {
+    reapExpiredInbox();
     return readTransaction(() => {
-      const cutoff = now() - Math.max(30000, Number(retryAfterMs) || 60000);
+      const t = now();
       const rows = db.prepare(`SELECT i.* FROM ext_bot_inbox i
-        WHERE i.updated_at<=? AND (i.state='queued' OR (i.state='waking' AND
+        WHERE (i.state='queued' OR (i.state='waking' AND
           COALESCE((SELECT a.status FROM ext_bot_wake_attempts a WHERE a.bot_id=i.bot_id AND a.delivery_id=i.delivery_id ORDER BY a.id DESC LIMIT 1),'started') IN ('started','failed')))
-        ORDER BY i.updated_at`).iterate(cutoff);
+        ORDER BY i.updated_at`).iterate();
       const deliveries = [];
       for (const row of rows) {
+        if (Number(row.wake_attempts || 0) >= effectiveMaxWakeAttempts) continue;
+        if (evaluateInboxExpiry(row, t)) continue;
+        const delay = wakeRetryDelayMs(row.wake_attempts, retryAfterMs);
+        if (t - Number(row.updated_at || 0) < delay) continue;
         if (!inboxAuthority(row) || !roomMemberExists({ botId: row.bot_id, roomId: row.room_id, memberId: row.member_id }, isCurrentMember)) continue;
         const content = privateStore.unseal(row.content_sealed);
         if (digest(content) !== row.content_hash) throw new Error("Inbox delivery integrity failure");
@@ -720,7 +873,9 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
   }
   function claimInboxHash(botId, credentialHash, deliveryId = "", isCurrentMember = null, claimId = "") {
     if (claimId && !/^[a-zA-Z0-9_-]{1,128}$/.test(claimId)) throw new Error("Invalid claim id");
-    return transaction(() => {
+    reapExpiredInbox({ botId, ...(deliveryId ? { deliveryId } : {}) });
+    let emitted = null;
+    const outcome = transaction(() => {
       if (!authorizedHash(botId, credentialHash, "bot_inbox_claim")) throw new Error("Inbox claim is not authorized");
       const valid = (candidate) => inboxAuthority(candidate) && roomMemberExists({ botId, roomId: candidate.room_id, memberId: candidate.member_id }, isCurrentMember);
       const claimHash = claimId ? digest(claimId) : "";
@@ -740,19 +895,33 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       if (!["queued", "waking"].includes(row.state)) return null;
       const content = privateStore.unseal(row.content_sealed);
       if (digest(content) !== row.content_hash) throw new Error("Inbox delivery integrity failure");
-      const changed = db.prepare("UPDATE ext_bot_inbox SET state='claimed',claim_key_hash=?,updated_at=? WHERE bot_id=? AND delivery_id=? AND state IN ('queued','waking')").run(claimHash, now(), botId, row.delivery_id).changes;
+      const time = now();
+      const changed = db.prepare("UPDATE ext_bot_inbox SET state='claimed',claim_key_hash=?,updated_at=? WHERE bot_id=? AND delivery_id=? AND state IN ('queued','waking')").run(claimHash, time, botId, row.delivery_id).changes;
+      if (changed) {
+        emitted = { botId, deliveryId: row.delivery_id, status: "claimed", channel: isDirectRoomId(row.room_id, botId) ? "direct" : "room", updatedAt: time };
+      }
       return changed ? { deliveryId: row.delivery_id, roomId: row.room_id, content } : null;
     });
+    if (emitted) emitInboxEvent(emitted);
+    return outcome;
   }
   function claimInbox(botId, credential, deliveryId) { return claimInboxHash(botId, digest(String(credential || "")), deliveryId); }
   function advanceInboxHash(botId, credentialHash, deliveryId, from, to) {
     const transitions = { claimed: ["running", "failed"], running: ["done", "failed"] };
     if (!transitions[from]?.includes(to)) throw new Error("Invalid inbox transition");
-    return transaction(() => {
+    let emitted = null;
+    const changed = transaction(() => {
       const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
       if (!row || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_reply")) throw new Error("Inbox transition is not authorized");
-      return db.prepare("UPDATE ext_bot_inbox SET state=?,updated_at=? WHERE bot_id=? AND delivery_id=? AND state=?").run(to, now(), botId, deliveryId, from).changes === 1;
+      const time = now();
+      const ok = db.prepare("UPDATE ext_bot_inbox SET state=?,updated_at=? WHERE bot_id=? AND delivery_id=? AND state=?").run(to, time, botId, deliveryId, from).changes === 1;
+      if (ok) {
+        emitted = { botId, deliveryId, status: to, channel: isDirectRoomId(row.room_id, botId) ? "direct" : "room", updatedAt: time };
+      }
+      return ok;
     });
+    if (emitted) emitInboxEvent(emitted);
+    return changed;
   }
   function advanceInbox(botId, credential, deliveryId, from, to) { return advanceInboxHash(botId, digest(String(credential || "")), deliveryId, from, to); }
   function prepareInboxReply(botId, credentialHash, deliveryId, content, finalState, isCurrentMember = null) {
@@ -775,6 +944,11 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
           );
         }
         return { roomId: row.room_id, memberId: row.member_id, content: privateStore.unseal(previous.content_sealed), projected: alreadyProjected };
+      }
+      if (row.state === "timed_out") {
+        const err = new Error("Inbox delivery has timed out");
+        err.code = "INBOX_DELIVERY_TIMED_OUT";
+        throw err;
       }
       if (!["claimed", "running"].includes(row.state)) throw new Error("Inbox delivery is not running");
       db.prepare("UPDATE ext_bot_inbox SET state='running',updated_at=? WHERE bot_id=? AND delivery_id=? AND state='claimed'").run(now(), botId, deliveryId);
@@ -832,7 +1006,8 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     });
   }
   function finishInboxReply(botId, credentialHash, deliveryId, isCurrentMember = null) {
-    return transaction(() => {
+    let emitted = null;
+    const finished = transaction(() => {
       const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
       const reply = db.prepare("SELECT * FROM ext_bot_inbox_replies WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
       if (!row || !reply || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_reply") || !roomMemberExists({ botId, roomId: row.room_id, memberId: row.member_id }, isCurrentMember)) throw new Error("Inbox reply is not authorized");
@@ -844,20 +1019,27 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
           db.prepare("SELECT 1 FROM ui_db.collab_room_message_tombstones WHERE room_id=? AND client_msg_id=?").get(row.room_id, clientMsgId);
         if (!present) throw new Error("External bot reply has not been projected");
       }
+      const time = now();
+      const failureReason = reply.final_state === "failed" ? (row.failure_reason || "bot_failed") : "";
       db.prepare("UPDATE ext_bot_inbox_replies SET projected=1 WHERE bot_id=? AND delivery_id=?").run(botId, deliveryId);
-      db.prepare("UPDATE ext_bot_inbox SET state=?,updated_at=? WHERE bot_id=? AND delivery_id=?").run(reply.final_state, now(), botId, deliveryId);
+      db.prepare("UPDATE ext_bot_inbox SET state=?,failure_reason=?,updated_at=? WHERE bot_id=? AND delivery_id=?").run(reply.final_state, failureReason, time, botId, deliveryId);
+      emitted = { botId, deliveryId, status: reply.final_state, reason: "bot_reply", channel: isDirectRoomId(row.room_id, botId) ? "direct" : "room", updatedAt: time };
       return true;
     });
+    if (emitted) emitInboxEvent(emitted);
+    return finished;
   }
   function pendingInboxCount(botId, isCurrentMember = null) {
     return readTransaction(() => {
+      const t = now();
       return db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND state IN ('queued','waking')").all(botId)
-        .filter((row) => inboxAuthority(row) && roomMemberExists({ botId, roomId: row.room_id, memberId: row.member_id }, isCurrentMember)).length;
+        .filter((row) => !evaluateInboxExpiry(row, t) && inboxAuthority(row) && roomMemberExists({ botId, roomId: row.room_id, memberId: row.member_id }, isCurrentMember)).length;
     });
   }
   function inboxStatus(botId, deliveryId) {
+    reapExpiredInbox({ botId, deliveryId });
     verify();
-    const row = db.prepare("SELECT room_id,member_id,state,content_sealed,content_hash,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+    const row = db.prepare("SELECT room_id,member_id,state,content_sealed,content_hash,wake_attempts,failure_reason,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
     if (!row) return null;
     const attempts = db.prepare("SELECT transport,status,error,created_at,updated_at FROM ext_bot_wake_attempts WHERE bot_id=? AND delivery_id=? ORDER BY id").all(botId, deliveryId)
       .map((item) => ({ transport: item.transport, status: item.status, created_at: item.created_at, updated_at: item.updated_at, ...(item.error ? { error: item.error } : {}) }));
@@ -879,6 +1061,8 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       content,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
+      wakeAttempts: Number(row.wake_attempts || 0),
+      ...(row.failure_reason ? { failureReason: row.failure_reason } : {}),
       attempts,
       ...(reply ? { reply: replyContent, replyStatus: reply.final_state } : {}),
     };
@@ -892,11 +1076,12 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     return { botId: direct.bot_id, deliveryId: direct.delivery_id, roomId: direct.room_id, status: direct.state };
   }
   function listDirectInbox(botId, { limit = 50, stripContext = null } = {}) {
-    verify();
     if (!validBotId(botId)) throw new Error("Invalid external bot identity");
+    reapExpiredInbox({ botId });
+    verify();
     const cap = Math.max(1, Math.min(100, Number(limit) || 50));
     const roomId = directRoomId(botId);
-    return db.prepare("SELECT delivery_id,state,content_sealed,content_hash,display_content_sealed,display_content_hash,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND room_id=? ORDER BY created_at,delivery_id LIMIT ?").all(botId, roomId, cap).map((row) => {
+    return db.prepare("SELECT delivery_id,state,content_sealed,content_hash,display_content_sealed,display_content_hash,wake_attempts,failure_reason,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND room_id=? ORDER BY created_at,delivery_id LIMIT ?").all(botId, roomId, cap).map((row) => {
       const content = privateStore.unseal(row.content_sealed);
       if (digest(content) !== row.content_hash) throw new Error("Inbox delivery integrity failure");
       let visibleContent = content;
@@ -922,6 +1107,8 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
         content: visibleContent,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
+        ...(Number(row.wake_attempts || 0) > 0 ? { wakeAttempts: Number(row.wake_attempts) } : {}),
+        ...(row.failure_reason ? { failureReason: row.failure_reason } : {}),
         ...(lastAttempt?.status ? { wakeStatus: lastAttempt.status } : {}),
         ...(reply ? { reply: replyContent, replyStatus: reply.final_state } : {}),
       };
@@ -1105,5 +1292,5 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     if (!previouslyProjected) markProjected(botId, eventId);
     return { projected: true, deduplicated: previouslyProjected };
   }
-  return { verify, bindRoomDb, transaction, createIdentity, setEnabled, publicStatus, listIdentities, latestInboxStates, setAgentGrant, reserveRequest, reserveCreationFingerprint, findRequest, findOwnerRequestByBot, issueEnrollment, bindEnrollment, bindSimpleEnrollment, canEnroll, enrollmentPhase, authenticate, resolveBotToken, setBotScopes, getBotScopes, isScopeAuthorized, heartbeatBot, startChallenge, completeChallenge, dueChallenges, privateBinding, revoke, setMember, member, ensureDirectMember, ensureSigningSecret, wakeSigningSecret, startHumanChain, reserveDelivery, transitionDelivery, getDelivery, validateWakeSettings, setWakeSettings, wakeSettings, countSignal, queueInbox, beginInboxWake, finishInboxWake, requeueInboxWake, dueInboxWakes, claimInbox, claimInboxHash, advanceInbox, advanceInboxHash, prepareInboxReply, projectInboxReply, finishInboxReply, pendingInboxCount, inboxStatus, findInboxDelivery, listDirectInbox, getRatePolicy, setRatePolicy, recordEvent, eventStatus, pendingEvents, pendingRoutes, claimRoute, routeAuthorityState, finishRoute, eventsForReconcile, projectEvent };
+  return { verify, bindRoomDb, transaction, onInboxEvent, hasInboxListeners, reapExpiredInbox, inboxPolicy: { maxWakeAttempts: effectiveMaxWakeAttempts, wakeRetryBaseMs: effectiveWakeRetryBaseMs, wakeRetryMaxMs: effectiveWakeRetryMaxMs, unclaimedTtlMs: effectiveUnclaimedTtlMs, claimTimeoutMs: effectiveClaimTimeoutMs, executionTtlMs: effectiveExecutionTtlMs }, createIdentity, setEnabled, publicStatus, listIdentities, latestInboxStates, setAgentGrant, reserveRequest, reserveCreationFingerprint, findRequest, findOwnerRequestByBot, issueEnrollment, bindEnrollment, bindSimpleEnrollment, canEnroll, enrollmentPhase, authenticate, resolveBotToken, setBotScopes, getBotScopes, isScopeAuthorized, heartbeatBot, startChallenge, completeChallenge, dueChallenges, privateBinding, revoke, setMember, member, ensureDirectMember, ensureSigningSecret, wakeSigningSecret, startHumanChain, reserveDelivery, transitionDelivery, getDelivery, validateWakeSettings, setWakeSettings, wakeSettings, countSignal, queueInbox, beginInboxWake, finishInboxWake, requeueInboxWake, dueInboxWakes, claimInbox, claimInboxHash, advanceInbox, advanceInboxHash, prepareInboxReply, projectInboxReply, finishInboxReply, pendingInboxCount, inboxStatus, findInboxDelivery, listDirectInbox, getRatePolicy, setRatePolicy, recordEvent, eventStatus, pendingEvents, pendingRoutes, claimRoute, routeAuthorityState, finishRoute, eventsForReconcile, projectEvent };
 }

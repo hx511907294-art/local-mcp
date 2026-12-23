@@ -372,7 +372,41 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
       }), true, "details overflow");
       await modal.locator('[data-action="close-modals"]').first().click();
     }
+    phase("live-direct-chat-reply");
     await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="messages"]').first().evaluate((button) => button.click());
+    await page.locator(`[data-bot-pin-row="1"][data-action="chat-bot"][data-bot-id="${registration.botId}"]`).first().click();
+    await page.locator("#composer-input").waitFor({ timeout: 10000 });
+    await page.locator("#composer-input").fill("Live SSE reply check");
+    await page.locator('#composer-action-group button[type="submit"]').click();
+    await page.locator(".turn-user-bubble").getByText("Live SSE reply check").waitFor({ timeout: 10000 });
+    await page.locator(".timeline-running-bar.is-external-wait").waitFor({ timeout: 10000 });
+    // User types a follow-up draft while waiting; live reply push must not clobber draft or focus
+    await page.locator("#composer-input").focus();
+    await page.locator("#composer-input").fill("unsent draft stays intact");
+    const callBotMcp = async (name, args) => {
+      const response = await fetch(`${origin}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${botToken}`, "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      assert.equal(response.status, 200, `bot MCP ${name} failed`);
+      return (await response.json()).result;
+    };
+    const claimed = await callBotMcp("bot_inbox_claim", { claimId: "real-ui-live-1" });
+    const liveDeliveryId = claimed?.structuredContent?.delivery?.deliveryId;
+    assert.ok(liveDeliveryId, "external bot did not claim UI direct message");
+    await callBotMcp("bot_heartbeat", { deliveryId: liveDeliveryId });
+    await callBotMcp("bot_reply", { deliveryId: liveDeliveryId, content: "Instant live reply via SSE", status: "done" });
+    await page.locator(".turn-assistant").getByText("Instant live reply via SSE").waitFor({ timeout: 10000 });
+    assert.equal(await page.locator("#composer-input").inputValue(), "unsent draft stays intact", "live reply must not clobber composer draft");
+    assert.equal(await page.locator(".timeline-running-bar").count(), 0, "waiting bar must disappear after live reply");
+    for (const [width, height] of [[375, 812], [1440, 900]]) {
+      await page.setViewportSize({ width, height });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, `chat overflow at ${width}x${height}`);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
     await page.locator('[data-action="open-bot-manager"]').first().click();
     phase("reset-poll-revoke");
     await page.locator('#bot-manager-modal [data-action="open-external-bot-details"]').waitFor();

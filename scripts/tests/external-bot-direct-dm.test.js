@@ -249,3 +249,206 @@ test("direct messages reach an external bot and return its reply while rooms sta
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("external bot inbox lifecycle pushes non-sensitive SSE events and handles late bot_reply gracefully after timeout", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "localmcp-external-sse-"));
+  const db = new DatabaseSync(":memory:");
+  const privateStore = { db, verify() {}, seal: (v) => `sealed:${Buffer.from(v).toString("base64")}`, unseal: (v) => Buffer.from(v.slice(7), "base64").toString() };
+  let nowMs = 3_000_000;
+  const authority = createExternalBotAuthority(privateStore, {
+    now: () => nowMs,
+    claimTimeoutMs: 2_000,
+    executionTtlMs: 4_000,
+  });
+  let router;
+  let api;
+  let registry;
+  const sseAbort = new AbortController();
+  const sseEvents = [];
+  let sseRaw = "";
+  try {
+    const config = createRuntimeConfig({
+      cwd: root,
+      env: {
+        HOME: root,
+        USERPROFILE: root,
+        LOCALMCP_RUNTIME_DIR: root,
+        SECRET_KEY: "sse-secret",
+        ALLOW_AGENTS: "1",
+        LOCALMCP_INSTANCE_ID: "external-sse",
+        LOCAL_MCP_DATA_DIR: path.join(root, "bots-data"),
+        SENSITIVE_PATH_GUARD: "0",
+      },
+    });
+    config.state.publicMcpUrl = "https://localmcp.example/mcp";
+    const auth = createAuthService({ config });
+    const audit = createAuditLogger({ auditDir: config.state.auditDir });
+    router = createUiRouter({
+      config,
+      auth,
+      audit,
+      agentHub: {
+        store: { getTask: () => null, onTaskUpdate: () => () => {} },
+        getOrUpdateResult: async () => { throw new Error("not local"); },
+        dispatchTask: async () => { throw new Error("not local"); },
+        notifyOrInbox: async () => { throw new Error("not local"); },
+      },
+      homeDir: root,
+      dbPath: ":memory:",
+      botDataDir: path.join(root, "bots-data"),
+      enableRoomScheduleTimer: false,
+      getExternalAuthority: async () => authority,
+    });
+    registry = createToolRegistry({
+      config,
+      auth,
+      audit,
+      agentHub: {
+        store: { getTask: () => null },
+        listAgents: async () => ({ ok: true, registered: [], discoveredSessions: [] }),
+      },
+      getBotStore: async () => router.getBotStore(),
+      getExternalAuthority: async () => authority,
+      getExternalBotAdapter: () => router.getExternalBotAdapter(),
+      ensureRoomService: async () => router.roomService,
+      projectBotReply: async (reply) => router.roomService.projectExternalBotReply(reply),
+      broadcastEvent: (ev) => router.broadcastEvent(ev),
+    });
+    api = http.createServer((req, res) => { void (async () => {
+      const url = new URL(req.url, "http://localhost");
+      if (url.pathname === "/mcp") {
+        const authentication = await authenticateExternalBotBearer(auth.extractBearerToken(req), async () => authority);
+        if (!authentication.authContext) { res.writeHead(401).end(); return; }
+        const body = await readRpcBody(req);
+        if (await handleClassicStatelessRpc(req, res, body, registry, authentication.authContext, config.state, auth)) return;
+        res.writeHead(400).end();
+        return;
+      }
+      await router.handle(req, res, url);
+    })().catch(() => { try { res.writeHead(500).end(); } catch {} }); });
+    await listenIsolated(api);
+    const base = `http://127.0.0.1:${api.address().port}`;
+    const owner = { "x-secret-key": "sse-secret", "content-type": "application/json" };
+
+    const createdRes = await fetch(`${base}/api/ui/bots/external/enrollments`, {
+      method: "POST",
+      headers: owner,
+      body: JSON.stringify({ requestId: "sse-bot-1", name: "SseBot", transports: [{ type: "signal_poll" }] }),
+    });
+    assert.equal(createdRes.status, 201);
+    const created = await createdRes.json();
+    const reg = JSON.parse(created.guide.split("\n").find((line) => line.startsWith("{")));
+    const paired = await (await fetch(`${base}/api/external-bots/enroll`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(reg),
+    })).json();
+
+    // Subscribe to UI SSE stream
+    const sseRes = await fetch(`${base}/api/ui/stream?clientId=test_ext_sse`, {
+      headers: { "x-secret-key": "sse-secret" },
+      signal: sseAbort.signal,
+    });
+    assert.equal(sseRes.status, 200);
+    const reader = sseRes.body.getReader();
+    const decoder = new TextDecoder();
+    let sseBuf = "";
+    const pump = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const chunk = decoder.decode(value, { stream: true });
+          sseRaw += chunk;
+          sseBuf += chunk;
+          let idx;
+          while ((idx = sseBuf.indexOf("\n\n")) !== -1) {
+            const frame = sseBuf.slice(0, idx);
+            sseBuf = sseBuf.slice(idx + 2);
+            const dataLine = frame.split(/\r?\n/).find((l) => l.startsWith("data: "));
+            if (dataLine) {
+              try { sseEvents.push(JSON.parse(dataLine.slice(6))); } catch {}
+            }
+          }
+        }
+      } catch {}
+    })();
+
+    const waitForEvent = async (pred, label) => {
+      for (let i = 0; i < 40; i += 1) {
+        const hit = sseEvents.find(pred);
+        if (hit) return hit;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error(`Timed out waiting for SSE event: ${label}`);
+    };
+    await waitForEvent((ev) => ev.type === "connected", "connected");
+
+    const callMcp = async (name, args) => {
+      const response = await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${paired.callbackToken}`, "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      return (await response.json()).result;
+    };
+
+    // 1) Normal lifecycle: queued -> claimed -> running -> done (bot_reply)
+    const sendRes = await fetch(`${base}/api/ui/bots/${created.bot.botId}/messages`, {
+      method: "POST",
+      headers: owner,
+      body: JSON.stringify({ content: "SECRET_USER_PROMPT_BODY", deliveryId: "sse_dm_1" }),
+    });
+    assert.equal(sendRes.status, 200);
+    await waitForEvent((ev) => ev.type === "external_bot_inbox_updated" && ev.deliveryId === "sse_dm_1" && ev.status === "queued", "queued");
+
+    await callMcp("bot_inbox_claim", { deliveryId: "sse_dm_1", claimId: "sse_c_1" });
+    await waitForEvent((ev) => ev.type === "external_bot_inbox_updated" && ev.deliveryId === "sse_dm_1" && ev.status === "claimed", "claimed");
+
+    await callMcp("bot_heartbeat", { deliveryId: "sse_dm_1" });
+    await waitForEvent((ev) => ev.type === "external_bot_inbox_updated" && ev.deliveryId === "sse_dm_1" && ev.status === "running", "running");
+
+    await callMcp("bot_reply", { deliveryId: "sse_dm_1", content: "SECRET_BOT_REPLY_TEXT", status: "done" });
+    const doneEv = await waitForEvent((ev) => ev.type === "external_bot_inbox_updated" && ev.deliveryId === "sse_dm_1" && ev.status === "done", "done");
+    assert.equal(doneEv.botId, created.bot.botId);
+    assert.equal(doneEv.reason, "bot_reply");
+
+    // 2) Timeout convergence emits SSE timed_out and late bot_reply returns structured non-crashing response
+    await fetch(`${base}/api/ui/bots/${created.bot.botId}/messages`, {
+      method: "POST",
+      headers: owner,
+      body: JSON.stringify({ content: "will timeout", deliveryId: "sse_dm_2" }),
+    });
+    await callMcp("bot_inbox_claim", { deliveryId: "sse_dm_2", claimId: "sse_c_2" });
+    nowMs += 2_500;
+    const listAfterTimeout = await (await fetch(`${base}/api/ui/bots/${created.bot.botId}/messages`, { headers: owner })).json();
+    const timedOutRow = listAfterTimeout.messages.find((m) => m.deliveryId === "sse_dm_2");
+    assert.equal(timedOutRow?.status, "timed_out");
+    assert.equal(timedOutRow?.failureReason, "claim_timeout");
+    const timeoutEv = await waitForEvent((ev) => ev.type === "external_bot_inbox_updated" && ev.deliveryId === "sse_dm_2" && ev.status === "timed_out", "timed_out");
+    assert.equal(timeoutEv.reason, "claim_timeout");
+
+    // Late bot_reply via MCP does NOT crash and returns explicit INBOX_DELIVERY_TIMED_OUT
+    const lateReply = await callMcp("bot_reply", { deliveryId: "sse_dm_2", content: "too late", status: "done" });
+    assert.equal(lateReply.isError, undefined);
+    assert.equal(lateReply.structuredContent.ok, false);
+    assert.equal(lateReply.structuredContent.accepted, false);
+    assert.equal(lateReply.structuredContent.status, "timed_out");
+    assert.equal(lateReply.structuredContent.code, "INBOX_DELIVERY_TIMED_OUT");
+
+    // Security check: SSE payload must NEVER leak message content, reply text, or bot tokens
+    assert.equal(sseRaw.includes("SECRET_USER_PROMPT_BODY"), false);
+    assert.equal(sseRaw.includes("SECRET_BOT_REPLY_TEXT"), false);
+    assert.equal(sseRaw.includes(paired.callbackToken), false);
+    assert.equal(sseRaw.includes("sse-secret"), false);
+
+    sseAbort.abort();
+    await pump;
+  } finally {
+    sseAbort.abort();
+    if (api) await new Promise((resolve) => api.close(resolve));
+    router?.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

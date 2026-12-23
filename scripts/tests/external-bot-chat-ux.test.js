@@ -429,18 +429,36 @@ test("external bot chat header, empty stage, and composer never fall back to loc
   assert.match(appCode, /detailPane\.dataset\.roomId\s*=\s*state\.activeRoomId\s*\|\|\s*"";\s*syncBotAvatarHosts\(detailPane\);/);
 });
 
-test("externalBotQueuedNotWoken copy has 9-locale parity with no emoji or full-width punctuation", () => {
+test("external bot live waiting, timeout, and queued copy has 9-locale parity with no emoji or full-width punctuation", () => {
   const fullWidthRe = /[\uFF01-\uFF5E\u3001\u3002\u300A-\u3011\u201C\u201D\u2018\u2019]/;
   const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+  const keys = [
+    "externalBotQueuedNotWoken",
+    "externalBotQueuedNotWokenToast",
+    "externalBotWaitingShort",
+    "externalBotWaitingLong",
+    "externalBotWaitingLongQueued",
+    "externalBotTimedOutBadge",
+    "externalBotFailedBadge",
+    "externalBotReasonWakeExhausted",
+    "externalBotReasonQueueTimeout",
+    "externalBotReasonReplyTimeout",
+    "externalBotReasonFailed",
+    "externalBotRetryBtn",
+    "externalBotRestoreBtn",
+  ];
   for (const loc of EXPECTED_LOCALES) {
     const rooms = UI_LOCALES[loc]?.workbench?.rooms;
     assert.ok(rooms, `missing workbench.rooms for ${loc}`);
-    for (const key of ["externalBotQueuedNotWoken", "externalBotQueuedNotWokenToast"]) {
+    for (const key of keys) {
       const val = rooms[key];
       assert.equal(typeof val, "string", `missing ${key} in ${loc}`);
       assert.ok(val.trim().length > 0, `empty ${key} in ${loc}`);
       assert.equal(fullWidthRe.test(val), false, `full-width punctuation found in ${loc}.${key}: ${val}`);
       assert.equal(emojiRe.test(val), false, `emoji found in ${loc}.${key}: ${val}`);
+      if (key === "externalBotWaitingLong" || key === "externalBotWaitingLongQueued") {
+        assert.equal(val.includes("{elapsed}"), true, `missing {elapsed} placeholder in ${loc}.${key}`);
+      }
     }
   }
 });
@@ -569,4 +587,169 @@ test("external bot direct inbox keeps bot context for delivery while hiding it f
     adapter.close();
     db.close();
   }
+});
+
+test("external bot waiting bar shows calm short wait (<20s) and reassuring long wait (>=20s)", async () => {
+  const tlCode = await readFile(path.resolve("src/ui/public/turn-timeline.js"), "utf8");
+  const extractExportedFn = (name) => {
+    const re = new RegExp(`(?:^|\\r?\\n)export\\s+(function\\s+${name}\\s*\\([\\s\\S]*?\\r?\\n\\})`);
+    const match = tlCode.match(re);
+    assert.ok(match, `Could not find exported function ${name} in turn-timeline.js`);
+    return match[1];
+  };
+  const fn = new Function(
+    `
+    const EXTERNAL_BOT_LONG_WAIT_MS = 20_000;
+    const esc = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const extractToolDisplayInfo = () => ({ toolName: "", toolDisplayName: "", toolDescription: "" });
+    ${extractExportedFn("formatExternalBotWaitDuration")}
+    ${extractExportedFn("resolveRunningPhaseInfo")}
+    ${extractExportedFn("renderTimelineRunningBarMarkup")}
+    return { EXTERNAL_BOT_LONG_WAIT_MS, formatExternalBotWaitDuration, resolveRunningPhaseInfo, renderTimelineRunningBarMarkup };
+    `
+  );
+  const {
+    EXTERNAL_BOT_LONG_WAIT_MS,
+    formatExternalBotWaitDuration,
+    resolveRunningPhaseInfo,
+    renderTimelineRunningBarMarkup,
+  } = fn();
+
+  const zhCopy = getUiCopy("zh");
+  const baseCreated = 1_700_000_000_000;
+  const detail = {
+    id: "__bot_draft__:ext-1",
+    isExternalBot: true,
+    runtimeKind: "external",
+    status: "running",
+    timeline: [
+      { kind: "user", seq: 1, deliveryId: "d1", text: "deep search", deliveryStatus: "running", createdAt: baseCreated },
+    ],
+  };
+
+  assert.equal(formatExternalBotWaitDuration(5_000), "5s");
+  assert.equal(formatExternalBotWaitDuration(150_000), "2m 30s");
+
+  const shortInfo = resolveRunningPhaseInfo(detail, { UI_COPY: zhCopy, now: baseCreated + 8_000 });
+  assert.equal(shortInfo?.phase, "external_waiting");
+  assert.match(shortInfo?.label || "", /等待回复/);
+  const shortMarkup = renderTimelineRunningBarMarkup(detail, { UI_COPY: zhCopy, now: baseCreated + 8_000 });
+  assert.match(shortMarkup, /is-external-wait/);
+  assert.doesNotMatch(shortMarkup, /is-long-wait/);
+
+  const longInfo = resolveRunningPhaseInfo(detail, { UI_COPY: zhCopy, now: baseCreated + EXTERNAL_BOT_LONG_WAIT_MS + 130_000 });
+  assert.equal(longInfo?.phase, "external_waiting_long");
+  assert.match(longInfo?.label || "", /2m 30s/);
+  assert.match(longInfo?.label || "", /自动显示/);
+  const longMarkup = renderTimelineRunningBarMarkup(detail, { UI_COPY: zhCopy, now: baseCreated + EXTERNAL_BOT_LONG_WAIT_MS + 130_000 });
+  assert.match(longMarkup, /is-external-wait is-long-wait/);
+
+  // queued_not_woken long wait uses dedicated reassuring queued message
+  const queuedDetail = {
+    ...detail,
+    timeline: [
+      { kind: "user", seq: 1, deliveryId: "d2", text: "queued msg", deliveryStatus: "queued", _deliveryNotice: "queued_not_woken", createdAt: baseCreated },
+    ],
+  };
+  const queuedLongInfo = resolveRunningPhaseInfo(queuedDetail, { UI_COPY: zhCopy, now: baseCreated + 45_000 });
+  assert.equal(queuedLongInfo?.phase, "external_waiting_long");
+  assert.match(queuedLongInfo?.label || "", /45s/);
+  assert.match(queuedLongInfo?.label || "", /重试唤醒/);
+});
+
+test("external bot adaptive polling never stops at 40s, backs off smoothly, and stops once terminal", async () => {
+  const appCode = await readFile(path.resolve("src/ui/public/app.js"), "utf8");
+  const delaySrc = extractFunction(appCode, "getExternalBotPollDelayMs");
+  const pendingSrc = extractFunction(appCode, "hasPendingExternalBotDeliveries");
+  const mapTimelineSrc = extractFunction(appCode, "externalBotTimelineFromMessages");
+  const reasonSrc = extractFunction(appCode, "resolveExternalBotFailureReasonText");
+  const pollSrc = extractFunction(appCode, "scheduleExternalBotChatPoll");
+
+  const scheduled = [];
+  const state = {
+    selectedId: "__bot_draft__:ext-1",
+    activeDetail: {
+      id: "__bot_draft__:ext-1",
+      status: "running",
+      timeline: [{ kind: "user", seq: 1, deliveryId: "d1", deliveryStatus: "running", text: "search" }],
+    },
+  };
+  let refreshCount = 0;
+  let botListRefreshes = 0;
+  const fn = new Function(
+    "deps",
+    `
+    const { state, scheduled, onRefresh, onBotList } = deps;
+    const EXTERNAL_BOT_PENDING_STATUSES = new Set(["queued", "waking", "claimed", "running"]);
+    const EXTERNAL_BOT_POLL_BACKOFF_MS = [1500, 3000, 5000, 8000];
+    let botDraftPollTimer = null;
+    const document = { hidden: false };
+    const setTimeout = (cb, ms) => { const entry = { cb, ms, cleared: false }; scheduled.push(entry); return entry; };
+    const clearTimeout = (entry) => { if (entry) entry.cleared = true; };
+    const syncExternalBotWaitTicker = () => {};
+    const refreshExternalBotChatTimeline = async () => { onRefresh(); };
+    const refreshBotList = async () => { onBotList(); };
+    const roomCopy = () => ({});
+    ${pendingSrc}
+    ${delaySrc}
+    ${mapTimelineSrc}
+    ${reasonSrc}
+    ${pollSrc}
+    return { getExternalBotPollDelayMs, hasPendingExternalBotDeliveries, externalBotTimelineFromMessages, resolveExternalBotFailureReasonText, scheduleExternalBotChatPoll };
+    `
+  );
+  const api = fn({
+    state,
+    scheduled,
+    onRefresh: () => { refreshCount += 1; },
+    onBotList: () => { botListRefreshes += 1; },
+  });
+
+  // Adaptive backoff schedule: 1.5s -> 3s -> 5s -> 8s -> 8s even past attempt 40 & 100
+  assert.equal(api.getExternalBotPollDelayMs(0), 1500);
+  assert.equal(api.getExternalBotPollDelayMs(1), 3000);
+  assert.equal(api.getExternalBotPollDelayMs(2), 5000);
+  assert.equal(api.getExternalBotPollDelayMs(3), 8000);
+  assert.equal(api.getExternalBotPollDelayMs(45), 8000);
+  assert.equal(api.getExternalBotPollDelayMs(120), 8000);
+
+  // Starting at attempt 45 STILL schedules poll (no 40-attempt cutoff)
+  api.scheduleExternalBotChatPoll("ext-1", "d1", "__bot_draft__:ext-1", 45);
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0].ms, 8000);
+  await scheduled[0].cb();
+  assert.equal(refreshCount, 1);
+  assert.equal(scheduled.length, 2);
+
+  // Once delivery reaches terminal timed_out, polling stops cleanly
+  state.activeDetail.status = "ready";
+  state.activeDetail.timeline = [{ kind: "user", seq: 1, deliveryId: "d1", deliveryStatus: "timed_out", _deliveryNotice: "timed_out", text: "search" }];
+  await scheduled[1].cb();
+  assert.equal(refreshCount, 2);
+  assert.equal(scheduled.length, 2);
+  assert.equal(botListRefreshes, 1);
+
+  // Timeline mapping & failure reason mapping for timed_out and wake_exhausted
+  const zhRooms = getUiCopy("zh").workbench.rooms;
+  const tl = api.externalBotTimelineFromMessages(
+    [
+      { deliveryId: "t1", status: "timed_out", failureReason: "claim_timeout", content: "q1", createdAt: 1000 },
+      { deliveryId: "f1", status: "failed", failureReason: "wake_exhausted", content: "q2", createdAt: 2000 },
+    ],
+    "AtaGrok"
+  );
+  assert.equal(tl[0]._deliveryNotice, "timed_out");
+  assert.equal(tl[0].failureReason, "claim_timeout");
+  assert.equal(tl[1]._deliveryNotice, "delivery_failed");
+  assert.equal(tl[1].failureReason, "wake_exhausted");
+  assert.match(api.resolveExternalBotFailureReasonText(tl[0], zhRooms), /长时间未返回结果/);
+  assert.match(api.resolveExternalBotFailureReasonText(tl[1], zhRooms), /多次尝试唤醒/);
+
+  // Source guards for SSE live push, cockpit/focus/visibility/reconnect sync, and retry/restore buttons
+  assert.match(appCode, /msg\.type === "external_bot_inbox_updated"/);
+  assert.match(appCode, /const activeExtBotId = getActiveExternalBotId\(\);/);
+  assert.match(appCode, /data-action="retry-external-bot-msg"/);
+  assert.match(appCode, /data-action="restore-external-bot-draft"/);
+  assert.match(appCode, /if \(action === "retry-external-bot-msg"/);
+  assert.match(appCode, /if \(action === "restore-external-bot-draft"/);
 });

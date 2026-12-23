@@ -8,7 +8,7 @@ import { inboxMemberChecker, isDirectRoomId } from "../bots/direct-inbox.js";
 
 const result = (value) => okResult(JSON.stringify(value), value);
 
-export function createExternalBotTools({ getExternalAuthority, projectBotReply, ensureRoomService }) {
+export function createExternalBotTools({ getExternalAuthority, projectBotReply, ensureRoomService, broadcastEvent = null }) {
   async function context(authContext, scope) {
     if (authContext?.kind !== "external-bot" || !authContext.scopes?.includes(scope) || typeof getExternalAuthority !== "function") throw new Error("Bot authorization required.");
     return { authority: await getExternalAuthority(), botId: authContext.botId, credentialHash: authContext.credentialHash };
@@ -17,6 +17,19 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
     const rooms = typeof ensureRoomService === "function" ? await ensureRoomService().catch(() => null) : null;
     if (rooms?.uiDb) authority.bindRoomDb?.(rooms.uiDb);
     return { rooms, isCurrentMember: inboxMemberChecker(authority, rooms?.isExternalBotMember) };
+  }
+  function emitFallbackInboxEvent(authority, event) {
+    if (authority?.hasInboxListeners?.() || typeof broadcastEvent !== "function") return;
+    try {
+      broadcastEvent({
+        type: "external_bot_inbox_updated",
+        ...event,
+        updatedAt: Date.now(),
+      });
+      if (["claimed", "running", "done", "failed", "timed_out"].includes(event?.status)) {
+        broadcastEvent({ type: "bots_updated" });
+      }
+    } catch {}
   }
   const delivery = { type: "string", pattern: "^[a-zA-Z0-9_-]{1,128}$" };
   return [
@@ -27,6 +40,14 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
         const { authority, botId, credentialHash } = await context(authContext, "bot_inbox_claim");
         const { isCurrentMember } = await memberCheck(authority);
         const item = authority.claimInboxHash(botId, credentialHash, deliveryId, isCurrentMember, claimId);
+        if (item && !item.deduplicated) {
+          emitFallbackInboxEvent(authority, {
+            botId,
+            deliveryId: item.deliveryId,
+            status: "claimed",
+            channel: isDirectRoomId(item.roomId, botId) ? "direct" : "room",
+          });
+        }
         return result({ ok: Boolean(item), delivery: item });
       },
     },
@@ -36,7 +57,22 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
       async handler({ deliveryId, content, status }, { authContext }) {
         const { authority, botId, credentialHash } = await context(authContext, "bot_reply");
         const { isCurrentMember } = await memberCheck(authority);
-        const reply = authority.prepareInboxReply(botId, credentialHash, deliveryId, content, status, isCurrentMember);
+        let reply;
+        try {
+          reply = authority.prepareInboxReply(botId, credentialHash, deliveryId, content, status, isCurrentMember);
+        } catch (err) {
+          if (err?.code === "INBOX_DELIVERY_TIMED_OUT") {
+            return result({
+              ok: false,
+              accepted: false,
+              deliveryId,
+              status: "timed_out",
+              code: "INBOX_DELIVERY_TIMED_OUT",
+              error: "Inbox delivery has already timed out.",
+            });
+          }
+          throw err;
+        }
         if (!reply.projected) {
           const clientMsgId = `external_${createHash("sha256").update(JSON.stringify([botId, deliveryId])).digest("hex").slice(0, 48)}`;
           if (isDirectRoomId(reply.roomId, botId)) {
@@ -46,6 +82,13 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
             await projectBotReply({ botId, credentialHash, deliveryId, roomId: reply.roomId, memberId: reply.memberId, content: reply.content, status, clientMsgId });
           }
           authority.finishInboxReply(botId, credentialHash, deliveryId, isCurrentMember);
+          emitFallbackInboxEvent(authority, {
+            botId,
+            deliveryId,
+            status,
+            reason: "bot_reply",
+            channel: isDirectRoomId(reply.roomId, botId) ? "direct" : "room",
+          });
         }
         return result({ ok: true, deliveryId, status });
       },
@@ -56,7 +99,11 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
       async handler({ deliveryId = "" }, { authContext }) {
         const { authority, botId, credentialHash } = await context(authContext, "bot_heartbeat");
         const { isCurrentMember } = deliveryId ? await memberCheck(authority) : { isCurrentMember: null };
-        return result(authority.heartbeatBot(botId, credentialHash, deliveryId, isCurrentMember));
+        const hb = authority.heartbeatBot(botId, credentialHash, deliveryId, isCurrentMember);
+        if (deliveryId && hb?.ok) {
+          emitFallbackInboxEvent(authority, { botId, deliveryId, status: "running", channel: "direct" });
+        }
+        return result(hb);
       },
     },
   ];

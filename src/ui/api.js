@@ -2301,12 +2301,22 @@ export function createUiRouter({
   let externalBotAdapter = null;
   let externalBotHandler = null;
   let externalBotPromise = null;
+  let unsubExternalInbox = null;
   async function getExternalBotAdapter() {
     if (externalBotAdapter) return externalBotAdapter;
     if (typeof getExternalAuthority !== "function") throw new Error("External bot authority is unavailable");
     if (!externalBotPromise) {
       externalBotPromise = Promise.all([getExternalAuthority(), import("../bots/private-external-adapter.js"), import("../bots/external-router.js")]).then(([authority, adapterModule, routerModule]) => {
         authority.bindRoomDb?.(roomService.uiDb);
+        unsubExternalInbox?.();
+        unsubExternalInbox = typeof authority.onInboxEvent === "function"
+          ? authority.onInboxEvent((ev) => {
+              broadcastLiveEvent(ev);
+              if (["claimed", "running", "done", "failed", "timed_out"].includes(String(ev?.status || ""))) {
+                broadcastLiveEvent({ type: "bots_updated" });
+              }
+            })
+          : null;
         const adapter = adapterModule.createPrivateExternalBotAdapter({ authority, config,
           getOwnerId: () => roomService.getOwnerProfile()?.ownerId || "", getDeviceId: () => String(config?.state?.deviceId || ""),
           getBotStore, isCurrentMember: (input) => {
@@ -7681,6 +7691,8 @@ export function createUiRouter({
 
   function close() {
     unsubBotTask?.();
+    unsubExternalInbox?.();
+    unsubExternalInbox = null;
     externalBotAdapter?.close();
     botStore?.close?.();
     if (pulseTimer) {

@@ -23,6 +23,7 @@ export function isDirectInboxTarget({ botId, roomId, memberId } = {}) {
 export function mapInboxStatusToTaskStatus(status) {
   if (status === "done") return "completed";
   if (status === "failed") return "failed";
+  if (status === "timed_out") return "timed_out";
   if (["queued", "waking", "claimed", "running"].includes(status)) return "running";
   return status || "unknown";
 }
@@ -131,9 +132,11 @@ export function formatDirectDispatchResult({ botId, deliveryId, snapshot, wake =
   const status = snapshot?.status || wake?.status || "queued";
   const taskStatus = mapInboxStatusToTaskStatus(status);
   const reply = snapshot?.reply || "";
-  const persisted = Boolean(snapshot) && status !== "failed";
+  const isTerminalFailure = status === "failed" || status === "timed_out";
+  const persisted = Boolean(snapshot) && !isTerminalFailure;
+  const failureReason = snapshot?.failureReason || wake?.failureReason || "";
   return {
-    ok: !["failed"].includes(status) && wake?.ok !== false,
+    ok: !isTerminalFailure && wake?.ok !== false,
     ...(snapshot ? { persisted } : {}),
     ...(wake !== null && wake !== undefined ? { wakeOk: wake.ok !== false } : {}),
     botId,
@@ -142,6 +145,8 @@ export function formatDirectDispatchResult({ botId, deliveryId, snapshot, wake =
     engine: "external",
     status: taskStatus,
     inboxStatus: status,
+    ...(failureReason ? { failureReason } : {}),
+    ...(Number(snapshot?.wakeAttempts || 0) > 0 ? { wakeAttempts: Number(snapshot.wakeAttempts) } : {}),
     ...(wake?.transport ? { transport: wake.transport } : {}),
     ...(reply ? { reply, result_text: reply } : {}),
     ...(snapshot?.replyStatus ? { replyStatus: snapshot.replyStatus } : {}),
@@ -159,7 +164,7 @@ export async function waitForDirectReply(adapter, botId, deliveryId, waitSeconds
   let snapshot = adapter.inboxStatus(botId, deliveryId);
   if (waitMs <= 0) return snapshot;
   const deadline = Date.now() + waitMs;
-  while (Date.now() < deadline && snapshot && !["done", "failed"].includes(snapshot.status)) {
+  while (Date.now() < deadline && snapshot && !["done", "failed", "timed_out"].includes(snapshot.status)) {
     await sleep(250);
     snapshot = adapter.inboxStatus(botId, deliveryId);
   }

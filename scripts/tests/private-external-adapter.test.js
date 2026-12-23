@@ -296,3 +296,186 @@ test("copied enrollment guide enables single-use self-registration without maste
     assert.equal(await adapter.authenticatesEnrollment(expiringPayload), false);
   } finally { adapter.close(); db.close(); }
 });
+
+test("webhook wake retries enforce exponential backoff and maxWakeAttempts without harming pure signal_poll", async () => {
+  const db = new DatabaseSync(":memory:");
+  const store = { db, verify() {}, seal: (value) => `sealed:${Buffer.from(value).toString("base64")}`, unseal: (value) => Buffer.from(value.slice(7), "base64").toString() };
+  let time = 1_000_000;
+  let webhookCalls = 0;
+  const events = [];
+  const authority = createExternalBotAuthority(store, {
+    now: () => time,
+    maxWakeAttempts: 3,
+    wakeRetryBaseMs: 100,
+    wakeRetryMaxMs: 500,
+    unclaimedTtlMs: 5_000,
+    claimTimeoutMs: 2_000,
+    executionTtlMs: 4_500,
+  });
+  const unsub = authority.onInboxEvent((ev) => events.push(ev));
+  const adapter = createPrivateExternalBotAdapter({
+    authority,
+    config: { state: { publicMcpUrl: "https://localmcp.example/mcp" } },
+    getOwnerId: () => "owner",
+    getDeviceId: () => "device",
+    projectMessage: async () => {},
+    post: async () => { webhookCalls += 1; return { ok: false, status: 502, error: "Bad Gateway" }; },
+  });
+  try {
+    // 1) Webhook-only bot hits maxWakeAttempts = 3 with exponential backoff (100ms, 200ms)
+    authority.createIdentity({ botId: "wh-bot", name: "WH", ownerId: "owner", homeDeviceId: "device", type: "external_bot" });
+    const whIssued = authority.issueEnrollment("wh-bot", { actor: "owner" });
+    await adapter.enroll({ botId: "wh-bot", enrollToken: whIssued.token });
+    authority.ensureDirectMember("wh-bot");
+    authority.setWakeSettings("wh-bot", [{ type: "webhook", url: "https://bot.example/wake", bearer: "tok" }]);
+
+    const first = await adapter.wakeInbox({ botId: "wh-bot", roomId: "direct_wh-bot", memberId: "direct", deliveryId: "wh_1", content: "hi webhook" });
+    assert.equal(first.status, "queued");
+    assert.equal(webhookCalls, 1);
+    assert.equal(authority.inboxStatus("wh-bot", "wh_1").wakeAttempts, 1);
+
+    // Before 100ms backoff -> not due yet
+    time += 80;
+    await adapter.recoverInboxWakes();
+    assert.equal(webhookCalls, 1);
+
+    // Past 100ms -> attempt 2 fails -> wakeAttempts = 2, next backoff = 200ms
+    time += 30;
+    await adapter.recoverInboxWakes();
+    assert.equal(webhookCalls, 2);
+    assert.equal(authority.inboxStatus("wh-bot", "wh_1").status, "queued");
+    assert.equal(authority.inboxStatus("wh-bot", "wh_1").wakeAttempts, 2);
+
+    // 150ms < 200ms -> still backed off
+    time += 150;
+    await adapter.recoverInboxWakes();
+    assert.equal(webhookCalls, 2);
+
+    // Past 200ms -> attempt 3 fails -> converges to terminal failed / wake_exhausted
+    time += 60;
+    await adapter.recoverInboxWakes();
+    assert.equal(webhookCalls, 3);
+    const exhausted = authority.inboxStatus("wh-bot", "wh_1");
+    assert.equal(exhausted.status, "failed");
+    assert.equal(exhausted.failureReason, "wake_exhausted");
+    assert.equal(exhausted.wakeAttempts, 3);
+    assert.ok(events.some((ev) => ev.botId === "wh-bot" && ev.deliveryId === "wh_1" && ev.status === "failed" && ev.reason === "wake_exhausted"));
+
+    // No further retries after exhaustion
+    time += 1000;
+    await adapter.recoverInboxWakes();
+    assert.equal(webhookCalls, 3);
+
+    // 2) Pure signal_poll bot is NOT killed by maxWakeAttempts; converges via unclaimedTtlMs
+    authority.createIdentity({ botId: "poll-bot", name: "Poll", ownerId: "owner", homeDeviceId: "device", type: "external_bot" });
+    const pollIssued = authority.issueEnrollment("poll-bot", { actor: "owner" });
+    await adapter.enroll({ botId: "poll-bot", enrollToken: pollIssued.token });
+    authority.ensureDirectMember("poll-bot");
+    authority.setWakeSettings("poll-bot", [{ type: "signal_poll" }]);
+
+    const pollWake = await adapter.wakeInbox({ botId: "poll-bot", roomId: "direct_poll-bot", memberId: "direct", deliveryId: "poll_1", content: "hi poll" });
+    assert.equal(pollWake.ok, true);
+    assert.equal(pollWake.transport, "signal_poll");
+
+    // Several recovery sweeps well before unclaimedTtlMs (5000ms) leave it alive
+    for (let i = 0; i < 4; i += 1) {
+      time += 800;
+      await adapter.recoverInboxWakes();
+      assert.equal(authority.inboxStatus("poll-bot", "poll_1").status, "waking");
+    }
+
+    // Passing unclaimedTtlMs converges to timed_out / queue_timeout
+    time += 2_000;
+    const pollSnap = authority.inboxStatus("poll-bot", "poll_1");
+    assert.equal(pollSnap.status, "timed_out");
+    assert.equal(pollSnap.failureReason, "queue_timeout");
+    assert.ok(events.some((ev) => ev.botId === "poll-bot" && ev.deliveryId === "poll_1" && ev.status === "timed_out" && ev.reason === "queue_timeout"));
+  } finally {
+    unsub();
+    adapter.close();
+    db.close();
+  }
+});
+
+test("claimed and running deliveries respect lease timeout, heartbeat renewal, hard execution TTL, and reject late replies cleanly", async () => {
+  const db = new DatabaseSync(":memory:");
+  const store = { db, verify() {}, seal: (value) => `sealed:${Buffer.from(value).toString("base64")}`, unseal: (value) => Buffer.from(value.slice(7), "base64").toString() };
+  let time = 2_000_000;
+  const events = [];
+  const authority = createExternalBotAuthority(store, {
+    now: () => time,
+    claimTimeoutMs: 2_000,
+    executionTtlMs: 5_000,
+    unclaimedTtlMs: 10_000,
+  });
+  const unsub = authority.onInboxEvent((ev) => events.push(ev));
+  const adapter = createPrivateExternalBotAdapter({
+    authority,
+    config: { state: { publicMcpUrl: "https://localmcp.example/mcp" } },
+    getOwnerId: () => "owner",
+    getDeviceId: () => "device",
+    projectMessage: async () => {},
+  });
+  try {
+    authority.createIdentity({ botId: "lease-bot", name: "Lease", ownerId: "owner", homeDeviceId: "device", type: "external_bot" });
+    const issued = authority.issueEnrollment("lease-bot", { actor: "owner" });
+    const enrolled = await adapter.enroll({ botId: "lease-bot", enrollToken: issued.token });
+    const botCtx = authority.resolveBotToken(enrolled.callbackToken);
+    authority.ensureDirectMember("lease-bot");
+    authority.setWakeSettings("lease-bot", [{ type: "signal_poll" }]);
+
+    // Case A: claimed -> heartbeat renews lease -> silent past claimTimeoutMs -> timed_out (claim_timeout)
+    await adapter.wakeInbox({ botId: "lease-bot", roomId: "direct_lease-bot", memberId: "direct", deliveryId: "d_lease", content: "long search" });
+    const claimed = authority.claimInboxHash("lease-bot", botCtx.credentialHash, "d_lease");
+    assert.equal(claimed?.deliveryId, "d_lease");
+
+    time += 1_500;
+    const hb1 = authority.heartbeatBot("lease-bot", botCtx.credentialHash, "d_lease");
+    assert.equal(hb1.ok, true);
+    assert.equal(authority.inboxStatus("lease-bot", "d_lease").status, "running");
+
+    // 1500ms after heartbeat (< 2000ms claimTimeoutMs): still running
+    time += 1_500;
+    assert.equal(authority.inboxStatus("lease-bot", "d_lease").status, "running");
+
+    // 600ms more (2100ms since last heartbeat >= 2000ms): listDirectInbox converges to timed_out
+    time += 600;
+    const listed = adapter.listDirectInbox("lease-bot");
+    const row = listed.find((m) => m.deliveryId === "d_lease");
+    assert.equal(row?.status, "timed_out");
+    assert.equal(row?.failureReason, "claim_timeout");
+    assert.ok(events.some((ev) => ev.deliveryId === "d_lease" && ev.status === "timed_out" && ev.reason === "claim_timeout"));
+
+    // Late unauthorized reply still fails closed with auth error
+    assert.throws(() => authority.prepareInboxReply("lease-bot", "0".repeat(64), "d_lease", "forged", "done"), /not authorized/);
+    // Late authorized reply gets explicit INBOX_DELIVERY_TIMED_OUT and keeps state timed_out
+    assert.throws(
+      () => authority.prepareInboxReply("lease-bot", botCtx.credentialHash, "d_lease", "late answer", "done"),
+      (err) => err?.code === "INBOX_DELIVERY_TIMED_OUT"
+    );
+    assert.equal(authority.inboxStatus("lease-bot", "d_lease").status, "timed_out");
+    assert.equal(authority.inboxStatus("lease-bot", "d_lease").reply, undefined);
+    // Late heartbeat returns graceful expired result without throwing
+    const lateHb = authority.heartbeatBot("lease-bot", botCtx.credentialHash, "d_lease");
+    assert.equal(lateHb.ok, false);
+    assert.equal(lateHb.code, "INBOX_DELIVERY_TIMED_OUT");
+    assert.equal(lateHb.status, "timed_out");
+
+    // Case B: continuous heartbeats still hit hard executionTtlMs (5000ms)
+    await adapter.wakeInbox({ botId: "lease-bot", roomId: "direct_lease-bot", memberId: "direct", deliveryId: "d_hard_ttl", content: "infinite loop" });
+    authority.claimInboxHash("lease-bot", botCtx.credentialHash, "d_hard_ttl");
+    for (let step = 0; step < 4; step += 1) {
+      time += 1_200;
+      const hb = authority.heartbeatBot("lease-bot", botCtx.credentialHash, "d_hard_ttl");
+      assert.equal(hb.ok, true);
+    }
+    time += 300; // total 5100ms >= 5000ms executionTtlMs
+    const hardSnap = authority.inboxStatus("lease-bot", "d_hard_ttl");
+    assert.equal(hardSnap.status, "timed_out");
+    assert.equal(hardSnap.failureReason, "execution_timeout");
+  } finally {
+    unsub();
+    adapter.close();
+    db.close();
+  }
+});

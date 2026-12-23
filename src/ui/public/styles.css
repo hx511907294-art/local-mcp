@@ -3693,6 +3693,37 @@ html.dark .md-img-fallback {
   box-sizing: border-box;
 }
 
+.timeline-running-bar.is-external-wait {
+  height: auto;
+  min-height: 30px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow: visible;
+  padding: 6px 10px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--elevated);
+  line-height: 1.45;
+}
+
+.timeline-running-bar.is-external-wait.is-long-wait {
+  border-color: var(--gold-ring, var(--border));
+  border-left: 3px solid var(--gold);
+  background: var(--card);
+}
+
+.timeline-running-bar.is-external-wait .timeline-running-dot {
+  margin-top: 6px;
+}
+
+.timeline-running-bar.is-external-wait .timeline-running-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: normal;
+  word-break: break-word;
+}
+
 .timeline-running-dot {
   width: 7px;
   height: 7px;
@@ -12168,6 +12199,10 @@ html.dark .toast-item.is-error {
   color: var(--err);
 }
 
+.turn-optimistic-badge.is-queued-warn {
+  color: var(--gold);
+}
+
 .turn-user.is-optimistic-failed .turn-user-bubble {
   border-color: var(--err);
   background: var(--err-soft);
@@ -12185,6 +12220,16 @@ html.dark .toast-item.is-error {
   gap: 8px;
   font-size: 13px;
   line-height: 1.45;
+  box-sizing: border-box;
+}
+
+.turn-failed-card.is-external-timed-out {
+  border-color: var(--border);
+  border-left: 3px solid var(--gold);
+}
+
+.turn-failed-card.is-external-timed-out .turn-failed-reason {
+  color: var(--fg);
 }
 
 .turn-failed-reason {
