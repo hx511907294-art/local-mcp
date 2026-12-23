@@ -84,7 +84,7 @@ chmod +x "$FILE"
 
 ## 5. 可选系统依赖（按需）
 
-- **屏幕截图（`take_screenshot`）**：Wayland 推荐 `sudo apt install grim`；X11 推荐 `sudo apt install scrot` 或 `imagemagick`。
+- **屏幕截图（`computer` 的 `screenshot` 动作，保留隐藏别名 `take_screenshot`）**：Wayland 推荐 `sudo apt install grim`；X11 推荐 `sudo apt install scrot` 或 `imagemagick`。
 - **AppImage FUSE 支持**：Ubuntu 22.04+ / Debian 12+ 可选 `sudo apt install libfuse2t64`（或 `libfuse2`）。
 
 ## 6. 接入网页版 Gemini

@@ -23,7 +23,7 @@ metadata:
 
 - **Indexed File Search (`search_files`)**: Native Windows Everything, macOS Spotlight (`mdfind`), and Linux `plocate`/`mlocate` with safe directory-walk fallback, `offset`/`maxResults` pagination, and unreadability `warnings`.
 - **Multi-Engine Agent Mesh (`agent_list`, `agent_dispatch`, `agent_notify`, `agent_result`, `agent_project`)**: Discovers and coordinates 67+ local agent engines (Claude Code, Codex, Antigravity, Gemini CLI, OpenCode, Cursor, 50+ ACP CLIs) and exposes key-free `sessionUrl` links for the remote workbench.
-- **Local Developer Toolbox**: Paginated `list_directory`, UTF-8 safe `read_file`, atomic `write_file` / `edit_file` / `apply_patch`, `run_command` / `run_shell`, `code_diagnostics` (`tsc`, ESLint, Ruff), background desktop UI tools (`desktop_inspect`, `desktop_act`), and runtime self-check (`localmcp_info`).
+- **Local Developer Toolbox**: Paginated `list_directory`, UTF-8 safe `read_file`, atomic `write_file` / `edit_file` / `apply_patch`, `run_command` / `run_shell` (merged `run_powershell` / `run_applescript`), `code_diagnostics` (`tsc`, ESLint, Ruff), unified background desktop UI control (`computer`, retaining legacy `desktop_inspect` / `desktop_act` / `take_screenshot` / `open_target` aliases), `bot_create`, and runtime self-check (`localmcp_info`).
 - **Dual Transport Modes**:
   - **Local-only (default)**: `--tunnel local` binds strictly to `127.0.0.1` with zero public exposure.
   - **Opt-in public tunnel**: `--tunnel auto` creates an encrypted HTTPS endpoint only when explicitly requested by the user.

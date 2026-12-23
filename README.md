@@ -6,7 +6,7 @@
 
 <p><strong>Zero-server LocalMCP — for every local AI.</strong></p>
 
-<p>Zero central server. Connect ChatGPT & Gemini Web to 30 local system MCP tools, and drive 67+ native local AI sessions across PC, Mac, phone, and headless Linux servers.</p>
+<p>Zero central server. Connect ChatGPT & Gemini Web to 21 local system MCP tools, and drive 67+ native local AI sessions across PC, Mac, phone, and headless Linux servers.</p>
 
 <p>
   <a href="https://localmcp.net"><img src="https://img.shields.io/badge/Website-localmcp.net-dfb053?labelColor=151412" alt="localmcp.net" /></a>
@@ -110,13 +110,13 @@ Open **Workbench** after connecting and scan via camera for web, or tap **Scan Q
 </picture></p>
 <p align="center"><sub><code>↖ Cloud AI</code> · <code>↙ Local Machine</code> · <code>↗ Multi-Agent Mesh</code> · <code>↘ Cross-User Peer Link</code> — <strong>Expose local power as Standard MCP</strong> with directory allowlists and 1-click key revocation.</sub></p>
 
-- **30 Local MCP Tools**: Fast search, scoped edits, shell, background control, port relay, and file sharing.
+- **21 Local MCP Tools**: Fast search, scoped edits, strict shell, unified `computer` control, port relay, file sharing, and Bot creation.
 - **67+ Native AI Engines**: Run `Antigravity`, `Claude Code`, `Codex`, `Gemini CLI`, and 50+ ACP CLIs together.
 - **Unified Remote Workbench**: Desktop, web (`/remote/chat`), and Android with LAN/WebRTC and dispatch.
-- **9-Language Skills Sync**: Auto-syncs `GUIDE.md`, local skills, and built-in mesh & calendar packs.
+- **9-Language Skills Sync**: Auto-syncs `GUIDE.md`, local skills, and built-in mesh, calendar & Windows PowerShell packs.
 
 <details>
-<summary><strong>View all 30 built-in MCP tools & skill packs</strong></summary>
+<summary><strong>View all 21 built-in MCP tools & skill packs</strong></summary>
 
 | Category | Tool / Skill | Description |
 | :--- | :--- | :--- |
@@ -129,18 +129,15 @@ Open **Workbench** after connecting and scan via camera for web, or tap **Scan Q
 | Files & Search | `search_files` | Instant indexed file search via Windows Everything or macOS Spotlight |
 | Shell & Tunnel | `computer_status` | Return host status, allowed roots, capabilities, GUIDE rules, and skills |
 | Shell & Tunnel | `code_diagnostics` | Run TypeScript (tsc), ESLint, and ruff diagnostics on workspace files |
-| Shell & Tunnel | `run_shell` / `run_powershell` / `run_command` | Execute a shell script inside authorized roots and return output |
+| Shell & Tunnel | `run_shell` / `run_command` | Execute shell scripts (including PowerShell, Bash/Zsh, and macOS AppleScript via `shell`) or argv commands inside authorized roots; legacy `run_powershell` / `run_applescript` stay hidden aliases |
 | Shell & Tunnel | `expose_port` | Expose a localhost port or reverse relay over the active tunnel without SSH; single-file sharing uses `/f/<token>` (LAN → WebRTC DataChannel 64KB chunks → Tunnel Range fallback) in **Settings → Temporary Files** |
 | Shell & Tunnel | `localmcp_info` | Inspect version, public workbench URL, call stats, updates, or live reload |
-| Desktop Control | `desktop_inspect` | Inspect desktop windows and accessibility UI trees in background without stealing focus |
-| Desktop Control | `desktop_act` | Execute background UI actions on a desktop app without stealing focus |
-| Desktop Control | `take_screenshot` | Capture the current desktop display as a PNG image |
-| Desktop Control | `open_target` | Open a URL, local file path, or application with the OS default handler |
-| Desktop Control | `run_applescript` | Execute AppleScript automation against native macOS applications |
-| Multi-Agent | `agent_list` / `agent_project` / `agent_register` | List or search local AI engines, projects, active sessions, and tasks · List, create, or register workspace projects for multi-agent workflows |
-| Multi-Agent | `agent_dispatch` / `agent_result` / `agent_notify` | Dispatch a task to a local agent with a live preview URL · Query status, read session history (`session_read`), report output, or cancel a task |
+| Desktop Control | `computer` | Unified 18-action tool for background UI inspection/actions, screenshots, cursor, open URL/path/app, mouse/keyboard, and batch steps; legacy `desktop_inspect` / `desktop_act` / `take_screenshot` / `open_target` stay hidden aliases |
+| Multi-Agent & Bots | `agent_list` / `agent_project` / `agent_register` | List or search local AI engines, projects, active sessions, and tasks · List, create, or register workspace projects for multi-agent workflows |
+| Multi-Agent & Bots | `agent_dispatch` / `agent_result` / `agent_notify` / `bot_create` | Dispatch a task with a live preview URL · Query status, read session history (`session_read`), report/cancel · Create an external Bot (owner-only) |
 | Skill Packs | `localmcp-mesh` | Universal local multi-agent collaboration skill pack |
 | Skill Packs | `localmcp-calendar` | Windows & macOS compatible: create events, set reminders, query upcoming schedules, and export RFC 5545 ICS |
+| Skill Packs | `powershell-windows` | Windows: safe PowerShell invocation (`-File`, `LiteralPath`, guarded recursive delete) and coreutils fallback guide |
 
 </details>
 

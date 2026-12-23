@@ -6,7 +6,7 @@
 
 <p><strong>중앙 서버 없는 LocalMCP — 모든 로컬 AI를 하나로.</strong></p>
 
-<p>중앙 서버·계정·텔레메트리 제로. ChatGPT와 Gemini 웹을 로컬 30개 시스템 MCP 도구에 직결하고 PC·Mac·모바일·Linux에서 67+ 로컬 AI를 통합 관리하세요.</p>
+<p>중앙 서버·계정·텔레메트리 제로. ChatGPT와 Gemini 웹을 로컬 21개 시스템 MCP 도구에 직결하고 PC·Mac·모바일·Linux에서 67+ 로컬 AI를 통합 관리하세요.</p>
 
 <p>
   <a href="https://localmcp.net/ko/"><img src="https://img.shields.io/badge/Website-localmcp.net-dfb053?labelColor=151412" alt="localmcp.net" /></a>
@@ -110,13 +110,13 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 문
 </picture></p>
 <p align="center"><sub><code>↖ 클라우드 AI</code> · <code>↙ 로컬 워크스테이션</code> · <code>↗ 멀티 에이전트 협업</code> · <code>↘ 사용자 간 상호 연결</code> — <strong>로컬 기능을 표준 외부 MCP로</strong>. 허용 폴더 제한과 원클릭 키 폐기 보호.</sub></p>
 
-- **30개 로컬 MCP 도구**: 초고속 검색, 안전 편집, 터미널, 백그라운드 제어, 포트 공유, 파일 전송.
+- **21개 로컬 MCP 도구**: 초고속 검색, 안전 편집, 엄격 셸, 통합 `computer` 제어, 포트 공유, 파일 전송, Bot 생성.
 - **67+ 네이티브 AI 엔진**: `Antigravity`, `Claude Code`, `Codex`, `Gemini CLI` 및 50+ ACP CLI 통합 관리.
 - **통합 원격 워크벤치**: 데스크톱, 웹(`/remote/chat`), Android 간 LAN/WebRTC 직결 및 작업 위임 지원.
-- **9개 언어 스킬 동기화**: `GUIDE.md`, 로컬 스킬 및 내장 협업·일정 팩 자동 동기화.
+- **9개 언어 스킬 동기화**: `GUIDE.md`, 로컬 스킬 및 내장 협업·일정·Windows PowerShell 팩 자동 동기화.
 
 <details>
-<summary><strong>내장된 30개 MCP 도구 및 스킬 팩 전체 보기</strong></summary>
+<summary><strong>내장된 21개 MCP 도구 및 스킬 팩 전체 보기</strong></summary>
 
 | 분류 | 도구 / 스킬 | 설명 |
 | :--- | :--- | :--- |
@@ -129,18 +129,15 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 문
 | 파일 및 검색 | `search_files` | Windows Everything 또는 macOS Spotlight로 초고속 파일 검색 |
 | 터미널 및 터널 | `computer_status` | 호스트 상태, 허용 경로, 권한, 가이드 규칙 및 스킬 조회 |
 | 터미널 및 터널 | `code_diagnostics` | TypeScript(tsc), ESLint, Ruff 정적 분석 실행 및 오류 보고 |
-| 터미널 및 터널 | `run_shell` / `run_powershell` / `run_command` | 허용된 경로 내에서 셸 스크립트 실행 및 출력 반환 |
+| 터미널 및 터널 | `run_shell` / `run_command` | 허용 경로 내 엄격 셸(`shell`로 PowerShell·Bash/Zsh·AppleScript 통합) 또는 argv 명령 실행(기존 `run_powershell` / `run_applescript`는 숨김 별칭 유지) |
 | 터미널 및 터널 | `expose_port` | 활성 터널을 통해 SSH 없이 localhost 포트 또는 리버스 릴레이 노출; 단일 파일 공유는 `/f/<token>` (LAN 직결 → WebRTC DataChannel 64KB 청크 → 터널 HTTP Range 폴백) 및 **설정 → 임시 파일**에서 관리 |
 | 터미널 및 터널 | `localmcp_info` | 버전, 공개 URL, 호출 통계, 업데이트 확인 또는 무중단 리로드 |
-| 백그라운드 데스크톱 제어 | `desktop_inspect` | 포커스를 뺏지 않고 백그라운드에서 창 및 UI 트리 검사 |
-| 백그라운드 데스크톱 제어 | `desktop_act` | 포커스를 뺏지 않고 데스크톱 앱 UI 작업 실행 |
-| 백그라운드 데스크톱 제어 | `take_screenshot` | 현재 데스크톱 화면을 PNG 이미지로 캡처 |
-| 백그라운드 데스크톱 제어 | `open_target` | OS 기본 앱으로 URL, 로컬 파일 경로 또는 프로그램 실행 |
-| 백그라운드 데스크톱 제어 | `run_applescript` | macOS 네이티브 앱을 제어하는 AppleScript 자동화 실행 |
-| 멀티 에이전트 | `agent_list` / `agent_project` / `agent_register` | 로컬 AI 엔진, 프로젝트, 활성 세션 및 작업 검색 · 멀티 에이전트 협업을 위한 워크스페이스 프로젝트 관리 |
-| 멀티 에이전트 | `agent_dispatch` / `agent_result` / `agent_notify` | 로컬 에이전트에 작업을 전달하고 실시간 미리보기 반환 · 상태 조회, 세션 기록 읽기(`session_read`), 결과 반환 또는 취소 |
+| 백그라운드 데스크톱 제어 | `computer` | 통합 18개 동작 도구(백그라운드 UI 검사/조작, 스크린샷, 커서, URL/앱 열기, 키보드/마우스, 배치). 기존 `desktop_inspect` / `desktop_act` / `take_screenshot` / `open_target`는 숨김 별칭 유지 |
+| 멀티 에이전트 및 Bot | `agent_list` / `agent_project` / `agent_register` | 로컬 AI 엔진, 프로젝트, 활성 세션 및 작업 검색 · 멀티 에이전트 협업을 위한 워크스페이스 프로젝트 관리 |
+| 멀티 에이전트 및 Bot | `agent_dispatch` / `agent_result` / `agent_notify` / `bot_create` | 로컬 에이전트 작업 전달 · 상태/세션 기록(`session_read`) 조회, 결과 반환, 취소 · 외부 Bot 생성(소유자 전용) |
 | 스킬 팩 | `localmcp-mesh` | 로컬 멀티 에이전트 협업 스킬 팩 |
 | 스킬 팩 | `localmcp-calendar` | Windows 및 macOS 호환: 일정 생성, 미리 알림 설정, 예정된 일정 조회 및 RFC 5545 ICS 내보내기 |
+| 스킬 팩 | `powershell-windows` | Windows 전용: PowerShell 안전 호출(`-File`, `LiteralPath`, 재귀 삭제 검증) 및 coreutils 대체 가이드 |
 
 </details>
 

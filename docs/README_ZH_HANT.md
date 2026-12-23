@@ -6,7 +6,7 @@
 
 <p><strong>零中心伺服器 LocalMCP — 全端直連本機 AI 與工具。</strong></p>
 
-<p>零官方帳號、零收費牆、零後台遙測。讓 ChatGPT / Gemini 網頁端一鍵直連本機 30 項系統級 MCP 工具，在 PC、Mac、手機與無頭伺服器上統一掌控 67+ 原版 AI 引擎。</p>
+<p>零官方帳號、零收費牆、零後台遙測。讓 ChatGPT / Gemini 網頁端一鍵直連本機 21 項系統級 MCP 工具，在 PC、Mac、手機與無頭伺服器上統一掌控 67+ 原版 AI 引擎。</p>
 
 <p>
   <a href="https://localmcp.net/zh-hant/"><img src="https://img.shields.io/badge/Website-localmcp.net-dfb053?labelColor=151412" alt="localmcp.net" /></a>
@@ -110,13 +110,13 @@
 </picture></p>
 <p align="center"><sub><code>↖ 雲端 AI</code> · <code>↙ 本機工作站</code> · <code>↗ 多代理協同</code> · <code>↘ 跨用戶互聯</code> — <strong>把本機能力封裝為標準對外 MCP</strong>，受目錄白名單與金鑰一鍵作廢保護。</sub></p>
 
-- **30 項本機 MCP 工具**：毫秒搜檔、白名單讀寫、受控終端機、無焦點桌面操控、免 SSH 連接埠透出與檔案直傳。
+- **21 項本機 MCP 工具**：毫秒搜檔、白名單讀寫、嚴格模式終端機、統一 `computer` 操控、免 SSH 連接埠透出、檔案直傳與 Bot 建立。
 - **67+ 原版 AI 引擎**：統一納管 `Antigravity`、`Claude Code`、`Codex`、`Gemini CLI` 等本機訂閱與 50+ ACP CLI。
 - **三端統一遠端工作台**：桌面、Web（`/remote/chat`）與 Android 極簡同步，LAN/WebRTC 直連並支援跨對話派工。
-- **9 語規則與技能同步**：自動同步 `GUIDE.md`、本機技能及內建協作 / 行事曆技能包。
+- **9 語規則與技能同步**：自動同步 `GUIDE.md`、本機技能及內建協作 / 行事曆 / Windows PowerShell 技能包。
 
 <details>
-<summary><strong>查看全部 30 項內建 MCP 工具與技能清單</strong></summary>
+<summary><strong>查看全部 21 項內建 MCP 工具與技能清單</strong></summary>
 
 | 類別 | 工具 / 技能 | 說明 |
 | :--- | :--- | :--- |
@@ -129,18 +129,15 @@
 | 檔案與檢索 | `search_files` | 呼叫 Windows Everything 或 macOS Spotlight 毫秒級檢索本機檔案路徑 |
 | 終端機與連接埠 | `computer_status` | 查看主機系統資訊、已授權根目錄、權限能力、引導規則與技能清單 |
 | 終端機與連接埠 | `code_diagnostics` | 執行 TypeScript (tsc)、ESLint 或 Ruff 靜態檢查並回傳錯誤 |
-| 終端機與連接埠 | `run_shell` / `run_powershell` / `run_command` | 在已授權工作區內執行 Shell 指令碼並回傳結束碼與輸出 |
+| 終端機與連接埠 | `run_shell` / `run_command` | 在已授權工作區內執行嚴格模式 Shell（透過 `shell` 參數統一支援 PowerShell、Bash/Zsh 與 macOS AppleScript）或無殼 argv 命令；舊 `run_powershell` / `run_applescript` 保留隱藏別名 |
 | 終端機與連接埠 | `expose_port` | 複用現有公網通道免 SSH 透出本機 localhost 埠或反向代理；單檔暫存分享使用 `/f/<token>`（優先 LAN 直連 → 現有 WebRTC DataChannel 64KB 分片 → 通道 HTTP Range 回退），於 **設定 → 暫存檔案** 管理 TTL 與撤銷 |
 | 終端機與連接埠 | `localmcp_info` | 查看版本、公網入口與工作台網址、呼叫統計、更新狀態或原地熱重載 |
-| 無焦點操控 | `desktop_inspect` | 在背景無焦點讀取桌面應用視窗清單與無障礙 UI 控制項樹 |
-| 無焦點操控 | `desktop_act` | 在背景不搶占滑鼠鍵盤焦點的前提下操作桌面應用控制項 |
-| 無焦點操控 | `take_screenshot` | 擷取目前桌面或指定顯示器的 PNG 螢幕畫面 |
-| 無焦點操控 | `open_target` | 使用本機預設程式開啟網頁連結、本機路徑或應用程式 |
-| 無焦點操控 | `run_applescript` | 在 macOS 上執行 AppleScript 自動化腳本控制本機應用 |
-| 多代理協同 | `agent_list` / `agent_project` / `agent_register` | 列出或全文檢索本機已發現的 AI 引擎、專案、工作階段與任務 · 列出、新建或註冊供多代理協同使用的工作區專案 |
-| 多代理協同 | `agent_dispatch` / `agent_result` / `agent_notify` | 將子任務派發給本機指定 AI 引擎並回傳即時預覽連結 · 查詢任務狀態、讀取工作階段歷史（`session_read`）、回傳結果或取消任務 |
+| 無焦點操控 | `computer` | 統一 18 動作桌面操控工具，涵蓋視窗與無障礙樹讀取、背景操作、截圖、游標、開啟連結/路徑/應用、鍵鼠與批次步驟；舊 `desktop_inspect` / `desktop_act` / `take_screenshot` / `open_target` 保留隱藏別名 |
+| 多代理與 Bot | `agent_list` / `agent_project` / `agent_register` | 列出或全文檢索本機已發現的 AI 引擎、專案、工作階段與任務 · 列出、新建或註冊供多代理協同使用的工作區專案 |
+| 多代理與 Bot | `agent_dispatch` / `agent_result` / `agent_notify` / `bot_create` | 派發子任務並回傳預覽連結 · 查詢狀態、讀取歷史（`session_read`）、回傳或取消 · 建立外部 Bot（擁有者權限） |
 | 內建技能包 | `localmcp-mesh` | 多代理跨工作階段協同技能包 |
 | 內建技能包 | `localmcp-calendar` | 相容 Windows 與 macOS：寫入行事曆提醒、查詢近期安排、產生標準 ICS 行事曆項目 |
+| 內建技能包 | `powershell-windows` | Windows 專屬：PowerShell 安全呼叫（`-File`、`LiteralPath`、遞迴刪除校驗）與 coreutils 替代指南 |
 
 </details>
 
