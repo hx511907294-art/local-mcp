@@ -166,8 +166,12 @@ final class MobileNodeManager {
                             activePort = ev.optInt("port", DEFAULT_NODE_PORT);
                             st.serviceRunning = true;
                             break;
+                        case "tunnel_auth_url":
+                            st.authUrl = ev.optString("authUrl", "");
+                            break;
                         case "tunnel_ready":
                             st.mcpUrl = ev.optString("url", "");
+                            st.authUrl = "";
                             st.funnelReady = !st.mcpUrl.isEmpty();
                             if ("tailscale_funnel".equals(ev.optString("mode", ""))) {
                                 st.tsOnline = true;
@@ -177,6 +181,7 @@ final class MobileNodeManager {
                             st.funnelReady = false;
                             st.tsOnline = false;
                             st.mcpUrl = "";
+                            st.authUrl = "";
                             break;
                         case "tunnel_error":
                         case "error":
@@ -208,6 +213,7 @@ final class MobileNodeManager {
             out.put("tunnelMode", running.get() ? st.tunnelMode : TunnelEnvHelper.getTunnelMode(ctx));
             out.put("permission", TunnelEnvHelper.getPermission(ctx));
             out.put("mcpUrl", st.mcpUrl);
+            out.put("authUrl", st.authUrl);
             out.put("funnelReady", st.funnelReady);
             out.put("tsOnline", st.tsOnline);
             out.put("accessibility", PhoneAccessibilityService.instance != null);

@@ -13,6 +13,7 @@ final class BridgeState {
     volatile long tsKeyExpiryAt = 0L;
     volatile boolean tsKeyExpiringSoon = false;
     volatile String mcpUrl = "";
+    volatile String authUrl = "";
     volatile String deviceId = "";
     volatile String tunnelMode = "none";
     volatile boolean powerSaveMode = false;

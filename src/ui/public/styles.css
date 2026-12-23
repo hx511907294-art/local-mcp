@@ -15941,6 +15941,13 @@ html.dark [data-member-tone="5"] {
   border-top: 1px solid var(--border);
 }
 
+.connect-node-meta .btn-gold {
+  color: #16130d;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
 .connect-node-row {
   display: flex;
   align-items: center;

@@ -441,6 +441,7 @@ export function readStandaloneNodeStatus() {
       tunnelMode: String(parsed.tunnelMode || "none"),
       permission: parsed.permission === "readwrite" ? "readwrite" : "readonly",
       mcpUrl: String(parsed.mcpUrl || ""),
+      authUrl: String(parsed.authUrl || ""),
       funnelReady: Boolean(parsed.funnelReady),
       tsOnline: Boolean(parsed.tsOnline),
       accessibility: Boolean(parsed.accessibility),
