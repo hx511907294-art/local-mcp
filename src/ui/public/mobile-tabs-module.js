@@ -7,6 +7,21 @@ import {
 import { externalBotAvatarUrl } from "./external-bot-create.js";
 import { getTechnicalDetailsLabel, pickTechnicalDetails, renderReleaseNotesHtml } from "./release-notes.js";
 import {
+  DEVICE_TYPE_ORDER,
+  VALID_DEVICE_ICON_KINDS,
+  getDeviceTypeLabel,
+  groupDevicesByType,
+  resolveDeviceIconKind,
+  sortDevicesByType,
+} from "./device-types.js";
+export {
+  DEVICE_TYPE_ORDER,
+  getDeviceTypeLabel,
+  groupDevicesByType,
+  resolveDeviceIconKind,
+  sortDevicesByType,
+};
+import {
   renderBotAvatarMarkup,
   renderTemplatePresetCardsMarkup,
   resolveAvatarStateFromRuntime,
@@ -548,6 +563,8 @@ export function renderMobileConnectTabMarkup({
       dStatusParts.push(`${detailDev.rttMs} ms`);
     }
     const metaParts = [];
+    const dTypeLabel = getDeviceTypeLabel(detailDev, pCopy);
+    if (dTypeLabel) metaParts.push(dTypeLabel);
     if (dHost) metaParts.push(dHost);
     if (detailDev.osLabel) metaParts.push(String(detailDev.osLabel));
     const canSwitch = !dActive && Boolean(dRowId || dPeerId);
@@ -770,8 +787,10 @@ export function renderMobileConnectTabMarkup({
           <span class="connect-sec-kicker">${esc(c.connectDevicesTag || "My Computers")} · ${displayDevices.length}</span>
         </div>
         <div class="tg-settings-list connect-device-list">
-          ${displayDevices
-            .map((dev) => {
+          ${(() => {
+            const devGroups = groupDevicesByType(displayDevices);
+            const showTypeHeaders = devGroups.length >= 2;
+            const renderRow = (dev) => {
               const rowId = resolveRowDeviceId(dev);
               const name = resolveDevLabel(dev);
               const note = resolveDevNote(dev);
@@ -781,7 +800,11 @@ export function renderMobileConnectTabMarkup({
               const statusText = online
                 ? c.contactsOnlineTag || pCopy.statusOnline || "Online"
                 : c.contactsOfflineTag || pCopy.statusReconnecting || "Offline";
-              const subText = note || (host ? `${statusText} · ${host}` : statusText);
+              const typeText = !showTypeHeaders ? getDeviceTypeLabel(dev, pCopy) : "";
+              const subParts = note ? [note] : [statusText];
+              if (!note && typeText) subParts.push(typeText);
+              if (!note && host) subParts.push(host);
+              const subText = subParts.join(" · ");
               return `
                 <button
                   type="button"
@@ -802,8 +825,21 @@ export function renderMobileConnectTabMarkup({
                   <span class="tg-settings-row-chev">${icons.chevronRight || ""}</span>
                 </button>
               `;
-            })
-            .join("")}
+            };
+            if (!showTypeHeaders) return displayDevices.map(renderRow).join("");
+            return devGroups
+              .map(
+                (grp) => `
+                  <div class="device-type-group-head is-list-divider" data-device-type-group="${esc(grp.kind)}">
+                    <span class="device-type-group-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: grp.kind }, { icons })}</span>
+                    <span class="device-type-group-label">${esc(getDeviceTypeLabel(grp.kind, pCopy))}</span>
+                    <span class="device-type-group-count">${grp.items.length}</span>
+                  </div>
+                  ${grp.items.map(renderRow).join("")}
+                `
+              )
+              .join("");
+          })()}
         </div>
       </section>
 
@@ -1512,8 +1548,10 @@ export function renderPairedDevicesSectionMarkup({
       <div class="me-net-section-title">${esc(pCopy.pairedDevicesSettingsRow || pCopy.pairedTitle || "Paired Devices")} · ${list.length}</div>
       <div class="me-paired-devices-card">
         <div class="me-paired-devices-list">
-          ${list
-            .map((dev) => {
+          ${(() => {
+            const devGroups = groupDevicesByType(list);
+            const showTypeHeaders = devGroups.length >= 2;
+            const renderPairedRow = (dev) => {
               const devName = formatCleanDeviceName(
                 dev.alias || dev.name || dev.hostname || dev.deviceId || "",
                 dev.deviceId || ""
@@ -1552,6 +1590,7 @@ export function renderPairedDevicesSectionMarkup({
                     ? pCopy.statusOnline || "Online"
                     : "";
               const iconKind = resolveDeviceIconKind(dev);
+              const typeText = !showTypeHeaders ? getDeviceTypeLabel(iconKind, pCopy) : "";
               return `
                 <div class="me-paired-device-row${isActive ? " is-active" : ""}" data-paired-device-id="${esc(dev.deviceId || savedId)}">
                   <button
@@ -1565,6 +1604,7 @@ export function renderPairedDevicesSectionMarkup({
                     <span class="me-paired-device-body">
                       <span class="me-paired-device-name" title="${esc(devName)}">${esc(devName)}</span>
                       <span class="me-paired-device-meta">
+                        ${typeText ? `<span class="me-paired-device-status">${esc(typeText)}</span>` : ""}
                         ${statusText ? `<span class="me-paired-device-status">${esc(statusText)}</span>` : ""}
                         <span class="device-link-tag">${esc(linkLbl)}</span>
                         ${!dev.isSelf && dev.permission === "readonly" ? `<span class="device-link-tag">${esc(pCopy.readonlyTag || "Read-only")}</span>` : ""}
@@ -1585,8 +1625,21 @@ export function renderPairedDevicesSectionMarkup({
                   </span>
                 </div>
               `;
-            })
-            .join("")}
+            };
+            if (!showTypeHeaders) return list.map(renderPairedRow).join("");
+            return devGroups
+              .map(
+                (grp) => `
+                  <div class="device-type-group-head is-list-divider" data-device-type-group="${esc(grp.kind)}">
+                    <span class="device-type-group-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: grp.kind }, { icons })}</span>
+                    <span class="device-type-group-label">${esc(getDeviceTypeLabel(grp.kind, pCopy))}</span>
+                    <span class="device-type-group-count">${grp.items.length}</span>
+                  </div>
+                  ${grp.items.map(renderPairedRow).join("")}
+                `
+              )
+              .join("");
+          })()}
         </div>
         <div class="me-paired-devices-foot">
           <button type="button" class="btn btn-ghost me-paired-add-btn" data-action="open-peers-modal">
@@ -2500,87 +2553,6 @@ const DEVICE_ICON_FALLBACK_SVGS = Object.freeze({
   server: `<svg width="15" height="15" ${DEVICE_ICON_SVG_ATTR}><rect width="20" height="8" x="2" y="2" rx="2" ry="2"></rect><rect width="20" height="8" x="2" y="14" rx="2" ry="2"></rect><line x1="6" x2="6.01" y1="6" y2="6"></line><line x1="6" x2="6.01" y1="18" y2="18"></line></svg>`,
   user: `<svg width="15" height="15" ${DEVICE_ICON_SVG_ATTR}><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>`,
 });
-
-const VALID_DEVICE_ICON_KINDS = new Set(Object.keys(DEVICE_ICON_FALLBACK_SVGS));
-
-const MOBILE_NAME_RE =
-  /android|iphone|ipad|smartphone|(?:^|[\s._\-/()[\]])(?:pixel|galaxy|oneplus|xiaomi|redmi|huawei|oppo|vivo|honor|mobile|phone)(?=$|[\s._\-/()[\]0-9])|手机|安卓/i;
-const DESKTOP_MAC_NAME_RE =
-  /(?:^|[\s._\-/()[\]])(?:imac|mac[\s._-]?mini|mac[\s._-]?studio|mac[\s._-]?pro)(?=$|[\s._\-/()[\]0-9])/i;
-const LAPTOP_NAME_RE =
-  /macbook|thinkpad|ideapad|matebook|zenbook|vivobook|chromebook|ultrabook|elitebook|probook|omnibook|zbook|(?:^|[\s._\-/()[\]])(?:mbp|mba|xps|latitude|inspiron|spectre|envy|surface|legion|rog|gram|yoga|laptop|notebook|mac|macos)(?=$|[\s._\-/()[\]0-9])|笔记本/i;
-const SERVER_NAME_RE =
-  /(?:^|[\s._\-/()[\]])(?:server|vps|nas|cloud|ecs|rack|docker|k8s|cluster|ubuntu|debian|centos|alpine|fedora|homelab)(?=$|[\s._\-/()[\]0-9])|服务器|云主机/i;
-const DESKTOP_PC_NAME_RE =
-  /(?:^|[\s._\-/()[\]])(?:desktop|workstation|tower|windows|win10|win11|win32|win|pc)(?=$|[\s._\-/()[\]0-9])|台式|工作站/i;
-
-export function resolveDeviceIconKind(device, { fallback = "monitor" } = {}) {
-  const safeFallback = VALID_DEVICE_ICON_KINDS.has(fallback) ? fallback : "monitor";
-  if (!device) return safeFallback;
-  const dev = typeof device === "string" ? { deviceId: device, alias: device } : device;
-  if (typeof dev !== "object") return safeFallback;
-
-  if (dev.isAccount || dev.isHuman || dev.isUser) return "user";
-
-  const explicitKind = String(dev.iconKind || dev.deviceType || dev.kind || dev.type || dev.role || "")
-    .trim()
-    .toLowerCase();
-  if (explicitKind) {
-    if (/^(?:user|account|human|contact|member|person)$/.test(explicitKind)) return "user";
-    if (/^(?:phone|mobile|smartphone|android|ios|iphone|ipad|tablet)$/.test(explicitKind)) return "smartphone";
-    if (/^(?:laptop|notebook|macbook|portable)$/.test(explicitKind)) return "laptop";
-    if (/^(?:desktop|monitor|pc|workstation|imac|windows|win|win32)$/.test(explicitKind)) return "monitor";
-    if (/^(?:server|cloud|vps|nas|docker|container|rack|linux|node)$/.test(explicitKind)) return "server";
-  }
-
-  const deviceId = String(dev.deviceId || dev.hubId || dev.id || "").trim();
-  if (/^(?:android|and|ios|mobile|phone)[_-]/i.test(deviceId)) return "smartphone";
-  if (/^(?:user|usr|acct|account|human)[_-]/i.test(deviceId)) return "user";
-
-  const labelHaystack = [dev.hostname, dev.alias, dev.name, dev.serverName, dev.displayName, dev.model]
-    .map((v) => String(v || "").trim())
-    .filter(Boolean)
-    .join(" ");
-
-  if (labelHaystack) {
-    if (MOBILE_NAME_RE.test(labelHaystack)) return "smartphone";
-    if (DESKTOP_MAC_NAME_RE.test(labelHaystack)) return "monitor";
-    if (LAPTOP_NAME_RE.test(labelHaystack)) return "laptop";
-    if (SERVER_NAME_RE.test(labelHaystack)) return "server";
-    if (DESKTOP_PC_NAME_RE.test(labelHaystack)) return "monitor";
-  }
-
-  if (/^(?:mac|darwin|osx)[_-]/i.test(deviceId)) return "laptop";
-  if (/^(?:win|windows|pc)[_-]/i.test(deviceId)) return "monitor";
-  if (/^(?:lnx|linux|srv|server|vps|cloud)[_-]/i.test(deviceId)) return "server";
-
-  const osHaystack = [dev.platform, dev.os, dev.osLabel]
-    .map((v) => String(v || "").trim())
-    .filter(Boolean)
-    .join(" ");
-
-  if (osHaystack) {
-    if (/(?:^|[\s._\-/()])(?:android|ios|iphoneos|ipados)(?=$|[\s._\-/()0-9])/i.test(osHaystack)) return "smartphone";
-    if (/(?:^|[\s._\-/()])(?:darwin|macos|mac\s*os|osx)(?=$|[\s._\-/()0-9])/i.test(osHaystack)) return "laptop";
-    if (/(?:^|[\s._\-/()])(?:win32|win64|windows|win)(?=$|[\s._\-/()0-9])/i.test(osHaystack)) return "monitor";
-    if (
-      /(?:^|[\s._\-/()])(?:linux|freebsd|openbsd|netbsd|ubuntu|debian|centos|alpine|arch|fedora|unix)(?=$|[\s._\-/()0-9])/i.test(
-        osHaystack
-      )
-    ) {
-      return "server";
-    }
-  }
-
-  const hasHostSignal = Boolean(
-    deviceId || dev.origin || dev.publicUrl || dev.host || dev.port || dev.hostname || dev.serverName || dev.isSelf
-  );
-  if (!hasHostSignal && (dev.email || dev.username || dev.accountId || dev.name || dev.alias || dev.displayName)) {
-    return "user";
-  }
-
-  return safeFallback;
-}
 
 export function renderDeviceTypeIconSvg(device, { icons = {}, fallback = "monitor" } = {}) {
   const kind = resolveDeviceIconKind(device, { fallback });

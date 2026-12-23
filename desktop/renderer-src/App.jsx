@@ -35,6 +35,7 @@ import {
   Moon,
   Package,
   Pin,
+  Plus,
   Power,
   QrCode,
   RefreshCw,
@@ -82,6 +83,8 @@ import {
 import { parseCallerSource } from "../../src/ui/public/caller-source.js";
 import { CallerSourceBadge, CallerSourceIcon } from "./components/CallerSourceBadge.jsx";
 import { DeviceIconPicker } from "./components/DeviceIconPicker.jsx";
+import { DeviceTypeIcon } from "./components/DeviceTypeIcon.jsx";
+import { getDeviceTypeLabel, groupDevicesByType } from "../../src/ui/public/device-types.js";
 import { QuotaRing } from "./components/QuotaRing.jsx";
 import { StageOpticalBackdrop } from "./components/StageOpticalBackdrop.jsx";
 import { ColorSchemePicker } from "./components/ColorSchemePicker.jsx";
@@ -6669,6 +6672,180 @@ export default function App() {
                       </button>
                     </div>
                   </div>
+                  {(() => {
+                    const peerCopy = dCopy.peers || {};
+                    const linkedPeers = Array.isArray(peersState?.peers) ? peersState.peers : [];
+                    const selfRaw = peersState?.self || null;
+                    const selfId = String(selfRaw?.deviceId || selfRaw?.hubId || "local").trim() || "local";
+                    const selfEntry = {
+                      ...(selfRaw || {}),
+                      deviceId: selfId,
+                      alias:
+                        state.settings.deviceName ||
+                        selfRaw?.displayName ||
+                        selfRaw?.hostname ||
+                        "LocalMCP",
+                      hostname: selfRaw?.hostname || "",
+                      platform: selfRaw?.platform || state.platform || "win32",
+                      isSelf: true,
+                      online: true,
+                    };
+                    const allStageDevices = [
+                      selfEntry,
+                      ...linkedPeers.filter((p) => p && p.deviceId !== selfId),
+                    ];
+                    const onlineCount = allStageDevices.filter(
+                      (d) => d?.isSelf || d?.online || d?.status === "online"
+                    ).length;
+                    const deviceGroups = groupDevicesByType(allStageDevices);
+                    return (
+                      <aside
+                        data-desktop-devices-panel="true"
+                        aria-label={peerCopy.panelTitle || peerCopy.pairedTitle || "Devices"}
+                        className="hg-panel hg-devices-panel relative z-10 flex max-h-full flex-col overflow-hidden rounded-[2px]"
+                      >
+                        <div className="hg-hatch relative z-10 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-[var(--hg-connect-pad-x)]">
+                          <div className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
+                            <span className="shrink-0 font-mono text-[13px] text-muted-foreground">02 //</span>
+                            <span className="truncate text-[14px] font-semibold text-foreground">
+                              {peerCopy.panelTitle || peerCopy.pairedTitle || "Devices"}
+                            </span>
+                            <span className="shrink-0 font-mono text-[13px] tabular-nums text-muted-foreground">
+                              {onlineCount}/{allStageDevices.length}
+                            </span>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            data-devices-panel-add="true"
+                            onClick={() => {
+                              setPeerTelemetryOpen(false);
+                              setPeerModalOpen(true);
+                            }}
+                            className="h-8 max-w-[128px] shrink-0 gap-1 rounded-[2px] bg-background/85 px-2 text-[13px] font-medium"
+                          >
+                            <Plus size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
+                            <span className="truncate">{peerCopy.triggerAdd || "Add"}</span>
+                          </Button>
+                        </div>
+
+                        <div className="hg-devices-body relative z-10 flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-[var(--hg-connect-pad-x)] py-[var(--hg-connect-pad-y)]">
+                          {deviceGroups.map((grp) => (
+                            <section
+                              key={grp.kind}
+                              data-devices-panel-group={grp.kind}
+                              className="flex flex-col gap-1.5"
+                            >
+                              <div className="flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground">
+                                <DeviceTypeIcon kind={grp.kind} size={13} className="opacity-80" />
+                                <span className="truncate">{getDeviceTypeLabel(grp.kind, peerCopy)}</span>
+                                <span className="ml-auto font-mono text-[13px] tabular-nums opacity-75">
+                                  {grp.items.length}
+                                </span>
+                              </div>
+                              <div className="flex flex-col gap-1.5">
+                                {grp.items.map((dev) => {
+                                  const devId = dev.deviceId || "local";
+                                  const devName = dev.alias || dev.displayName || dev.hostname || devId;
+                                  const isSelf = Boolean(dev.isSelf);
+                                  const isOnline = Boolean(isSelf || dev.online || dev.status === "online");
+                                  const rttMs =
+                                    !isSelf && typeof dev.rttMs === "number" && Number.isFinite(dev.rttMs)
+                                      ? dev.rttMs
+                                      : null;
+                                  const isDirect =
+                                    dev.transportMode === "direct" ||
+                                    (dev.transportMode !== "relay" && Boolean(dev.directLan));
+                                  const linkTag = isSelf
+                                    ? peerCopy.thisDeviceTag || "Local"
+                                    : isDirect
+                                    ? peerCopy.linkDirect || "Direct"
+                                    : peerCopy.linkRelay || "Relay";
+                                  const subParts = [];
+                                  if (isSelf) {
+                                    subParts.push(peerCopy.statusOnline || "Online");
+                                    if (dev.platform) {
+                                      const plat = String(dev.platform).toLowerCase();
+                                      subParts.push(
+                                        plat === "darwin" ? "macOS" : plat === "win32" ? "Windows" : plat === "linux" ? "Linux" : dev.platform
+                                      );
+                                    }
+                                  } else {
+                                    subParts.push(
+                                      isOnline
+                                        ? rttMs !== null
+                                          ? `${rttMs} ms`
+                                          : peerCopy.statusOnline || "Online"
+                                        : peerCopy.statusReconnecting || "Waiting"
+                                    );
+                                    subParts.push(linkTag);
+                                    if (dev.permission === "readonly") {
+                                      subParts.push(peerCopy.permReadonly || "Read-only");
+                                    }
+                                  }
+                                  return (
+                                    <button
+                                      key={devId}
+                                      type="button"
+                                      data-devices-panel-row={devId}
+                                      onClick={() => {
+                                        setPeerTelemetryOpen(false);
+                                        setPeerModalOpen(true);
+                                      }}
+                                      className="flex w-full cursor-pointer flex-col gap-1 rounded-[2px] border border-border bg-card/75 px-2.5 py-2 text-left transition-colors hover:border-foreground/30 hover:bg-muted/50"
+                                    >
+                                      <span className="flex w-full min-w-0 items-center justify-between gap-2">
+                                        <span className="flex min-w-0 flex-1 items-center gap-2">
+                                          <span
+                                            className={`size-2 shrink-0 rounded-full ${
+                                              isOnline ? "bg-emerald-500" : "bg-amber-500"
+                                            }`}
+                                            aria-hidden="true"
+                                          />
+                                          <DeviceTypeIcon
+                                            device={dev}
+                                            size={14}
+                                            className="text-muted-foreground"
+                                          />
+                                          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground" title={devName}>
+                                            {devName}
+                                          </span>
+                                        </span>
+                                        {isSelf ? (
+                                          <span className="shrink-0 rounded-[2px] border border-border px-1.5 py-0.5 text-[13px] leading-none text-muted-foreground">
+                                            {linkTag}
+                                          </span>
+                                        ) : (
+                                          <PeerSignalBars online={isOnline} rttMs={rttMs} />
+                                        )}
+                                      </span>
+                                      <span
+                                        className={`truncate pl-[36px] font-mono text-[13px] leading-none tabular-nums ${
+                                          !isSelf && !isOnline
+                                            ? "text-amber-500"
+                                            : "text-muted-foreground"
+                                        }`}
+                                      >
+                                        {subParts.join(" · ")}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </section>
+                          ))}
+                          {linkedPeers.length === 0 && (
+                            <div className="mt-auto flex flex-col items-center justify-center gap-2 rounded-[2px] border border-dashed border-border/80 bg-muted/20 px-3 py-4 text-center">
+                              <span className="text-[13px] text-muted-foreground">
+                                {peerCopy.emptyPeersHint || "No paired devices"}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      </aside>
+                    );
+                  })()}
                   {!local && !isUsingFixedTunnel && (
                     <button
                       type="button"

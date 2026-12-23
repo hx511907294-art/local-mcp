@@ -186,6 +186,10 @@ test("device list markup renders Lucide linear SVG icons instead of two-letter a
   };
 
   assert.equal(renderDeviceTypeIconSvg({ deviceId: "mac_1" }, { icons: customIcons }), customIcons.laptop);
+  assert.equal(
+    resolveDeviceIconKind({ deviceId: "mac_peer_2", alias: "Studio-Mac", hostname: "studio-mac", platform: "darwin" }),
+    "laptop"
+  );
   assert.match(renderDeviceTypeIconSvg({ deviceId: "win_1" }), /^<svg width="15" height="15"/);
 
   const avatarHtml = renderDeviceAvatarMarkup(

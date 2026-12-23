@@ -101,6 +101,7 @@ export const UI_STATIC_ASSET_DEFS = Object.freeze([
   { routePath: "/assets/room-list-module.js", relFile: "room-list-module.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/room-timeline-module.js", relFile: "room-timeline-module.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/room-side-module.js", relFile: "room-side-module.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/device-types.js", relFile: "device-types.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/mobile-tabs-module.js", relFile: "mobile-tabs-module.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/multi-device-aggregator.js", relFile: "multi-device-aggregator.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/host-update-module.js", relFile: "host-update-module.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },

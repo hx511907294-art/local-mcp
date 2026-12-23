@@ -10,6 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ICON_CLS, ICON_SIZE, ICON_STROKE, ICON_STROKE_CHECK } from "@/lib/icons";
 import { PeerSignalBars, formatPeerChannel, formatPeerSystemLabel } from "./PeerTelemetryPopover.jsx";
+import { DeviceTypeIcon } from "./components/DeviceTypeIcon.jsx";
+import { getDeviceTypeLabel, groupDevicesByType } from "../../src/ui/public/device-types.js";
 
 export function PeerManagerModal({
   open,
@@ -309,7 +311,10 @@ export function PeerManagerModal({
               </div>
 
               <div className="space-y-2">
-                {peersList.map((peer) => {
+                {(() => {
+                  const peerGroups = groupDevicesByType(peersList);
+                  const showTypeHeaders = peerGroups.length >= 2;
+                  const renderPeerRow = (peer) => {
                   const devId = peer.deviceId;
                   const alias = peer.alias || peer.hostname || devId;
                   const isOnline = Boolean(peer.online || peer.status === "online");
@@ -322,6 +327,8 @@ export function PeerManagerModal({
                       ? peer.packetLossPct
                       : 0;
                   const metaParts = [];
+                  const typeLabel = getDeviceTypeLabel(peer, copy);
+                  if (typeLabel && !showTypeHeaders) metaParts.push(typeLabel);
                   if (isOnline) {
                     metaParts.push(formatPeerChannel(peer, copy));
                     if (peer.remoteAddress) metaParts.push(peer.remoteAddress);
@@ -379,6 +386,7 @@ export function PeerManagerModal({
                             </div>
                           ) : (
                             <>
+                              <DeviceTypeIcon device={peer} size={14} className="text-muted-foreground" />
                               <span
                                 title={alias}
                                 className="truncate text-[13px] font-medium text-foreground"
@@ -476,7 +484,21 @@ export function PeerManagerModal({
                       )}
                     </div>
                   );
-                })}
+                  };
+                  if (!showTypeHeaders) return peersList.map(renderPeerRow);
+                  return peerGroups.map((grp) => (
+                    <div key={grp.kind} data-peer-type-group={grp.kind} className="space-y-1.5">
+                      <div className="flex items-center gap-1.5 pt-1 text-[13px] font-medium text-muted-foreground">
+                        <DeviceTypeIcon kind={grp.kind} size={13} className="opacity-80" />
+                        <span>{getDeviceTypeLabel(grp.kind, copy)}</span>
+                        <span className="ml-auto font-mono text-[13px] tabular-nums opacity-75">
+                          {grp.items.length}
+                        </span>
+                      </div>
+                      {grp.items.map(renderPeerRow)}
+                    </div>
+                  ));
+                })()}
               </div>
             </section>
           )}
@@ -513,8 +535,11 @@ export function PeerManagerModal({
                       data-peer-nearby-row={devId}
                       className="flex items-center justify-between gap-2.5 rounded-[2px] border border-border bg-card px-3 py-2"
                     >
-                      <span className="min-w-0 truncate text-[13px] font-medium text-foreground">
-                        {displayName}
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <DeviceTypeIcon device={dev} size={14} className="text-muted-foreground" />
+                        <span className="min-w-0 truncate text-[13px] font-medium text-foreground">
+                          {displayName}
+                        </span>
                       </span>
                       <Button
                         type="button"

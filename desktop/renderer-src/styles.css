@@ -123,7 +123,8 @@
   --hg-disc-size: 182px;
   --hg-ripple-size: 192px;
   --hg-connect-panel-w: 344px;
-  --hg-connect-gap: 36px;
+  --hg-devices-panel-w: 256px;
+  --hg-connect-gap: 20px;
   --hg-connect-pad-x: 16px;
   --hg-connect-pad-y: 10px;
   --hg-core-clock-size: 24px;
@@ -153,11 +154,12 @@
     --hg-titlebar-h: 38px;
     --hg-rail-w: 76px;
     --hg-settings-subnav-w: clamp(180px, 12vw, 196px);
-    --hg-core-size: clamp(288px, min(24vw, 40vh), 360px);
+    --hg-core-size: clamp(280px, min(22vw, 38vh), 348px);
     --hg-disc-size: calc(var(--hg-core-size) * 0.679);
     --hg-ripple-size: calc(var(--hg-core-size) * 0.716);
-    --hg-connect-panel-w: clamp(376px, 24vw, 432px);
-    --hg-connect-gap: clamp(40px, 4vw, 68px);
+    --hg-connect-panel-w: clamp(360px, 24vw, 416px);
+    --hg-devices-panel-w: clamp(264px, 19vw, 320px);
+    --hg-connect-gap: clamp(24px, 2.6vw, 44px);
     --hg-connect-pad-x: clamp(16px, 1.1vw, 18px);
     --hg-connect-pad-y: clamp(10px, 0.8vw, 12px);
     --hg-core-clock-size: clamp(25px, 1.6vw, 30px);
@@ -367,11 +369,28 @@
 .hg-connect-panel {
   width: var(--hg-connect-panel-w);
   height: min(100%, 420px);
+  flex-shrink: 0;
+}
+
+.hg-devices-panel {
+  width: var(--hg-devices-panel-w);
+  height: min(100%, 420px);
+  flex-shrink: 0;
+}
+
+@media (max-width: 1019px) {
+  .hg-devices-panel {
+    display: none;
+  }
+}
+
+.hg-connect-body,
+.hg-devices-body {
+  scrollbar-gutter: auto;
 }
 
 .hg-connect-body {
   padding: var(--hg-connect-pad-y) var(--hg-connect-pad-x);
-  scrollbar-gutter: auto;
 }
 
 .hg-page-flow {
@@ -596,6 +615,7 @@
 
 /* Apple Liquid Glass / Glisse optical slab surface + beveled specular rim (zero extra GPU pass) */
 .is-connect-optical .hg-connect-panel,
+.is-connect-optical .hg-devices-panel,
 .is-connect-optical .hg-signal-badge {
   background: var(
     --tuner-panel-bg,
@@ -624,7 +644,8 @@
   -webkit-backdrop-filter: blur(6px) saturate(1.38);
 }
 
-.is-connect-optical .hg-connect-panel::before {
+.is-connect-optical .hg-connect-panel::before,
+.is-connect-optical .hg-devices-panel::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -641,7 +662,8 @@
   );
 }
 
-.is-connect-optical .hg-connect-panel::after {
+.is-connect-optical .hg-connect-panel::after,
+.is-connect-optical .hg-devices-panel::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -663,7 +685,8 @@
   mask-composite: exclude;
 }
 
-.dark .is-connect-optical .hg-connect-panel::before {
+.dark .is-connect-optical .hg-connect-panel::before,
+.dark .is-connect-optical .hg-devices-panel::before {
   background: linear-gradient(
     134deg,
     rgba(255, 244, 214, 0.14) 0%,
@@ -674,7 +697,8 @@
   );
 }
 
-.dark .is-connect-optical .hg-connect-panel::after {
+.dark .is-connect-optical .hg-connect-panel::after,
+.dark .is-connect-optical .hg-devices-panel::after {
   background: linear-gradient(
     160deg,
     rgba(255, 244, 214, 0.48) 0%,
@@ -686,6 +710,7 @@
 }
 
 .dark .is-connect-optical .hg-connect-panel,
+.dark .is-connect-optical .hg-devices-panel,
 .dark .is-connect-optical .hg-signal-badge {
   background: var(
     --tuner-panel-bg,
@@ -709,7 +734,8 @@
 }
 
 /* Etched translucent glass wells inside the connect card while preserving crisp text contrast */
-.is-connect-optical .hg-connect-panel {
+.is-connect-optical .hg-connect-panel,
+.is-connect-optical .hg-devices-panel {
   --background: rgba(255, 255, 255, 0.42);
   --card: rgba(255, 255, 255, 0.42);
   --muted: rgba(255, 255, 255, 0.36);
@@ -719,11 +745,13 @@
   --input: rgba(15, 23, 42, 0.16);
 }
 
-.is-connect-optical .hg-connect-panel .hg-hatch {
+.is-connect-optical .hg-connect-panel .hg-hatch,
+.is-connect-optical .hg-devices-panel .hg-hatch {
   background-color: rgba(255, 255, 255, 0.22);
 }
 
-.dark .is-connect-optical .hg-connect-panel {
+.dark .is-connect-optical .hg-connect-panel,
+.dark .is-connect-optical .hg-devices-panel {
   --background: rgba(16, 15, 12, 0.42);
   --card: rgba(18, 16, 13, 0.42);
   --muted: rgba(255, 246, 224, 0.08);
@@ -734,16 +762,19 @@
   --input: rgba(255, 244, 218, 0.18);
 }
 
-.dark .is-connect-optical .hg-connect-panel .hg-hatch {
+.dark .is-connect-optical .hg-connect-panel .hg-hatch,
+.dark .is-connect-optical .hg-devices-panel .hg-hatch {
   background-color: rgba(255, 244, 218, 0.03);
 }
 
-.is-connect-optical .hg-connect-panel button:disabled {
+.is-connect-optical .hg-connect-panel button:disabled,
+.is-connect-optical .hg-devices-panel button:disabled {
   opacity: 0.72;
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  .is-connect-optical .hg-connect-panel {
+  .is-connect-optical .hg-connect-panel,
+  .is-connect-optical .hg-devices-panel {
     background: var(--card);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;

@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import { RefreshCw, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ICON_STROKE } from "@/lib/icons";
+import { DeviceTypeIcon } from "./components/DeviceTypeIcon.jsx";
+import { getDeviceTypeLabel } from "../../src/ui/public/device-types.js";
 
 export function PeerSignalBars({ online, rttMs = null, className = "" }) {
   const numRtt = typeof rttMs === "number" && Number.isFinite(rttMs) ? rttMs : null;
@@ -218,6 +220,7 @@ export function PeerTelemetryPopover({
   const rpcText = isOnline ? String(Number(activePeer.rpcCount || 0)) : "--";
   const versionText = activePeer.version ? `v${String(activePeer.version).replace(/^v/i, "")}` : "--";
   const systemText = formatPeerSystemLabel(activePeer);
+  const deviceTypeText = getDeviceTypeLabel(activePeer, copy);
   const uptimeText = isOnline && activePeer.connectedAt ? formatPeerUptime(activePeer.connectedAt, nowMs) : "";
 
   const popWidth = 282;
@@ -261,6 +264,7 @@ export function PeerTelemetryPopover({
                 }`}
               >
                 <span className={`size-2 shrink-0 rounded-full ${pOnline ? "bg-emerald-500" : "bg-amber-500"}`} />
+                <DeviceTypeIcon device={p} size={13} className="text-muted-foreground" />
                 <span className="truncate">{p.alias || p.hostname || p.deviceId}</span>
               </button>
             );
@@ -300,7 +304,15 @@ export function PeerTelemetryPopover({
         <TelemetryRow label={copy.telemetryRemoteIp || "Peer IP"} value={remoteIp} mono />
         <TelemetryRow label={copy.telemetryLocalIp || "Local IP"} value={localIp} mono />
         <TelemetryRow label={copy.telemetryVersion || "Version"} value={versionText} mono />
-        <TelemetryRow label={copy.telemetrySystem || "System"} value={systemText} />
+        <div className="grid grid-cols-[92px_minmax(0,1fr)] items-center gap-x-2 text-[13px] leading-snug">
+          <span className="truncate text-muted-foreground">{copy.telemetrySystem || "System"}</span>
+          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+            <DeviceTypeIcon device={activePeer} size={13} className="text-muted-foreground" />
+            <span className="truncate" title={deviceTypeText ? `${deviceTypeText} · ${systemText}` : systemText}>
+              {systemText}
+            </span>
+          </span>
+        </div>
       </div>
 
       {/* Footer actions */}

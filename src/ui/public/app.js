@@ -232,6 +232,9 @@ import {
   sortBotsByRecent,
   renderDeviceTypeIconSvg,
   resolveDeviceIconKind,
+  getDeviceTypeLabel,
+  groupDevicesByType,
+  sortDevicesByType,
 } from "/assets/mobile-tabs-module.js";
 import { buildReportIssueUrl, buildSanitizedDiagnostics } from "/assets/about-feedback.js";
 import {
@@ -20065,7 +20068,7 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
   const queueBadge = s.queuedCount > 0 ? ` · ${UI_COPY.session.queuedBadge} ${s.queuedCount}` : "";
   const hostBadge = s.hostLabel ? `<span class="worktree-pill" title="${esc(s.hostLabel)}">${esc(s.hostLabel)}</span>` : "";
   const wtBadge = s.worktreeName ? `<span class="worktree-pill" title="${esc(s.cwd || "")}">${esc(s.worktreeName)}</span>` : "";
-  const showDeviceBadge = isMultiDeviceMode() && !inProjectGroup && Boolean(s.sourceDeviceName);
+  const showDeviceBadge = isMultiDeviceMode() && !inProjectGroup && !s.sourceDeviceIsSelf && Boolean(s.sourceDeviceName);
   const deviceSourceBadge = showDeviceBadge
     ? `<span class="device-source-badge" data-device-id="${esc(sDevId)}" data-device-icon-kind="${esc(s.sourceDeviceType || "monitor")}" title="${esc(s.sourceDeviceName)}"><span class="device-source-badge-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: s.sourceDeviceType, deviceId: sDevId, alias: s.sourceDeviceName }, { icons: ICONS })}</span><span class="device-source-badge-name">${esc(s.sourceDeviceName)}</span></span>`
     : "";
@@ -20744,7 +20747,7 @@ function renderSessionListMarkup() {
               }</span>`
             : "";
 
-    const showProjectDeviceBadge = isMultiDeviceMode() && !g.isUngrouped && Boolean(g.sourceDeviceName);
+        const showProjectDeviceBadge = isMultiDeviceMode() && !g.isUngrouped && !g.sourceDeviceIsSelf && Boolean(g.sourceDeviceName);
         const projectDeviceBadgeHtml = showProjectDeviceBadge
           ? `<span class="project-device-badge" data-device-id="${esc(g.sourceDeviceId || "")}" data-device-icon-kind="${esc(g.sourceDeviceType || "monitor")}" title="${esc(g.sourceDeviceName)}"><span class="project-device-badge-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: g.sourceDeviceType, deviceId: g.sourceDeviceId, alias: g.sourceDeviceName }, { icons: ICONS })}</span><span class="project-device-badge-name">${esc(g.sourceDeviceName)}</span></span>`
           : "";
@@ -29229,8 +29232,10 @@ function renderFilterDevicesSectionMarkup() {
             <span class="filter-device-count">${devices.length}</span>
           </span>
         </button>
-        ${devices
-          .map((dev) => {
+        ${(() => {
+          const devGroups = groupDevicesByType(devices);
+          const showTypeHeaders = devGroups.length >= 2;
+          const renderFilterDevOption = (dev) => {
             const devId = String(dev.deviceId || dev.savedDeviceId || "").trim();
             const isSelected = selectedSet.has(devId);
             const devName = formatCleanDeviceName(
@@ -29274,8 +29279,21 @@ function renderFilterDevicesSectionMarkup() {
                 </span>
               </button>
             `;
-          })
-          .join("")}
+          };
+          if (!showTypeHeaders) return devices.map(renderFilterDevOption).join("");
+          return devGroups
+            .map(
+              (grp) => `
+                <div class="device-type-group-head is-filter-head" role="presentation" data-device-type-group="${esc(grp.kind)}">
+                  <span class="device-type-group-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: grp.kind }, { icons: ICONS })}</span>
+                  <span class="device-type-group-label">${esc(getDeviceTypeLabel(grp.kind, pCopy))}</span>
+                  <span class="device-type-group-count">${grp.items.length}</span>
+                </div>
+                ${grp.items.map(renderFilterDevOption).join("")}
+              `
+            )
+            .join("");
+        })()}
       </div>
       <div class="filter-device-footer">
         <button type="button" id="filter-add-device-btn" class="filter-device-add-btn" data-action="open-peers-modal">
@@ -29296,7 +29314,7 @@ function renderDraftTargetDeviceSelectorMarkup() {
     <div class="draft-device-picker" data-draft-device-selector="true">
       <div class="draft-device-picker-label">${esc(pCopy.targetDeviceLabel || "Target Device")}</div>
       <div class="draft-device-picker-list" role="radiogroup" aria-label="${esc(pCopy.targetDeviceLabel || "Target Device")}">
-        ${devices
+        ${sortDevicesByType(devices)
           .map((dev) => {
             const devId = String(dev.deviceId || dev.savedDeviceId || "").trim();
             const isSelected = devId === targetId;
@@ -29477,8 +29495,10 @@ function renderPeersModalMarkup() {
                     <span class="peer-section-title">${esc(pCopy.pairedTitle || "Linked Devices")}</span>
                     <span class="device-switcher-status-txt">${linkedPeers.length}</span>
                   </div>
-                  ${linkedPeers
-                    .map((peer) => {
+                  ${(() => {
+                    const peerGroups = groupDevicesByType(linkedPeers);
+                    const showTypeHeaders = peerGroups.length >= 2;
+                    const renderLinkedPeerRow = (peer) => {
                       const devId = peer.deviceId;
                       const alias = peer.alias || peer.name || peer.hostname || devId;
                       const isOnline = Boolean(peer.online || peer.status === "online");
@@ -29487,6 +29507,8 @@ function renderPeersModalMarkup() {
                       const rttMs = typeof peer.rttMs === "number" && Number.isFinite(peer.rttMs) ? peer.rttMs : null;
                       const lossPct = typeof peer.packetLossPct === "number" && Number.isFinite(peer.packetLossPct) ? peer.packetLossPct : 0;
                       const metaParts = [];
+                      const typeLabel = getDeviceTypeLabel(peer, pCopy);
+                      if (typeLabel && !showTypeHeaders) metaParts.push(typeLabel);
                       if (isOnline) {
                         metaParts.push(linkLbl);
                         if (peer.remoteAddress) metaParts.push(peer.remoteAddress);
@@ -29534,8 +29556,21 @@ function renderPeersModalMarkup() {
                           ${metaParts.length > 0 ? `<div class="peer-device-meta">${esc(metaParts.join(" · "))}</div>` : ""}
                         </div>
                       `;
-                    })
-                    .join("")}
+                    };
+                    if (!showTypeHeaders) return linkedPeers.map(renderLinkedPeerRow).join("");
+                    return peerGroups
+                      .map(
+                        (grp) => `
+                          <div class="device-type-group-head is-modal-head" data-device-type-group="${esc(grp.kind)}">
+                            <span class="device-type-group-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: grp.kind }, { icons: ICONS })}</span>
+                            <span class="device-type-group-label">${esc(getDeviceTypeLabel(grp.kind, pCopy))}</span>
+                            <span class="device-type-group-count">${grp.items.length}</span>
+                          </div>
+                          ${grp.items.map(renderLinkedPeerRow).join("")}
+                        `
+                      )
+                      .join("");
+                  })()}
                 </div>`
               : ""
           }
