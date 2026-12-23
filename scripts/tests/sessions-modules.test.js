@@ -26,6 +26,8 @@ import {
   withSummaryCache,
 } from "../../src/ui/sessions/io-cache.js";
 import { loadAntigravitySessionDetail, scanAntigravitySessions } from "../../src/ui/sessions/antigravity.js";
+import { findAntigravityTranscriptLocation, preferFullAntigravityTranscriptPath } from "../../src/agents/providers/antigravity-transcript.js";
+import { resolveSourceFingerprint } from "../../src/ui/sessions/controller-helpers.js";
 import { loadCodexSessionDetail, scanCodexSessions } from "../../src/ui/sessions/codex.js";
 import { readCodexNativeTitles, readCodexSqliteThreads } from "../../src/ui/session-index.js";
 import { loadClaudeSessionDetail, scanClaudeSessions, findClaudeSessionCwd } from "../../src/ui/sessions/claude.js";
@@ -4563,4 +4565,86 @@ test("listSessions reconciles stale uiDb waiting row against live ready status s
   const row = verifyDb.prepare("SELECT status FROM sessions WHERE session_id = ?").get(staleSid);
   verifyDb.close();
   assert.equal(row?.status, "ready", "reconciled live status must persist back to uiDb");
+});
+
+test("antigravity readers prefer transcript_full.jsonl over truncated transcript.jsonl and upgrade stale caches", async (t) => {
+  const home = await makeTempDir(t);
+  const sidFull = "e56ce822-fb3e-42ef-b7a2-9a3aa4a691d5";
+  const sidFallback = "11111111-2222-3333-4444-555555555555";
+  const fullLogs = path.join(home, ".gemini", "antigravity", "brain", sidFull, ".system_generated", "logs");
+  await mkdir(fullLogs, { recursive: true });
+
+  const compactPath = path.join(fullLogs, "transcript.jsonl");
+  const fullPath = path.join(fullLogs, "transcript_full.jsonl");
+  const truncatedContent = [
+    "| 方案 | 怎么做 |",
+    "| :--- | :--- |",
+    "| **A** | 把 [tools/tsfunnel](file:///c:/Users/test/Doc",
+    "<truncated 2009 bytes>",
+    "末尾内容 |",
+  ].join("\n");
+  const completeContent = [
+    "| 方案 | 怎么做 |",
+    "| :--- | :--- |",
+    "| **A** | 把 [tools/tsfunnel](file:///c:/Users/test/tools/tsfunnel/main.go) 编成原生库 |",
+    "| **B** | 纯 Kotlin 反向长连 |",
+  ].join("\n");
+
+  await writeFile(
+    compactPath,
+    [
+      JSON.stringify({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "对比方案" }),
+      JSON.stringify({ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: truncatedContent, truncated_fields: ["content"] }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  await writeFile(
+    fullPath,
+    [
+      JSON.stringify({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "对比方案" }),
+      JSON.stringify({ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: completeContent }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  // 1. Direct locator and helper prefer transcript_full.jsonl
+  assert.equal(preferFullAntigravityTranscriptPath(compactPath), fullPath);
+  assert.equal(findAntigravityTranscriptLocation(sidFull, { homeDir: home })?.filePath, fullPath);
+
+  // 2. Scanner selects transcript_full.jsonl
+  const scanned = scanAntigravitySessions(home);
+  const fullSummary = scanned.find((s) => s.sessionId === sidFull);
+  assert.equal(fullSummary?.sourcePath, fullPath);
+
+  // 3. Detail loader upgrades stale compact sourcePath and preserves complete table content
+  const detail = loadAntigravitySessionDetail(home, sidFull, { sourcePath: compactPath });
+  assert.equal(detail?.sourcePath, fullPath);
+  const assistantTexts = (detail?.timeline || []).filter((item) => item.kind === "assistant").map((item) => item.text || "").join("\n");
+  assert.ok(assistantTexts.includes("tools/tsfunnel/main.go"), "complete markdown link must be preserved");
+  assert.ok(assistantTexts.includes("纯 Kotlin 反向长连"), "subsequent table row must be preserved");
+  assert.ok(!assistantTexts.includes("<truncated"), "compact truncation marker must not appear");
+
+  // 4. Watcher fingerprint upgrades stale compact sourcePath to transcript_full.jsonl
+  const fp = resolveSourceFingerprint(home, "antigravity", sidFull, { sourcePath: compactPath });
+  assert.equal(fp.sourcePath, fullPath);
+
+  // 5. Fallback to transcript.jsonl when transcript_full.jsonl is absent, then promote once it appears
+  const fbLogs = path.join(home, ".gemini", "antigravity", "brain", sidFallback, ".system_generated", "logs");
+  await mkdir(fbLogs, { recursive: true });
+  const fbCompact = path.join(fbLogs, "transcript.jsonl");
+  const fbFull = path.join(fbLogs, "transcript_full.jsonl");
+  await writeFile(
+    fbCompact,
+    JSON.stringify({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "only compact" }) + "\n",
+    "utf8"
+  );
+  assert.equal(findAntigravityTranscriptLocation(sidFallback, { homeDir: home })?.filePath, fbCompact);
+  assert.equal(scanAntigravitySessions(home).find((s) => s.sessionId === sidFallback)?.sourcePath, fbCompact);
+
+  await writeFile(
+    fbFull,
+    JSON.stringify({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "now full" }) + "\n",
+    "utf8"
+  );
+  assert.equal(scanAntigravitySessions(home).find((s) => s.sessionId === sidFallback)?.sourcePath, fbFull);
 });

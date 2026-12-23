@@ -5,7 +5,10 @@ import {
   extractAntigravityConversationId,
   isAntigravityRpcEnvelope,
 } from "../../agents/providers/antigravity.js";
-import { findAntigravityTranscriptLocation } from "../../agents/providers/antigravity-transcript.js";
+import {
+  findAntigravityTranscriptLocation,
+  preferFullAntigravityTranscriptPath,
+} from "../../agents/providers/antigravity-transcript.js";
 import { isUuid } from "../../agents/providers/bin-resolve.js";
 import { isPidAlive } from "../../agents/process-utils.js";
 import { aggregateEngineViews } from "../../agents/catalog.js";
@@ -990,9 +993,13 @@ export function resolveSourceFingerprint(homeDir, engine, sid, existing, { env =
       };
     }
   }
-  if (engine === "antigravity" && (!sourcePath || !existsSync(sourcePath))) {
-    const loc = findAntigravityTranscriptLocation(sid, { homeDir });
-    sourcePath = loc?.filePath || "";
+  if (engine === "antigravity") {
+    if (sourcePath && existsSync(sourcePath)) {
+      sourcePath = preferFullAntigravityTranscriptPath(sourcePath);
+    } else {
+      const loc = findAntigravityTranscriptLocation(sid, { homeDir });
+      sourcePath = loc?.filePath || "";
+    }
   } else if (engine === "codex" && (!sourcePath || !existsSync(sourcePath))) {
     const codexRoot = path.join(homeDir, ".codex", "sessions");
     if (sid && existsSync(codexRoot)) {
