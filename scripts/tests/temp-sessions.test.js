@@ -109,6 +109,17 @@ test("temp sessions security boundary allows only non-symlink children inside <d
       /root directory itself is not permitted/i
     );
 
+    // Outside path preserves original outside LOCAL_CONTROL_ROOTS error for OUTSIDE_ROOTS mapping
+    await assert.rejects(
+      () =>
+        resolveAllowedWorkspaceOrTempPath(config, path.join(outsideDir, "secret.txt"), {
+          mustExist: true,
+          accessMode: "read",
+          env,
+        }),
+      /outside LOCAL_CONTROL_ROOTS/i
+    );
+
     // Sibling private dirs and db files remain strictly blocked
     for (const forbidden of [
       dataDir,

@@ -224,14 +224,22 @@ export async function resolveAllowedWorkspaceOrTempPath(
     if (!isOutsideRootsError(err)) {
       throw err;
     }
-    const verified = resolveAllowedTempSessionPath(inputPath, {
-      mustExist,
-      allowRoot: allowTempRoot,
-      botDataDir,
-      config,
-      homeDir,
-      env,
-    });
+    let verified;
+    try {
+      verified = resolveAllowedTempSessionPath(inputPath, {
+        mustExist,
+        allowRoot: allowTempRoot,
+        botDataDir,
+        config,
+        homeDir,
+        env,
+      });
+    } catch (tempErr) {
+      if (/outside temp sessions root/i.test(String(tempErr?.message || ""))) {
+        throw err;
+      }
+      throw tempErr;
+    }
     if (typeof config?.assertPublicPath === "function") {
       config.assertPublicPath(verified);
     }
