@@ -45,27 +45,11 @@
 | **Linux x64** | 桌面版（AppImage / deb，计划下个正式版提供） | [正式版](https://github.com/ssesweb/local-mcp/releases/latest) · [预览版](https://github.com/ssesweb/local-mcp/releases/tag/preview) |
 | **Android** | Android 原生客户端预览版（纯 Kotlin APK） | [LocalMCP-android.apk](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-android.apk) |
 
-- **AI 一键安装与配置**（[AGENT_SETUP.md](AGENT_SETUP.md)）— 一句话自动安装、锁死固定地址或排查故障：
+- **AI 一键安装与配置（Win / macOS / Linux）**（[AGENT_SETUP.md](AGENT_SETUP.md)）— 一句话自动安装、锁死固定地址或排查故障：
 
 ```text
 阅读 https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md ，为当前设备自动安装、配置（含固定地址）并启动 LocalMCP
 ```
-
-- **一键启动命令行**（自动检测 Node >= 24；缺失或过旧自动下载并校验官方便携版到用户目录 `~/.local-mcp/node/`，无需管理员权限）：
-
-```powershell
-# Windows（PowerShell）
-irm https://localmcp.net/cli.ps1 | iex
-```
-
-```sh
-# macOS / Linux
-curl -fsSL https://localmcp.net/cli.sh | sh
-```
-
-  <sub>国内加速备用：<code>irm https://dl-cn.localmcp.quietphoenix.top/scripts/cli.ps1 | iex</code> · <code>curl -fsSL https://dl-cn.localmcp.quietphoenix.top/scripts/cli.sh | sh</code> · GitHub Raw：<code>https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/cli.{ps1,sh}</code></sub>
-
-- **命令行与无头服务器（Node >= 24）**：`npx localmcp-cli`（[CLI_ZH.md](CLI_ZH.md)）· [AI 文档（`llms.txt`）](https://localmcp.net/llms.txt) · [GitHub Releases & SHA-256](https://github.com/ssesweb/local-mcp/releases/latest)
 
 ## 三步快速接入
 

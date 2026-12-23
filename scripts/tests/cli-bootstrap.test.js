@@ -553,7 +553,7 @@ test("scripts/cli.sh handles existing Node >= 24, missing Node (with bad-hash fa
   }
 });
 
-test("release-mirror trusts cli.ps1/cli.sh and all 9 READMEs expose one-command CLI startup with CN backup", async () => {
+test("release-mirror trusts cli.ps1/cli.sh and all 9 READMEs keep concise AI setup (Win / macOS / Linux)", async () => {
   assert.equal(isTrustedReleaseMirrorUrl("https://dl.localmcp.net/scripts/cli.ps1", { allowRootFiles: true }), true);
   assert.equal(isTrustedReleaseMirrorUrl("https://dl.localmcp.net/scripts/cli.sh", { allowRootFiles: true }), true);
   assert.equal(isTrustedReleaseMirrorUrl("https://dl.localmcp.net/scripts/cli.ps1"), false);
@@ -571,9 +571,10 @@ test("release-mirror trusts cli.ps1/cli.sh and all 9 READMEs expose one-command 
   ];
   for (const rel of docs) {
     const content = await readFile(path.join(REPO_ROOT, rel), "utf8");
-    assert.ok(content.includes("irm https://localmcp.net/cli.ps1 | iex"), `${rel} missing Windows cli.ps1 command`);
-    assert.ok(content.includes("curl -fsSL https://localmcp.net/cli.sh | sh"), `${rel} missing macOS/Linux cli.sh command`);
-    assert.ok(content.includes("dl-cn.localmcp.quietphoenix.top/scripts/cli.ps1"), `${rel} missing CN backup for cli.ps1`);
-    assert.ok(content.includes("dl-cn.localmcp.quietphoenix.top/scripts/cli.sh"), `${rel} missing CN backup for cli.sh`);
+    assert.ok(content.includes("Win / macOS / Linux"), `${rel} missing Win / macOS / Linux label on AI setup entry`);
+    assert.ok(content.includes("AGENT_SETUP.md"), `${rel} missing AGENT_SETUP.md link`);
+    assert.ok(!content.includes("irm https://localmcp.net/cli.ps1 | iex"), `${rel} should not repeat cli.ps1 command`);
+    assert.ok(!content.includes("curl -fsSL https://localmcp.net/cli.sh | sh"), `${rel} should not repeat cli.sh command`);
+    assert.ok(!content.includes("llms.txt"), `${rel} should not repeat headless CLI / llms.txt line`);
   }
 });

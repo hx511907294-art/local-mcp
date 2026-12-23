@@ -45,27 +45,11 @@
 | **Linux x64** | Escritorio (AppImage / deb; previsto para la próxima versión estable) | [Versiones estables](https://github.com/ssesweb/local-mcp/releases/latest) · [Vista previa](https://github.com/ssesweb/local-mcp/releases/tag/preview) |
 | **Android** | Cliente Android Nativo Preview (APK Kotlin puro) | [LocalMCP-android.apk](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-android.apk) |
 
-- **Auto-Instalación y Config con IA** ([AGENT_SETUP.md](AGENT_SETUP.md)) — instala, fija dominio o diagnostica con un prompt:
+- **Auto-Instalación y Config con IA (Win / macOS / Linux)** ([AGENT_SETUP.md](AGENT_SETUP.md)) — instala, fija dominio o diagnostica con un prompt:
 
 ```text
 Lee https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md para instalar, configurar (incluido el dominio fijo) e iniciar LocalMCP automáticamente en este equipo
 ```
-
-- **Inicio CLI en un comando** (comprueba Node >= 24, descarga Node portátil verificado en `~/.local-mcp/node/` si falta o está desactualizado, sin admin):
-
-```powershell
-# Windows (PowerShell)
-irm https://localmcp.net/cli.ps1 | iex
-```
-
-```sh
-# macOS / Linux
-curl -fsSL https://localmcp.net/cli.sh | sh
-```
-
-  <sub>Espejo CN de respaldo: <code>irm https://dl-cn.localmcp.quietphoenix.top/scripts/cli.ps1 | iex</code> · <code>curl -fsSL https://dl-cn.localmcp.quietphoenix.top/scripts/cli.sh | sh</code> · GitHub Raw: <code>https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/cli.{ps1,sh}</code></sub>
-
-- **CLI Headless (Node >= 24)**: `npx localmcp-cli` ([CLI.md](CLI.md)) · [Docs IA (`llms.txt`)](https://localmcp.net/llms.txt) · [GitHub Releases y SHA-256](https://github.com/ssesweb/local-mcp/releases/latest)
 
 ## Inicio Rápido
 
