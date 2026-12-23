@@ -42,8 +42,10 @@ test("background mode keeps persistent connection alive on Android and defers un
 test("Android keep-alive foreground service, manifest permissions, and 9-locale strings are wired", () => {
   assert.match(manifestXml, /android\.permission\.FOREGROUND_SERVICE"/);
   assert.match(manifestXml, /android\.permission\.FOREGROUND_SERVICE_REMOTE_MESSAGING"/);
+  assert.match(manifestXml, /android\.permission\.FOREGROUND_SERVICE_SPECIAL_USE"/);
   assert.match(manifestXml, /android:name="\.KeepAliveService"/);
-  assert.match(manifestXml, /android:foregroundServiceType="remoteMessaging"/);
+  assert.match(manifestXml, /android:foregroundServiceType="remoteMessaging\|specialUse"/);
+  assert.match(keepAliveKt, /FOREGROUND_SERVICE_TYPE_SPECIAL_USE/);
   assert.match(keepAliveKt, /FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING/);
   assert.match(keepAliveKt, /override fun onTaskRemoved/);
   assert.match(keepAliveKt, /ACTION_EXIT/);
