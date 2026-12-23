@@ -35,10 +35,10 @@ import { normalizeToolStep } from "../../src/ui/tool-normalizer.js";
 
 async function loadTurnTimelineModuleForNodeTest() {
   const mdUrl = pathToFileURL(path.resolve("src/ui/public/markdown.js")).href;
-  const src = readFileSync(path.resolve("src/ui/public/turn-timeline.js"), "utf8").replace(
-    '"/assets/markdown.js"',
-    JSON.stringify(mdUrl)
-  );
+  const a2uiUrl = pathToFileURL(path.resolve("src/ui/public/a2ui-renderer.js")).href;
+  const src = readFileSync(path.resolve("src/ui/public/turn-timeline.js"), "utf8")
+    .replace('"/assets/markdown.js"', JSON.stringify(mdUrl))
+    .replace('"/assets/a2ui-renderer.js"', JSON.stringify(a2uiUrl));
   return import(`data:text/javascript;base64,${Buffer.from(src, "utf8").toString("base64")}`);
 }
 

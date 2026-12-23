@@ -490,8 +490,9 @@ test("MCP application/a2ui+json embedded resource passthrough works without brea
   assert.ok(rendered.includes('class="a2ui-host"'));
   assert.ok(rendered.includes("Approval Draft"));
 
-  // Normal plain tool output stays untouched
+  // Normal plain tool output and prose merely mentioning the MIME type stay untouched
   assert.equal(detectMcpA2uiMime({ output: "plain stdout" }, "plain stdout"), "");
+  assert.equal(detectMcpA2uiMime(null, "log line mentioning application/a2ui+json in prose"), "");
   assert.equal(renderA2uiToolOutputHtml("plain stdout"), "");
 });
 

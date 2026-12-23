@@ -14,6 +14,12 @@ registerHooks({
         url: new URL("../src/ui/public/markdown.js", import.meta.url).href,
       };
     }
+    if (specifier === "/assets/a2ui-renderer.js") {
+      return {
+        shortCircuit: true,
+        url: new URL("../src/ui/public/a2ui-renderer.js", import.meta.url).href,
+      };
+    }
     return nextResolve(specifier, context);
   },
 });

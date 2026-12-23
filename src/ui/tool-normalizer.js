@@ -1516,26 +1516,44 @@ export function parseInboundCollabHeader(rawText) {
  */
 export function detectMcpA2uiMime(rawObj, rawText = "") {
   const isMime = (v) => String(v || "").toLowerCase() === "application/a2ui+json";
-  if (rawObj && typeof rawObj === "object" && !Array.isArray(rawObj)) {
-    if (isMime(rawObj.mimeType) || isMime(rawObj._meta?.mimeType) || isMime(rawObj.resource?.mimeType)) {
+  const checkParsed = (node) => {
+    if (!node || typeof node !== "object") return "";
+    if (Array.isArray(node)) {
+      return node.some((item) => item && typeof item === "object" && item.version === "1.0" && (item.createSurface || item.updateComponents || item.updateDataModel))
+        ? "application/a2ui+json"
+        : "";
+    }
+    if (isMime(node.mimeType) || isMime(node._meta?.mimeType) || isMime(node.resource?.mimeType)) {
       return "application/a2ui+json";
     }
-    if (Array.isArray(rawObj.content)) {
-      for (const blk of rawObj.content) {
+    if (Array.isArray(node.content)) {
+      for (const blk of node.content) {
         if (blk && typeof blk === "object" && (isMime(blk.resource?.mimeType) || isMime(blk.mimeType) || isMime(blk._meta?.mimeType))) {
           return "application/a2ui+json";
         }
       }
     }
-    if (rawObj.version === "1.0" && (rawObj.createSurface || rawObj.updateComponents || rawObj.updateDataModel)) {
+    if (node.version === "1.0" && (node.createSurface || node.updateComponents || node.updateDataModel)) {
       return "application/a2ui+json";
     }
-    if (rawObj.structuredContent && typeof rawObj.structuredContent === "object") {
-      if (detectMcpA2uiMime(rawObj.structuredContent, "")) return "application/a2ui+json";
+    if (Array.isArray(node.messages) && checkParsed(node.messages)) {
+      return "application/a2ui+json";
+    }
+    if (node.structuredContent && typeof node.structuredContent === "object") {
+      return checkParsed(node.structuredContent);
+    }
+    return "";
+  };
+  const objHit = checkParsed(rawObj);
+  if (objHit) return objHit;
+  const trimmed = String(rawText || "").trim();
+  if ((trimmed.startsWith("{") || trimmed.startsWith("[")) && trimmed.length <= 65536) {
+    if (trimmed.includes("application/a2ui+json") || trimmed.includes('"createSurface"')) {
+      try {
+        return checkParsed(JSON.parse(trimmed));
+      } catch {}
     }
   }
-  const s = String(rawText || "");
-  if (s.includes("application/a2ui+json")) return "application/a2ui+json";
   return "";
 }
 
