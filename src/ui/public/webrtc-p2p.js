@@ -155,6 +155,7 @@ export function createBrowserWebRtcP2pClient({
   onActivated = null,
   onRouteChanged = null,
   onDowngraded = null,
+  onAttemptFailed = null,
   onMessage = null,
   onStateChange = null,
   handshakeTimeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS,
@@ -166,6 +167,10 @@ export function createBrowserWebRtcP2pClient({
   let peerId = "";
   let attemptSeq = 0;
   let activeAttemptId = "";
+  let attemptStartedAt = 0;
+  let lastFailReason = "";
+  let lastFailAt = 0;
+  let lastAttemptDurationMs = 0;
   let routeKind = "relay";
   let pairSummary = null;
   let retryAttempt = 0;
@@ -287,16 +292,33 @@ export function createBrowserWebRtcP2pClient({
 
   function downgrade(reason = "closed", { notifyServer = true, scheduleRetry = true } = {}) {
     const wasActive = active;
+    const prevState = state;
+    const durationMs = attemptStartedAt > 0 ? Math.max(0, Math.round(nowMs() - attemptStartedAt)) : 0;
+    const lastPair = pairSummary;
     active = false;
+    attemptStartedAt = 0;
     consecutiveTimeouts = 0;
     quickProbePromise = null;
     routeKind = "relay";
     pairSummary = null;
+    const isInitialFailure =
+      !wasActive &&
+      prevState === "connecting" &&
+      reason !== "destroyed" &&
+      reason !== "manual_reconnect" &&
+      reason !== "route_pref_relay_only";
+    if (wasActive || isInitialFailure) {
+      lastFailReason = String(reason || "failed");
+      lastFailAt = Date.now();
+      lastAttemptDurationMs = durationMs;
+    }
     rejectPendingRequests(reason);
     closePeerObjects({ notifyServer });
-    setState(reason === "handshake_timeout" || reason === "ice_failed" ? "failed" : "closed");
+    setState(reason === "handshake_timeout" || reason === "ice_failed" || reason === "verify_ping_timeout" ? "failed" : "closed");
     if (wasActive) {
-      onDowngraded?.({ reason });
+      onDowngraded?.({ reason, durationMs, pair: lastPair });
+    } else if (isInitialFailure) {
+      onAttemptFailed?.({ reason, state, durationMs, pair: lastPair });
     }
     if (scheduleRetry && canUpgrade()) {
       scheduleQuietRetry();
@@ -528,6 +550,7 @@ export function createBrowserWebRtcP2pClient({
     lastIceServers = Array.isArray(iceServers) ? iceServers : [];
     const myAttemptId = `p2p_${++attemptSeq}_${Date.now().toString(36)}`;
     activeAttemptId = myAttemptId;
+    attemptStartedAt = nowMs();
     pendingLocalCandidates = [];
     pendingRemoteCandidates = [];
     remoteDescriptionSet = false;
@@ -872,6 +895,9 @@ export function createBrowserWebRtcP2pClient({
       peerId,
       pair: pairSummary,
       consecutiveTimeouts,
+      lastFailReason,
+      lastFailAt,
+      lastAttemptDurationMs,
     }),
   };
 }

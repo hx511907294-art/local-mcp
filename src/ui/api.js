@@ -790,21 +790,49 @@ export function createUiRouter({
   const wsClients = new Map();
   const wsClientsById = new Map();
   const sseClientsById = new Map();
-  const browserIceServers = Array.isArray(webrtc?.browserIceServers)
+  const customBrowserIceServers = Array.isArray(webrtc?.browserIceServers)
     ? webrtc.browserIceServers
-    : webrtc?.enableStun === false
-    ? []
-    : DEFAULT_BROWSER_ICE_SERVERS;
+    : null;
   const webrtcMgr = new WebRtcPeerManager({
     maxPeersPerClient: webrtc?.maxPeersPerClient ?? 2,
     maxTotalPeers: webrtc?.maxTotalPeers ?? 32,
     stunServers: webrtc?.stunServers,
+    turnConfig: webrtc?.turnConfig ?? config?.state?.turnConfig ?? null,
     enableIpv6: webrtc?.enableIpv6 ?? true,
     enableStun: webrtc?.enableStun ?? true,
     stunTimeoutMs: webrtc?.stunTimeoutMs ?? 2000,
     handshakeTimeoutMs: webrtc?.handshakeTimeoutMs ?? 15_000,
     idleTimeoutMs: webrtc?.idleTimeoutMs ?? 90_000,
   });
+  const getBrowserIceServers = () =>
+    customBrowserIceServers !== null ? customBrowserIceServers : webrtcMgr.getBrowserIceServers();
+  function buildPublicEndpointsPayload() {
+    const self = peerStore?.getSelfEndpoints?.() || null;
+    const ep = self?.endpoints || {};
+    const webrtcDiag = webrtcMgr.getDiagnostics();
+    return {
+      publicHttpUrl: ep.publicHttpUrl || "",
+      publicWsUrl: ep.publicWsUrl || "",
+      publicEndpoints: Array.isArray(ep.publicEndpoints) ? ep.publicEndpoints : [],
+      lanAddresses: Array.isArray(ep.lanAddresses) ? ep.lanAddresses : [],
+      ipv6Addresses: Array.isArray(ep.ipv6Addresses) ? ep.ipv6Addresses : [],
+      punchHints: ep.punchHints || {
+        directPort: Number(ep.directPort || 0) || 0,
+        directIpv6Port: Number(ep.directIpv6Port || 0) || 0,
+        srflx: webrtcDiag.srflx || [],
+        natHint: webrtcDiag.natHint || "unknown",
+        lastVerifiedAt: 0,
+      },
+      webrtc: webrtcDiag,
+    };
+  }
+  function broadcastEndpointsUpdated() {
+    broadcastLiveEvent({
+      type: "endpoints_updated",
+      endpoints: buildPublicEndpointsPayload(),
+      time: new Date().toISOString(),
+    });
+  }
   let lastUiHttpActivityAt = 0;
   const UI_HTTP_ACTIVE_WINDOW_MS = 60_000;
   const hasActiveUiConsumers = () =>
@@ -3011,7 +3039,7 @@ export function createUiRouter({
           renderFileSharePageHtml({
             token: fileToken,
             meta: resolved.meta,
-            iceServers: browserIceServers,
+            iceServers: getBrowserIceServers(),
             lang,
             serverName: config.state.serverName || "LocalMCP",
             assetVersion: staticAssets.getVersion(),
@@ -3083,7 +3111,7 @@ export function createUiRouter({
         sendJson(
           res,
           200,
-          { ok: true, meta: { ...resolved.meta, iceServers: browserIceServers } },
+          { ok: true, meta: { ...resolved.meta, iceServers: getBrowserIceServers() } },
           fileShareApiHeaders
         );
         return true;
@@ -3225,7 +3253,7 @@ export function createUiRouter({
                 peerId: ans.peerId,
                 sdp: ans.sdp,
                 candidates: ans.candidates,
-                iceServers: browserIceServers,
+                iceServers: getBrowserIceServers(),
               },
               fileShareApiHeaders
             );
@@ -7272,6 +7300,58 @@ export function createUiRouter({
       return true;
     }
 
+    if (req.method === "GET" && pathname === "/api/ui/endpoints") {
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          deviceId: peerStore?.getSelfInfo?.()?.deviceId || "",
+          endpoints: buildPublicEndpointsPayload(),
+        },
+        { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+      );
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/endpoints/turn") {
+      if (!peerContext && !checkUiOriginForRequest(req, authState)) {
+        sendJson(res, 403, { ok: false, error: "Invalid origin" }, SECURITY_HEADERS);
+        return true;
+      }
+      if (!isOwner || peerContext || peerAuth || internalP2pAuth) {
+        sendJson(res, 403, { ok: false, error: "Owner authentication required" }, SECURITY_HEADERS);
+        return true;
+      }
+      let body;
+      try {
+        body = await readJsonBody(req, 16 * 1024);
+      } catch {
+        sendJson(res, 400, { ok: false, error: "Invalid TURN config payload" }, SECURITY_HEADERS);
+        return true;
+      }
+      const nextTurn = {
+        urls: body?.urls ?? body?.turnUrls ?? "",
+        username: body?.username ?? body?.turnUsername ?? "",
+        credential: body?.credential ?? body?.turnCredential ?? "",
+      };
+      webrtcMgr.updateIceConfig({ turnConfig: nextTurn });
+      if (config?.state) {
+        config.state.turnConfig = webrtcMgr.turnConfig;
+      }
+      broadcastEndpointsUpdated();
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          turn: webrtcMgr.getDiagnostics().turn,
+        },
+        { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+      );
+      return true;
+    }
+
     if (req.method === "POST" && pathname === "/api/ui/webrtc/signal") {
       if (!peerContext && !checkUiOriginForRequest(req, authState)) {
         sendJson(res, 403, { ok: false, error: "Invalid origin" }, SECURITY_HEADERS);
@@ -7311,7 +7391,7 @@ export function createUiRouter({
               clientId: peer.clientId,
               sdp: ans.sdp,
               candidates: ans.candidates,
-              iceServers: browserIceServers,
+              iceServers: getBrowserIceServers(),
             },
             { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
           );
@@ -7429,7 +7509,7 @@ export function createUiRouter({
             peerId: ans.peerId,
             attemptId,
             sdp: ans.sdp,
-            iceServers: browserIceServers,
+            iceServers: getBrowserIceServers(),
           });
         })
         .catch((err) => {
@@ -7595,8 +7675,10 @@ export function createUiRouter({
         : {}),
       webrtc: {
         enabled: true,
-        iceServers: browserIceServers,
+        iceServers: getBrowserIceServers(),
+        natHint: webrtcMgr.getDiagnostics().natHint,
       },
+      endpoints: buildPublicEndpointsPayload(),
       ...(subscribedSessionId ? { sessionId: subscribedSessionId } : {}),
       ...(subscribedTerminalId ? { terminalId: subscribedTerminalId } : {}),
       ...(subscribedWorkspaceCwd ? { workspaceCwd: subscribedWorkspaceCwd } : {}),
@@ -7747,6 +7829,8 @@ export function createUiRouter({
     attachPeerWsStream,
     close,
     broadcastEvent: broadcastLiveEvent,
+    broadcastEndpointsUpdated,
+    getPublicEndpointsPayload: buildPublicEndpointsPayload,
     peerStore,
     lanDiscovery,
     peersRouter,

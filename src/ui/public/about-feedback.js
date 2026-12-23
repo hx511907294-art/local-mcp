@@ -48,6 +48,66 @@ export function formatDiagnosticLatency(latencyMs) {
   return "--";
 }
 
+const SAFE_ENDPOINT_KINDS = new Set([
+  "local",
+  "lan",
+  "ipv6",
+  "cf_fixed",
+  "cf_temp",
+  "ts",
+  "frp",
+  "custom",
+  "unknown",
+]);
+const SAFE_NAT_HINTS = new Set(["cone", "symmetric", "multi_ip", "unknown"]);
+const SAFE_P2P_STATES = new Set(["idle", "connecting", "open", "failed", "closed"]);
+const SAFE_FAIL_REASONS = new Set([
+  "ping_timeout",
+  "ping_send_failed",
+  "ice_failed",
+  "ice_disconnected",
+  "ice_closed",
+  "dc_closed",
+  "dc_error",
+  "conn_failed",
+  "conn_closed",
+  "handshake_timeout",
+  "verify_ping_timeout",
+  "p2p_timeout",
+  "p2p_loss_timeout",
+  "server_downgraded",
+  "server_signal_error",
+  "offer_failed",
+  "answer_failed",
+  "signal_send_failed",
+  "send_failed",
+  "browser_offline",
+  "network_lost",
+  "transport_changed",
+  "route_pref_relay_only",
+  "manual_reconnect",
+  "closed",
+]);
+
+function normalizeDiagnosticNetProfile(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return "";
+  const parts = s.split("+").filter(Boolean);
+  const base = parts[0];
+  if (!["wifi", "cellular", "ethernet", "unknown"].includes(base)) return "";
+  const flags = [];
+  if (parts.includes("vpn")) flags.push("vpn");
+  if (parts.includes("v6")) flags.push("v6");
+  return [base, ...flags].join("+");
+}
+
+function normalizeDiagnosticFailReason(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return "";
+  if (SAFE_FAIL_REASONS.has(s)) return s;
+  return "other";
+}
+
 export function buildSanitizedDiagnostics({
   version = "",
   platform = "web",
@@ -56,6 +116,12 @@ export function buildSanitizedDiagnostics({
   latencyMs = null,
   lang = "en",
   errors = [],
+  endpointKind = "",
+  netProfile = "",
+  natHint = "",
+  p2pState = "",
+  lastFailReason = "",
+  candidateCount = null,
 } = {}) {
   const versionValue = String(version || '').trim().replace(/^v/i, '');
   const cleanVer = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/.test(versionValue) ? versionValue : '';
@@ -82,6 +148,19 @@ export function buildSanitizedDiagnostics({
     `- Lang: ${cleanLang}`,
     cleanErrors.length > 0 ? `- Errors: ${cleanErrors.join(" | ")}` : "- Errors: none",
   ];
+  const cleanKind = String(endpointKind || "").trim().toLowerCase();
+  if (SAFE_ENDPOINT_KINDS.has(cleanKind)) lines.push(`- Endpoint: ${cleanKind}`);
+  const cleanProfile = normalizeDiagnosticNetProfile(netProfile);
+  if (cleanProfile) lines.push(`- NetProfile: ${cleanProfile}`);
+  const cleanNat = String(natHint || "").trim().toLowerCase();
+  if (SAFE_NAT_HINTS.has(cleanNat)) lines.push(`- NAT: ${cleanNat}`);
+  const cleanP2pState = String(p2pState || "").trim().toLowerCase();
+  if (SAFE_P2P_STATES.has(cleanP2pState)) lines.push(`- P2PState: ${cleanP2pState}`);
+  const cleanFail = normalizeDiagnosticFailReason(lastFailReason);
+  if (cleanFail) lines.push(`- LastFail: ${cleanFail}`);
+  if (typeof candidateCount === "number" && Number.isFinite(candidateCount) && candidateCount >= 0) {
+    lines.push(`- Candidates: ${Math.floor(candidateCount)}`);
+  }
   return lines.join("\n");
 }
 

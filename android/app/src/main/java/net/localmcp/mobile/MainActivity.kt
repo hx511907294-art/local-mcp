@@ -113,6 +113,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     private var lastNetworkLostDispatchMs = 0L
     private var hasSeenInitialNetwork = false
     private var lastKnownTransport = ""
+    private var lastKnownProfileKey = ""
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var customVideoView: View? = null
@@ -1017,21 +1018,102 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         }
     }
 
+    private fun isGlobalUnicastIpv6(addr: java.net.InetAddress): Boolean {
+        if (addr !is java.net.Inet6Address) return false
+        if (addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isMulticastAddress || addr.isAnyLocalAddress) {
+            return false
+        }
+        val b0 = addr.address.firstOrNull()?.toInt()?.and(0xff) ?: return false
+        // Global unicast IPv6 is 2000::/3 (first octet 0x20..0x3f)
+        return (b0 and 0xe0) == 0x20
+    }
+
+    private fun resolveNetworkProfile(cm: ConnectivityManager?, network: Network? = null, capsOverride: NetworkCapabilities? = null): JSONObject {
+        val out = JSONObject()
+        if (cm == null) {
+            out.put("online", false)
+            out.put("transport", "none")
+            out.put("hasVpn", false)
+            out.put("hasGlobalIpv6", false)
+            out.put("profileKey", "unknown")
+            return out
+        }
+        val activeNet = network ?: cm.activeNetwork
+        val caps = capsOverride ?: cm.getNetworkCapabilities(activeNet)
+        val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        var transport = resolveNetworkTransportType(caps)
+        var hasVpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        var hasGlobalIpv6 = false
+
+        try {
+            val allNets = cm.allNetworks
+            for (n in allNets) {
+                val nc = cm.getNetworkCapabilities(n) ?: continue
+                if (nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    hasVpn = true
+                } else if (transport == "vpn" && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    val underlying = resolveNetworkTransportType(nc)
+                    if (underlying == "wifi" || underlying == "cellular" || underlying == "ethernet") {
+                        transport = underlying
+                    }
+                }
+                val lp = cm.getLinkProperties(n)
+                if (lp != null) {
+                    for (la in lp.linkAddresses) {
+                        if (isGlobalUnicastIpv6(la.address)) {
+                            hasGlobalIpv6 = true
+                            break
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        val baseKey = when (transport) {
+            "wifi", "cellular", "ethernet" -> transport
+            else -> "unknown"
+        }
+        val parts = mutableListOf(baseKey)
+        if (hasVpn) parts.add("vpn")
+        if (hasGlobalIpv6) parts.add("v6")
+        out.put("online", hasInternet)
+        out.put("transport", transport)
+        out.put("hasVpn", hasVpn)
+        out.put("hasGlobalIpv6", hasGlobalIpv6)
+        out.put("profileKey", parts.joinToString("+"))
+        return out
+    }
+
+    override fun getNetworkProfileJson(): String {
+        val cm = connectivityManager ?: (getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)
+        return resolveNetworkProfile(cm).toString()
+    }
+
     private fun registerNetworkResumeCallback() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         connectivityManager = cm
-        lastKnownTransport = resolveNetworkTransportType(cm.getNetworkCapabilities(cm.activeNetwork))
+        val initialProfile = resolveNetworkProfile(cm)
+        lastKnownTransport = initialProfile.optString("transport", "none")
+        lastKnownProfileKey = initialProfile.optString("profileKey", "unknown")
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                val nextTransport = resolveNetworkTransportType(cm.getNetworkCapabilities(network))
+                val profile = resolveNetworkProfile(cm, network)
+                val nextTransport = profile.optString("transport", "none")
+                val nextProfileKey = profile.optString("profileKey", "unknown")
                 if (!hasSeenInitialNetwork) {
                     hasSeenInitialNetwork = true
                     lastKnownTransport = nextTransport
+                    lastKnownProfileKey = nextProfileKey
                     return
                 }
                 val prevTransport = lastKnownTransport
+                val prevProfileKey = lastKnownProfileKey
                 lastKnownTransport = nextTransport
-                val transportChanged = prevTransport.isNotEmpty() && nextTransport != prevTransport
+                lastKnownProfileKey = nextProfileKey
+                val transportChanged =
+                    (prevTransport.isNotEmpty() && nextTransport != prevTransport) ||
+                        (prevProfileKey.isNotEmpty() && nextProfileKey != prevProfileKey)
                 if (!isActivityForeground) {
                     pendingResumeRefreshFromNetwork = true
                     if (!isKeepAliveDesired()) return
@@ -1040,7 +1122,10 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                     reason = if (transportChanged) "transport_changed" else "network_available",
                     online = true,
                     transport = nextTransport,
-                    prevTransport = prevTransport
+                    prevTransport = prevTransport,
+                    hasVpn = profile.optBoolean("hasVpn", false),
+                    hasGlobalIpv6 = profile.optBoolean("hasGlobalIpv6", false),
+                    profileKey = nextProfileKey
                 )
                 if (isActivityForeground) {
                     scheduleNetworkResumeDispatch(
@@ -1052,15 +1137,22 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                 if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                    val nextTransport = resolveNetworkTransportType(networkCapabilities)
+                    val profile = resolveNetworkProfile(cm, network, networkCapabilities)
+                    val nextTransport = profile.optString("transport", "none")
+                    val nextProfileKey = profile.optString("profileKey", "unknown")
                     if (!hasSeenInitialNetwork) {
                         hasSeenInitialNetwork = true
                         lastKnownTransport = nextTransport
+                        lastKnownProfileKey = nextProfileKey
                         return
                     }
                     val prevTransport = lastKnownTransport
+                    val prevProfileKey = lastKnownProfileKey
                     lastKnownTransport = nextTransport
-                    val transportChanged = prevTransport.isNotEmpty() && nextTransport != prevTransport
+                    lastKnownProfileKey = nextProfileKey
+                    val transportChanged =
+                        (prevTransport.isNotEmpty() && nextTransport != prevTransport) ||
+                            (prevProfileKey.isNotEmpty() && nextProfileKey != prevProfileKey)
                     if (!transportChanged) return
                     if (!isActivityForeground) {
                         pendingResumeRefreshFromNetwork = true
@@ -1070,7 +1162,10 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                         reason = "transport_changed",
                         online = true,
                         transport = nextTransport,
-                        prevTransport = prevTransport
+                        prevTransport = prevTransport,
+                        hasVpn = profile.optBoolean("hasVpn", false),
+                        hasGlobalIpv6 = profile.optBoolean("hasGlobalIpv6", false),
+                        profileKey = nextProfileKey
                     )
                     if (isActivityForeground) {
                         scheduleNetworkResumeDispatch(
@@ -1082,11 +1177,13 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             }
 
             override fun onLost(network: Network) {
-                val activeCaps = cm.getNetworkCapabilities(cm.activeNetwork)
-                val hasInternet = activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-                val nextTransport = if (hasInternet) resolveNetworkTransportType(activeCaps) else "none"
+                val profile = resolveNetworkProfile(cm)
+                val hasInternet = profile.optBoolean("online", false)
+                val nextTransport = if (hasInternet) profile.optString("transport", "none") else "none"
+                val nextProfileKey = if (hasInternet) profile.optString("profileKey", "unknown") else "unknown"
                 val prevTransport = lastKnownTransport
                 lastKnownTransport = nextTransport
+                lastKnownProfileKey = nextProfileKey
                 if (!hasSeenInitialNetwork) {
                     hasSeenInitialNetwork = true
                 }
@@ -1098,7 +1195,10 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                         reason = "transport_changed",
                         online = true,
                         transport = nextTransport,
-                        prevTransport = prevTransport
+                        prevTransport = prevTransport,
+                        hasVpn = profile.optBoolean("hasVpn", false),
+                        hasGlobalIpv6 = profile.optBoolean("hasGlobalIpv6", false),
+                        profileKey = nextProfileKey
                     )
                     scheduleNetworkResumeDispatch("network_transport_changed", bypassDebounce = true)
                 } else {
@@ -1106,7 +1206,10 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                         reason = "network_lost",
                         online = false,
                         transport = "none",
-                        prevTransport = prevTransport
+                        prevTransport = prevTransport,
+                        hasVpn = false,
+                        hasGlobalIpv6 = false,
+                        profileKey = "unknown"
                     )
                 }
             }
@@ -1144,7 +1247,10 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         reason: String,
         online: Boolean,
         transport: String,
-        prevTransport: String = ""
+        prevTransport: String = "",
+        hasVpn: Boolean = false,
+        hasGlobalIpv6: Boolean = false,
+        profileKey: String = ""
     ) {
         if (!hasLoadedInitialPage) return
         val detail = JSONObject().apply {
@@ -1152,6 +1258,9 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             put("online", online)
             put("transport", transport)
             put("prevTransport", prevTransport)
+            put("hasVpn", hasVpn)
+            put("hasGlobalIpv6", hasGlobalIpv6)
+            if (profileKey.isNotEmpty()) put("profileKey", profileKey)
             put("ts", System.currentTimeMillis())
         }.toString()
         val js = "window.dispatchEvent(new CustomEvent('localmcp:network-changed',{detail:$detail}));"

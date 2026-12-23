@@ -22,7 +22,11 @@ data class DeviceRecord(
     val lanCandidates: List<String> = emptyList(),
     val token: String = "",
     val peerToken: String = "",
-    val lastActiveAt: Long = System.currentTimeMillis()
+    val lastActiveAt: Long = System.currentTimeMillis(),
+    val publicEndpointsJson: String = "",
+    val pathStatsJson: String = "",
+    val punchHintsJson: String = "",
+    val lastWorkingOrigin: String = ""
 ) {
     fun toJson(): JSONObject {
         val lanArr = JSONArray()
@@ -36,6 +40,10 @@ data class DeviceRecord(
             put("token", token)
             put("peerToken", peerToken)
             put("lastActiveAt", lastActiveAt)
+            if (publicEndpointsJson.isNotBlank()) put("publicEndpointsJson", publicEndpointsJson)
+            if (pathStatsJson.isNotBlank()) put("pathStatsJson", pathStatsJson)
+            if (punchHintsJson.isNotBlank()) put("punchHintsJson", punchHintsJson)
+            if (lastWorkingOrigin.isNotBlank()) put("lastWorkingOrigin", lastWorkingOrigin)
         }
     }
 
@@ -56,6 +64,15 @@ data class DeviceRecord(
                 }
             }
             val alias = obj.optString("alias", "").trim().ifEmpty { id }
+            val rawLastWorking = obj.optString("lastWorkingOrigin", "").trim()
+            val lastWorkingOrigin = if (rawLastWorking.isNotEmpty()) EndpointPolicy.normalizeOrigin(rawLastWorking) ?: "" else ""
+            val pubEpJson = when {
+                obj.has("publicEndpointsJson") -> obj.optString("publicEndpointsJson", "").trim()
+                obj.optJSONArray("publicEndpoints") != null -> obj.optJSONArray("publicEndpoints")?.toString() ?: ""
+                else -> ""
+            }
+            val statsJson = obj.optString("pathStatsJson", "").trim()
+            val hintsJson = obj.optString("punchHintsJson", "").trim()
             return DeviceRecord(
                 deviceId = id,
                 alias = alias,
@@ -64,7 +81,11 @@ data class DeviceRecord(
                 lanCandidates = lanList,
                 token = obj.optString("token", "").trim(),
                 peerToken = obj.optString("peerToken", "").trim(),
-                lastActiveAt = obj.optLong("lastActiveAt", System.currentTimeMillis())
+                lastActiveAt = obj.optLong("lastActiveAt", System.currentTimeMillis()),
+                publicEndpointsJson = pubEpJson,
+                pathStatsJson = statsJson,
+                punchHintsJson = hintsJson,
+                lastWorkingOrigin = lastWorkingOrigin
             )
         }
     }
@@ -138,7 +159,11 @@ class SecureDeviceStore(context: Context) {
             lanCandidates = mergedLan,
             token = record.token.ifBlank { existing?.token ?: "" },
             peerToken = record.peerToken.ifBlank { existing?.peerToken ?: "" },
-            lastActiveAt = System.currentTimeMillis()
+            lastActiveAt = System.currentTimeMillis(),
+            publicEndpointsJson = record.publicEndpointsJson.ifBlank { existing?.publicEndpointsJson ?: "" },
+            pathStatsJson = record.pathStatsJson.ifBlank { existing?.pathStatsJson ?: "" },
+            punchHintsJson = record.punchHintsJson.ifBlank { existing?.punchHintsJson ?: "" },
+            lastWorkingOrigin = record.lastWorkingOrigin.ifBlank { existing?.lastWorkingOrigin ?: "" }
         )
         val now = System.currentTimeMillis()
         val sameAsExisting = existing != null &&
@@ -148,6 +173,10 @@ class SecureDeviceStore(context: Context) {
             existing.lanCandidates == merged.lanCandidates &&
             existing.token == merged.token &&
             existing.peerToken == merged.peerToken &&
+            existing.publicEndpointsJson == merged.publicEndpointsJson &&
+            existing.pathStatsJson == merged.pathStatsJson &&
+            existing.punchHintsJson == merged.punchHintsJson &&
+            existing.lastWorkingOrigin == merged.lastWorkingOrigin &&
             (!setActive || activeDeviceId == merged.deviceId) &&
             (now - existing.lastActiveAt) < 30_000L
         devices[merged.deviceId] = merged
@@ -158,6 +187,63 @@ class SecureDeviceStore(context: Context) {
             persistToDiskLocked()
         }
         merged
+    }
+
+    fun updateDeviceEndpoints(deviceId: String, publicEndpointsJson: String, lanCandidatesJson: String = "", lastWorkingOrigin: String = ""): Boolean = synchronized(lock) {
+        val targetId = deviceId.trim().ifEmpty { activeDeviceId }
+        val current = devices[targetId] ?: return false
+        val mergedLan = if (lanCandidatesJson.isNotBlank()) {
+            try {
+                val arr = JSONArray(lanCandidatesJson)
+                val out = LinkedHashSet<String>()
+                current.lanCandidates.forEach { out.add(it) }
+                for (i in 0 until arr.length()) {
+                    val norm = EndpointPolicy.normalizeOrigin(arr.optString(i, ""))
+                    if (norm != null) out.add(norm)
+                }
+                out.toList()
+            } catch (_: Exception) {
+                current.lanCandidates
+            }
+        } else {
+            current.lanCandidates
+        }
+        val cleanLast = if (lastWorkingOrigin.isNotBlank()) {
+            EndpointPolicy.normalizeOrigin(lastWorkingOrigin) ?: current.lastWorkingOrigin
+        } else {
+            current.lastWorkingOrigin
+        }
+        val cleanPub = publicEndpointsJson.trim().ifEmpty { current.publicEndpointsJson }
+        if (cleanPub == current.publicEndpointsJson && mergedLan == current.lanCandidates && cleanLast == current.lastWorkingOrigin) {
+            return true
+        }
+        devices[targetId] = current.copy(
+            publicEndpointsJson = cleanPub.take(16384),
+            lanCandidates = mergedLan,
+            lastWorkingOrigin = cleanLast
+        )
+        persistToDiskLocked()
+        true
+    }
+
+    fun updateDevicePathStats(deviceId: String, pathStatsJson: String): Boolean = synchronized(lock) {
+        val targetId = deviceId.trim().ifEmpty { activeDeviceId }
+        val current = devices[targetId] ?: return false
+        val clean = pathStatsJson.trim().take(24576)
+        if (clean == current.pathStatsJson) return true
+        devices[targetId] = current.copy(pathStatsJson = clean)
+        persistToDiskLocked()
+        true
+    }
+
+    fun updateDevicePunchHints(deviceId: String, punchHintsJson: String): Boolean = synchronized(lock) {
+        val targetId = deviceId.trim().ifEmpty { activeDeviceId }
+        val current = devices[targetId] ?: return false
+        val clean = punchHintsJson.trim().take(8192)
+        if (clean == current.punchHintsJson) return true
+        devices[targetId] = current.copy(punchHintsJson = clean)
+        persistToDiskLocked()
+        true
     }
 
     fun selectDevice(deviceId: String, preferredOrigin: String = ""): DeviceRecord? = synchronized(lock) {
