@@ -4,6 +4,8 @@
  * Never outputs raw untrusted HTML; all text and URLs are escaped/validated.
  */
 
+import { escHtml as escReleaseHtml } from "./html-escape.js";
+
 const TECHNICAL_DETAILS_LABELS = Object.freeze({
   zh: "完整提交明细 (Technical Details)",
   "zh-Hant": "完整提交明細 (Technical Details)",
@@ -20,14 +22,7 @@ const DETAILS_SUMMARY_RE = /^(?:完整提交明细|完整提交明細|Technical 
 const SAFE_LINK_RE = /^https?:\/\/[^\s"'<>]+$/i;
 const INLINE_TOKEN_RE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\((https?:\/\/[^)\s]+)\))/g;
 
-export function escReleaseHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
+export { escReleaseHtml };
 
 export function getTechnicalDetailsLabel(locale = "zh") {
   const raw = String(locale || "zh").trim();

@@ -1,17 +1,12 @@
 // Zero-dependency synchronous syntax highlighter for LocalMCP Remote Chat (/remote/chat).
 // Produces XSS-safe HTML spans mapped to Light/Dark CSS variables (--sh-*).
 
+import { escHtml } from "./html-escape.js";
+
+export { escHtml };
+
 export const MAX_HIGHLIGHT_BYTES = 200 * 1024;
 export const MAX_HIGHLIGHT_LINES = 5000;
-
-export function escHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
 
 function span(cls, text) {
   if (!text) return "";

@@ -4,6 +4,7 @@ import {
   renderEngineIconMarkup,
   resolveEngineIconId,
 } from "./engine-icons.js";
+import { escHtml as escAttr } from "./html-escape.js";
 
 const CUSTOM_CALLER_ICONS = Object.freeze({
   muse: {
@@ -87,15 +88,6 @@ const KNOWN_PREFIX_RULES = Object.freeze([
   { re: /^(?:localmcp[-_\s]?mesh|mesh)(?:[\s/:_-]|$)/i, customId: "mesh" },
   { re: /^(?:localmcp[-_\s]?bot|bot)(?:[\s/:_-]|$)/i, customId: "bot" },
 ]);
-
-function escAttr(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
 
 function titleCaseToken(token) {
   const clean = String(token || "").trim();

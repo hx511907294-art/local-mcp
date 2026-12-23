@@ -2,17 +2,9 @@
 import { isExplicitFilePath, normalizeUri, parseFileLink, parseMarkdown } from "./markdown-parser.js";
 import { highlightCode } from "./syntax-highlight.js";
 import { isA2uiFenceLang, renderA2uiSurfaceHtml } from "./a2ui-renderer.js";
+import { escHtml } from "./html-escape.js";
 
-export { parseFileLink };
-
-export function escHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
+export { parseFileLink, escHtml };
 
 const IMAGE_EXTS = new Set([
   "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "avif", "heic", "heif",
