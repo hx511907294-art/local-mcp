@@ -214,7 +214,9 @@ test("direct messages reach an external bot and return its reply while rooms sta
     assert.match(chatClaim.structuredContent.delivery.content, /hello from chat/);
     await callMcp("bot_reply", { deliveryId: "chat-dm-1", content: "chat reply", status: "done" });
     const thread = await (await fetch(`${base}/api/ui/bots/${created.bot.botId}/messages`, { headers: owner })).json();
-    assert.equal(thread.messages.some((item) => item.deliveryId === "chat-dm-1" && item.reply === "chat reply"), true);
+    const dmRow = thread.messages.find((item) => item.deliveryId === "chat-dm-1" && item.reply === "chat reply");
+    assert.equal(Boolean(dmRow), true);
+    assert.equal(dmRow.content, "hello from chat");
 
     const notified = await registry.callTool({
       params: { name: "agent_notify", arguments: { action: "send", to_agent: created.bot.botId, message: "notify path" } },

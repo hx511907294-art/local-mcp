@@ -10,7 +10,7 @@ import { matchEventAutomations } from "./automations.js";
 import { parseConnectorEvent } from "./connectors.js";
 import { BOT_IMPORT_EXPORT_PROMPT, applyImportPlan, buildImportPlan, findBotImportSources } from "./importer.js";
 import { buildBotPreamble, engineSupportsNativeLocalMcp, resolveLocalMcpHostEndpoint } from "./cli-inject.js";
-import { sendExternalDirectMessage } from "./direct-inbox.js";
+import { sendExternalDirectMessage, stripDirectBotContext } from "./direct-inbox.js";
 import { attachExternalContactProfile } from "./contact-profile.js";
 import { resolveTerminalDeliveryStatusFromTask } from "./store.js";
 
@@ -429,7 +429,11 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         if (bot.runtimeKind === "external" && match[2] === "messages" && req.method === "GET") {
           if (typeof getExternalBotAdapter !== "function") throw new Error("External bot service is unavailable.");
           const adapter = await getExternalBotAdapter();
-          const messages = typeof adapter.listDirectInbox === "function" ? adapter.listDirectInbox(id) : [];
+          const messages = typeof adapter.listDirectInbox === "function"
+            ? adapter.listDirectInbox(id, {
+                stripContext: (raw) => stripDirectBotContext(raw, { store, botId: id, bot }),
+              })
+            : [];
           sendJson(res, 200, { ok: true, botId: id, messages });
           return true;
         }

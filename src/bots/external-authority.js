@@ -112,6 +112,8 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     INSERT OR IGNORE INTO ext_bot_rate_policy (id) VALUES (1);
   `);
   if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "claim_key_hash")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN claim_key_hash TEXT NOT NULL DEFAULT ''");
+  if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "display_content_sealed")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN display_content_sealed TEXT NOT NULL DEFAULT ''");
+  if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "display_content_hash")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN display_content_hash TEXT NOT NULL DEFAULT ''");
   if (!db.prepare("PRAGMA table_info(ext_bot_binding)").all().some((column) => column.name === "wake_secret_sealed")) db.exec("ALTER TABLE ext_bot_binding ADD COLUMN wake_secret_sealed TEXT NOT NULL DEFAULT ''");
   if (!db.prepare("PRAGMA table_info(ext_bot_wake_attempts)").all().some((column) => column.name === "error")) db.exec("ALTER TABLE ext_bot_wake_attempts ADD COLUMN error TEXT NOT NULL DEFAULT ''");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_ext_bot_claim_key ON ext_bot_inbox(bot_id,claim_key_hash) WHERE claim_key_hash != ''");
@@ -623,13 +625,20 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
         .filter((item) => inboxAuthority(item) && roomMemberExists({ botId: row.bot_id, roomId: item.room_id, memberId: item.member_id }, isCurrentMember)).length;
     });
   }
-  function queueInbox({ botId, deliveryId, roomId, memberId, content }) {
+  function queueInbox({ botId, deliveryId, roomId, memberId, content, displayContent = undefined }) {
     if (!validBotId(botId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(String(deliveryId || "")) ||
         !/^[a-zA-Z0-9_-]{1,128}$/.test(String(roomId || "")) || !/^[a-zA-Z0-9_-]{1,128}$/.test(String(memberId || "")) ||
         typeof content !== "string" || !content.trim() || content.length > 64000) throw new Error("Invalid inbox delivery");
+    if (displayContent !== undefined && displayContent !== null && (typeof displayContent !== "string" || displayContent.length > 64000)) {
+      throw new Error("Invalid inbox display content");
+    }
     const contentHash = digest(content);
     const sealed = privateStore.seal(content);
     if (!sealed || sealed === content) throw new Error("Private delivery sealing failed");
+    const hasDisplay = typeof displayContent === "string" && Boolean(displayContent.trim());
+    const displayHash = hasDisplay ? digest(displayContent) : "";
+    const displaySealed = hasDisplay ? privateStore.seal(displayContent) : "";
+    if (hasDisplay && (!displaySealed || displaySealed === displayContent)) throw new Error("Private delivery sealing failed");
     return transaction(() => {
       const existing = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
       if (existing) {
@@ -644,8 +653,8 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       try { profile = JSON.parse(current?.profile_json || "{}"); } catch { profile = null; }
       if (!current?.enabled || profile?.type !== "external_bot" || current.state !== "active" || current.member_id !== memberId || !sameDigest(current.callback_hash, current.callback_hash)) throw new Error("Inbox delivery is not authorized");
       const time = now();
-      db.prepare(`INSERT INTO ext_bot_inbox (bot_id,delivery_id,room_id,member_id,content_hash,content_sealed,state,identity_revision,member_revision,callback_hash,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,'queued',?,?,?,?,?)`).run(botId, deliveryId, roomId, memberId, contentHash, sealed, current.revision, current.member_revision, current.callback_hash, time, time);
+      db.prepare(`INSERT INTO ext_bot_inbox (bot_id,delivery_id,room_id,member_id,content_hash,content_sealed,display_content_hash,display_content_sealed,state,identity_revision,member_revision,callback_hash,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?, 'queued',?,?,?,?,?)`).run(botId, deliveryId, roomId, memberId, contentHash, sealed, displayHash, displaySealed, current.revision, current.member_revision, current.callback_hash, time, time);
       return { inserted: true, state: "queued", deliveryId };
     });
   }
@@ -882,14 +891,24 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     const direct = rows.find((row) => isDirectRoomId(row.room_id, row.bot_id)) || rows[0];
     return { botId: direct.bot_id, deliveryId: direct.delivery_id, roomId: direct.room_id, status: direct.state };
   }
-  function listDirectInbox(botId, { limit = 50 } = {}) {
+  function listDirectInbox(botId, { limit = 50, stripContext = null } = {}) {
     verify();
     if (!validBotId(botId)) throw new Error("Invalid external bot identity");
     const cap = Math.max(1, Math.min(100, Number(limit) || 50));
     const roomId = directRoomId(botId);
-    return db.prepare("SELECT delivery_id,state,content_sealed,content_hash,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND room_id=? ORDER BY created_at,delivery_id LIMIT ?").all(botId, roomId, cap).map((row) => {
+    return db.prepare("SELECT delivery_id,state,content_sealed,content_hash,display_content_sealed,display_content_hash,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND room_id=? ORDER BY created_at,delivery_id LIMIT ?").all(botId, roomId, cap).map((row) => {
       const content = privateStore.unseal(row.content_sealed);
       if (digest(content) !== row.content_hash) throw new Error("Inbox delivery integrity failure");
+      let visibleContent = content;
+      if (row.display_content_sealed) {
+        const displayContent = privateStore.unseal(row.display_content_sealed);
+        if (row.display_content_hash && digest(displayContent) !== row.display_content_hash) {
+          throw new Error("Inbox delivery integrity failure");
+        }
+        visibleContent = displayContent;
+      } else if (typeof stripContext === "function") {
+        visibleContent = stripContext(content);
+      }
       const reply = db.prepare("SELECT content_sealed,content_hash,final_state FROM ext_bot_inbox_replies WHERE bot_id=? AND delivery_id=?").get(botId, row.delivery_id);
       const lastAttempt = db.prepare("SELECT status FROM ext_bot_wake_attempts WHERE bot_id=? AND delivery_id=? ORDER BY id DESC LIMIT 1").get(botId, row.delivery_id);
       let replyContent = "";
@@ -900,7 +919,7 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       return {
         deliveryId: row.delivery_id,
         status: row.state,
-        content,
+        content: visibleContent,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
         ...(lastAttempt?.status ? { wakeStatus: lastAttempt.status } : {}),

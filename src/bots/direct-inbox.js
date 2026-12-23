@@ -31,15 +31,100 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function botContextBlocks(store, botId) {
-  if (!store || typeof store.readDocument !== "function") return "";
-  return [["SOUL.md", "SOUL"], ["MEMORY.md", "MEMORY"], ["AGENTS.md", "AGENTS"]]
-    .map(([file, label]) => {
+const BOT_CONTEXT_HEADER_RE = /^\[Bot (?:CONTEXT|SOUL|MEMORY|AGENTS|Memory Topics|First Run|CWD)\]\n/;
+const BOT_NEXT_BLOCK_RE = /\n{2,}(?=\[Bot (?:CONTEXT|SOUL|MEMORY|AGENTS|Memory Topics|First Run|CWD)\]\n)/;
+
+function normalizeNewlines(value) {
+  return String(value || "").replace(/\r\n/g, "\n");
+}
+
+function buildDirectBotContextParts(store, botId, bot = null) {
+  const parts = [];
+  if (store && typeof store.readDocument === "function") {
+    for (const [file, label] of [["SOUL.md", "SOUL"], ["MEMORY.md", "MEMORY"], ["AGENTS.md", "AGENTS"]]) {
       const content = store.readDocument(botId, file);
-      return content ? `[Bot ${label}]\n${content}` : "";
-    })
-    .filter(Boolean)
-    .join("\n\n");
+      if (content) parts.push(`[Bot ${label}]\n${content}`);
+    }
+  }
+  const cwd = String(bot?.defaultCwd || "").trim();
+  if (cwd) parts.push(`[Bot CWD]\n${cwd}`);
+  return parts;
+}
+
+export function buildDirectBotContext(store, botId, bot = null) {
+  return buildDirectBotContextParts(store, botId, bot).join("\n\n");
+}
+
+function matchBlockAtStart(text, block) {
+  const normalizedBlock = normalizeNewlines(block);
+  if (!normalizedBlock) return -1;
+  const candidates = [normalizedBlock];
+  const trimmedBlock = normalizedBlock.trimEnd();
+  if (trimmedBlock && trimmedBlock !== normalizedBlock) candidates.push(trimmedBlock);
+  for (const candidate of candidates) {
+    if (!text.startsWith(candidate)) continue;
+    const after = text.slice(candidate.length);
+    const sep = after.match(/^\n{2,}/);
+    if (sep) return candidate.length + sep[0].length;
+    // Handle trailing newline already present inside the document followed by \n\n joiner.
+    const looseSep = after.match(/^\n+/);
+    if (looseSep && normalizedBlock.endsWith("\n")) return candidate.length + looseSep[0].length;
+  }
+  return -1;
+}
+
+export function stripDirectBotContext(content, { store = null, botId = "", bot = null } = {}) {
+  const raw = typeof content === "string" ? content : "";
+  if (!raw) return raw;
+  const normalized = normalizeNewlines(raw);
+  if (!BOT_CONTEXT_HEADER_RE.test(normalized)) return raw;
+
+  const parts = buildDirectBotContextParts(store, botId, bot);
+  const fullContext = parts.join("\n\n");
+  if (fullContext) {
+    const cut = matchBlockAtStart(normalized, fullContext);
+    if (cut > 0) {
+      const rest = normalized.slice(cut);
+      return rest ? rest : raw;
+    }
+  }
+
+  let cursor = 0;
+  let strippedAny = false;
+  while (cursor < normalized.length) {
+    const slice = normalized.slice(cursor);
+    if (!BOT_CONTEXT_HEADER_RE.test(slice)) break;
+
+    let matchedCut = -1;
+    for (const part of parts) {
+      const cut = matchBlockAtStart(slice, part);
+      if (cut > 0) {
+        matchedCut = cut;
+        break;
+      }
+    }
+    if (matchedCut < 0) {
+      const cwdMatch = slice.match(/^\[Bot CWD\]\n[^\n]+\n{2,}/);
+      if (cwdMatch) matchedCut = cwdMatch[0].length;
+    }
+    if (matchedCut < 0) {
+      const topicsMatch = slice.match(/^\[Bot Memory Topics\]\n(?:- memory\/[^\n]+\n?)+\n+/);
+      if (topicsMatch) matchedCut = topicsMatch[0].length;
+    }
+    if (matchedCut < 0) {
+      const nextMatch = slice.match(BOT_NEXT_BLOCK_RE);
+      if (nextMatch && typeof nextMatch.index === "number" && nextMatch.index > 0) {
+        matchedCut = nextMatch.index + nextMatch[0].length;
+      }
+    }
+    if (matchedCut <= 0) break;
+    cursor += matchedCut;
+    strippedAny = true;
+  }
+
+  if (!strippedAny) return raw;
+  const rest = normalized.slice(cursor);
+  return rest ? rest : raw;
 }
 
 export function formatDirectDispatchResult({ botId, deliveryId, snapshot, wake = null }) {
@@ -103,15 +188,15 @@ export async function sendExternalDirectMessage({
   const requestedId = String(deliveryId || "").trim();
   const nextDeliveryId = requestedId || `mcp_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(nextDeliveryId)) throw new Error("Valid deliveryId is required.");
-  const context = botContextBlocks(store, id);
-  const cwd = bot?.defaultCwd ? `[Bot CWD]\n${bot.defaultCwd}` : "";
-  const payload = [context, cwd, text].filter(Boolean).join("\n\n");
+  const context = buildDirectBotContext(store, id, bot);
+  const payload = [context, text].filter(Boolean).join("\n\n");
   const wake = await adapter.wakeInbox({
     botId: id,
     roomId: directRoomId(id),
     memberId: DIRECT_MEMBER_ID,
     deliveryId: nextDeliveryId,
     content: payload,
+    displayContent: text,
   });
   const snapshot = await waitForDirectReply(adapter, id, nextDeliveryId, waitSeconds);
   return formatDirectDispatchResult({ botId: id, deliveryId: nextDeliveryId, snapshot, wake });

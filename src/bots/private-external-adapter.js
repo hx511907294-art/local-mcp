@@ -213,8 +213,8 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
     if (config?.state?.allowAgents === false) throw new Error("Agent capability is disabled");
     return authority.countSignal(token, currentMember);
   }
-  async function performInboxWake({ botId, roomId, memberId, deliveryId, content }) {
-    const reservation = authority.queueInbox({ botId, roomId, memberId, deliveryId, content });
+  async function performInboxWake({ botId, roomId, memberId, deliveryId, content, displayContent = undefined }) {
+    const reservation = authority.queueInbox({ botId, roomId, memberId, deliveryId, content, displayContent });
     if (!reservation.inserted && !["queued", "waking"].includes(reservation.state)) return { ok: true, deliveryId, status: reservation.state };
     const controller = new AbortController();
     const active = inFlight.get(botId) || new Set();

@@ -5,7 +5,7 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { createExternalBotAuthority } from "../../src/bots/external-authority.js";
 import { createPrivateExternalBotAdapter } from "../../src/bots/private-external-adapter.js";
-import { formatDirectDispatchResult, sendExternalDirectMessage } from "../../src/bots/direct-inbox.js";
+import { buildDirectBotContext, formatDirectDispatchResult, sendExternalDirectMessage, stripDirectBotContext } from "../../src/bots/direct-inbox.js";
 import { UI_LOCALES, getUiCopy } from "../../src/ui/copy.js";
 
 const EXPECTED_LOCALES = ["zh", "zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"];
@@ -442,5 +442,131 @@ test("externalBotQueuedNotWoken copy has 9-locale parity with no emoji or full-w
       assert.equal(fullWidthRe.test(val), false, `full-width punctuation found in ${loc}.${key}: ${val}`);
       assert.equal(emojiRe.test(val), false, `emoji found in ${loc}.${key}: ${val}`);
     }
+  }
+});
+
+test("external bot direct inbox keeps bot context for delivery while hiding it from chat history", async () => {
+  const { db, authority } = createInMemoryAuthority();
+  const adapter = createPrivateExternalBotAdapter({
+    authority,
+    config: { state: { publicMcpUrl: "https://localmcp.example/mcp" } },
+    getOwnerId: () => "owner",
+    getDeviceId: () => "device",
+    projectMessage: async (input) => input,
+    post: async () => ({ ok: true, status: 204 }),
+  });
+  const docs = {
+    "SOUL.md": "# AtaGrok\n\nAtaGrok (Grok Bot) external bot\n",
+    "MEMORY.md": "- prefers concise Chinese replies\n",
+    "AGENTS.md": "Always cite sources.\n",
+  };
+  const bot = {
+    botId: "ext-ctx",
+    name: "AtaGrok",
+    runtimeKind: "external",
+    enabled: true,
+    defaultCwd: "C:/Users/demo/project",
+  };
+  const botStore = {
+    get: (id) => (id === "ext-ctx" ? bot : null),
+    readDocument: (id, name) => (id === "ext-ctx" ? docs[name] || "" : ""),
+  };
+  try {
+    authority.createIdentity({ botId: "ext-ctx", name: "AtaGrok", ownerId: "owner", homeDeviceId: "device", type: "external_bot" });
+    const issued = authority.issueEnrollment("ext-ctx", { actor: "owner" });
+    const enrolled = await adapter.enroll({ botId: "ext-ctx", enrollToken: issued.token });
+    authority.setWakeSettings("ext-ctx", [{ type: "signal_poll" }]);
+
+    // 1) New direct message keeps full preamble for bot_inbox_claim, clean text for chat history.
+    const sent = await sendExternalDirectMessage({
+      adapter,
+      store: botStore,
+      botId: "ext-ctx",
+      content: "你好啊",
+      deliveryId: "dm_clean_1",
+      waitSeconds: 0,
+    });
+    assert.equal(sent.ok, true);
+    const storedRow = db.prepare("SELECT content_sealed, display_content_sealed FROM ext_bot_inbox WHERE delivery_id='dm_clean_1'").get();
+    assert.equal(storedRow.content_sealed.includes("你好啊"), false);
+    assert.equal(storedRow.display_content_sealed.includes("你好啊"), false);
+    assert.ok(storedRow.display_content_sealed.length > 0);
+
+    const claimed = authority.claimInbox("ext-ctx", enrolled.callbackToken, "dm_clean_1");
+    assert.match(claimed.content, /\[Bot SOUL\]\n# AtaGrok/);
+    assert.match(claimed.content, /\[Bot MEMORY\]/);
+    assert.match(claimed.content, /\[Bot AGENTS\]/);
+    assert.match(claimed.content, /\[Bot CWD\]\nC:\/Users\/demo\/project/);
+    assert.match(claimed.content, /\n\n你好啊$/);
+
+    // 2) Literal user text starting with [Bot SOUL] is preserved when displayContent is stored.
+    await sendExternalDirectMessage({
+      adapter,
+      store: botStore,
+      botId: "ext-ctx",
+      content: "[Bot SOUL]\nliteral user message",
+      deliveryId: "dm_literal_1",
+      waitSeconds: 0,
+    });
+
+    // 3) Legacy row (no display_content_sealed) strips exact multi-paragraph SOUL/MEMORY/AGENTS/CWD prefix.
+    const legacyPayload = [buildDirectBotContext(botStore, "ext-ctx", bot), "legacy hello"].join("\n\n");
+    authority.queueInbox({
+      botId: "ext-ctx",
+      roomId: "direct_ext-ctx",
+      memberId: "direct",
+      deliveryId: "dm_legacy_1",
+      content: legacyPayload,
+    });
+
+    const messages = adapter.listDirectInbox("ext-ctx", {
+      stripContext: (raw) => stripDirectBotContext(raw, { store: botStore, botId: "ext-ctx", bot }),
+    });
+    assert.equal(messages.find((m) => m.deliveryId === "dm_clean_1")?.content, "你好啊");
+    assert.equal(messages.find((m) => m.deliveryId === "dm_literal_1")?.content, "[Bot SOUL]\nliteral user message");
+    assert.equal(messages.find((m) => m.deliveryId === "dm_legacy_1")?.content, "legacy hello");
+
+    // 4) Helper edge cases: CRLF, edited SOUL followed by [Bot CWD], mid-text marker kept intact.
+    assert.equal(
+      stripDirectBotContext("[Bot SOUL]\r\n# AtaGrok\r\n\r\nAtaGrok (Grok Bot) external bot\r\n\r\n\r\nhello", {
+        store: botStore,
+        botId: "ext-ctx",
+        bot,
+      }),
+      "hello"
+    );
+    assert.equal(
+      stripDirectBotContext("[Bot SOUL]\n# Edited\n\nold desc\n\n[Bot CWD]\nC:/old\n\ncheck status", {
+        store: botStore,
+        botId: "ext-ctx",
+        bot,
+      }),
+      "check status"
+    );
+    assert.equal(
+      stripDirectBotContext("[Bot Memory Topics]\n- memory/prefs.md\n\nhello", {
+        store: botStore,
+        botId: "ext-ctx",
+        bot,
+      }),
+      "hello"
+    );
+    assert.equal(
+      stripDirectBotContext("please explain [Bot SOUL]\n# sample", {
+        store: botStore,
+        botId: "ext-ctx",
+        bot,
+      }),
+      "please explain [Bot SOUL]\n# sample"
+    );
+
+    // 5) Tampered display_content_sealed fails closed on integrity check.
+    db.prepare("UPDATE ext_bot_inbox SET display_content_sealed=? WHERE delivery_id='dm_clean_1'").run(
+      `sealed:${Buffer.from("tampered").toString("base64")}`
+    );
+    assert.throws(() => adapter.listDirectInbox("ext-ctx"), /integrity failure/);
+  } finally {
+    adapter.close();
+    db.close();
   }
 });
