@@ -46,8 +46,11 @@ export function formatDirectDispatchResult({ botId, deliveryId, snapshot, wake =
   const status = snapshot?.status || wake?.status || "queued";
   const taskStatus = mapInboxStatusToTaskStatus(status);
   const reply = snapshot?.reply || "";
+  const persisted = Boolean(snapshot) && status !== "failed";
   return {
     ok: !["failed"].includes(status) && wake?.ok !== false,
+    ...(snapshot ? { persisted } : {}),
+    ...(wake !== null && wake !== undefined ? { wakeOk: wake.ok !== false } : {}),
     botId,
     deliveryId,
     taskId: deliveryId,

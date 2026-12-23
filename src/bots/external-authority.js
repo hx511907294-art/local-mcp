@@ -891,6 +891,7 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       const content = privateStore.unseal(row.content_sealed);
       if (digest(content) !== row.content_hash) throw new Error("Inbox delivery integrity failure");
       const reply = db.prepare("SELECT content_sealed,content_hash,final_state FROM ext_bot_inbox_replies WHERE bot_id=? AND delivery_id=?").get(botId, row.delivery_id);
+      const lastAttempt = db.prepare("SELECT status FROM ext_bot_wake_attempts WHERE bot_id=? AND delivery_id=? ORDER BY id DESC LIMIT 1").get(botId, row.delivery_id);
       let replyContent = "";
       if (reply) {
         replyContent = privateStore.unseal(reply.content_sealed);
@@ -902,6 +903,7 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
         content,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
+        ...(lastAttempt?.status ? { wakeStatus: lastAttempt.status } : {}),
         ...(reply ? { reply: replyContent, replyStatus: reply.final_state } : {}),
       };
     });

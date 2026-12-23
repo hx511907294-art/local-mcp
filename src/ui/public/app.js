@@ -3847,10 +3847,30 @@ function matchBotProjectGroupKey(bot, groups = []) {
   return bestKey;
 }
 
+function isExternalBotDetail(detail) {
+  if (!detail) return false;
+  if (detail.runtimeKind === "external" || detail.isExternalBot || detail.engine === "external") return true;
+  const botId = String(detail.botId || (isBotDraftSessionId(detail.id) ? botIdFromDraftSessionId(detail.id) : "")).trim();
+  return Boolean(botId && findBotById(botId)?.runtimeKind === "external");
+}
+
+function isExternalBotMessagePersisted(res) {
+  if (!res?.ok || !res.data || typeof res.data !== "object") return false;
+  if (res.data.ok !== false) return true;
+  if (res.data.persisted === true) return true;
+  return Boolean(
+    res.data.deliveryId &&
+      res.data.engine === "external" &&
+      res.data.wakeOk === false &&
+      ["queued", "waking", "claimed", "running", "done"].includes(String(res.data.inboxStatus || ""))
+  );
+}
+
 function buildBotDraftSessionDetail(bot) {
   const id = String(bot?.botId || "").trim();
   const cwd = String(bot?.defaultCwd || "").trim();
-  const engine = String(bot?.defaultEngine || state.createEngine || "").trim();
+  const isExternal = bot?.runtimeKind === "external";
+  const engine = isExternal ? "" : String(bot?.defaultEngine || state.createEngine || "").trim();
   const botState = resolveAvatarStateFromRuntime({ bot, runtime: bot?.runtime });
   return {
     id: `${BOT_DRAFT_SESSION_PREFIX}${id}`,
@@ -3859,6 +3879,8 @@ function buildBotDraftSessionDetail(bot) {
     avatar: bot?.avatar || "",
     avatarState: botState,
     description: String(bot?.description || "").trim(),
+    runtimeKind: isExternal ? "external" : String(bot?.runtimeKind || "local"),
+    isExternalBot: isExternal,
     engine,
     cwd,
     projectPath: cwd,
@@ -3960,7 +3982,7 @@ async function openBotDirectChat(botId) {
       if (!res.ok || !res.data?.bot) return;
       const fresh = { ...res.data.bot, runtime: res.data.runtime || {}, avatarState: res.data.avatarState || "idle" };
       state.botList = state.botList.map((b) => (b.botId === id ? { ...b, ...fresh } : b));
-      if (fresh.runtime?.engine && fresh.runtime?.sessionId && state.selectedId === `${BOT_DRAFT_SESSION_PREFIX}${id}`) {
+      if (fresh.runtimeKind !== "external" && fresh.runtime?.engine && fresh.runtime?.sessionId && state.selectedId === `${BOT_DRAFT_SESSION_PREFIX}${id}`) {
         const nextKey = `${fresh.runtime.engine}:${fresh.runtime.sessionId}`;
         await selectSessionById(nextKey);
         focusComposerInputSoon();
@@ -4012,7 +4034,20 @@ function externalBotTimelineFromMessages(messages, botName) {
   const timeline = [];
   for (const item of Array.isArray(messages) ? messages : []) {
     if (!item || typeof item.content !== "string") continue;
-    timeline.push({ kind: "user", seq: timeline.length + 1, text: item.content, time: item.createdAt ? new Date(item.createdAt).toISOString() : new Date().toISOString() });
+    const isQueuedNotWoken = Boolean(
+      (item.status === "queued" && (!item.wakeStatus || item.wakeStatus === "failed")) ||
+        (item.status === "waking" && item.wakeStatus === "failed")
+    );
+    timeline.push({
+      kind: "user",
+      seq: timeline.length + 1,
+      ...(item.deliveryId ? { deliveryId: item.deliveryId } : {}),
+      text: item.content,
+      time: item.createdAt ? new Date(item.createdAt).toISOString() : new Date().toISOString(),
+      ...(item.status ? { deliveryStatus: item.status } : {}),
+      ...(item.wakeStatus ? { wakeStatus: item.wakeStatus } : {}),
+      ...(isQueuedNotWoken ? { _deliveryNotice: "queued_not_woken" } : {}),
+    });
     if (typeof item.reply === "string" && item.reply) {
       timeline.push({ kind: "assistant", seq: timeline.length + 1, text: item.reply, time: item.updatedAt ? new Date(item.updatedAt).toISOString() : new Date().toISOString(), senderAlias: botName || "" });
     }
@@ -4095,15 +4130,44 @@ async function submitBotDraftChat(botId, promptText) {
       timeoutMs: HTTP_WRITE_TIMEOUT_MS,
       body: JSON.stringify({ content: prompt, deliveryId, cwd: bot.defaultCwd || "" }),
     });
-    if (!res.ok || res.data?.ok === false) {
-      throw new Error(res.data?.error || roomCopy().botChatFailed || "Message did not complete; check the session");
-    }
     if (bot.runtimeKind === "external") {
+      const persisted = isExternalBotMessagePersisted(res);
+      if (!persisted) {
+        throw new Error(res.data?.error || roomCopy().botChatFailed || "Message did not complete; check the session");
+      }
+      const wakeFailed = res.data?.wakeOk === false;
+      if (wakeFailed && state.activeDetail?.id === draftSid) {
+        const nextTimeline = [
+          ...prevTimeline,
+          {
+            kind: "user",
+            seq: prevTimeline.length + 1,
+            deliveryId,
+            text: prompt,
+            time: new Date().toISOString(),
+            deliveryStatus: res.data?.inboxStatus || "queued",
+            wakeStatus: "failed",
+            _deliveryNotice: "queued_not_woken",
+          },
+        ];
+        state.activeDetail = { ...detail, status: "running", timeline: nextTimeline };
+        patchLiveRegions({ timelineChanged: true });
+      }
       await refreshExternalBotChatTimeline(botId);
+      if (wakeFailed) {
+        pushToast(
+          roomCopy().externalBotQueuedNotWokenToast ||
+            "Message sent and queued, but the Bot was not woken yet; no need to resend",
+          false
+        );
+      }
       scheduleExternalBotChatPoll(botId, deliveryId, draftSid, 0);
       void refreshBotList();
       focusComposerInputSoon();
       return true;
+    }
+    if (!res.ok || res.data?.ok === false) {
+      throw new Error(res.data?.error || roomCopy().botChatFailed || "Message did not complete; check the session");
     }
     const rt = res.data?.runtime || {};
     state.botList = state.botList.map((b) => (b.botId === botId ? { ...b, runtime: rt } : b));
@@ -20642,6 +20706,8 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     const isOpt = Boolean(item._optimistic);
     const isOptFailed = Boolean(isOpt && item._optimisticStatus === "failed");
     const isOptAnswered = Boolean(isOpt && item._optimisticAnswered);
+    const deliveryNotice = String(item._deliveryNotice || "");
+    const isQueuedNotWoken = !isOptFailed && deliveryNotice === "queued_not_woken";
     const optId = String(item._optimisticId || "");
     const optErr = String(item._optimisticError || "").trim();
     const canQuotaRescue = Boolean(
@@ -20651,6 +20717,8 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     );
     const sendStatusHtml = isOptFailed
       ? `<span class="turn-optimistic-badge is-failed">${esc(wbCopy().sendFailedStatus || UI_COPY.session.sendFailed || "Failed")}</span>`
+      : isQueuedNotWoken
+      ? `<span class="turn-optimistic-badge is-queued-warn">${esc(roomCopy().externalBotQueuedNotWoken || "Sent, queued (not woken yet)")}</span>`
       : isOpt && !isOptAnswered
       ? `<span class="turn-optimistic-badge">${esc(
           item._optimisticHandoff
@@ -20710,7 +20778,7 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       ? `<div class="turn-user-bubble has-skills${userBodyText ? "" : " is-skills-only"}" data-user-sig="${esc(userSig)}">${userBodyText ? `<div class="turn-user-body">${userBodyHtml}</div>` : ""}${skillsBlockHtml}</div>`
       : `<div class="turn-user-bubble" data-user-sig="${esc(userSig)}">${userBodyHtml}</div>`;
     return `
-      <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${replyEnv.matched ? " has-reply-ticket" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}${isOptAnswered ? " is-optimistic-answered" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}">
+      <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${replyEnv.matched ? " has-reply-ticket" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}${isOptAnswered ? " is-optimistic-answered" : ""}${isQueuedNotWoken ? " is-queued-not-woken" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}" data-delivery-notice="${esc(deliveryNotice)}">
         ${inboundHtml}
         ${replyBadgeHtml}
         ${handoffTagHtml}
@@ -20869,7 +20937,7 @@ function computeTurnsSignature(detail) {
           })
           .join(",")
       : "";
-    return `${it.seq ?? ""}:${it.kind || ""}:${it.isStageReply ? 1 : 0}:${it._optimistic ? 1 : 0}:${it._optimisticStatus || ""}:${it._optimisticStage || ""}:${it.handoffShortId || it.shortId || ""}:${hashTextFnv1a(it._optimisticError || "")}:${it.active ? 1 : 0}:${it.settled ? 1 : 0}:${it.hasFinalOutput ? 1 : 0}:${it.unrecoveredError ? 1 : 0}:${it.omittedStepsCount || 0}:${it.durationMs || 0}:${it.latestSummary?.variant || ""}:${hashTextFnv1a(it.text || "")}:${hashTextFnv1a(it.latestSummary?.text || "")}:${it.count || 0}:${stepsSig}`;
+    return `${it.seq ?? ""}:${it.kind || ""}:${it.isStageReply ? 1 : 0}:${it._optimistic ? 1 : 0}:${it._optimisticStatus || ""}:${it._deliveryNotice || ""}:${it._optimisticStage || ""}:${it.handoffShortId || it.shortId || ""}:${hashTextFnv1a(it._optimisticError || "")}:${it.active ? 1 : 0}:${it.settled ? 1 : 0}:${it.hasFinalOutput ? 1 : 0}:${it.unrecoveredError ? 1 : 0}:${it.omittedStepsCount || 0}:${it.durationMs || 0}:${it.latestSummary?.variant || ""}:${hashTextFnv1a(it.text || "")}:${hashTextFnv1a(it.latestSummary?.text || "")}:${it.count || 0}:${stepsSig}`;
   });
   return `${detail.id}|${detail.oldestSeq || 0}-${detail.newestSeq || 0}|${items.length}|${detail.hasOlder ? 1 : 0}|${hashTextFnv1a(tailParts.join("|"))}`;
 }
@@ -20931,9 +20999,11 @@ function buildAskCardMarkupForDetail(detail) {
 }
 
 function renderTimelineMarkup(detail) {
-  if (isBotDraftSessionDetail(detail)) {
+  const items = Array.isArray(detail.timeline) ? detail.timeline : [];
+  if (isBotDraftSessionDetail(detail) && items.length === 0) {
     const c = roomCopy();
     const bot = findBotById(detail.botId) || detail;
+    const isExternal = isExternalBotDetail(detail) || bot?.runtimeKind === "external";
     const botState = resolveAvatarStateFromRuntime({ bot, runtime: bot?.runtime });
     const avatarHtml = renderBotAvatarMarkup({
       avatar: bot.avatar || detail.avatar || "",
@@ -20944,10 +21014,12 @@ function renderTimelineMarkup(detail) {
       showStateDot: true,
       copy: c,
     });
-    const metaParts = [
-      detail.engine ? engineLabel(detail.engine) : "",
-      detail.cwd ? shortPath(detail.cwd) : "",
-    ].filter(Boolean);
+    const metaParts = isExternal
+      ? [c.externalBotExternal || "External Bot", resolveBotStateLabel(botState, c)].filter(Boolean)
+      : [
+          detail.engine ? engineLabel(detail.engine) : "",
+          detail.cwd ? shortPath(detail.cwd) : "",
+        ].filter(Boolean);
     const firstRunBotName = detail.title || detail.botName || detail.botId || "Bot";
     const firstRunChips = detail.templateId
       ? [
@@ -21074,7 +21146,6 @@ function renderTimelineMarkup(detail) {
       </div>
     `;
   }
-  const items = Array.isArray(detail.timeline) ? detail.timeline : [];
   const askCardHtml = buildAskCardMarkupForDetail(detail);
   const errorBarHtml = renderTimelineErrorBarMarkup(detail);
   const rawSegBannerHtml = state.rawSegmentViewBySession.has(detail.id)
@@ -22604,7 +22675,7 @@ function renderDraftProjectPopoverMarkup(detail) {
 }
 
 function renderComposerModelPopoverMarkup(detail) {
-  if (state.openCombo !== "composer-model" || !detail?.engine) return "";
+  if (state.openCombo !== "composer-model" || !detail?.engine || isExternalBotDetail(detail)) return "";
   const ms = resolveComposerModelState(detail);
   const hasCross = getCrossEngineHandoffCandidates(detail.engine).length > 0;
   if (!ms.hasModels && !ms.showEffort && !hasCross) return "";
@@ -22623,7 +22694,7 @@ function renderComposerModelPopoverMarkup(detail) {
 }
 
 function renderComposerModelSelectorsMarkup(detail) {
-  if (!detail?.engine) return "";
+  if (!detail?.engine || isExternalBotDetail(detail)) return "";
   const ms = resolveComposerModelState(detail);
   const hasCross = getCrossEngineHandoffCandidates(detail.engine).length > 0;
   if (!ms.hasModels && !ms.showEffort && !hasCross) return "";
@@ -22822,7 +22893,9 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
   if (isBotDraftSessionDetail(detail)) {
     const c = roomCopy();
     const bot = findBotById(detail.botId) || detail;
+    const isExternal = isExternalBotDetail(detail) || bot?.runtimeKind === "external";
     const botState = resolveAvatarStateFromRuntime({ bot, runtime: bot?.runtime });
+    const stateLabel = resolveBotStateLabel(botState, c);
     const avatarHtml = renderBotAvatarMarkup({
       avatar: bot.avatar || detail.avatar || "",
       seedName: bot.name || detail.botName || detail.botId,
@@ -22831,6 +22904,16 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
       showStateDot: true,
       copy: c,
     });
+    const subHtml = isExternal
+      ? `<span class="detail-sub-engine"><span class="engine-name-label">${esc(c.externalBotExternal || "External Bot")}</span></span>${stateLabel ? `<span class="detail-status-text">${esc(stateLabel)}</span>` : ""}`
+      : `${detail.engine ? `<span class="detail-sub-engine">${renderEngineIconMarkup(detail.engine, { size: 14 })}<span class="engine-name-label">${esc(engineLabel(detail.engine))}</span></span>` : ""}${detail.cwd ? `<span class="detail-sub-cwd" data-tip="${esc(detail.cwd)}">${esc(shortPath(detail.cwd))}</span>` : ""}`;
+    const actionBtnHtml = !isRemoteDeviceSelected()
+      ? isExternal
+        ? state.externalBotCaps
+          ? `<button type="button" class="btn btn-icon" data-action="open-external-bot-details" data-bot-id="${esc(detail.botId)}" data-tip="${esc(c.externalBotDetails || "Details")}" aria-label="${esc(c.externalBotDetails || "Details")}">${ICONS.settings || ICONS.moreHorizontal}</button>`
+          : ""
+        : `<button type="button" class="btn btn-icon" data-action="edit-bot" data-bot-id="${esc(detail.botId)}" data-tip="${esc(c.botEdit || "Edit Bot")}" aria-label="${esc(c.botEdit || "Edit Bot")}">${ICONS.settings || ICONS.moreHorizontal}</button>`
+      : "";
     return `
       <div class="detail-header-left">
         <button type="button" class="btn btn-icon mobile-back-btn" data-action="back-list" aria-label="${esc(UI_COPY.nav.backToList)}">
@@ -22850,13 +22933,12 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
             <h2 class="detail-title" data-full-title="${esc(detail.title || detail.botId)}">${esc(detail.title || detail.botId)}</h2>
           </div>
           <div class="detail-sub">
-            ${detail.engine ? `<span class="detail-sub-engine">${renderEngineIconMarkup(detail.engine, { size: 14 })}<span class="engine-name-label">${esc(engineLabel(detail.engine))}</span></span>` : ""}
-            ${detail.cwd ? `<span class="detail-sub-cwd" data-tip="${esc(detail.cwd)}">${esc(shortPath(detail.cwd))}</span>` : ""}
+            ${subHtml}
           </div>
         </div>
       </div>
       <div class="detail-header-actions">
-        ${!isRemoteDeviceSelected() ? `<button type="button" class="btn btn-icon" data-action="edit-bot" data-bot-id="${esc(detail.botId)}" data-tip="${esc(c.botEdit || "Edit Bot")}" aria-label="${esc(c.botEdit || "Edit Bot")}">${ICONS.settings || ICONS.moreHorizontal}</button>` : ""}
+        ${actionBtnHtml}
         ${rightBtnHtml}
       </div>
     `;
@@ -27213,6 +27295,7 @@ function patchTimelineIncremental(
     (forceTimeline && !preserveScroll) ||
     !inner ||
     inner.dataset.sessionId !== detail.id ||
+    inner.classList.contains("draft-session-stage") ||
     items.length === 0
   ) {
     const wasSticky = state.stickyBottom;
@@ -27403,6 +27486,7 @@ function patchTimelineIncremental(
         existingEl.classList.contains("is-optimistic") !== Boolean(item._optimistic) ||
         existingEl.classList.contains("is-optimistic-answered") !== Boolean(item._optimisticAnswered) ||
         (existingEl.dataset.optStatus || "") !== desiredOptStatus ||
+        (existingEl.dataset.deliveryNotice || "") !== String(item._deliveryNotice || "") ||
         handoffTagChanged;
       const nextAfterHandoff = stripLeadingHandoffShortcutUi(item.text).text || String(item.text || "");
       const nextReplyEnv = stripExternalReplyEnvelopeUi(nextAfterHandoff);
