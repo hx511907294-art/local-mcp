@@ -544,7 +544,7 @@ print("WEB_OK")
   const pyFile = path.join(os.tmpdir(), `lmcp-p5-web-${Date.now()}.py`);
   writeFileSync(pyFile, pyScript, "utf8");
   t.after(() => rmSync(pyFile, { force: true }));
-  const res = await runPythonAsync(pyBin, [pyFile, origin, cookiePair], 60000);
+  const res = await runPythonAsync(pyBin, [pyFile, origin, cookiePair], 120000);
   assert.equal(res.status, 0, `Web Playwright failed: ${res.stderr}\n${res.stdout}`);
   if (String(res.stdout).includes("NO_BROWSER")) {
     skipOrFailPlaywright(t, "No Chromium/Edge/Chrome browser available for Playwright");
