@@ -14,6 +14,9 @@
     <string name="notif_channel_keepalive_name">Hintergrundverbindung</string>
     <string name="notif_channel_keepalive_desc">Hält die LocalMCP-Verbindung im Hintergrund aktiv.</string>
     <string name="notif_keepalive_running">Im Hintergrund verbunden</string>
+    <string name="notif_keepalive_pause">Pausieren</string>
+    <string name="notif_keepalive_resume">Fortsetzen</string>
+    <string name="notif_keepalive_paused">Steuerung pausiert</string>
     <string name="notif_keepalive_exit">Beenden</string>
     <string name="notif_channel_updates_name">Stille Abschlüsse</string>
     <string name="notif_channel_updates_desc">Stille Hintergrundhinweise beim Abschluss einer Agent-Aufgabe.</string>

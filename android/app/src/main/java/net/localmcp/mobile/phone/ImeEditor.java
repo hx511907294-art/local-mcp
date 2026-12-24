@@ -179,6 +179,26 @@ final class ImeEditor {
         }
     }
 
+    /** Replaces a password field without reading or echoing surrounding text. */
+    void writeMasked(String text, Check check) throws BridgeException {
+        boolean touched = false;
+        try {
+            check.check();
+            input.check();
+            touched = true;
+            connection.selectAll();
+            check.check();
+            input.check();
+            connection.commit(text);
+        } catch (BridgeException e) {
+            if (!touched) throw e;
+            throw BridgeException.unknown(e.code, e.getMessage());
+        } catch (RuntimeException e) {
+            if (touched) throw uncertain();
+            throw BridgeException.notSent("ime_text_unavailable", "Cannot edit the password field.");
+        }
+    }
+
     void submit() throws BridgeException {
         input.check();
         try {

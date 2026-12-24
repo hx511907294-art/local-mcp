@@ -17,6 +17,7 @@ final class Prefs {
     static final String KEY_SENSITIVE_APPS = "sensitive_apps";
     static final String KEY_HARDWARE_PAUSE = "hardware_pause_enabled";
     static final String KEY_SHOW_OVERLAY = "show_overlay_enabled";
+    static final String KEY_PASSWORD_GUARD = "password_guard_enabled";
 
     static final String DEFAULT_SENSITIVE_APPS = String.join(", ",
             // Payment and wallets
@@ -97,7 +98,19 @@ final class Prefs {
     }
 
     static boolean showOverlayEnabled(Context ctx) {
-        return prefs(ctx).getBoolean(KEY_SHOW_OVERLAY, false);
+        return prefs(ctx).getBoolean(KEY_SHOW_OVERLAY, true);
+    }
+
+    static void setShowOverlayEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_SHOW_OVERLAY, enabled).apply();
+    }
+
+    static boolean passwordGuardEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_PASSWORD_GUARD, true);
+    }
+
+    static void setPasswordGuardEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_PASSWORD_GUARD, enabled).apply();
     }
 
     static String networkMode(Context ctx) {

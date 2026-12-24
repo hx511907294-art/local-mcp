@@ -12,6 +12,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import java.util.concurrent.atomic.AtomicInteger
+import net.localmcp.mobile.phone.BridgeService
 
 class NotificationHelper(private val context: Context) {
     private val seq = AtomicInteger(1000)
@@ -52,7 +53,10 @@ class NotificationHelper(private val context: Context) {
         manager.createNotificationChannel(keepAliveChannel)
     }
 
-    fun buildKeepAliveNotification(statusText: String = ""): android.app.Notification {
+    fun buildKeepAliveNotification(
+        statusText: String = "",
+        paused: Boolean = BridgeService.isStandaloneNodePaused(context)
+    ): android.app.Notification {
         ensureChannels()
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -61,6 +65,15 @@ class NotificationHelper(private val context: Context) {
             context,
             9001,
             openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val togglePauseIntent = Intent(context, KeepAliveService::class.java).apply {
+            action = KeepAliveService.ACTION_TOGGLE_PAUSE
+        }
+        val togglePausePending = PendingIntent.getService(
+            context,
+            9004,
+            togglePauseIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val exitIntent = Intent(context, KeepAliveService::class.java).apply {
@@ -72,7 +85,14 @@ class NotificationHelper(private val context: Context) {
             exitIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val body = statusText.ifBlank { context.getString(R.string.notif_keepalive_running) }
+        val pauseLabel = context.getString(
+            if (paused) R.string.notif_keepalive_resume else R.string.notif_keepalive_pause
+        )
+        val body = if (paused) {
+            context.getString(R.string.notif_keepalive_paused)
+        } else {
+            statusText.ifBlank { context.getString(R.string.notif_keepalive_running) }
+        }
         return NotificationCompat.Builder(context, CHANNEL_KEEP_ALIVE)
             .setSmallIcon(R.drawable.ic_stat_localmcp)
             .setColor(0xFFDFB053.toInt())
@@ -84,6 +104,7 @@ class NotificationHelper(private val context: Context) {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openPending)
+            .addAction(0, pauseLabel, togglePausePending)
             .addAction(0, context.getString(R.string.notif_keepalive_exit), exitPending)
             .build()
     }

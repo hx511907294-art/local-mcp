@@ -45,6 +45,9 @@ class MobileBridge(
         fun upsertLocalNodeDevice(recordJson: String): Boolean
         fun setStandaloneNodeEnabled(enabled: Boolean, tunnelMode: String): Boolean
         fun setStandaloneNodePaused(paused: Boolean): Boolean
+        fun setStandaloneNodeSensitiveGuard(enabled: Boolean): Boolean
+        fun setStandaloneNodeShowOverlay(enabled: Boolean): Boolean
+        fun setStandaloneNodePasswordGuard(enabled: Boolean): Boolean
         fun setStandaloneNodeTunnelMode(tunnelMode: String): Boolean
         fun setStandaloneNodePermission(permission: String): Boolean
         fun setStandaloneNodeCfConfig(hostname: String, token: String): Boolean
@@ -298,6 +301,18 @@ class MobileBridge(
     @JavascriptInterface
     fun setStandaloneNodePaused(paused: Boolean): Boolean =
         host.setStandaloneNodePaused(paused)
+
+    @JavascriptInterface
+    fun setStandaloneNodeSensitiveGuard(enabled: Boolean): Boolean =
+        host.setStandaloneNodeSensitiveGuard(enabled)
+
+    @JavascriptInterface
+    fun setStandaloneNodeShowOverlay(enabled: Boolean): Boolean =
+        host.setStandaloneNodeShowOverlay(enabled)
+
+    @JavascriptInterface
+    fun setStandaloneNodePasswordGuard(enabled: Boolean): Boolean =
+        host.setStandaloneNodePasswordGuard(enabled)
 
     @JavascriptInterface
     fun setStandaloneNodeTunnelMode(tunnelMode: String): Boolean =

@@ -497,6 +497,9 @@ export function readStandaloneNodeStatus() {
       storageGranted: Boolean(parsed.storageGranted),
       shizukuInstalled: Boolean(parsed.shizukuInstalled),
       paused: Boolean(parsed.paused),
+      sensitiveGuardEnabled: parsed.sensitiveGuardEnabled !== false,
+      showOverlayEnabled: parsed.showOverlayEnabled !== false,
+      passwordGuardEnabled: parsed.passwordGuardEnabled !== false,
       lastError: String(parsed.lastError || ""),
     };
   } catch {
@@ -529,6 +532,36 @@ export function setStandaloneNodePaused(paused) {
   if (!bridge || typeof bridge.setStandaloneNodePaused !== "function") return false;
   try {
     return Boolean(bridge.setStandaloneNodePaused(Boolean(paused)));
+  } catch {
+    return false;
+  }
+}
+
+export function setStandaloneNodeSensitiveGuard(enabled) {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.setStandaloneNodeSensitiveGuard !== "function") return false;
+  try {
+    return Boolean(bridge.setStandaloneNodeSensitiveGuard(Boolean(enabled)));
+  } catch {
+    return false;
+  }
+}
+
+export function setStandaloneNodeShowOverlay(enabled) {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.setStandaloneNodeShowOverlay !== "function") return false;
+  try {
+    return Boolean(bridge.setStandaloneNodeShowOverlay(Boolean(enabled)));
+  } catch {
+    return false;
+  }
+}
+
+export function setStandaloneNodePasswordGuard(enabled) {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.setStandaloneNodePasswordGuard !== "function") return false;
+  try {
+    return Boolean(bridge.setStandaloneNodePasswordGuard(Boolean(enabled)));
   } catch {
     return false;
   }

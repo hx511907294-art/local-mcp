@@ -87,7 +87,10 @@ import {
   setStandaloneNodeCfConfig,
   setStandaloneNodeEnabled,
   setStandaloneNodePaused,
+  setStandaloneNodePasswordGuard,
   setStandaloneNodePermission,
+  setStandaloneNodeSensitiveGuard,
+  setStandaloneNodeShowOverlay,
   setStandaloneNodeTunnelMode,
   startMobileLanDiscovery,
   startMobileQrScan,
@@ -35750,6 +35753,44 @@ document.addEventListener("click", async (e) => {
       lastHostNodeSyncSig = "";
       lastHostNodeSyncFailSig = "";
       if (cur.enabled) scheduleStandaloneNodePoll();
+    }
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (
+    action === "node-toggle-sensitive-guard" ||
+    action === "node-toggle-show-overlay" ||
+    action === "node-toggle-password-guard"
+  ) {
+    const rawEnabled = String(actionEl.dataset.enabled ?? "").trim().toLowerCase();
+    const nextEnabled = rawEnabled === "1" || rawEnabled === "true";
+    const cur = resolveEffectiveStandaloneNodeStatus() || {
+      enabled: false,
+      tunnelMode: "none",
+      permission: "readonly",
+      paused: false,
+      sensitiveGuardEnabled: true,
+      showOverlayEnabled: true,
+      passwordGuardEnabled: true,
+    };
+    const field =
+      action === "node-toggle-sensitive-guard"
+        ? "sensitiveGuardEnabled"
+        : action === "node-toggle-show-overlay"
+          ? "showOverlayEnabled"
+          : "passwordGuardEnabled";
+    state.standaloneNodeDraft = { ...cur, [field]: nextEnabled };
+    state.standaloneNodeDraftAt = Date.now();
+    const ok =
+      field === "sensitiveGuardEnabled"
+        ? setStandaloneNodeSensitiveGuard(nextEnabled)
+        : field === "showOverlayEnabled"
+          ? setStandaloneNodeShowOverlay(nextEnabled)
+          : setStandaloneNodePasswordGuard(nextEnabled);
+    refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+    if (!ok) {
+      pushToast(roomCopy().nodePauseFailedTip || roomCopy().nodeStartFailedTip || "Failed", true);
     }
     patchSessionListOnly({ force: true });
     return;

@@ -312,6 +312,7 @@ class _StandaloneNodeCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.lmcp;
+    final copy = controller.copy.value;
     return ValueListenableBuilder<PhoneNodeStatus>(
       valueListenable: controller.standaloneNode,
       builder: (context, node, _) {
@@ -468,6 +469,51 @@ class _StandaloneNodeCard extends StatelessWidget {
                     ),
                   ),
                 ],
+              ),
+              Divider(color: p.border, height: 1),
+              SwitchListTile(
+                dense: true,
+                activeThumbColor: p.gold,
+                title: Text(
+                  copy.text('rooms.nodeSensitiveGuardLabel', 'Sensitive App Guard'),
+                  style: TextStyle(fontSize: 13.5, color: p.fg),
+                ),
+                subtitle: Text(
+                  copy.text('rooms.nodeSensitiveGuardDesc', 'Block banking, payment, and password manager apps'),
+                  style: TextStyle(fontSize: 13, color: p.muted),
+                ),
+                value: node.sensitiveGuardEnabled,
+                onChanged: (v) => controller.setStandaloneNodeSensitiveGuard(v),
+              ),
+              Divider(color: p.border, height: 1),
+              SwitchListTile(
+                dense: true,
+                activeThumbColor: p.gold,
+                title: Text(
+                  copy.text('rooms.nodeShowOverlayLabel', 'Visual Control Cursor'),
+                  style: TextStyle(fontSize: 13.5, color: p.fg),
+                ),
+                subtitle: Text(
+                  copy.text('rooms.nodeShowOverlayDesc', 'Show cursor, tap ripples, and drag trails'),
+                  style: TextStyle(fontSize: 13, color: p.muted),
+                ),
+                value: node.showOverlayEnabled,
+                onChanged: (v) => controller.setStandaloneNodeShowOverlay(v),
+              ),
+              Divider(color: p.border, height: 1),
+              SwitchListTile(
+                dense: true,
+                activeThumbColor: p.gold,
+                title: Text(
+                  copy.text('rooms.nodePasswordGuardLabel', 'Password Field Guard'),
+                  style: TextStyle(fontSize: 13.5, color: p.fg),
+                ),
+                subtitle: Text(
+                  copy.text('rooms.nodePasswordGuardDesc', 'Block typing in password fields. Turning off allows masked entry.'),
+                  style: TextStyle(fontSize: 13, color: p.muted),
+                ),
+                value: node.passwordGuardEnabled,
+                onChanged: (v) => controller.setStandaloneNodePasswordGuard(v),
               ),
               Divider(color: p.border, height: 1),
               _PermRow(

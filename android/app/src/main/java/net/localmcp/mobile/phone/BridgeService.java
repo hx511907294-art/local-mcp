@@ -1,12 +1,18 @@
 package net.localmcp.mobile.phone;
 
 import android.content.Context;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** LocalMCP bridge lifecycle coordinating DroidPod phone core and optional Go mobile-node sidecar. */
 public final class BridgeService {
+    public interface PauseListener {
+        void onPausedChanged(boolean paused);
+    }
+
     static volatile String PACKAGE = "net.localmcp.mobile";
+    private static final CopyOnWriteArrayList<PauseListener> PAUSE_LISTENERS = new CopyOnWriteArrayList<>();
 
     private BridgeService() {}
 
@@ -121,6 +127,62 @@ public final class BridgeService {
         // Updated on demand by TunnelEnvHelper / MobileNodeManager when standalone node runs.
     }
 
+    public static boolean isStandaloneNodePaused(Context ctx) {
+        return ctx != null && Prefs.isPaused(ctx);
+    }
+
+    public static boolean isStandaloneNodeSensitiveGuardEnabled(Context ctx) {
+        return ctx == null || Prefs.sensitiveGuardEnabled(ctx);
+    }
+
+    public static boolean setStandaloneNodeSensitiveGuard(Context ctx, boolean enabled) {
+        if (ctx == null) {
+            return false;
+        }
+        Prefs.setSensitiveGuardEnabled(ctx.getApplicationContext(), enabled);
+        return true;
+    }
+
+    public static boolean isStandaloneNodeShowOverlayEnabled(Context ctx) {
+        return ctx == null || Prefs.showOverlayEnabled(ctx);
+    }
+
+    public static boolean setStandaloneNodeShowOverlay(Context ctx, boolean enabled) {
+        if (ctx == null) {
+            return false;
+        }
+        Context appCtx = ctx.getApplicationContext();
+        Prefs.setShowOverlayEnabled(appCtx, enabled);
+        if (!enabled) {
+            PhoneAccessibilityService.hideOverlayIfRunning();
+        }
+        return true;
+    }
+
+    public static boolean isStandaloneNodePasswordGuardEnabled(Context ctx) {
+        return ctx == null || Prefs.passwordGuardEnabled(ctx);
+    }
+
+    public static boolean setStandaloneNodePasswordGuard(Context ctx, boolean enabled) {
+        if (ctx == null) {
+            return false;
+        }
+        Prefs.setPasswordGuardEnabled(ctx.getApplicationContext(), enabled);
+        return true;
+    }
+
+    public static void addPauseListener(PauseListener listener) {
+        if (listener != null) {
+            PAUSE_LISTENERS.addIfAbsent(listener);
+        }
+    }
+
+    public static void removePauseListener(PauseListener listener) {
+        if (listener != null) {
+            PAUSE_LISTENERS.remove(listener);
+        }
+    }
+
     public static boolean setStandaloneNodePaused(Context ctx, boolean paused) {
         if (ctx == null) {
             return false;
@@ -137,6 +199,12 @@ public final class BridgeService {
         if (paused) {
             PhoneAccessibilityService.clearScreenshotsNow();
             FileTransferStore.shared().clear();
+        }
+        for (PauseListener listener : PAUSE_LISTENERS) {
+            try {
+                listener.onPausedChanged(paused);
+            } catch (Throwable ignored) {
+            }
         }
     }
 }

@@ -361,6 +361,24 @@ class AppController {
     return ok;
   }
 
+  Future<bool> setStandaloneNodeSensitiveGuard(bool enabled) async {
+    final ok = await NativeHostBridge.setStandaloneNodeSensitiveGuard(enabled);
+    await refreshStandaloneNodeStatus();
+    return ok;
+  }
+
+  Future<bool> setStandaloneNodeShowOverlay(bool enabled) async {
+    final ok = await NativeHostBridge.setStandaloneNodeShowOverlay(enabled);
+    await refreshStandaloneNodeStatus();
+    return ok;
+  }
+
+  Future<bool> setStandaloneNodePasswordGuard(bool enabled) async {
+    final ok = await NativeHostBridge.setStandaloneNodePasswordGuard(enabled);
+    await refreshStandaloneNodeStatus();
+    return ok;
+  }
+
   Future<bool> setStandaloneNodeTunnelMode(String mode) async {
     final ok = await NativeHostBridge.setStandaloneNodeTunnelMode(mode);
     await refreshStandaloneNodeStatus();

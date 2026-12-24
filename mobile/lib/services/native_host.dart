@@ -84,6 +84,9 @@ class PhoneNodeStatus {
     this.batteryIgnored = false,
     this.notificationsEnabled = false,
     this.shizukuInstalled = false,
+    this.sensitiveGuardEnabled = true,
+    this.showOverlayEnabled = true,
+    this.passwordGuardEnabled = true,
     this.lastError = '',
   });
 
@@ -111,6 +114,9 @@ class PhoneNodeStatus {
   final bool batteryIgnored;
   final bool notificationsEnabled;
   final bool shizukuInstalled;
+  final bool sensitiveGuardEnabled;
+  final bool showOverlayEnabled;
+  final bool passwordGuardEnabled;
   final String lastError;
 
   static PhoneNodeStatus fromJson(Map<String, dynamic> json) {
@@ -139,6 +145,9 @@ class PhoneNodeStatus {
       batteryIgnored: json['batteryIgnored'] == true,
       notificationsEnabled: json['notificationsEnabled'] == true,
       shizukuInstalled: json['shizukuInstalled'] == true,
+      sensitiveGuardEnabled: json['sensitiveGuardEnabled'] != false,
+      showOverlayEnabled: json['showOverlayEnabled'] != false,
+      passwordGuardEnabled: json['passwordGuardEnabled'] != false,
       lastError: (json['lastError'] ?? '').toString(),
     );
   }
@@ -374,6 +383,42 @@ class NativeHostBridge {
     try {
       return (await channel.invokeMethod<bool>('setStandaloneNodePaused', <String, dynamic>{
             'paused': paused,
+          })) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> setStandaloneNodeSensitiveGuard(bool enabled) async {
+    if (!isSupported) return false;
+    try {
+      return (await channel.invokeMethod<bool>('setStandaloneNodeSensitiveGuard', <String, dynamic>{
+            'enabled': enabled,
+          })) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> setStandaloneNodeShowOverlay(bool enabled) async {
+    if (!isSupported) return false;
+    try {
+      return (await channel.invokeMethod<bool>('setStandaloneNodeShowOverlay', <String, dynamic>{
+            'enabled': enabled,
+          })) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> setStandaloneNodePasswordGuard(bool enabled) async {
+    if (!isSupported) return false;
+    try {
+      return (await channel.invokeMethod<bool>('setStandaloneNodePasswordGuard', <String, dynamic>{
+            'enabled': enabled,
           })) ??
           false;
     } catch (_) {

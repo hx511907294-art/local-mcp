@@ -14,6 +14,9 @@
     <string name="notif_channel_keepalive_name">Connexion en arrière-plan</string>
     <string name="notif_channel_keepalive_desc">Maintient la connexion LocalMCP en arrière-plan.</string>
     <string name="notif_keepalive_running">Connecté en arrière-plan</string>
+    <string name="notif_keepalive_pause">Mettre en pause</string>
+    <string name="notif_keepalive_resume">Reprendre</string>
+    <string name="notif_keepalive_paused">Contrôle en pause</string>
     <string name="notif_keepalive_exit">Quitter</string>
     <string name="notif_channel_updates_name">Fins de tâche silencieuses</string>
     <string name="notif_channel_updates_desc">Notifications silencieuses à la fin d\'une tâche d\'agent.</string>

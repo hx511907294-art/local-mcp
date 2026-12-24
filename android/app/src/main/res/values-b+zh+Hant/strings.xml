@@ -14,6 +14,9 @@
     <string name="notif_channel_keepalive_name">背景連線保活</string>
     <string name="notif_channel_keepalive_desc">在背景維持 LocalMCP 文字長連線，切回即可續聊。</string>
     <string name="notif_keepalive_running">背景保持連線中</string>
+    <string name="notif_keepalive_pause">暫停</string>
+    <string name="notif_keepalive_resume">恢復</string>
+    <string name="notif_keepalive_paused">控制已暫停</string>
     <string name="notif_keepalive_exit">退出</string>
     <string name="notif_channel_updates_name">任務完成靜音提醒</string>
     <string name="notif_channel_updates_desc">代理任務結束時的靜音低打擾提醒。</string>

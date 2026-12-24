@@ -432,6 +432,9 @@ final class MobileNodeManager {
             boolean paused = ctx != null ? Prefs.isPaused(ctx) : st.paused;
             st.paused = paused;
             out.put("paused", paused);
+            out.put("sensitiveGuardEnabled", ctx == null || Prefs.sensitiveGuardEnabled(ctx));
+            out.put("showOverlayEnabled", ctx == null || Prefs.showOverlayEnabled(ctx));
+            out.put("passwordGuardEnabled", ctx == null || Prefs.passwordGuardEnabled(ctx));
             out.put("lastError", lastError);
         } catch (Exception ignored) {
         }

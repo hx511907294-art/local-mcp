@@ -335,6 +335,18 @@ void main() {
       expect(node.permission, 'readwrite');
       expect(node.cfHostname, 'pad.localmcp.net');
       expect(node.accessibility, isTrue);
+      expect(node.sensitiveGuardEnabled, isTrue);
+      expect(node.showOverlayEnabled, isTrue);
+      expect(node.passwordGuardEnabled, isTrue);
+
+      final nodeOff = PhoneNodeStatus.parseJson(jsonEncode(<String, dynamic>{
+        'sensitiveGuardEnabled': false,
+        'showOverlayEnabled': false,
+        'passwordGuardEnabled': false,
+      }));
+      expect(nodeOff.sensitiveGuardEnabled, isFalse);
+      expect(nodeOff.showOverlayEnabled, isFalse);
+      expect(nodeOff.passwordGuardEnabled, isFalse);
 
       final peers = NearbyLanPeer.parseList(jsonEncode(<Map<String, dynamic>>[
         <String, dynamic>{

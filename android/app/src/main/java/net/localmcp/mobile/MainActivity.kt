@@ -2414,6 +2414,21 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         return net.localmcp.mobile.phone.BridgeService.setStandaloneNodePaused(this, paused)
     }
 
+    override fun setStandaloneNodeSensitiveGuard(enabled: Boolean): Boolean {
+        if (!isTrustedLocalWebView()) return false
+        return net.localmcp.mobile.phone.BridgeService.setStandaloneNodeSensitiveGuard(this, enabled)
+    }
+
+    override fun setStandaloneNodeShowOverlay(enabled: Boolean): Boolean {
+        if (!isTrustedLocalWebView()) return false
+        return net.localmcp.mobile.phone.BridgeService.setStandaloneNodeShowOverlay(this, enabled)
+    }
+
+    override fun setStandaloneNodePasswordGuard(enabled: Boolean): Boolean {
+        if (!isTrustedLocalWebView()) return false
+        return net.localmcp.mobile.phone.BridgeService.setStandaloneNodePasswordGuard(this, enabled)
+    }
+
     override fun setStandaloneNodeTunnelMode(tunnelMode: String): Boolean =
         net.localmcp.mobile.phone.BridgeService.setStandaloneNodeTunnelMode(this, tunnelMode)
 
