@@ -381,6 +381,42 @@ function extractApprovalDetails(task, overrideApproval = null) {
   };
 }
 
+const MAX_WAIT_MS = 20_000;
+const MAX_RECENT_REPLY_EVENTS = 128;
+
+function clampWaitMs(rawWaitMs) {
+  const num = Number(rawWaitMs);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.min(Math.trunc(num), MAX_WAIT_MS);
+}
+
+function recommendNextPollMs(state = "") {
+  const s = String(state || "").trim().toLowerCase();
+  if (s === "queued") return 5000;
+  if (s === "working" || s === "running" || s === "busy") return 3000;
+  if (s === "input_required" || s === "waiting" || s === "waiting_approval") return 5000;
+  return 1500;
+}
+
+function extractTaskReplyText(store, task) {
+  if (!task || typeof task !== "object") return "";
+  const direct = String(
+    task.result?.summary ||
+      task.result?.output ||
+      task.result?.text ||
+      ""
+  ).trim();
+  if (direct) return direct;
+  if (task.status === "completed" && store?.readTaskOutput && task.taskId) {
+    try {
+      const out = store.readTaskOutput(task.taskId, { maxChars: 4000 });
+      const text = String(out?.text || out?.chunk || "").trim();
+      if (text) return text;
+    } catch {}
+  }
+  return "";
+}
+
 export class AgentHub {
   constructor({
     baseDir,
@@ -443,6 +479,8 @@ export class AgentHub {
     this.events = new EventEmitter();
     this.events.setMaxListeners(50);
     this._closing = false;
+    this._eventSeq = 0;
+    this._recentReplyEvents = [];
     this._sessionQueues = new Map();
     this._drainingKeys = new Set();
     this._inspectingTasks = new Set();
@@ -557,6 +595,7 @@ export class AgentHub {
 
   async close() {
     this._closing = true;
+    this.events.emit("reply", null);
     this._stopMonitorTimer();
     if (this._idleSweepTimer) {
       clearInterval(this._idleSweepTimer);
@@ -873,7 +912,140 @@ export class AgentHub {
   }
 
   emitChange(payload = { type: "sessions_updated" }) {
-    this.events.emit("change", { ...payload, time: new Date().toISOString() });
+    this._eventSeq += 1;
+    const event = { ...payload, seq: this._eventSeq, time: new Date().toISOString() };
+    this.events.emit("change", event);
+    return event;
+  }
+
+  _emitReplyEvent(payload = {}) {
+    this._eventSeq += 1;
+    const event = { ...payload, seq: this._eventSeq, time: new Date().toISOString() };
+    this._recentReplyEvents.push(event);
+    if (this._recentReplyEvents.length > MAX_RECENT_REPLY_EVENTS) {
+      this._recentReplyEvents.splice(0, this._recentReplyEvents.length - MAX_RECENT_REPLY_EVENTS);
+    }
+    this.events.emit("reply", event);
+    return event;
+  }
+
+  _matchReplyEvent(event, {
+    afterSeq = 0,
+    ignoreSeq = null,
+    taskId = "",
+    targetEngine = "",
+    targetSessionId = "",
+    targetAgent = "",
+    callerAgent = "",
+    callerSession = "",
+    replyTo = "",
+  } = {}) {
+    if (!event || !(event.seq > afterSeq)) return false;
+    if (ignoreSeq !== null && event.seq === ignoreSeq) return false;
+    const cleanTaskId = String(taskId || "").trim();
+    if (cleanTaskId && event.taskId && event.taskId === cleanTaskId) {
+      return event.kind === "task_terminal" || event.kind === "notify";
+    }
+    if (event.kind !== "notify") return false;
+
+    const normEng = normalizeEngineName(targetEngine);
+    const cleanSid = String(targetSessionId || "").trim().toLowerCase();
+    const targetSessionKey = normEng && cleanSid ? `${normEng}:${cleanSid}` : "";
+    const cleanTargetAgent = String(targetAgent || "").trim().toLowerCase();
+
+    const evFromAgent = String(event.fromAgent || "").trim().toLowerCase();
+    const evFromSession = String(event.fromSession || "").trim().toLowerCase();
+    const evSessionKey = String(event.sessionKey || "").trim().toLowerCase();
+    const evToAgent = String(event.toAgent || "").trim().toLowerCase();
+
+    const recipients = [callerAgent, callerSession, replyTo]
+      .map((v) => String(v || "").trim().toLowerCase())
+      .filter(Boolean);
+    if (recipients.length > 0 && evToAgent) {
+      const toMatches = recipients.some(
+        (r) => evToAgent === r || evToAgent.endsWith(`:${r}`) || r.endsWith(`:${evToAgent}`)
+      );
+      if (!toMatches) return false;
+    }
+
+    if (targetSessionKey && (evFromSession === targetSessionKey || evFromAgent === targetSessionKey)) {
+      return true;
+    }
+    if (cleanSid && (evFromSession === cleanSid || evFromAgent === cleanSid || evFromSession.endsWith(`:${cleanSid}`))) {
+      return true;
+    }
+    if (cleanTargetAgent && (evFromAgent === cleanTargetAgent || evFromSession === cleanTargetAgent)) {
+      return true;
+    }
+    if (evSessionKey && targetSessionKey && evSessionKey === targetSessionKey && !evFromAgent && !evFromSession) {
+      return true;
+    }
+    return false;
+  }
+
+  _waitForReplyEvent({
+    waitMs = 0,
+    afterSeq = 0,
+    ignoreSeq = null,
+    taskId = "",
+    targetEngine = "",
+    targetSessionId = "",
+    targetAgent = "",
+    callerAgent = "",
+    callerSession = "",
+    replyTo = "",
+  } = {}) {
+    const capped = clampWaitMs(waitMs);
+    const matcherOpts = {
+      afterSeq,
+      ignoreSeq,
+      taskId,
+      targetEngine,
+      targetSessionId,
+      targetAgent,
+      callerAgent,
+      callerSession,
+      replyTo,
+    };
+    for (const ev of this._recentReplyEvents) {
+      if (this._matchReplyEvent(ev, matcherOpts)) {
+        return Promise.resolve({ replied: true, event: ev });
+      }
+    }
+    if (capped <= 0 || this._closing) {
+      return Promise.resolve({ replied: false, event: null });
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        this.events.off("reply", onReply);
+      };
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+      };
+      const onReply = (ev) => {
+        if (this._closing) {
+          finish({ replied: false, event: null });
+          return;
+        }
+        if (this._matchReplyEvent(ev, matcherOpts)) {
+          finish({ replied: true, event: ev });
+        }
+      };
+      this.events.on("reply", onReply);
+      timer = setTimeout(() => {
+        finish({ replied: false, event: null });
+      }, capped);
+      timer.unref?.();
+    });
   }
 
   reconcileStaleTasks({ atStartup = true } = {}) {
@@ -1149,6 +1321,22 @@ export class AgentHub {
       this._approvalNotifiedKeys.delete(task.taskId);
       this._removeFromSessionQueue(task.taskId, qKey);
       if (task.targetAgent) this._syncRegisteredAgentStatus(task.targetAgent);
+      if (!TERMINAL_TASK_STATUSES.has(prevStatus)) {
+        const replyText = extractTaskReplyText(this.store, task);
+        this._emitReplyEvent({
+          kind: "task_terminal",
+          taskId: task.taskId,
+          status: task.status,
+          engine: task.engine || "",
+          sessionId: task.sessionId || "",
+          sessionKey: task.sessionId ? `${normalizeEngineName(task.engine)}:${task.sessionId}` : "",
+          targetAgent: task.targetAgent || "",
+          fromAgent: task.targetAgent || "",
+          fromSession: task.sessionId || "",
+          toAgent: task.replyTo || task.fromAgent || "",
+          message: replyText,
+        });
+      }
       if (qKey && this._sessionQueues.has(qKey) && !this._closing) {
         this._scheduleSessionDrain(qKey);
       }
@@ -1335,18 +1523,46 @@ export class AgentHub {
     }
     const extWaiting = Boolean(extStatus?.waiting);
     const extBusy = Boolean(extStatus?.busy);
-    // Unverified-reply tasks stay input_required for explicit attribution, not for blocking live mid-turn steering.
+    const extKnownIdle = Boolean(
+      extStatus &&
+        !extStatus.busy &&
+        !extStatus.waiting &&
+        (extStatus.status === "idle" || extStatus.status === "ready") &&
+        extStatus.authoritative !== false
+    );
+    // Unverified-reply tasks stay input_required for explicit attribution, not for blocking live mid-turn steering
+    // or new dispatches when the target session's live RPC status is confirmed idle/ready.
     const blockingWaitingTasks = waitingTasks.filter((t) => !isResultVerificationOnlyTask(t));
+    const blockingTasks = existingTasks.filter((t) => {
+      if (this.acpManager?.hasTask?.(t.taskId)) return true;
+      if (t.status === "queued") return true;
+      if (t.status === "input_required") {
+        if (isResultVerificationOnlyTask(t)) {
+          const hasLivePid = Boolean(t.pid && isPidAlive(t.pid));
+          return !extKnownIdle || hasLivePid;
+        }
+        return true;
+      }
+      if (t.status === "working") {
+        if (t.pid && !isPidAlive(t.pid) && t.engine !== "custom" && extKnownIdle) {
+          return false;
+        }
+        return true;
+      }
+      return false;
+    });
     const isWaiting = blockingWaitingTasks.length > 0 || extWaiting;
-    const isBusy = existingTasks.length > 0 || acpBusy || extBusy;
+    const isBusy = blockingTasks.length > 0 || acpBusy || extBusy;
     return {
       existingTasks,
+      blockingTasks,
       busyTasks,
       waitingTasks,
       queuedTasks,
       acpBusy,
       extBusy,
       extWaiting,
+      extKnownIdle,
       extStatus,
       isWaiting,
       isBusy,
@@ -2662,6 +2878,8 @@ export class AgentHub {
       as_user = true,
       headless = false,
       wait_seconds = 0,
+      wait_ms,
+      after_seq,
       from_agent = "",
       from_session = "",
       reply_to = "",
@@ -2702,6 +2920,13 @@ export class AgentHub {
     if (resolvedFromAgent) {
       this.store.touchAgent(resolvedFromAgent);
     }
+
+    const hasWaitMs = wait_ms !== undefined && wait_ms !== null;
+    const cappedWaitMs = hasWaitMs ? clampWaitMs(wait_ms) : 0;
+    const parsedAfterSeq = Number(after_seq);
+    const hasExplicitAfterSeq =
+      after_seq !== undefined && after_seq !== null && Number.isFinite(parsedAfterSeq) && parsedAfterSeq >= 0;
+    const baselineSeq = hasExplicitAfterSeq ? Math.trunc(parsedAfterSeq) : this._eventSeq;
 
     let projectTarget = null;
     try {
@@ -2821,12 +3046,13 @@ export class AgentHub {
         checkExternalBusy: true,
       });
       const existingTasks = liveState.existingTasks;
+      const blockingTasks = liveState.blockingTasks || existingTasks;
       const nativeQueue = this._isNativeQueueEligible({
         engine: targetEngine,
         sessionId: targetSessionId,
         probe,
         headless: Boolean(headless),
-        activeTasks: existingTasks,
+        activeTasks: blockingTasks,
         deliveryMode: effectiveDeliveryMode,
       });
 
@@ -2836,8 +3062,8 @@ export class AgentHub {
 
       const enqueueHubTask = ({ priority = "normal", fallbackReason = "", hint = "" } = {}) => {
         const activeBlocker =
-          existingTasks.find((t) => t.status === "working" || t.status === "input_required") ||
-          existingTasks[0] ||
+          blockingTasks.find((t) => t.status === "working" || t.status === "input_required") ||
+          blockingTasks[0] ||
           null;
         blockingTaskId = activeBlocker?.taskId || "";
         const caps = resolveSessionControlCapabilities({ engine: targetEngine, probe, useAcp });
@@ -3556,19 +3782,70 @@ export class AgentHub {
       }
     }
 
-    const waitMs = Math.min(Math.max(Number(wait_seconds) || 0, 0), 20) * 1000;
-    if (waitMs > 0 && !TERMINAL_TASK_STATUSES.has(task.status)) {
-      const deadline = Date.now() + waitMs;
-      while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 250));
-        if (task.status === "queued" && queueKey) {
-          await this._drainSessionQueue(queueKey).catch(() => {});
+    let waitReplyInfo = null;
+    if (hasWaitMs) {
+      if (cappedWaitMs > 0 || hasExplicitAfterSeq) {
+        const waited = await this._waitForReplyEvent({
+          waitMs: cappedWaitMs,
+          afterSeq: baselineSeq,
+          taskId: task.taskId,
+          targetEngine: task.engine,
+          targetSessionId: task.sessionId,
+          targetAgent: task.targetAgent,
+          callerAgent: resolvedFromAgent,
+          callerSession: resolvedFromSession,
+          replyTo: resolvedReplyTo,
+        });
+        if (waited.replied && waited.event) {
+          task = this.store.getTask(task.taskId) || task;
+          const ev = waited.event;
+          const isPositiveReply = ev.kind === "notify" || ev.status === "completed";
+          waitReplyInfo = isPositiveReply
+            ? {
+                replied: true,
+                reply: ev.message || extractTaskReplyText(this.store, task),
+                after_seq: ev.seq,
+              }
+            : {
+                replied: false,
+                after_seq: ev.seq,
+              };
+        } else if (cappedWaitMs > 0) {
+          task = this.store.getTask(task.taskId) || task;
+          waitReplyInfo = {
+            replied: false,
+            after_seq: this._eventSeq,
+            ...(TERMINAL_TASK_STATUSES.has(task.status) ? {} : { next_poll_ms: recommendNextPollMs(task.status) }),
+          };
         }
-        const refreshed = await this._refreshTask(task.taskId);
-        if (refreshed) task = refreshed;
-        if (TERMINAL_TASK_STATUSES.has(task.status) || task.status === "input_required") {
-          break;
+      }
+      if (!waitReplyInfo && !TERMINAL_TASK_STATUSES.has(task.status)) {
+        waitReplyInfo = {
+          after_seq: this._eventSeq,
+          next_poll_ms: recommendNextPollMs(task.status),
+        };
+      }
+    } else {
+      const waitMs = Math.min(Math.max(Number(wait_seconds) || 0, 0), 20) * 1000;
+      if (waitMs > 0 && !TERMINAL_TASK_STATUSES.has(task.status)) {
+        const deadline = Date.now() + waitMs;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 250));
+          if (task.status === "queued" && queueKey) {
+            await this._drainSessionQueue(queueKey).catch(() => {});
+          }
+          const refreshed = await this._refreshTask(task.taskId);
+          if (refreshed) task = refreshed;
+          if (TERMINAL_TASK_STATUSES.has(task.status) || task.status === "input_required") {
+            break;
+          }
         }
+      }
+      if (!TERMINAL_TASK_STATUSES.has(task.status)) {
+        waitReplyInfo = {
+          after_seq: this._eventSeq,
+          next_poll_ms: recommendNextPollMs(task.status),
+        };
       }
     }
 
@@ -3684,6 +3961,7 @@ export class AgentHub {
         ...(sessionRebound ? { sessionRebound: true, previousSessionId } : {}),
         ...(task.cwd ? { cwd: task.cwd } : {}),
         ...(resolvedProjectName ? { project: resolvedProjectName } : {}),
+        ...(waitReplyInfo || {}),
         task: this._formatTaskView(task),
       },
       resolvedFromAgent
@@ -3981,6 +4259,8 @@ export class AgentHub {
       delivery_mode = "",
       interrupt = false,
       task_id = "",
+      wait_ms,
+      after_seq,
       from_agent = "",
       from_session = "",
       reply_to = "",
@@ -4016,6 +4296,12 @@ export class AgentHub {
       action: mode,
     });
     const isInterruptOnly = mode === "interrupt" && !String(message || "").trim();
+    const hasWaitMs = wait_ms !== undefined && wait_ms !== null;
+    const cappedWaitMs = hasWaitMs ? clampWaitMs(wait_ms) : 0;
+    const parsedAfterSeq = Number(after_seq);
+    const hasExplicitAfterSeq =
+      after_seq !== undefined && after_seq !== null && Number.isFinite(parsedAfterSeq) && parsedAfterSeq >= 0;
+    const baselineSeq = hasExplicitAfterSeq ? Math.trunc(parsedAfterSeq) : this._eventSeq;
 
     const existingTaskForNotify = task_id ? this.store.getTask(task_id) : null;
     const inferredToFromTask =
@@ -4451,35 +4737,37 @@ export class AgentHub {
           });
         }
       } else if (effectiveDeliveryMode === "queue" && liveState.isBusy) {
+        const blockingTasks = liveState.blockingTasks || liveState.existingTasks;
         const nativeQ = this._isNativeQueueEligible({
           engine: pushEngine,
           sessionId: pushTargetId,
           probe,
           headless: false,
-          activeTasks: liveState.existingTasks,
+          activeTasks: blockingTasks,
           deliveryMode: "queue",
         });
         if (!nativeQ) {
           handledBySteerOrQueue = enqueueNotifyFallback({
             priority: "normal",
-            activeTasks: liveState.existingTasks,
+            activeTasks: blockingTasks,
           });
         }
       } else if (effectiveDeliveryMode === "auto" && !shouldResumeTask && liveState.isBusy) {
         // Prevent spawning colliding concurrent one-shot CLI --resume or overlapping ACP prompts!
+        const blockingTasks = liveState.blockingTasks || liveState.existingTasks;
         const hasCollidingCli = liveState.busyTasks.some((t) => Boolean(t.pid)) &&
           !this._isNativeQueueEligible({
             engine: pushEngine,
             sessionId: pushTargetId,
             probe,
             headless: false,
-            activeTasks: liveState.existingTasks,
+            activeTasks: blockingTasks,
             deliveryMode: "auto",
           });
         if (liveState.acpBusy || hasCollidingCli) {
           handledBySteerOrQueue = enqueueNotifyFallback({
             priority: "normal",
-            activeTasks: liveState.existingTasks,
+            activeTasks: blockingTasks,
           });
         }
       }
@@ -4639,6 +4927,19 @@ export class AgentHub {
       taskId: updatedTask?.taskId || task_id || undefined,
     });
 
+    const selfNotifyEvent = this._emitReplyEvent({
+      kind: "notify",
+      taskId: updatedTask?.taskId || task_id || "",
+      engine: pushEngine || reg?.engine || "custom",
+      sessionId: pushTargetId || "",
+      sessionKey: pushEngine && pushTargetId ? `${pushEngine}:${pushTargetId}` : reg ? reg.agentId : cleanTo,
+      targetAgent: reg ? reg.agentId : cleanTo,
+      fromAgent: resolvedFromAgent || "",
+      fromSession: resolvedFromSession || "",
+      toAgent: reg ? reg.agentId : cleanTo,
+      message: String(message || ""),
+    });
+
     this.emitChange({
       type: queued ? "task_queued" : "session_notified",
       engine: pushEngine || reg?.engine || "custom",
@@ -4650,6 +4951,57 @@ export class AgentHub {
       ...(typeof foregroundVisible === "boolean" ? { foregroundVisible } : {}),
     });
 
+    let waitReplyInfo = null;
+    const pollState = queued
+      ? "queued"
+      : updatedTask?.status && !TERMINAL_TASK_STATUSES.has(updatedTask.status)
+      ? updatedTask.status
+      : delivery === "push"
+      ? "running"
+      : "idle";
+    if ((mode === "send" || mode === "steer") && (cappedWaitMs > 0 || hasExplicitAfterSeq)) {
+      const waited = await this._waitForReplyEvent({
+        waitMs: cappedWaitMs,
+        afterSeq: baselineSeq,
+        ignoreSeq: hasExplicitAfterSeq ? null : selfNotifyEvent?.seq ?? null,
+        taskId: updatedTask?.taskId || "",
+        targetEngine: pushEngine || reg?.engine || "",
+        targetSessionId: pushTargetId,
+        targetAgent: reg ? reg.agentId : cleanTo,
+        callerAgent: resolvedFromAgent,
+        callerSession: resolvedFromSession,
+        replyTo: resolvedReplyTo,
+      });
+      if (waited.replied && waited.event) {
+        const ev = waited.event;
+        const isPositiveReply = ev.kind === "notify" || ev.status === "completed";
+        waitReplyInfo = isPositiveReply
+          ? {
+              replied: true,
+              reply: ev.message || "",
+              after_seq: ev.seq,
+              ...(ev.taskId ? { replyTaskId: ev.taskId } : {}),
+            }
+          : {
+              replied: false,
+              after_seq: ev.seq,
+              ...(ev.taskId ? { replyTaskId: ev.taskId } : {}),
+            };
+      } else if (cappedWaitMs > 0) {
+        waitReplyInfo = {
+          replied: false,
+          after_seq: this._eventSeq,
+          next_poll_ms: recommendNextPollMs(pollState),
+        };
+      }
+    }
+    if (!waitReplyInfo && (queued || pollState === "running" || pollState === "working" || pollState === "input_required")) {
+      waitReplyInfo = {
+        after_seq: this._eventSeq,
+        next_poll_ms: recommendNextPollMs(pollState),
+      };
+    }
+
     return this._withPiggyback(
       {
         ok: true,
@@ -4657,6 +5009,7 @@ export class AgentHub {
         toAgent: reg ? reg.agentId : cleanTo,
         ...(pushTargetId ? { sessionId: pushTargetId } : {}),
         delivery,
+        ...(waitReplyInfo || {}),
         ...(steered
           ? {
               steered: true,

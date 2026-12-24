@@ -1170,3 +1170,291 @@ test("L3 CUA foreground injection locates chat input, escalates background_unava
   await assert.rejects(() => pushViaCua({ engine: "windsurf", message: "ping", cuaClient: mockCuaClient }), /No running desktop window/);
 });
 
+test("agent_dispatch bypasses stale result_verification-only input_required on authoritative idle/ready while protecting real prompts and offline state", async (t) => {
+  const dir = await temporary(t);
+  const sessionId = randomUUID();
+  let pushCalls = 0;
+  let extState = { status: "idle", busy: false, waiting: false, authoritative: true };
+  const mockProvider = {
+    engine: "antigravity",
+    probe: () => ({
+      engine: "antigravity",
+      available: true,
+      installed: true,
+      running: true,
+      foregroundPush: true,
+      queueSupported: false,
+      transport: "agentapi_connectrpc",
+    }),
+    getSessionStatus: async () => extState,
+    pushMessage: async () => {
+      pushCalls += 1;
+      return { delivered: true, transport: "agentapi_connectrpc", foregroundVisible: true };
+    },
+    inspect: async () => null,
+  };
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: dir,
+    providers: new Map([["antigravity", mockProvider]]),
+  });
+  t.after(() => hub.close?.());
+
+  const staleTask = hub.store.createTask({
+    engine: "antigravity",
+    sessionId,
+    title: "Stale unverified",
+    prompt: "old",
+    cwd: dir,
+    status: "working",
+  });
+  hub.store.updateTask(staleTask.taskId, {
+    status: "input_required",
+    statusMessage: "Unverified reply",
+    pid: null,
+    inputRequests: {
+      result_verification: {
+        kind: "result_verification",
+        requestId: randomUUID(),
+        taskId: staleTask.taskId,
+        summary: "Unverified reply",
+      },
+    },
+  });
+
+  // 1. Authoritative idle + stale result_verification-only -> dispatches immediately (not queued).
+  extState = { status: "idle", busy: false, waiting: false, authoritative: true };
+  const d1 = await hub.dispatchTask({
+    target: `antigravity:${sessionId}`,
+    engine: "antigravity",
+    prompt: "proceed after stale rv",
+    cwd: dir,
+  });
+  assert.equal(d1.delivery, "push");
+  assert.equal(Boolean(d1.queued), false);
+  assert.equal(pushCalls, 1);
+
+  // Clean up d1 so only staleTask remains for next checks.
+  hub.store.updateTask(d1.task.taskId, { status: "completed", statusMessage: "done" });
+
+  // 2. Authoritative ready status also bypasses stale result_verification-only.
+  extState = { status: "ready", busy: false, waiting: false };
+  const d2 = await hub.dispatchTask({
+    target: `antigravity:${sessionId}`,
+    engine: "antigravity",
+    prompt: "proceed on ready",
+    cwd: dir,
+  });
+  assert.equal(d2.delivery, "push");
+  assert.equal(Boolean(d2.queued), false);
+  assert.equal(pushCalls, 2);
+  hub.store.updateTask(d2.task.taskId, { status: "completed", statusMessage: "done" });
+
+  // 3. Non-authoritative idle (offline RPC fallback) stays conservative and queues.
+  extState = { status: "idle", busy: false, waiting: false, authoritative: false };
+  const dOffline = await hub.dispatchTask({
+    target: `antigravity:${sessionId}`,
+    engine: "antigravity",
+    prompt: "offline idle should queue",
+    cwd: dir,
+  });
+  assert.equal(dOffline.delivery, "queue");
+  assert.equal(dOffline.queued, true);
+  assert.equal(pushCalls, 2);
+  await hub.getOrUpdateResult({ task_id: dOffline.task.taskId, action: "cancel" });
+
+  // 4. Genuine pendingQuestion input_required MUST still block even when live status reports idle.
+  extState = { status: "idle", busy: false, waiting: false, authoritative: true };
+  hub.store.updateTask(staleTask.taskId, {
+    inputRequests: {
+      antigravity_question: {
+        kind: "ask_question",
+        requestId: "q-real-1",
+        questions: [{ question: "Confirm migration?" }],
+      },
+    },
+  });
+  const dRealQ = await hub.dispatchTask({
+    target: `antigravity:${sessionId}`,
+    engine: "antigravity",
+    prompt: "must wait behind real question",
+    cwd: dir,
+  });
+  assert.equal(dRealQ.delivery, "queue");
+  assert.equal(dRealQ.queued, true);
+  assert.equal(dRealQ.blockingTaskId, staleTask.taskId);
+  assert.equal(pushCalls, 2);
+  await hub.getOrUpdateResult({ task_id: dRealQ.task.taskId, action: "cancel" });
+
+  // 5. Explicit working task (no dead pid) stays protected.
+  hub.store.updateTask(staleTask.taskId, {
+    status: "completed",
+    statusMessage: "done",
+    inputRequests: {},
+  });
+  const activeTask = hub.store.createTask({
+    engine: "antigravity",
+    sessionId,
+    title: "Live work",
+    prompt: "working",
+    cwd: dir,
+    status: "working",
+    pid: null,
+  });
+  const dBusy = await hub.dispatchTask({
+    target: `antigravity:${sessionId}`,
+    engine: "antigravity",
+    prompt: "must wait behind working task",
+    cwd: dir,
+  });
+  assert.equal(dBusy.delivery, "queue");
+  assert.equal(dBusy.queued, true);
+  assert.equal(dBusy.blockingTaskId, activeTask.taskId);
+  assert.equal(pushCalls, 2);
+});
+
+test("agent_notify(send) and agent_dispatch support event-driven wait_ms, after_seq cursor, and next_poll_ms hints", async (t) => {
+  const dir = await temporary(t);
+  const sessionId = randomUUID();
+  const mockProvider = {
+    engine: "codex",
+    probe: () => ({
+      engine: "codex",
+      available: true,
+      installed: true,
+      running: true,
+      foregroundPush: true,
+      queueSupported: false,
+      transport: "codex_app_server",
+    }),
+    getSessionStatus: async () => ({ status: "idle", busy: false, waiting: false, authoritative: true }),
+    pushMessage: async () => ({ delivered: true, transport: "codex_app_server", foregroundVisible: false }),
+    inspect: async () => null,
+  };
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: dir,
+    providers: new Map([["codex", mockProvider]]),
+  });
+  t.after(() => hub.close?.());
+
+  // 1. wait_ms=0 on pushed notify includes after_seq and running next_poll_ms.
+  const n0 = await hub.notifyOrInbox({
+    action: "send",
+    to_agent: `codex:${sessionId}`,
+    from_agent: "coord-a",
+    message: "ping zero wait",
+    wait_ms: 0,
+  });
+  assert.equal(n0.delivery, "push");
+  assert.equal(Number.isInteger(n0.after_seq), true);
+  assert.equal(n0.next_poll_ms, 3000);
+  assert.equal(n0.replied, undefined);
+
+  // 2. wait_ms>0 wakes up immediately on target reply event (no polling delay).
+  const startNotify = Date.now();
+  setTimeout(() => {
+    void hub.notifyOrInbox({
+      action: "send",
+      to_agent: "coord-a",
+      from_agent: `codex:${sessionId}`,
+      message: "pong instant",
+    });
+  }, 25);
+  const nReply = await hub.notifyOrInbox({
+    action: "send",
+    to_agent: `codex:${sessionId}`,
+    from_agent: "coord-a",
+    message: "ping wait",
+    wait_ms: 2000,
+  });
+  const notifyElapsed = Date.now() - startNotify;
+  assert.equal(nReply.replied, true);
+  assert.equal(nReply.reply, "pong instant");
+  assert.ok(nReply.after_seq > n0.after_seq);
+  assert.ok(notifyElapsed < 1000, `Expected immediate event wakeup, took ${notifyElapsed}ms`);
+
+  // 3. Timeout returns replied=false, after_seq, and coarse next_poll_ms; follow-up after_seq catches late reply.
+  const nTimeout = await hub.notifyOrInbox({
+    action: "send",
+    to_agent: `codex:${sessionId}`,
+    from_agent: "coord-a",
+    message: "ping timeout",
+    wait_ms: 60,
+  });
+  assert.equal(nTimeout.replied, false);
+  assert.equal(Number.isInteger(nTimeout.after_seq), true);
+  assert.equal(nTimeout.next_poll_ms, 3000);
+
+  await hub.notifyOrInbox({
+    action: "send",
+    to_agent: "coord-a",
+    from_agent: `codex:${sessionId}`,
+    message: "pong after timeout",
+  });
+  const nCatchup = await hub.notifyOrInbox({
+    action: "send",
+    to_agent: `codex:${sessionId}`,
+    from_agent: "coord-a",
+    message: "check cursor",
+    wait_ms: 50,
+    after_seq: nTimeout.after_seq,
+  });
+  assert.equal(nCatchup.replied, true);
+  assert.equal(nCatchup.reply, "pong after timeout");
+  assert.ok(nCatchup.after_seq > nTimeout.after_seq);
+
+  // 4. agent_dispatch with wait_ms>0 (and >20000 input capped cleanly) wakes immediately on task completion.
+  let activePromptToComplete = null;
+  mockProvider.pushMessage = async (opts) => {
+    if (opts?.taskId && activePromptToComplete) {
+      const targetTaskId = opts.taskId;
+      const text = activePromptToComplete;
+      activePromptToComplete = null;
+      setTimeout(() => {
+        void hub.getOrUpdateResult({ task_id: targetTaskId, action: "complete", result_text: text });
+      }, 25);
+    }
+    return { delivered: true, transport: "codex_app_server", foregroundVisible: false };
+  };
+  activePromptToComplete = "dispatch reply ok";
+  const startDispatch = Date.now();
+  const dReply = await hub.dispatchTask({
+    target: `codex:${sessionId}`,
+    engine: "codex",
+    prompt: "finish fast",
+    cwd: dir,
+    from_agent: "coord-a",
+    wait_ms: 999999,
+  });
+  const dispatchElapsed = Date.now() - startDispatch;
+  assert.equal(dReply.replied, true);
+  assert.equal(dReply.reply, "dispatch reply ok");
+  assert.equal(Number.isInteger(dReply.after_seq), true);
+  assert.ok(dispatchElapsed < 1000, `Expected immediate dispatch wakeup, took ${dispatchElapsed}ms`);
+
+  // 5. agent_dispatch timeout while working returns running next_poll_ms=3000; queued returns 5000.
+  const dTimeout = await hub.dispatchTask({
+    target: `codex:${sessionId}`,
+    engine: "codex",
+    prompt: "slow work",
+    cwd: dir,
+    wait_ms: 50,
+  });
+  assert.equal(dTimeout.replied, false);
+  assert.equal(dTimeout.next_poll_ms, 3000);
+  assert.equal(Number.isInteger(dTimeout.after_seq), true);
+
+  const dQueued = await hub.dispatchTask({
+    target: `codex:${sessionId}`,
+    engine: "codex",
+    prompt: "queued work",
+    cwd: dir,
+    wait_ms: 0,
+  });
+  assert.equal(dQueued.queued, true);
+  assert.equal(dQueued.next_poll_ms, 5000);
+  assert.equal(Number.isInteger(dQueued.after_seq), true);
+});
+
+
