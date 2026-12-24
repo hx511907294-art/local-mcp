@@ -35,6 +35,45 @@ export {
   sortDevicesByOs,
   sortDevicesByType,
 };
+
+export function resolveEffectiveDeviceLatency(
+  dev,
+  { clientProbe = null, activeHostRttMs = null, isHostSelf = false, copy = {} } = {}
+) {
+  const directLabel = copy?.latencyClientDirect || "Direct from here";
+  const viaMasterLabel = copy?.latencyViaMaster || "Via host";
+  if (clientProbe && clientProbe.ok && Number.isFinite(clientProbe.rttMs)) {
+    const rttMs = Math.max(1, Math.round(clientProbe.rttMs));
+    return {
+      rttMs,
+      mode: "direct",
+      routeKind: clientProbe.kind || "public",
+      label: `${rttMs} ms · ${directLabel}`,
+    };
+  }
+  const isOnline = Boolean(dev?.isSelf || dev?.online || dev?.status === "online");
+  if (!isHostSelf && isOnline) {
+    const peerRtt =
+      typeof dev?.rttMs === "number" && Number.isFinite(dev.rttMs) ? Math.max(1, Math.round(dev.rttMs)) : null;
+    const hostRtt =
+      typeof activeHostRttMs === "number" && Number.isFinite(activeHostRttMs)
+        ? Math.max(1, Math.round(activeHostRttMs))
+        : null;
+    const combinedRtt =
+      hostRtt !== null && peerRtt !== null ? hostRtt + peerRtt : peerRtt !== null ? peerRtt : null;
+    return {
+      rttMs: combinedRtt,
+      mode: "via_master",
+      hostPeerRttMs: peerRtt,
+      label: combinedRtt !== null ? `~${combinedRtt} ms · ${viaMasterLabel}` : viaMasterLabel,
+    };
+  }
+  return {
+    rttMs: null,
+    mode: isHostSelf ? "self" : "offline",
+    label: "",
+  };
+}
 import {
   renderBotAvatarMarkup,
   renderTemplatePresetCardsMarkup,
@@ -486,6 +525,9 @@ export function renderMobileConnectTabMarkup({
   deviceNoteDraft = null,
   deviceMetaSaving = false,
   deviceMetaOverrides = null,
+  deviceClientProbes = null,
+  activeHostRttMs = null,
+  probingDeviceId = "",
   lanPeers = [],
   addOpen = false,
   manualOpen = false,
@@ -601,12 +643,27 @@ export function renderMobileConnectTabMarkup({
     const dActive = isDevActive(detailDev);
     const dOnline = isDevOnline(detailDev);
     const dToneCls = dActive ? "tone-gold" : dOnline ? "tone-ok" : "tone-muted";
+    const dClientProbe =
+      deviceClientProbes instanceof Map
+        ? deviceClientProbes.get(dPeerId) || deviceClientProbes.get(dRowId) || null
+        : deviceClientProbes && typeof deviceClientProbes === "object"
+        ? deviceClientProbes[dPeerId] || deviceClientProbes[dRowId] || null
+        : null;
+    const dEffLatency = resolveEffectiveDeviceLatency(detailDev, {
+      clientProbe: dClientProbe,
+      activeHostRttMs,
+      isHostSelf: Boolean(detailDev.isSelf),
+      copy: c,
+    });
     const dStatusParts = [];
     if (dActive) dStatusParts.push(c.connectActiveBadge || "Active");
     dStatusParts.push(dOnline ? c.contactsOnlineTag || pCopy.statusOnline || "Online" : c.contactsOfflineTag || pCopy.statusReconnecting || "Offline");
-    if (!detailDev.isSelf && dOnline && typeof detailDev.rttMs === "number" && Number.isFinite(detailDev.rttMs)) {
+    if (!detailDev.isSelf && dOnline && dEffLatency.label) {
+      dStatusParts.push(dEffLatency.label);
+    } else if (!detailDev.isSelf && dOnline && typeof detailDev.rttMs === "number" && Number.isFinite(detailDev.rttMs)) {
       dStatusParts.push(`${detailDev.rttMs} ms`);
     }
+    const dIsProbing = Boolean(probingDeviceId && (probingDeviceId === dPeerId || probingDeviceId === dRowId));
     const metaParts = [];
     const dTypeLabel = getDeviceTypeLabel(detailDev, pCopy);
     if (dTypeLabel) metaParts.push(dTypeLabel);
@@ -619,6 +676,7 @@ export function renderMobileConnectTabMarkup({
     const canManageTrust = isDevManagedPeer(detailDev) && detailDev.contactType !== "contact" && detailDev.permission !== "readonly";
     const canRemovePeer = isDevManagedPeer(detailDev);
     const canRemoveSaved = isDevRemovableSaved(detailDev);
+    const dPerm = detailDev.permission === "readonly" ? "readonly" : "full";
     const nameInputVal = deviceNameDraft !== null && deviceNameDraft !== undefined ? deviceNameDraft : dName;
     const noteInputVal = deviceNoteDraft !== null && deviceNoteDraft !== undefined ? deviceNoteDraft : dNote;
     const backIcon = icons.back || "";
@@ -651,11 +709,31 @@ export function renderMobileConnectTabMarkup({
               <span class="connect-hero-status"><span>${esc(dStatusParts.join(" · "))}</span></span>
             </div>
             ${
-              canSwitch
-                ? `<div class="connect-detail-primary-action">
-                    <button type="button" class="btn btn-gold connect-hero-btn" data-action="${esc(switchAction)}" data-device-id="${esc(switchTargetId)}">
-                      ${icons.zap || ""}<span>${esc(c.connectSwitchCurrentBtn || c.connectSwitchBtn || "Switch to this device")}</span>
-                    </button>
+              !detailDev.isSelf || canSwitch
+                ? `<div class="connect-detail-primary-action" style="display:flex;gap:8px;flex-wrap:wrap;">
+                    ${
+                      canSwitch
+                        ? `<button type="button" class="btn btn-gold connect-hero-btn" data-action="${esc(switchAction)}" data-device-id="${esc(switchTargetId)}">
+                            ${icons.zap || ""}<span>${esc(c.connectSwitchCurrentBtn || c.connectSwitchBtn || "Switch to this device")}</span>
+                          </button>`
+                        : ""
+                    }
+                    ${
+                      !detailDev.isSelf
+                        ? `<button type="button" class="btn connect-hero-btn" data-action="connect-probe-device" data-device-id="${esc(dRowId || dPeerId)}"${dIsProbing ? " disabled" : ""}>
+                            ${icons.activity || icons.radio || ""}<span>${esc(dIsProbing ? c.latencyProbing || "Probing..." : c.latencyProbeBtn || "Ping")}</span>
+                          </button>`
+                        : ""
+                    }
+                  </div>`
+                : ""
+            }
+            ${
+              !detailDev.isSelf && (dClientProbe?.ok || typeof detailDev.rttMs === "number")
+                ? `<div class="connect-detail-origin" style="margin-top:6px;">
+                    ${dClientProbe?.ok ? `${esc(c.latencyClientDirect || "Direct from here")}: ${dClientProbe.rttMs} ms` : ""}
+                    ${dClientProbe?.ok && typeof detailDev.rttMs === "number" ? " · " : ""}
+                    ${typeof detailDev.rttMs === "number" ? `${esc(c.latencyHostLink || "Host link")}: ${detailDev.rttMs} ms` : ""}
                   </div>`
                 : ""
             }
@@ -729,12 +807,22 @@ export function renderMobileConnectTabMarkup({
         </section>
 
         ${
-          canManageTrust || canRemovePeer || canRemoveSaved
+          isDevManagedPeer(detailDev) || canManageTrust || canRemovePeer || canRemoveSaved
             ? `<section class="mobile-tab-section">
                 <div class="mobile-tab-sec-head">
                   <span class="connect-sec-kicker">${esc(c.connectManageSectionTag || "Manage")}</span>
                 </div>
                 <div class="tg-settings-list">
+                  ${
+                    isDevManagedPeer(detailDev)
+                      ? `<button type="button" class="tg-settings-row" data-action="peer-toggle-permission" data-device-id="${esc(dPeerId)}" data-permission="${esc(dPerm === "readonly" ? "full" : "readonly")}">
+                          <span class="tg-settings-row-icon">${icons.shield || icons.lock || ""}</span>
+                          <span class="tg-settings-row-label">${esc(c.connectPermissionLabel || "Device permission")}</span>
+                          <span class="tg-settings-row-val">${esc(dPerm === "readonly" ? c.connectPermReadonly || "Read-only" : c.connectPermFull || "Full control")}</span>
+                          <span class="tg-settings-row-chev">${chev}</span>
+                        </button>`
+                      : ""
+                  }
                   ${
                     canManageTrust
                       ? `<button type="button" class="tg-settings-row" data-action="peer-toggle-owner-access" data-device-id="${esc(dPeerId)}" data-enabled="${detailDev.ownerAccess ? "1" : "0"}">
@@ -1127,11 +1215,23 @@ export function renderMobileConnectTabMarkup({
               const host = resolveDevHost(dev);
               const active = isDevActive(dev);
               const online = isDevOnline(dev);
+              const clientProbe =
+                deviceClientProbes instanceof Map
+                  ? deviceClientProbes.get(rowId) || deviceClientProbes.get(dev?.deviceId) || null
+                  : deviceClientProbes && typeof deviceClientProbes === "object"
+                  ? deviceClientProbes[rowId] || deviceClientProbes[dev?.deviceId] || null
+                  : null;
+              const effLat = resolveEffectiveDeviceLatency(dev, {
+                clientProbe,
+                activeHostRttMs,
+                isHostSelf: Boolean(dev?.isSelf),
+                copy: c,
+              });
               const statusText = online
-                ? c.contactsOnlineTag || pCopy.statusOnline || "Online"
+                ? effLat.label || c.contactsOnlineTag || pCopy.statusOnline || "Online"
                 : c.contactsOfflineTag || pCopy.statusReconnecting || "Offline";
               const typeText = !showTypeHeaders ? getDeviceOsLabel(dev) : "";
-              const subParts = note ? [note] : [statusText];
+              const subParts = note ? [note, ...(online && effLat.label ? [effLat.label] : [])] : [statusText];
               if (!note && typeText) subParts.push(typeText);
               if (!note && host) subParts.push(host);
               const subText = subParts.join(" · ");
@@ -2173,6 +2273,7 @@ export function renderMobileMeTabMarkup({
   mobileNotifMode = "action_only",
   meSubView = "",
   meParentView = "",
+  releaseNotesExpanded = false,
   devicesCount = 1,
   pendingQuestionCount = 0,
   updateStatus = null,
@@ -2567,16 +2668,32 @@ export function renderMobileMeTabMarkup({
             classPrefix: "rn",
           })
         : "";
+    const webExpanded = Boolean(releaseNotesExpanded);
     const webReleaseBoxHtml =
       !isAndroid && (webSummary || webNotesBodyHtml)
         ? `<div class="me-release-box" data-web-release-notes="1">
-            <div class="me-release-head">
-              <span class="me-release-kicker">${esc(c.meWhatsNewTag || "What's New")}</span>
-              ${webReleaseVer ? `<span class="me-release-ver">${esc(webReleaseVer)}</span>` : ""}
+            <button
+              type="button"
+              class="me-release-toggle"
+              data-action="toggle-release-notes"
+              data-release-notes-toggle="true"
+              aria-expanded="${webExpanded ? "true" : "false"}"
+            >
+              <span class="me-release-toggle-left">
+                <span class="me-release-kicker">${esc(c.meWhatsNewTag || "What's New")}</span>
+                ${webReleaseVer ? `<span class="me-release-ver">${esc(webReleaseVer)}</span>` : ""}
+                ${!webExpanded && webSummary ? `<span class="me-release-preview">${esc(webSummary)}</span>` : ""}
+              </span>
+              <span class="me-release-toggle-right">
+                <span class="me-release-action-label">${esc(webExpanded ? c.releaseNotesCollapse || "Collapse" : c.releaseNotesExpand || "Expand")}</span>
+                <span class="me-release-chev${webExpanded ? " is-expanded" : ""}" aria-hidden="true">${icons.chevronDown || icons.chevronRight || ""}</span>
+              </span>
+            </button>
+            <div class="me-release-body" data-release-notes-body="true"${webExpanded ? "" : " hidden"}>
+              ${webSummary ? `<p class="me-release-summary">${esc(webSummary)}</p>` : ""}
+              ${webNotesBodyHtml ? `<div class="me-release-scroll" data-release-notes-scroll="true">${webNotesBodyHtml}</div>` : ""}
+              <a class="me-release-link" href="${esc(updateHref)}" target="_blank" rel="noopener noreferrer">${esc(c.meFullChangelogBtn || "Full Changelog")}</a>
             </div>
-            ${webSummary ? `<p class="me-release-summary">${esc(webSummary)}</p>` : ""}
-            ${webNotesBodyHtml ? `<div class="me-release-scroll" data-release-notes-scroll="true">${webNotesBodyHtml}</div>` : ""}
-            <a class="me-release-link" href="${esc(updateHref)}" target="_blank" rel="noopener noreferrer">${esc(c.meFullChangelogBtn || "Full Changelog")}</a>
           </div>`
         : "";
     const feedbackCommunityHref = resolveCommunityLink(communityUrl);

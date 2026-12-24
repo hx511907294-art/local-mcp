@@ -1335,6 +1335,7 @@ export function createPeerMcpGateway({
         ...(st.hostname ? { hostname: st.hostname } : {}),
         ...(st.platform ? { platform: st.platform } : {}),
         ...(st.capabilities ? { capabilities: st.capabilities } : {}),
+        ...(typeof st.directSessionReady === "boolean" ? { directSessionReady: st.directSessionReady } : {}),
       };
     }
     if (typeof t.getPeerStatus === "function") return t.getPeerStatus(deviceId);
@@ -1461,6 +1462,7 @@ export function createPeerMcpGateway({
       permission: normalizePeerPermission(raw),
       contactType: raw.contactType === "contact" ? "contact" : "device",
       ownerAccess: Boolean(raw.contactType !== "contact" && normalizePeerPermission(raw) !== "readonly" && raw.peerTokenHash && raw.ownerAccessBinding === raw.peerTokenHash),
+      directSessionReady: Boolean(live?.directSessionReady),
       lastOnlineAt: lastOnlineAt ? String(lastOnlineAt) : null,
       lastSeenAt: lastSeenAt ? String(lastSeenAt) : null,
       capabilities: live?.capabilities || raw.capabilities || null,

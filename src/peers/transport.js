@@ -961,6 +961,7 @@ export class PeerTransportManager extends EventEmitter {
       peerToken,
       outboundToken,
       hasInboundAuth,
+      ownerAccessGranted: Boolean(raw?.ownerAccessGranted),
       hubId: String(raw?.hubId || deviceId).trim(),
       role: String(raw?.role || "peer"),
       relayUrl,
@@ -1035,6 +1036,7 @@ export class PeerTransportManager extends EventEmitter {
       const prevLanSig = (peer.remoteLanCandidates || []).map((c) => `${c.ip}:${c.port}`).join(",");
       const prevV6Sig = (peer.remoteIpv6Candidates || []).map((c) => `${c.ip}:${c.port}`).join(",");
       const prevUdpSig = (peer.remoteUdpEndpoints || []).map((c) => `${c.ip}:${c.port}`).join(",");
+      const prevOwnerAccessGranted = Boolean(peer.config.ownerAccessGranted);
       peer.unpaired = false;
       peer.config = {
         ...peer.config,
@@ -1042,6 +1044,7 @@ export class PeerTransportManager extends EventEmitter {
         peerToken: cfg.peerToken || peer.config.peerToken,
         outboundToken: cfg.outboundToken || peer.config.outboundToken,
         hasInboundAuth: cfg.hasInboundAuth || peer.config.hasInboundAuth,
+        ownerAccessGranted: Boolean(cfg.ownerAccessGranted),
         relayUrl: cfg.relayUrl || peer.config.relayUrl,
         backupRelayUrls:
           Array.isArray(cfg.backupRelayUrls) && cfg.backupRelayUrls.length > 0
@@ -1065,6 +1068,14 @@ export class PeerTransportManager extends EventEmitter {
         nextLanSig !== prevLanSig ||
         nextV6Sig !== prevV6Sig ||
         nextUdpSig !== prevUdpSig;
+      if (peer.config.ownerAccessGranted !== prevOwnerAccessGranted && peer.activeLink && !peer.activeLink.closed) {
+        try {
+          peer.activeLink.sendJson({
+            kind: "candidates_sync",
+            ...this._buildHelloPayload({ peer }),
+          });
+        } catch {}
+      }
       if (endpointsChanged && !peer.activeLink && autoConnect && !this.closed) {
         this._resetReconnectBackoff(peer);
       }
@@ -1251,6 +1262,9 @@ export class PeerTransportManager extends EventEmitter {
       ...(peer.remoteMeta?.arch ? { arch: peer.remoteMeta.arch } : {}),
       ...(peer.remoteMeta?.osLabel ? { osLabel: peer.remoteMeta.osLabel } : {}),
       ...(peer.remoteMeta?.capabilities ? { capabilities: peer.remoteMeta.capabilities } : {}),
+      ...(typeof peer.remoteMeta?.directSessionReady === "boolean"
+        ? { directSessionReady: peer.remoteMeta.directSessionReady }
+        : {}),
     };
   }
 
@@ -1742,7 +1756,7 @@ export class PeerTransportManager extends EventEmitter {
     return active.sendBinary(encodeBinaryStreamFrame(subType, streamId, payload));
   }
 
-  _buildHelloPayload({ stunResult = null } = {}) {
+  _buildHelloPayload({ stunResult = null, peer = null } = {}) {
     const local = this._getLocalCandidates();
     let meta = null;
     if (this.getLocalMetadataFn) {
@@ -1756,6 +1770,7 @@ export class PeerTransportManager extends EventEmitter {
       ipv6Addrs: local.ipv6Addrs,
       directIpv6Port: this.directIpv6Port,
       udpPort: this.udpPort,
+      directSessionReady: Boolean(peer?.config?.ownerAccessGranted),
       ...(meta?.version ? { version: String(meta.version) } : {}),
       ...(meta?.hostname ? { hostname: String(meta.hostname) } : {}),
       ...(meta?.platform ? { platform: String(meta.platform) } : {}),
@@ -1955,7 +1970,7 @@ export class PeerTransportManager extends EventEmitter {
             })
           : "";
 
-        const hello = this._buildHelloPayload();
+        const hello = this._buildHelloPayload({ peer });
         ws.sendJson({
           kind: "auth_ok",
           serverDeviceId: this.localDeviceId,
@@ -2114,7 +2129,7 @@ export class PeerTransportManager extends EventEmitter {
             tier,
             ...(clientMac ? { clientMac } : {}),
             ...(useDirectional ? { authMode: "directional", clientToken: outboundToken } : {}),
-            ...this._buildHelloPayload(),
+            ...this._buildHelloPayload({ peer }),
           });
           return;
         }
@@ -2356,6 +2371,10 @@ export class PeerTransportManager extends EventEmitter {
     }
     if (msg.capabilities && typeof msg.capabilities === "object") {
       peer.remoteMeta.capabilities = msg.capabilities;
+    }
+    if (typeof msg.directSessionReady === "boolean" && peer.remoteMeta.directSessionReady !== msg.directSessionReady) {
+      peer.remoteMeta.directSessionReady = msg.directSessionReady;
+      this._emitPeerState(peer, { force: true });
     }
     return lanUpdated;
   }
@@ -2630,7 +2649,7 @@ export class PeerTransportManager extends EventEmitter {
       } else {
         peer.activeLink.sendJson({
           kind: "candidates_sync",
-          ...this._buildHelloPayload(),
+          ...this._buildHelloPayload({ peer }),
         });
         if (peer.activeLink.tier !== "lan") {
           peer.directProbeAttempt = 0;
@@ -3133,7 +3152,7 @@ export class PeerTransportManager extends EventEmitter {
       } else if (myEndpoints.length > 0 && !viaLink.closed) {
         viaLink.sendJson({
           kind: "candidates_sync",
-          ...this._buildHelloPayload({ stunResult: stun }),
+          ...this._buildHelloPayload({ stunResult: stun, peer }),
         });
       }
     }

@@ -477,3 +477,137 @@ export async function fetchWithOriginFallback(
   }
   throw lastError || new Error("All endpoint origins failed");
 }
+
+export async function probeOriginWithLatency(
+  origin,
+  expectedDeviceId = "",
+  timeoutMs = 1500,
+  fetchImpl = globalThis.fetch
+) {
+  const cleanOrigin = String(origin || "").trim().replace(/\/+$/, "");
+  if (!cleanOrigin || !/^https?:\/\//i.test(cleanOrigin) || typeof fetchImpl !== "function") {
+    return { ok: false, rttMs: Infinity, origin: cleanOrigin, kind: "public", deviceId: "" };
+  }
+  const cleanExpectedId = String(expectedDeviceId || "").trim();
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl
+    ? setTimeout(() => {
+        try {
+          ctrl.abort();
+        } catch {}
+      }, Math.max(250, Number(timeoutMs) || 1500))
+    : null;
+  const t0 = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+  try {
+    const res = await fetchImpl(`${cleanOrigin}/health`, {
+      method: "GET",
+      credentials: "omit",
+      cache: "no-store",
+      ...(ctrl ? { signal: ctrl.signal } : {}),
+    });
+    if (timer) clearTimeout(timer);
+    const t1 = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+    if (!res || !res.ok) {
+      return { ok: false, rttMs: Infinity, origin: cleanOrigin, kind: "public", deviceId: "" };
+    }
+    let reportedDeviceId = "";
+    try {
+      const payload = await res.json();
+      reportedDeviceId = String(payload?.deviceId || "").trim();
+    } catch {}
+    if (cleanExpectedId && reportedDeviceId && reportedDeviceId !== cleanExpectedId) {
+      return {
+        ok: false,
+        rttMs: Infinity,
+        origin: cleanOrigin,
+        kind: "public",
+        deviceId: reportedDeviceId,
+        mismatch: true,
+      };
+    }
+    let host = "";
+    try {
+      host = new URL(cleanOrigin).hostname;
+    } catch {}
+    const kind = isPrivateOrLoopbackHost(host) ? "lan" : "public";
+    return {
+      ok: true,
+      rttMs: Math.max(1, Math.round(t1 - t0)),
+      origin: cleanOrigin,
+      kind,
+      deviceId: reportedDeviceId || cleanExpectedId,
+    };
+  } catch {
+    if (timer) clearTimeout(timer);
+    return { ok: false, rttMs: Infinity, origin: cleanOrigin, kind: "public", deviceId: "" };
+  }
+}
+
+export async function probeBestDeviceClientLatency(
+  candidates,
+  expectedDeviceId = "",
+  timeoutMs = 1500,
+  fetchImpl = globalThis.fetch
+) {
+  const list = [];
+  for (const raw of Array.isArray(candidates) ? candidates : []) {
+    const clean = String(raw || "").trim().replace(/\/+$/, "");
+    if (!clean || !/^https?:\/\//i.test(clean) || list.includes(clean)) continue;
+    list.push(clean);
+  }
+  if (list.length === 0) {
+    return { ok: false, rttMs: Infinity, origin: "", kind: "public", probedAt: Date.now() };
+  }
+  const results = await Promise.all(
+    list.map((orig) => probeOriginWithLatency(orig, expectedDeviceId, timeoutMs, fetchImpl))
+  );
+  const valid = results.filter((r) => r && r.ok && Number.isFinite(r.rttMs));
+  if (valid.length === 0) {
+    return { ok: false, rttMs: Infinity, origin: "", kind: "public", probedAt: Date.now() };
+  }
+  valid.sort((a, b) => a.rttMs - b.rttMs);
+  return {
+    ...valid[0],
+    probedAt: Date.now(),
+  };
+}
+
+export function resolveEffectiveDeviceLatency(
+  dev,
+  { clientProbe = null, activeHostRttMs = null, isHostSelf = false, copy = {} } = {}
+) {
+  const directLabel = copy?.latencyClientDirect || "Direct from here";
+  const viaMasterLabel = copy?.latencyViaMaster || "Via host";
+  if (clientProbe && clientProbe.ok && Number.isFinite(clientProbe.rttMs)) {
+    const rttMs = Math.max(1, Math.round(clientProbe.rttMs));
+    return {
+      rttMs,
+      mode: "direct",
+      routeKind: clientProbe.kind || "public",
+      label: `${rttMs} ms · ${directLabel}`,
+    };
+  }
+  const isOnline = Boolean(dev?.isSelf || dev?.online || dev?.status === "online");
+  if (!isHostSelf && isOnline) {
+    const peerRtt =
+      typeof dev?.rttMs === "number" && Number.isFinite(dev.rttMs) ? Math.max(1, Math.round(dev.rttMs)) : null;
+    const hostRtt =
+      typeof activeHostRttMs === "number" && Number.isFinite(activeHostRttMs)
+        ? Math.max(1, Math.round(activeHostRttMs))
+        : null;
+    const combinedRtt =
+      hostRtt !== null && peerRtt !== null ? hostRtt + peerRtt : peerRtt !== null ? peerRtt : null;
+    return {
+      rttMs: combinedRtt,
+      mode: "via_master",
+      hostPeerRttMs: peerRtt,
+      label: combinedRtt !== null ? `~${combinedRtt} ms · ${viaMasterLabel}` : viaMasterLabel,
+    };
+  }
+  return {
+    rttMs: null,
+    mode: isHostSelf ? "self" : "offline",
+    label: "",
+  };
+}
+
