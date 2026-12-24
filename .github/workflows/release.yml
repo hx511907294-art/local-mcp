@@ -946,6 +946,7 @@ jobs:
     name: Preview Phased Release (5 Targets + Archive & Rolling GitHub Pre-release)
     permissions:
       contents: write
+      actions: read
       id-token: write
       models: read
     uses: ./.github/workflows/preview-release.yml

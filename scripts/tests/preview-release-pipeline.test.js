@@ -246,9 +246,17 @@ test("preview-release.yml & release.yml cover all 4 platforms, lock npm --tag pr
   assert.match(releaseWf, /npm publish "\$TGZ_PATH" --tag preview --provenance --access public/);
   assert.match(releaseWf, /github\.ref != 'refs\/heads\/preview'/);
 
+  assert.match(previewWf, /ci_green:\s*\$\{\{\s*steps\.ci_check\.outputs\.ci_green\s*\}\}/);
+  assert.match(previewWf, /actions:\s*read/);
+  assert.match(previewWf, /inputs\.run_full_e2e == true \|\| needs\.prepare\.outputs\.ci_green != 'true'/);
+  assert.match(previewWf, /dist-android-sidecars/);
+  assert.match(previewWf, /pattern:\s*preview-\*/);
+  assert.match(releaseWf, /preview-pipeline:[\s\S]*?actions:\s*read/);
+
   const androidWf = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "android-apk.yml"), "utf8");
   assert.doesNotMatch(androidWf, /^  push:/m, "android-apk.yml should not duplicate push builds on preview");
   assert.match(androidWf, /^  pull_request:/m);
+  assert.match(androidWf, /dist-android-sidecars/);
 });
 
 test("buildPreviewChangelogNotes extracts categorized trilingual highlights and preview-release.yml integrates it", async () => {

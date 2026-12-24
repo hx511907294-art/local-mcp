@@ -53,6 +53,18 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            tools/mobile-node/go.sum
+            tools/tsfunnel/go.sum
+
+      - name: Cache Android node sidecar downloads (SHA-256 verified before reuse)
+        uses: actions/cache@v4
+        with:
+          path: dist-android-sidecars
+          key: android-sidecars-${{ runner.os }}-${{ hashFiles('scripts/build-android-node-sidecars.mjs', 'tools/mobile-node/**', 'tools/tsfunnel/**') }}
+          restore-keys: |
+            android-sidecars-${{ runner.os }}-
 
       - name: Build & verify Android node Go sidecars (arm64-v8a)
         run: node scripts/build-android-node-sidecars.mjs
