@@ -14,6 +14,17 @@ func safeEqualStr(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
+func extractBearerHeader(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		return strings.TrimSpace(auth[7:])
+	}
+	return ""
+}
+
 func extractRequestToken(r *http.Request) string {
 	if r == nil {
 		return ""
@@ -24,9 +35,17 @@ func extractRequestToken(r *http.Request) string {
 	if v := strings.TrimSpace(r.Header.Get("x-peer-token")); v != "" {
 		return v
 	}
-	auth := strings.TrimSpace(r.Header.Get("Authorization"))
-	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
-		return strings.TrimSpace(auth[7:])
+	if v := extractBearerHeader(r); v != "" {
+		return v
+	}
+	if r.URL != nil {
+		q := r.URL.Query()
+		if v := strings.TrimSpace(q.Get("secret-key")); v != "" {
+			return v
+		}
+		if v := strings.TrimSpace(q.Get("secret_key")); v != "" {
+			return v
+		}
 	}
 	return ""
 }
@@ -54,10 +73,22 @@ func isLoopbackRemote(r *http.Request) bool {
 }
 
 func authorizeRequest(r *http.Request, secretKey string) bool {
+	return authorizeRequestWithOAuth(r, secretKey, nil)
+}
+
+func authorizeRequestWithOAuth(r *http.Request, secretKey string, oauth *oauthStore) bool {
 	if strings.TrimSpace(secretKey) == "" {
 		return isLoopbackRemote(r)
 	}
-	return safeEqualStr(extractRequestToken(r), secretKey)
+	if safeEqualStr(extractRequestToken(r), secretKey) {
+		return true
+	}
+	if oauth != nil {
+		if bearer := extractBearerHeader(r); bearer != "" && oauth.verifyAccessToken(bearer, secretKey) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizePermission(raw string) string {

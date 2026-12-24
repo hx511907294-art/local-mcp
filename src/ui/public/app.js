@@ -85,6 +85,7 @@ import {
   selectMobileDeviceEndpoint,
   setStandaloneNodeCfConfig,
   setStandaloneNodeEnabled,
+  setStandaloneNodePaused,
   setStandaloneNodePermission,
   setStandaloneNodeTunnelMode,
   startMobileLanDiscovery,
@@ -35681,6 +35682,7 @@ document.addEventListener("click", async (e) => {
       enabled: nextEnabled,
       tunnelMode: nextMode,
       running: nextEnabled ? Boolean(cur.running) : false,
+      paused: nextEnabled ? false : Boolean(cur.paused),
       mcpUrl: nextEnabled ? cur.mcpUrl || "" : "",
       lanUrl: nextEnabled ? cur.lanUrl || "" : "",
       lastError: "",
@@ -35698,6 +35700,27 @@ document.addEventListener("click", async (e) => {
     } else {
       stopStandaloneNodePoll();
       refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+    }
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "node-set-paused") {
+    const rawPaused = String(actionEl.dataset.paused ?? "").trim().toLowerCase();
+    const nextPaused = rawPaused === "1" || rawPaused === "true";
+    const cur = resolveEffectiveStandaloneNodeStatus() || { enabled: false, tunnelMode: "none", permission: "readonly", paused: false };
+    state.standaloneNodeDraft = { ...cur, paused: nextPaused, lastError: "" };
+    state.standaloneNodeDraftAt = Date.now();
+    const ok = setStandaloneNodePaused(nextPaused);
+    if (!ok) {
+      refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+      pushToast(roomCopy().nodePauseFailedTip || roomCopy().nodeStartFailedTip || "Failed", true);
+    } else {
+      refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+      pushToast(nextPaused ? roomCopy().nodePausedTip || "Screen control paused" : roomCopy().nodeResumedTip || "Screen control resumed");
+      lastHostNodeSyncSig = "";
+      lastHostNodeSyncFailSig = "";
+      if (cur.enabled) scheduleStandaloneNodePoll();
     }
     patchSessionListOnly({ force: true });
     return;

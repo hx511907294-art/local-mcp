@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -161,11 +162,20 @@ type nodeServer struct {
 	permission string
 	rpc        *rpcClient
 	tunnels    *tunnelManager
+	oauthMu    sync.Mutex
+	oauth      *oauthStore
 }
 
 func (s *nodeServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", s.handleHealth)
+	mux.HandleFunc("/.well-known/oauth-protected-resource", s.handleOAuthProtectedResource)
+	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", s.handleOAuthProtectedResource)
+	mux.HandleFunc("/.well-known/oauth-authorization-server", s.handleOAuthMetadata)
+	mux.HandleFunc("/.well-known/openid-configuration", s.handleOAuthMetadata)
+	mux.HandleFunc("/oauth/register", s.handleOAuthRegister)
+	mux.HandleFunc("/oauth/authorize", s.handleOAuthAuthorize)
+	mux.HandleFunc("/oauth/token", s.handleOAuthToken)
 	mux.HandleFunc("/api/peer/status", s.handlePeerStatus)
 	mux.HandleFunc("/api/node/tunnel", s.handleTunnelControl)
 	mux.HandleFunc("/mcp", s.handleMCP)
@@ -224,7 +234,7 @@ func (s *nodeServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *nodeServer) handlePeerStatus(w http.ResponseWriter, r *http.Request) {
-	if !authorizeRequest(r, s.secretKey) {
+	if !authorizeRequestWithOAuth(r, s.secretKey, s.ensureOAuth()) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"})
 		return
 	}
@@ -303,7 +313,8 @@ type jsonRPCRequest struct {
 }
 
 func (s *nodeServer) handleMCP(w http.ResponseWriter, r *http.Request) {
-	if !authorizeRequest(r, s.secretKey) {
+	if !authorizeRequestWithOAuth(r, s.secretKey, s.ensureOAuth()) {
+		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp"`, publicOrigin(r)))
 		writeJSON(w, http.StatusUnauthorized, map[string]any{
 			"jsonrpc": "2.0",
 			"id":      nil,

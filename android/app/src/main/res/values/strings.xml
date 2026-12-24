@@ -19,5 +19,5 @@
     <string name="notif_channel_updates_desc">Silent background notices when an agent task finishes.</string>
     <string name="service_accessibility_label">LocalMCP Screen Control</string>
     <string name="service_notifications_label">LocalMCP Notification Bridge</string>
-    <string name="toast_hardware_paused">LocalMCP control paused</string>
+    <string name="toast_hardware_paused">LocalMCP control paused. Open LocalMCP to resume.</string>
 </resources>

@@ -16810,6 +16810,11 @@ html.dark [data-member-tone="5"] {
   white-space: nowrap;
 }
 
+.connect-node-state.is-warn {
+  color: var(--warn);
+  font-weight: 600;
+}
+
 .connect-node-hero.is-enabled {
   border-color: color-mix(in srgb, var(--gold) 45%, transparent);
 }
@@ -17130,6 +17135,68 @@ html.dark [data-member-tone="5"] {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.connect-node-paused-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  border-left: 3px solid var(--warn);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
+
+.connect-node-paused-text {
+  font-size: 13px;
+  color: var(--fg);
+  min-width: 0;
+  flex: 1;
+}
+
+.connect-node-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.connect-node-control-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--fg);
+  min-width: 0;
+}
+
+.connect-node-control-state .status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+
+.connect-node-control-state .status-dot.tone-ok {
+  background: var(--ok);
+}
+
+.connect-node-control-state .status-dot.tone-warn {
+  background: var(--warn);
+}
+
+.connect-node-control-state.is-warn {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.connect-node-hero .status-dot.tone-warn,
+.connect-detail-ident .status-dot.tone-warn,
+.connect-node-link-meta .status-dot.tone-warn {
+  background: var(--warn);
 }
 
 .connect-node-sys-badge {

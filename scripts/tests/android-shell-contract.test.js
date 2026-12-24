@@ -1384,3 +1384,152 @@ test("android cloudflare auth bridge guards, status redaction, and connect card 
   assert.match(tokenOpenHtml, /data-action="node-cf-reset"/);
 });
 
+test("android standalone node pause/resume lifecycle, RPC status allowlist, UI controls, and zero DroidPod branding residue", async () => {
+  const mainKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/MainActivity.kt");
+  const bridgeKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/MobileBridge.kt");
+  const bridgeSvc = readRepoFile("android/app/src/main/java/net/localmcp/mobile/phone/BridgeService.java");
+  const nodeMgr = readRepoFile("android/app/src/main/java/net/localmcp/mobile/phone/MobileNodeManager.java");
+  const prefsJava = readRepoFile("android/app/src/main/java/net/localmcp/mobile/phone/Prefs.java");
+  const rpcJava = readRepoFile("android/app/src/main/java/net/localmcp/mobile/phone/RpcDispatcher.java");
+  const mobileBridgeJs = readRepoFile("src/ui/public/mobile-bridge.js");
+  const appJs = readRepoFile("src/ui/public/app.js");
+
+  // 1. Single source of truth for paused + default hardware pause off
+  assert.match(nodeMgr, /boolean paused = ctx != null \? Prefs\.isPaused\(ctx\) : st\.paused;/);
+  assert.match(nodeMgr, /st\.paused = paused;/);
+  assert.match(bridgeSvc, /BridgeState\.get\(\)\.paused = Prefs\.isPaused\(ctx\);/);
+  assert.match(prefsJava, /prefs\(ctx\)\.getBoolean\(KEY_HARDWARE_PAUSE,\s*false\)/);
+
+  // 2. Native bridge guards for explicit enable/pause/resume
+  assert.match(bridgeSvc, /public static boolean setStandaloneNodePaused\(Context ctx,\s*boolean paused\)/);
+  assert.match(bridgeKt, /fun setStandaloneNodePaused\(paused: Boolean\): Boolean/);
+  assert.match(
+    mainKt,
+    /override fun setStandaloneNodePaused\(paused: Boolean\): Boolean \{\s*if \(!isTrustedLocalWebView\(\)\) return false/,
+  );
+  assert.match(
+    mainKt,
+    /override fun setStandaloneNodeEnabled\(enabled: Boolean,\s*tunnelMode: String\): Boolean \{\s*if \(!isTrustedLocalWebView\(\)\) return false[\s\S]*?BridgeService\.setStandaloneNodePaused\(this,\s*false\)/,
+  );
+  assert.match(mobileBridgeJs, /export function setStandaloneNodePaused\(/);
+  assert.match(appJs, /if \(action === "node-set-paused"\)/);
+
+  // 3. RpcDispatcher allows read-only status while paused and reports paused field
+  assert.match(rpcJava, /InputPauseGuard\.blocked\(ctx\)\s*&&\s*!"pairing_code"\.equals\(action\)\s*&&\s*!"status"\.equals\(action\)/);
+  assert.match(rpcJava, /out\.put\("paused",\s*Prefs\.isPaused\(ctx\)\);/);
+
+  // 4. Zero user-visible DroidPod residue (MIT header comments excluded)
+  const checkFiles = [
+    "android/app/src/main/java/net/localmcp/mobile/phone/InputPauseGuard.java",
+    "android/app/src/main/java/net/localmcp/mobile/phone/PhoneAccessibilityService.java",
+    "android/app/src/main/java/net/localmcp/mobile/phone/RpcDispatcher.java",
+  ];
+  for (const rel of checkFiles) {
+    const src = readRepoFile(rel);
+    const badLines = src
+      .split(/\r?\n/)
+      .filter((line) => /droidpod/i.test(line) && !/HyunSeob\/droidpod/i.test(line) && !/^\s*(\/\/|\*|\/\*)/.test(line));
+    assert.deepEqual(badLines, [], `${rel} still contains runtime DroidPod references: ${badLines.join(" | ")}`);
+  }
+  assert.match(rpcJava, /TAG = "LocalMCPPhone"/);
+  const stringsFolders = [
+    "values",
+    "values-zh",
+    "values-b+zh+Hant",
+    "values-ja",
+    "values-ko",
+    "values-es",
+    "values-fr",
+    "values-de",
+    "values-pt",
+  ];
+  for (const folder of stringsFolders) {
+    const xml = readRepoFile(`android/app/src/main/res/${folder}/strings.xml`);
+    assert.doesNotMatch(xml, /droidpod/i, `${folder}/strings.xml must not mention DroidPod`);
+    assert.match(xml, /toast_hardware_paused">[^<]*LocalMCP/, `${folder}/strings.xml toast_hardware_paused must mention LocalMCP`);
+  }
+
+  // 5. UI renders paused warning badge and one-tap Resume/Pause controls
+  const { renderMobileConnectTabMarkup } = await import("../../src/ui/public/mobile-tabs-module.js");
+  const pausedCardHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    standaloneNode: {
+      enabled: true,
+      running: true,
+      paused: true,
+      deviceId: "and_23456789abcd",
+      tunnelMode: "none",
+      lanUrl: "http://192.168.1.50:8790",
+    },
+    copy: {
+      nodeStatePaused: "Paused",
+      nodeStateOnline: "Online",
+      nodePausedBanner: "Screen control is paused. Remote actions are blocked.",
+      nodeResumeBtn: "Resume",
+      nodePauseBtn: "Pause",
+    },
+  });
+  assert.match(pausedCardHtml, /connect-node-state is-warn">Paused</);
+  assert.doesNotMatch(pausedCardHtml, /connect-node-state[^>]*>Online</);
+  assert.match(pausedCardHtml, /data-action="node-set-paused" data-paused="0"/);
+  assert.match(pausedCardHtml, />Resume</);
+
+  const subViewPausedHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    nodeSubView: true,
+    standaloneNode: {
+      enabled: true,
+      running: true,
+      paused: true,
+      deviceId: "and_23456789abcd",
+      tunnelMode: "none",
+    },
+    copy: {
+      nodeStatePaused: "Paused",
+      nodeResumeBtn: "Resume",
+      nodePauseBtn: "Pause",
+    },
+  });
+  assert.match(subViewPausedHtml, /data-action="node-set-paused" data-paused="0"/);
+
+  const subViewActiveHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    nodeSubView: true,
+    standaloneNode: {
+      enabled: true,
+      running: true,
+      paused: false,
+      deviceId: "and_23456789abcd",
+      tunnelMode: "none",
+      lanUrl: "http://192.168.1.50:8790",
+    },
+    copy: {
+      nodeControlActive: "Active",
+      nodePauseBtn: "Pause",
+    },
+  });
+  assert.match(subViewActiveHtml, /data-action="node-set-paused" data-paused="1"/);
+  assert.match(subViewActiveHtml, />Pause</);
+
+  const detailPausedHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    detailDeviceId: "and_23456789abcd",
+    savedDevices: [{ deviceId: "and_23456789abcd", alias: "My Phone", platform: "android", origin: "http://192.168.1.50:8790" }],
+    standaloneNode: {
+      enabled: true,
+      running: true,
+      paused: true,
+      deviceId: "and_23456789abcd",
+      tunnelMode: "none",
+      lanUrl: "http://192.168.1.50:8790",
+    },
+    copy: {
+      nodeStatePaused: "Paused",
+      nodeResumeBtn: "Resume",
+    },
+  });
+  assert.match(detailPausedHtml, /data-action="node-set-paused" data-paused="0"/);
+  assert.match(detailPausedHtml, /Paused/);
+});
+
+

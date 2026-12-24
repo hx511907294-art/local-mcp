@@ -64,7 +64,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class PhoneAccessibilityService extends AccessibilityService {
-    private static final String TAG = "DroidPod";
+    private static final String TAG = "LocalMCPPhone";
     public static volatile PhoneAccessibilityService instance;
     /** Package of the last window-state event. Only a fallback; see {@link #foregroundPackage}. */
     public static volatile String lastPackage = "";
@@ -412,7 +412,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     private void recheckScreen() throws BridgeException {
         if (Prefs.isPaused(this)) {
             clearScreenshots();
-            throw BridgeException.guarded("paused", "DroidPod is paused on the phone.");
+            throw BridgeException.guarded("paused", "LocalMCP is paused on the phone.");
         }
         guardScreen(true);
     }
@@ -1198,7 +1198,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         // remote read or input may reach it, whatever started earlier.
         if (LegacyScreenCapture.consentPending()) {
             throw BridgeException.guarded("protected_ui",
-                    "DroidPod is asking for screenshot permission on the phone.");
+                    "LocalMCP is asking for screenshot permission on the phone.");
         }
         List<AccessibilityWindowInfo> ws = windowsSafe();
         String blocked = sensitiveOnScreen(ws);
@@ -1207,7 +1207,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         for (AccessibilityWindowInfo w : ws) {
             if (BridgeService.PACKAGE.equals(windowPackage(w))) {
                 throw BridgeException.guarded("protected_ui",
-                        "DroidPod's own screen cannot be operated or captured remotely.");
+                        "LocalMCP's own screen cannot be operated or captured remotely.");
             }
         }
     }
@@ -1337,7 +1337,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     public void guardPixels() throws BridgeException {
         if (LegacyScreenCapture.consentPending()) {
             throw BridgeException.guarded("protected_ui",
-                    "DroidPod is asking for screenshot permission on the phone.");
+                    "LocalMCP is asking for screenshot permission on the phone.");
         }
         List<AccessibilityWindowInfo> ws = windowsSafe();
         String blocked = sensitiveOnScreen(ws);
@@ -1424,7 +1424,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         try {
             soft = LegacyScreenCapture.capture(this, () -> {
                 if (Prefs.isPaused(this)) {
-                    throw BridgeException.guarded("paused", "DroidPod is paused on the phone.");
+                    throw BridgeException.guarded("paused", "LocalMCP is paused on the phone.");
                 }
                 guardScreen(true);
                 guardPixels();
@@ -1813,7 +1813,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     private Capture capture(JSONObject p) throws Exception {
         if (LegacyScreenCapture.consentPending()) {
             throw BridgeException.guarded("protected_ui",
-                    "DroidPod is asking for screenshot permission on the phone.");
+                    "LocalMCP is asking for screenshot permission on the phone.");
         }
         boolean compact = !"json".equals(p.optString("format", "compact"));
         boolean onlyInteractive = p.optBoolean("only_interactive", true);
@@ -2912,7 +2912,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
     /** One screenshot is encoded at a time, off the main thread. */
     private static final Executor SHOT_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "droidpod-screenshot");
+        Thread t = new Thread(r, "localmcp-screenshot");
         t.setDaemon(true);
         return t;
     });
@@ -3283,7 +3283,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
     private void guardEditor(ImeEditor e) throws BridgeException {
         if (BridgeService.PACKAGE.equals(e.pkg)) {
-            throw BridgeException.guarded("protected_ui", "DroidPod cannot be operated remotely.");
+            throw BridgeException.guarded("protected_ui", "LocalMCP cannot be operated remotely.");
         }
         if (Prefs.sensitiveGuardEnabled(this) && Prefs.sensitiveApps(this).covers(e.pkg)) {
             throw BridgeException.blockedApp(e.pkg);
@@ -3329,7 +3329,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         if (own == null || own.isEmpty() || own.equals(pkg)) return false;
         if (BridgeService.PACKAGE.equals(own)) {
             throw BridgeException.guarded("protected_ui",
-                    "DroidPod's own screen cannot be operated or captured remotely.");
+                    "LocalMCP's own screen cannot be operated or captured remotely.");
         }
         if (Prefs.sensitiveGuardEnabled(this) && Prefs.sensitiveApps(this).covers(own)) {
             throw BridgeException.blockedApp(own);
@@ -3581,7 +3581,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         boolean imeBefore = imeBounds(windowsSafe()) != null;
         if (isProtectedNode(target)) throw BridgeException.blockedApp(str(target.getPackageName()));
         if (BridgeService.PACKAGE.equals(str(target.getPackageName()))) {
-            throw BridgeException.guarded("protected_ui", "DroidPod cannot be operated remotely.");
+            throw BridgeException.guarded("protected_ui", "LocalMCP cannot be operated remotely.");
         }
         JSONObject out = new JSONObject();
         long at = now();
@@ -4783,7 +4783,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         if ("paused".equals(stoppedBy)) {
             // Nothing read leaves the phone once it is paused.
             out.put("error_code", "paused");
-            out.put("error", "DroidPod was paused on the phone while the list was being read.");
+            out.put("error", "LocalMCP was paused on the phone while the list was being read.");
             out.put("items", new JSONArray());
             out.put("count", 0);
             return out;
@@ -5235,7 +5235,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             }
             if (isProtectedNode(focused)) throw BridgeException.blockedApp(str(focused.getPackageName()));
             if (BridgeService.PACKAGE.equals(str(focused.getPackageName()))) {
-                throw BridgeException.guarded("protected_ui", "DroidPod cannot be operated remotely.");
+                throw BridgeException.guarded("protected_ui", "LocalMCP cannot be operated remotely.");
             }
             if (editor != null) {
                 if (editor.password) {
@@ -5367,7 +5367,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
         if (isProtectedNode(field)) throw BridgeException.blockedApp(str(field.getPackageName()));
         if (BridgeService.PACKAGE.equals(str(field.getPackageName()))) {
-            throw BridgeException.guarded("protected_ui", "DroidPod cannot be operated remotely.");
+            throw BridgeException.guarded("protected_ui", "LocalMCP cannot be operated remotely.");
         }
         if (enter) {
             // A second submit would send what the first one already sent: one press, one submit.
@@ -5471,7 +5471,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
         if (isProtectedNode(field)) throw BridgeException.blockedApp(str(field.getPackageName()));
         if (BridgeService.PACKAGE.equals(str(field.getPackageName()))) {
-            throw BridgeException.guarded("protected_ui", "DroidPod cannot be operated remotely.");
+            throw BridgeException.guarded("protected_ui", "LocalMCP cannot be operated remotely.");
         }
         if (now() >= deadline) {
             throw BridgeException.notSent("deadline_exceeded",
@@ -5774,7 +5774,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     PowerManager.FULL_WAKE_LOCK
                             | PowerManager.ACQUIRE_CAUSES_WAKEUP
                             | PowerManager.ON_AFTER_RELEASE,
-                    "DroidPod:WakeLock");
+                    "LocalMCP:WakeLock");
             InputPauseGuard.beforeInput(ctx);
             wl.acquire(3000);
             long end = now() + 1500;

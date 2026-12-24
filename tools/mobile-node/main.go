@@ -95,6 +95,7 @@ func main() {
 		permission: normalizePermission(*permissionFlag),
 		rpc:        newRPCClient(*bridgeURLFlag, os.Getenv(strings.TrimSpace(*bridgeTokEnvFlag))),
 		tunnels:    tunnels,
+		oauth:      newOAuthStore(),
 	}
 
 	httpSrv := &http.Server{
