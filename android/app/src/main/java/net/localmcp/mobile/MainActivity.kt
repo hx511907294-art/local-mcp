@@ -2168,6 +2168,201 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     override fun getStandaloneNodeStatusJson(): String =
         net.localmcp.mobile.phone.BridgeService.getStandaloneNodeStatus(this).toString()
 
+    override fun getDiagnosticsJson(): String {
+        if (!isTrustedLocalWebView()) return "{}"
+        val out = JSONObject()
+        try {
+            out.put("appVersionName", getAppVersionName())
+            out.put("appVersionCode", getAppVersionCode())
+            out.put("packageName", packageName)
+            out.put("manufacturer", Build.MANUFACTURER ?: "")
+            out.put("brand", Build.BRAND ?: "")
+            out.put("model", Build.MODEL ?: "")
+            out.put("device", Build.DEVICE ?: "")
+            out.put("androidRelease", Build.VERSION.RELEASE ?: "")
+            out.put("sdkInt", Build.VERSION.SDK_INT)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                out.put("securityPatch", Build.VERSION.SECURITY_PATCH ?: "")
+            }
+            val abis = JSONArray()
+            try {
+                for (abi in Build.SUPPORTED_ABIS ?: emptyArray()) {
+                    if (!abi.isNullOrBlank()) abis.put(abi)
+                }
+            } catch (_: Exception) {
+            }
+            out.put("supportedAbis", abis)
+
+            val propKernel = try {
+                System.getProperty("os.version").orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+            val procKernel = try {
+                File("/proc/version").bufferedReader().use { it.readLine().orEmpty().trim() }
+            } catch (_: Exception) {
+                ""
+            }
+            val kernelCombined = when {
+                procKernel.isNotEmpty() && propKernel.isNotEmpty() && !procKernel.contains(propKernel) ->
+                    "$propKernel ($procKernel)"
+                procKernel.isNotEmpty() -> procKernel
+                else -> propKernel
+            }
+            out.put("kernelVersion", kernelCombined)
+
+            val webViewVer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    WebView.getCurrentWebViewPackage()?.versionName.orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+            } else {
+                ""
+            }
+            out.put("webViewVersion", webViewVer)
+
+            val ifaceArr = JSONArray()
+            try {
+                val ifaces = java.net.NetworkInterface.getNetworkInterfaces()
+                while (ifaces != null && ifaces.hasMoreElements()) {
+                    val nif = ifaces.nextElement()
+                    val name = nif.name.orEmpty()
+                    if (name.isBlank()) continue
+                    val addrs = JSONArray()
+                    val inetEnum = nif.inetAddresses
+                    while (inetEnum != null && inetEnum.hasMoreElements()) {
+                        val addr = inetEnum.nextElement()
+                        val hostAddr = addr.hostAddress.orEmpty().substringBefore('%')
+                        if (hostAddr.isBlank()) continue
+                        val addrObj = JSONObject()
+                        addrObj.put("address", hostAddr)
+                        addrObj.put("family", if (addr is java.net.Inet6Address) "IPv6" else "IPv4")
+                        addrs.put(addrObj)
+                    }
+                    val obj = JSONObject()
+                    obj.put("name", name)
+                    obj.put("isUp", try { nif.isUp } catch (_: Exception) { false })
+                    obj.put("isLoopback", try { nif.isLoopback } catch (_: Exception) { false })
+                    obj.put("addresses", addrs)
+                    ifaceArr.put(obj)
+                    if (ifaceArr.length() >= 40) break
+                }
+            } catch (_: Exception) {
+            }
+            out.put("interfaces", ifaceArr)
+
+            val activeNetObj = JSONObject()
+            try {
+                val cm = connectivityManager ?: (getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)
+                val activeNet = cm?.activeNetwork
+                val caps = if (activeNet != null) cm.getNetworkCapabilities(activeNet) else null
+                val lp = if (activeNet != null) cm.getLinkProperties(activeNet) else null
+                val transports = JSONArray()
+                if (caps != null) {
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) transports.put("wifi")
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) transports.put("cellular")
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) transports.put("ethernet")
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) transports.put("vpn")
+                    activeNetObj.put("validated", caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+                    activeNetObj.put("hasInternet", caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+                    activeNetObj.put("hasVpn", caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+                }
+                activeNetObj.put("transports", transports)
+                val dnsArr = JSONArray()
+                if (lp != null) {
+                    for (dns in lp.dnsServers) {
+                        val addr = dns.hostAddress.orEmpty()
+                        if (addr.isNotBlank()) dnsArr.put(addr)
+                    }
+                    val proxyInfo = lp.httpProxy
+                    val proxyHost = proxyInfo?.host.orEmpty().trim()
+                    val proxyPort = proxyInfo?.port ?: -1
+                    if (proxyHost.isNotEmpty() && proxyPort > 0) {
+                        activeNetObj.put("httpProxy", "http://$proxyHost:$proxyPort")
+                    }
+                }
+                activeNetObj.put("dnsServers", dnsArr)
+            } catch (_: Exception) {
+            }
+            out.put("activeNetwork", activeNetObj)
+
+            val rawNodeStatus = try {
+                net.localmcp.mobile.phone.BridgeService.getStandaloneNodeStatus(this)
+            } catch (_: Exception) {
+                JSONObject()
+            }
+            val a11yRaw = try {
+                net.localmcp.mobile.phone.BridgeService.getAccessibilityStatus(this)
+            } catch (_: Exception) {
+                ""
+            }
+            val permsObj = JSONObject()
+            permsObj.put("accessibility", rawNodeStatus.optBoolean("accessibility", false))
+            permsObj.put("accessibilityConfigured", rawNodeStatus.optBoolean("accessibilityConfigured", false))
+            permsObj.put("storageGranted", rawNodeStatus.optBoolean("storageGranted", false))
+            permsObj.put("batteryExempt", rawNodeStatus.optBoolean("batteryIgnored", false))
+            permsObj.put("notifications", rawNodeStatus.optBoolean("notificationsEnabled", false))
+            permsObj.put("shizukuInstalled", rawNodeStatus.optBoolean("shizukuInstalled", false))
+            permsObj.put("paused", rawNodeStatus.optBoolean("paused", false))
+            if (a11yRaw.startsWith("{")) {
+                try {
+                    val a11yObj = JSONObject(a11yRaw)
+                    permsObj.put("accessibilityState", a11yObj.optString("status", ""))
+                } catch (_: Exception) {
+                }
+            }
+            out.put("permissions", permsObj)
+
+            fun stripUrlQuerySafe(rawUrl: String): String {
+                val trimmed = rawUrl.trim()
+                if (trimmed.isEmpty()) return ""
+                return try {
+                    val parsed = Uri.parse(trimmed)
+                    val scheme = parsed.scheme.orEmpty()
+                    val host = parsed.host.orEmpty()
+                    if (scheme.isEmpty() || host.isEmpty()) return trimmed.substringBefore('?').substringBefore('#')
+                    val portPart = if (parsed.port > 0) ":${parsed.port}" else ""
+                    val pathPart = parsed.path.orEmpty()
+                    "$scheme://$host$portPart$pathPart"
+                } catch (_: Exception) {
+                    trimmed.substringBefore('?').substringBefore('#')
+                }
+            }
+
+            val safeNode = JSONObject()
+            safeNode.put("running", rawNodeStatus.optBoolean("running", false))
+            safeNode.put("enabled", rawNodeStatus.optBoolean("enabled", false))
+            safeNode.put("deviceId", rawNodeStatus.optString("deviceId", ""))
+            safeNode.put("deviceName", rawNodeStatus.optString("deviceName", ""))
+            safeNode.put("port", rawNodeStatus.optInt("port", 0))
+            safeNode.put("bindHost", rawNodeStatus.optString("bindHost", ""))
+            safeNode.put("lanIp", rawNodeStatus.optString("lanIp", ""))
+            safeNode.put("lanUrl", stripUrlQuerySafe(rawNodeStatus.optString("lanUrl", "")))
+            safeNode.put("tunnelMode", rawNodeStatus.optString("tunnelMode", "none"))
+            safeNode.put("permission", rawNodeStatus.optString("permission", "readonly"))
+            safeNode.put("mcpUrl", stripUrlQuerySafe(rawNodeStatus.optString("mcpUrl", "")))
+            safeNode.put("authUrl", stripUrlQuerySafe(rawNodeStatus.optString("authUrl", "")))
+            safeNode.put("funnelReady", rawNodeStatus.optBoolean("funnelReady", false))
+            safeNode.put("tsOnline", rawNodeStatus.optBoolean("tsOnline", false))
+            safeNode.put("cfAuthorized", rawNodeStatus.optBoolean("cfAuthorized", false))
+            safeNode.put("cfHostname", rawNodeStatus.optString("cfHostname", ""))
+            safeNode.put("cfTokenSet", rawNodeStatus.optBoolean("cfTokenSet", false))
+            safeNode.put("secretSet", rawNodeStatus.optBoolean("secretSet", false))
+            safeNode.put("paused", rawNodeStatus.optBoolean("paused", false))
+            safeNode.put("lastError", rawNodeStatus.optString("lastError", ""))
+            out.put("standaloneNode", safeNode)
+
+            out.put("events", try {
+                net.localmcp.mobile.phone.BridgeService.getDiagnosticsEventsJson()
+            } catch (_: Exception) {
+                JSONArray()
+            })
+        } catch (_: Exception) {
+        }
+        return out.toString()
+    }
+
     override fun getAccessibilityStatus(): String =
         net.localmcp.mobile.phone.BridgeService.getAccessibilityStatus(this)
 

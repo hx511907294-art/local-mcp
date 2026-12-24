@@ -1,5 +1,6 @@
 import brandIcon from "../../src/ui/public/icon.svg";
 import {
+  buildComprehensiveDiagnostics,
   buildReportIssueUrl,
   buildSanitizedDiagnostics,
 } from "../../src/ui/public/about-feedback.js";
@@ -2407,6 +2408,7 @@ export default function App() {
   const [copiedFlag, setCopiedFlag] = useState(false);
   const [copiedUiFlag, setCopiedUiFlag] = useState(false);
   const [copiedInfoFlag, setCopiedInfoFlag] = useState(false);
+  const [copiedDiagFlag, setCopiedDiagFlag] = useState(false);
   const [showUrlSecret, setShowUrlSecret] = useState(false);
   const [showKeyInput, setShowKeyInput] = useState(false);
 
@@ -10012,19 +10014,82 @@ export default function App() {
                               Tong Li (QuietPhoenix) · Apache-2.0
                             </span>
                           </div>
-                          <button
-                            type="button"
-                            data-action="about-report-issue"
-                            className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap font-mono text-[13px] text-muted-foreground transition-colors hover:text-foreground"
-                            onClick={() => {
-                              void api.invoke("openExternalUrl", { url: fbIssueUrl }).catch((err) => {
-                                pushToast(err?.message || String(err), true);
-                              });
-                            }}
-                          >
-                            <span>{fbCopy.meReportIssueTitle || "Report Issue"}</span>
-                            <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
-                          </button>
+                          <div className="flex shrink-0 items-center gap-3">
+                            <button
+                              type="button"
+                              data-action="about-copy-diagnostics"
+                              className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap font-mono text-[13px] text-muted-foreground transition-colors hover:text-foreground"
+                              onClick={async () => {
+                                try {
+                                  const nativeDiag = await api.invoke("getComprehensiveDiagnostics");
+                                  const base = nativeDiag && typeof nativeDiag === "object" ? nativeDiag : {};
+                                  const diagText = buildComprehensiveDiagnostics({
+                                    ...base,
+                                    app: {
+                                      ...(base.app || {}),
+                                      locale: resolvedLang,
+                                    },
+                                    runtime: {
+                                      ...(base.runtime || {}),
+                                      userAgent: typeof navigator !== "undefined" ? navigator.userAgent || "" : "",
+                                    },
+                                    system: {
+                                      ...(base.system || {}),
+                                      screen:
+                                        typeof window !== "undefined" && window.screen
+                                          ? `${window.screen.width}x${window.screen.height}@${window.devicePixelRatio || 1}x`
+                                          : "",
+                                      viewport:
+                                        typeof window !== "undefined"
+                                          ? `${window.innerWidth}x${window.innerHeight}`
+                                          : "",
+                                    },
+                                    logs: {
+                                      ...(base.logs || {}),
+                                      lastError: base.logs?.lastError || state.updateInfo?.error || state.errorMessage || "",
+                                    },
+                                  });
+                                  await api.invoke("copyText", { text: diagText });
+                                  setCopiedDiagFlag(true);
+                                  pushToast(
+                                    dCopy.about.copiedDiagnosticsToast ||
+                                      fbCopy.meCopiedDiagnosticsToast ||
+                                      "Sanitized diagnostics copied"
+                                  );
+                                  setTimeout(() => setCopiedDiagFlag(false), 1600);
+                                } catch (err) {
+                                  pushToast(
+                                    fbCopy.meCopyDiagnosticsFailedToast || err?.message || String(err),
+                                    true
+                                  );
+                                }
+                              }}
+                            >
+                              {copiedDiagFlag ? (
+                                <Check size={ICON_SIZE.xs} strokeWidth={ICON_STROKE_CHECK} className={ICON_CLS.xs} />
+                              ) : (
+                                <Copy size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
+                              )}
+                              <span>
+                                {copiedDiagFlag
+                                  ? dCopy.about.copiedInfoBtn
+                                  : dCopy.about.copyDiagnosticsBtn || fbCopy.meCopyDiagnosticsTitle || "Copy Diagnostics"}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              data-action="about-report-issue"
+                              className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap font-mono text-[13px] text-muted-foreground transition-colors hover:text-foreground"
+                              onClick={() => {
+                                void api.invoke("openExternalUrl", { url: fbIssueUrl }).catch((err) => {
+                                  pushToast(err?.message || String(err), true);
+                                });
+                              }}
+                            >
+                              <span>{fbCopy.meReportIssueTitle || "Report Issue"}</span>
+                              <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
+                            </button>
+                          </div>
                         </div>
                         <div className="flex flex-col divide-y divide-border px-4">
                           {[

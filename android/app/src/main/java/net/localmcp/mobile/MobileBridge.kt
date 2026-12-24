@@ -38,6 +38,7 @@ class MobileBridge(
         fun onActiveDeviceChanged()
         fun getNetworkProfileJson(): String
         fun getStandaloneNodeStatusJson(): String
+        fun getDiagnosticsJson(): String
         fun getAccessibilityStatus(): String
         fun getStandaloneNodeSecret(): String
         fun rotateStandaloneNodeSecret(): Boolean
@@ -273,6 +274,9 @@ class MobileBridge(
 
     @JavascriptInterface
     fun getStandaloneNodeStatusJson(): String = host.getStandaloneNodeStatusJson()
+
+    @JavascriptInterface
+    fun getDiagnosticsJson(): String = host.getDiagnosticsJson()
 
     @JavascriptInterface
     fun getAccessibilityStatus(): String = host.getAccessibilityStatus()

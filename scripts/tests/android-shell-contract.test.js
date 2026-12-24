@@ -289,6 +289,7 @@ test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, App Links deep
   assert.match(mainKt, /override fun onHideCustomView\(/);
   assert.match(mainKt, /currentUrl\.contains\("\/remote\/chat"\)/);
 
+  assert.match(mainKt, /override fun getDiagnosticsJson\(\): String \{\s*if \(!isTrustedLocalWebView\(\)\) return "\{\}"/);
   const mediaPolicyKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/WebViewMediaPolicy.kt");
   assert.match(mediaPolicyKt, /object WebViewMediaPolicy/);
   assert.match(mediaPolicyKt, /RFC5987_FILENAME_RE/);
@@ -323,6 +324,7 @@ test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, App Links deep
     "syncTheme",
     "hapticTick",
     "notify",
+    "getDiagnosticsJson",
   ]) {
     assert.match(bridgeKt, new RegExp(`fun\\s+${fn}\\s*\\(`), `MobileBridge missing ${fn}()`);
   }

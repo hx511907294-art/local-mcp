@@ -447,6 +447,21 @@ export function readAndroidNodeCapabilities() {
   };
 }
 
+export function readAndroidDiagnostics() {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.getDiagnosticsJson !== "function") {
+    return null;
+  }
+  try {
+    const raw = bridge.getDiagnosticsJson();
+    if (!raw) return null;
+    const parsed = JSON.parse(String(raw));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function readStandaloneNodeStatus() {
   const bridge = getNativeBridge();
   if (!bridge || typeof bridge.getStandaloneNodeStatusJson !== "function") {

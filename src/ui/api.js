@@ -75,6 +75,8 @@ import {
 } from "./file-window.js";
 import { renderQrSvg } from "./qr.js";
 import { createTailRemoteManager, redactSensitiveText } from "../remote-desktop/tailremote-manager.js";
+import { detectActiveTunAdapter } from "../core/tun-diagnostics.cjs";
+import { scrubSecretsFromText } from "./public/about-feedback.js";
 import { createLanDiscovery } from "../peers/lan-discovery.js";
 import { createPeersRouter } from "../peers/router.js";
 import { createPeerStore } from "../peers/store.js";
@@ -4237,6 +4239,210 @@ export function createUiRouter({
           nextOffset: listing.nextOffset ?? listing.sessions.length,
         },
         { ...SECURITY_HEADERS, ETag: bootEtag, "Cache-Control": "no-cache" }
+      );
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/diagnostics") {
+      if (!isOwner || peerContext || peerAuth) {
+        sendJson(res, 403, { ok: false, error: "Owner authorization required" }, SECURITY_HEADERS);
+        return true;
+      }
+      const stripOriginUrl = (raw) => {
+        const s = String(raw || "").trim();
+        if (!s) return "";
+        try {
+          const parsed = new URL(s);
+          const hostPort = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+          const cleanPath = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "";
+          return `${parsed.protocol}//${hostPort}${cleanPath}`;
+        } catch {
+          return scrubSecretsFromText(s.split(/[?#]/)[0], { maxLength: 180 });
+        }
+      };
+      const stripProxyUrl = (raw) => {
+        const s = String(raw || "").trim();
+        if (!s) return "";
+        try {
+          const norm = /^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `http://${s}`;
+          const parsed = new URL(norm);
+          const hostPort = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+          return `${parsed.protocol}//${hostPort}`;
+        } catch {
+          return scrubSecretsFromText(s.replace(/^[^@]+@/, "").split(/[?#]/)[0], { maxLength: 120 });
+        }
+      };
+      const rawIfaces = (() => {
+        try {
+          return os.networkInterfaces() || {};
+        } catch {
+          return {};
+        }
+      })();
+      const flatIfaces = [];
+      const lanAddresses = [];
+      const ipv6Addresses = [];
+      for (const [name, entries] of Object.entries(rawIfaces)) {
+        if (!Array.isArray(entries)) continue;
+        for (const entry of entries) {
+          if (!entry || !entry.address) continue;
+          const fam = entry.family === 6 || entry.family === "IPv6" ? "IPv6" : "IPv4";
+          flatIfaces.push({
+            name,
+            family: fam,
+            address: entry.address,
+            internal: Boolean(entry.internal),
+            cidr: entry.cidr || "",
+          });
+          if (!entry.internal) {
+            if (fam === "IPv4" && !lanAddresses.includes(entry.address)) lanAddresses.push(entry.address);
+            if (fam === "IPv6" && !ipv6Addresses.includes(entry.address)) ipv6Addresses.push(entry.address);
+          }
+          if (flatIfaces.length >= 64) break;
+        }
+        if (flatIfaces.length >= 64) break;
+      }
+      const tunInfo = (() => {
+        try {
+          return detectActiveTunAdapter(rawIfaces);
+        } catch {
+          return { active: false, adapterName: "", fakeIp: false };
+        }
+      })();
+      const rawProxy =
+        process.env.HTTPS_PROXY ||
+        process.env.https_proxy ||
+        process.env.HTTP_PROXY ||
+        process.env.http_proxy ||
+        process.env.ALL_PROXY ||
+        process.env.all_proxy ||
+        "";
+      const mem = process.memoryUsage();
+      const rawPeers = (() => {
+        try {
+          if (typeof peerStore?.listPeers === "function") {
+            return peerStore.listPeers({ sanitize: true, presenceMap: null }) || [];
+          }
+        } catch {}
+        return [];
+      })();
+      const safePeers = rawPeers.slice(0, 40).map((p) => ({
+        deviceId: String(p.deviceId || ""),
+        alias: String(p.alias || ""),
+        role: String(p.role || ""),
+        platform: String(p.platform || ""),
+        online: Boolean(p.online),
+        ...(typeof p.rttMs === "number" ? { rttMs: p.rttMs } : {}),
+        ...(p.transportMode ? { transportMode: String(p.transportMode) } : {}),
+        permission: String(p.permission || ""),
+        endpointCounts: {
+          lan: Array.isArray(p.endpoints?.lanAddresses) ? p.endpoints.lanAddresses.length : 0,
+          ipv6: Array.isArray(p.endpoints?.ipv6Addresses) ? p.endpoints.ipv6Addresses.length : 0,
+          backupHttp: Array.isArray(p.endpoints?.backupHttpUrls) ? p.endpoints.backupHttpUrls.length : 0,
+          backupWs: Array.isArray(p.endpoints?.backupWsUrls) ? p.endpoints.backupWsUrls.length : 0,
+        },
+      }));
+      const rawEngines = (() => {
+        try {
+          const listing = sessionCtl.listSessions({ detailId: "", includeEngineCatalog: true });
+          if (Array.isArray(listing?.engines)) return listing.engines;
+        } catch {}
+        try {
+          if (typeof agentHub?.probeEngines === "function") {
+            return agentHub.probeEngines() || [];
+          }
+        } catch {}
+        return [];
+      })();
+      const safeEngines = rawEngines.slice(0, 60).map((e) => ({
+        engine: String(e.engine || e.id || ""),
+        installed: Boolean(e.installed),
+        available: Boolean(e.available),
+        transport: String(e.transport || ""),
+        ...(typeof e.running === "boolean" ? { running: e.running } : {}),
+        ...(e.version ? { version: String(e.version) } : {}),
+        modelCount: Array.isArray(e.models) ? e.models.length : Number(e.modelCount || 0) || 0,
+        ...(e.issue ? { issue: String(e.issue) } : {}),
+      }));
+      const caps = typeof config.getCapabilities === "function" ? config.getCapabilities() : {};
+      const permFlags = config.state?.permissions && typeof config.state.permissions === "object"
+        ? config.state.permissions
+        : {};
+      const safePermissions = {
+        FS_READ: true,
+        SENSITIVE_PATH_GUARD: Boolean(caps.sensitivePathGuard ?? config.state?.sensitivePathGuard),
+        ALLOW_WRITES: Boolean(caps.writes ?? permFlags.ALLOW_WRITES ?? config.state?.allowWrites),
+        ALLOW_SHELL: Boolean(caps.shell ?? permFlags.ALLOW_SHELL ?? config.state?.allowShell),
+        ALLOW_SCREENSHOT: Boolean(caps.screenshot ?? permFlags.ALLOW_SCREENSHOT ?? config.state?.allowScreenshot),
+        ALLOW_GUI: Boolean(caps.gui ?? permFlags.ALLOW_GUI ?? config.state?.allowGui),
+        ALLOW_OPEN: Boolean(caps.open ?? permFlags.ALLOW_OPEN ?? config.state?.allowOpen),
+        ALLOW_APPLESCRIPT: Boolean(caps.appleScript ?? permFlags.ALLOW_APPLESCRIPT ?? config.state?.allowAppleScript),
+        ALLOW_AGENTS: Boolean(caps.agents ?? permFlags.ALLOW_AGENTS ?? config.state?.allowAgents),
+        readOnlyMode: Boolean(caps.readOnlyMode),
+        publicShare: Boolean(caps.publicShare),
+      };
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          generatedAt: new Date(currentNowMs()).toISOString(),
+          app: {
+            version: String(config.state?.version || ""),
+            rootVersion: String(config.state?.version || ""),
+            deviceId: String(config.state?.deviceId || ""),
+            serverName: String(config.state?.serverName || ""),
+            platform: String(config.state?.platform || process.platform),
+            role: "host",
+            port: Number(config.state?.port || 0) || 0,
+            connectionMode: String(config.state?.connectionMode || ""),
+            publicMcpUrl: stripOriginUrl(config.state?.publicMcpUrl || ""),
+          },
+          runtime: {
+            node: String(process.versions?.node || ""),
+            electron: String(process.versions?.electron || ""),
+            chrome: String(process.versions?.chrome || ""),
+            v8: String(process.versions?.v8 || ""),
+            uptimeSec: Math.round(process.uptime()),
+            memory: {
+              rssBytes: mem.rss,
+              heapUsedBytes: mem.heapUsed,
+              heapTotalBytes: mem.heapTotal,
+            },
+          },
+          system: {
+            osType: String(os.type?.() || ""),
+            osPlatform: String(os.platform?.() || process.platform),
+            osRelease: String(os.release?.() || ""),
+            kernelVersion: typeof os.version === "function" ? String(os.version() || "") : "",
+            arch: String(os.arch?.() || process.arch),
+            hostname: String(os.hostname?.() || ""),
+            totalMemBytes: Number(os.totalmem?.() || 0),
+            freeMemBytes: Number(os.freemem?.() || 0),
+            uptimeSec: Math.round(Number(os.uptime?.() || 0)),
+          },
+          network: {
+            lanAddresses,
+            ipv6Addresses,
+            interfaces: flatIfaces,
+            tunDetected: Boolean(tunInfo?.active),
+            tunAdapter: String(tunInfo?.adapterName || ""),
+            tunFakeIp: Boolean(tunInfo?.fakeIp),
+            systemProxy: stripProxyUrl(rawProxy),
+            publicOrigin: stripOriginUrl(config.state?.publicMcpUrl || ""),
+            webrtc: webrtcMgr.getDiagnostics(),
+          },
+          tunnels: {
+            mode: String(config.state?.connectionMode || ""),
+            quickTunnel: Boolean(config.state?.quickTunnel),
+            publicUrl: stripOriginUrl(config.state?.publicMcpUrl || ""),
+          },
+          permissions: safePermissions,
+          peers: safePeers,
+          engines: safeEngines,
+        },
+        { ...SECURITY_HEADERS, "Cache-Control": "no-store" },
+        req
       );
       return true;
     }

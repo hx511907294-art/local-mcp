@@ -5890,6 +5890,204 @@ async function doOpenDir(){
           return await this.runtime.setSkillPinned(payload?.name, Boolean(payload?.pinned));
         case "getDiagnosticReport":
           return this.buildRecoveryContext(payload?.error || "");
+        case "getComprehensiveDiagnostics": {
+          const snap = this.runtime.getSnapshot();
+          const stripUrl = (raw) => {
+            const s = String(raw || "").trim();
+            if (!s) return "";
+            try {
+              const parsed = new URL(s);
+              const hostPort = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+              const cleanPath = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "";
+              return `${parsed.protocol}//${hostPort}${cleanPath}`;
+            } catch {
+              return s.split(/[?#]/)[0].slice(0, 180);
+            }
+          };
+          const stripProxy = (raw) => {
+            const s = String(raw || "").trim();
+            if (!s) return "";
+            try {
+              const norm = /^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `http://${s}`;
+              const parsed = new URL(norm);
+              const hostPort = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+              return `${parsed.protocol}//${hostPort}`;
+            } catch {
+              return s.replace(/^[^@]+@/, "").split(/[?#]/)[0].slice(0, 120);
+            }
+          };
+          const rawIfaces = (() => {
+            try {
+              return os.networkInterfaces() || {};
+            } catch {
+              return {};
+            }
+          })();
+          const flatIfaces = [];
+          const lanAddresses = [];
+          const ipv6Addresses = [];
+          for (const [name, entries] of Object.entries(rawIfaces)) {
+            if (!Array.isArray(entries)) continue;
+            for (const entry of entries) {
+              if (!entry || !entry.address) continue;
+              const fam = entry.family === 6 || entry.family === "IPv6" ? "IPv6" : "IPv4";
+              flatIfaces.push({
+                name,
+                family: fam,
+                address: entry.address,
+                internal: Boolean(entry.internal),
+                cidr: entry.cidr || "",
+              });
+              if (!entry.internal) {
+                if (fam === "IPv4" && !lanAddresses.includes(entry.address)) lanAddresses.push(entry.address);
+                if (fam === "IPv6" && !ipv6Addresses.includes(entry.address)) ipv6Addresses.push(entry.address);
+              }
+              if (flatIfaces.length >= 64) break;
+            }
+            if (flatIfaces.length >= 64) break;
+          }
+          let tunInfo = { active: false, adapterName: "", fakeIp: false };
+          try {
+            const { detectActiveTunAdapter } = require("../src/core/tun-diagnostics.cjs");
+            tunInfo = detectActiveTunAdapter(rawIfaces) || tunInfo;
+          } catch {}
+          const rawProxy =
+            process.env.HTTPS_PROXY ||
+            process.env.https_proxy ||
+            process.env.HTTP_PROXY ||
+            process.env.http_proxy ||
+            process.env.ALL_PROXY ||
+            process.env.all_proxy ||
+            "";
+          let peers = [];
+          try {
+            if (typeof this.runtime.getPeersState === "function") {
+              const pState = await this.runtime.getPeersState();
+              const list = Array.isArray(pState?.devices) ? pState.devices : Array.isArray(pState?.peers) ? pState.peers : [];
+              peers = list.slice(0, 40).map((p) => ({
+                deviceId: String(p?.deviceId || ""),
+                alias: String(p?.alias || p?.name || ""),
+                role: String(p?.role || ""),
+                platform: String(p?.platform || ""),
+                online: Boolean(p?.online),
+                ...(typeof p?.rttMs === "number" ? { rttMs: p.rttMs } : {}),
+                ...(p?.transportMode ? { transportMode: String(p.transportMode) } : {}),
+                permission: String(p?.permission || ""),
+                endpointCounts: {
+                  lan: Array.isArray(p?.endpoints?.lanAddresses) ? p.endpoints.lanAddresses.length : 0,
+                  ipv6: Array.isArray(p?.endpoints?.ipv6Addresses) ? p.endpoints.ipv6Addresses.length : 0,
+                  backupHttp: Array.isArray(p?.endpoints?.backupHttpUrls) ? p.endpoints.backupHttpUrls.length : 0,
+                  backupWs: Array.isArray(p?.endpoints?.backupWsUrls) ? p.endpoints.backupWsUrls.length : 0,
+                },
+              }));
+            }
+          } catch {}
+          let engines = [];
+          try {
+            if (Array.isArray(snap?.engines)) {
+              engines = snap.engines.slice(0, 60).map((e) => ({
+                engine: String(e?.engine || e?.id || ""),
+                installed: Boolean(e?.installed),
+                available: Boolean(e?.available),
+                transport: String(e?.transport || ""),
+                ...(typeof e?.running === "boolean" ? { running: e.running } : {}),
+                ...(e?.version ? { version: String(e.version) } : {}),
+                modelCount: Array.isArray(e?.models) ? e.models.length : Number(e?.modelCount || 0) || 0,
+                ...(e?.issue ? { issue: String(e.issue) } : {}),
+              }));
+            }
+          } catch {}
+          let desktopErrors = [];
+          try {
+            const backendLogs = typeof this.runtime.readLogs === "function" ? this.runtime.readLogs("backend", 80) : [];
+            if (Array.isArray(backendLogs)) {
+              desktopErrors = backendLogs
+                .filter((item) => {
+                  const lvl = String(item?.level || item?.kind || "").toLowerCase();
+                  const msg = String(item?.message || item?.raw || "");
+                  return lvl === "error" || lvl === "warn" || /error|err|fail|timeout|exception|panic/i.test(msg);
+                })
+                .slice(-20)
+                .map((item) => {
+                  const msg = item.message || item.raw || [item.title, item.detail].filter(Boolean).join(" ");
+                  return `${item.time ? `[${item.time}] ` : ""}${msg}`.trim();
+                })
+                .filter(Boolean);
+            }
+          } catch {}
+          const mem = process.memoryUsage();
+          const ts = snap?.tailscaleFunnel || {};
+          const perms = snap?.permissions && typeof snap.permissions === "object" ? { ...snap.permissions } : {};
+          return {
+            ok: true,
+            generatedAt: new Date().toISOString(),
+            app: {
+              version: String(snap?.updateInfo?.currentVersion || this.runtime?.appVersion || ""),
+              baseVersion: String(snap?.updateInfo?.baseVersion || ""),
+              channel: String(snap?.updateChannel || snap?.settings?.updateChannel || ""),
+              platform: process.platform,
+              role: "desktop-host",
+              deviceId: String(snap?.deviceId || ""),
+              serverName: String(snap?.settings?.deviceName || snap?.settings?.defaultDeviceName || ""),
+              port: Number(snap?.sessionPort || 0) || 0,
+            },
+            runtime: {
+              node: String(process.versions?.node || ""),
+              electron: String(process.versions?.electron || ""),
+              chrome: String(process.versions?.chrome || ""),
+              v8: String(process.versions?.v8 || ""),
+              uptimeSec: Math.round(process.uptime()),
+              memory: {
+                rssBytes: mem.rss,
+                heapUsedBytes: mem.heapUsed,
+                heapTotalBytes: mem.heapTotal,
+              },
+            },
+            system: {
+              osType: String(os.type?.() || ""),
+              osPlatform: String(os.platform?.() || process.platform),
+              osRelease: String(os.release?.() || ""),
+              kernelVersion: typeof os.version === "function" ? String(os.version() || "") : "",
+              arch: String(os.arch?.() || process.arch),
+              hostname: String(os.hostname?.() || ""),
+              totalMemBytes: Number(os.totalmem?.() || 0),
+              freeMemBytes: Number(os.freemem?.() || 0),
+              uptimeSec: Math.round(Number(os.uptime?.() || 0)),
+            },
+            network: {
+              transport: snap?.phase === "connected" ? (snap?.effectiveLocalMode ? "local" : snap?.activeProvider || "relay") : "",
+              publicOrigin: stripUrl(snap?.publicOrigin || ""),
+              systemProxy: stripProxy(rawProxy),
+              tunDetected: Boolean(tunInfo?.active),
+              tunAdapter: String(tunInfo?.adapterName || ""),
+              tunFakeIp: Boolean(tunInfo?.fakeIp),
+              lanAddresses,
+              ipv6Addresses,
+              interfaces: flatIfaces,
+            },
+            tunnels: {
+              mode: String(snap?.settings?.connectionMode || ""),
+              provider: String(snap?.activeProvider || snap?.settings?.tunnelProvider || ""),
+              state: String(snap?.tunnelState || ""),
+              certReady: Boolean(snap?.settings?.cfAuthAuthorized),
+              cfAuthorized: Boolean(snap?.settings?.cfAuthAuthorized),
+              cfHostname: String(snap?.settings?.cfAuthHostname || ""),
+              cfZoneName: String(snap?.settings?.cfAuthZoneName || ""),
+              frpConfigured: Boolean(snap?.settings?.frpConfigured),
+              tailscaleFqdn: String(ts?.fqdn || snap?.settings?.tailscaleLastFqdn || ""),
+              tailscaleStatus: String(ts?.status || ts?.state || ""),
+              publicUrl: stripUrl(snap?.publicOrigin || ""),
+              lanUrl: stripUrl(snap?.webUiEndpoints?.lan?.url || ""),
+            },
+            permissions: perms,
+            peers,
+            engines,
+            logs: {
+              lastError: String(snap?.errorMessage || ""),
+              desktopErrors,
+            },
+          };
+        }
         case "repairViaUpdate": {
           const info = await this.runtime.checkForUpdates({ silent: false });
           if (!info?.hasUpdate && !payload?.force) {

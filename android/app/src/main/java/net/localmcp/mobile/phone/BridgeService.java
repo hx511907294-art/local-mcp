@@ -1,6 +1,7 @@
 package net.localmcp.mobile.phone;
 
 import android.content.Context;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** LocalMCP bridge lifecycle coordinating DroidPod phone core and optional Go mobile-node sidecar. */
@@ -37,6 +38,10 @@ public final class BridgeService {
 
     public static JSONObject getStandaloneNodeStatus(Context ctx) {
         return MobileNodeManager.get().getStatusJson(ctx);
+    }
+
+    public static JSONArray getDiagnosticsEventsJson() {
+        return Diagnostics.snapshot();
     }
 
     public static String getAccessibilityStatus(Context ctx) {

@@ -70,6 +70,7 @@ import {
   openAndroidSystemSetting,
   openMobileConnectScreen,
   readActiveMobileDevice,
+  readAndroidDiagnostics,
   readAndroidNodeCapabilities,
   readMobileClipboardText,
   readMobileLanPeers,
@@ -529,7 +530,7 @@ import {
   groupDevicesByOs,
   sortDevicesByOs,
 } from "/assets/mobile-tabs-module.js";
-import { buildReportIssueUrl, buildSanitizedDiagnostics } from "/assets/about-feedback.js";
+import { buildComprehensiveDiagnostics, buildReportIssueUrl, buildSanitizedDiagnostics } from "/assets/about-feedback.js";
 import { createMultipathEngine } from "/assets/path-engine.js";
 import {
   DEVICE_KEY_SEP,
@@ -34941,6 +34942,191 @@ function currentFeedbackDiagnostics() {
   });
 }
 
+async function buildAiDiagnosticsBundle() {
+  const isAndroid = isEmbeddedAndroidShell();
+  const bridge = isAndroid ? getMobileBridge() : null;
+  const appVer = bridge && typeof bridge.getAppVersion === "function" ? String(bridge.getAppVersion() || "").trim() : "";
+  const netView = resolveNetworkTelemetryView();
+  const p2pStatus = liveP2p.getStatus();
+  const mpSnap = multipathEngine.getSnapshot();
+  const activeOrig = isAndroid ? getMobileApiBaseUrl() || readActiveMobileDevice()?.origin || "" : "";
+  const androidDiag = isAndroid ? readAndroidDiagnostics() : null;
+  const nodeStatus = isAndroid ? readStandaloneNodeStatus() : null;
+  let hostDiag = null;
+  if (state.authenticated) {
+    try {
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 2500) : null;
+      try {
+        const res = await apiFetch("/api/ui/diagnostics", {
+          method: "GET",
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (res?.ok && res.data && typeof res.data === "object") {
+          hostDiag = res.data;
+        }
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    } catch {}
+  }
+
+  const nav = typeof navigator !== "undefined" ? navigator : null;
+  const scr = typeof window !== "undefined" ? window.screen : null;
+  const conn = nav && typeof nav.connection === "object" ? nav.connection : null;
+  const clientPeers = Array.isArray(state.peersDevices)
+    ? state.peersDevices.slice(0, 40).map((p) => ({
+        deviceId: String(p?.deviceId || ""),
+        alias: String(p?.alias || p?.name || ""),
+        role: String(p?.role || ""),
+        platform: String(p?.platform || ""),
+        online: Boolean(p?.online),
+        ...(typeof p?.rttMs === "number" ? { rttMs: p.rttMs } : {}),
+        ...(p?.transportMode ? { transportMode: String(p.transportMode) } : {}),
+        permission: String(p?.permission || ""),
+        endpointCounts: {
+          lan: Array.isArray(p?.endpoints?.lanAddresses) ? p.endpoints.lanAddresses.length : 0,
+          ipv6: Array.isArray(p?.endpoints?.ipv6Addresses) ? p.endpoints.ipv6Addresses.length : 0,
+          backupHttp: Array.isArray(p?.endpoints?.backupHttpUrls) ? p.endpoints.backupHttpUrls.length : 0,
+          backupWs: Array.isArray(p?.endpoints?.backupWsUrls) ? p.endpoints.backupWsUrls.length : 0,
+        },
+      }))
+    : [];
+  const clientEngines = Array.isArray(state.engines)
+    ? state.engines.slice(0, 60).map((e) => ({
+        engine: String(e?.engine || e?.id || ""),
+        installed: Boolean(e?.installed),
+        available: Boolean(e?.available),
+        transport: String(e?.transport || ""),
+        ...(typeof e?.running === "boolean" ? { running: e.running } : {}),
+        ...(e?.version ? { version: String(e.version) } : {}),
+        modelCount: Array.isArray(e?.models) ? e.models.length : Number(e?.modelCount || 0) || 0,
+        ...(e?.issue ? { issue: String(e.issue) } : {}),
+      }))
+    : [];
+
+  const hostNet = hostDiag?.network && typeof hostDiag.network === "object" ? hostDiag.network : {};
+  const hostApp = hostDiag?.app && typeof hostDiag.app === "object" ? hostDiag.app : {};
+  const hostSys = hostDiag?.system && typeof hostDiag.system === "object" ? hostDiag.system : {};
+  const hostRt = hostDiag?.runtime && typeof hostDiag.runtime === "object" ? hostDiag.runtime : {};
+  const hostTun = hostDiag?.tunnels && typeof hostDiag.tunnels === "object" ? hostDiag.tunnels : {};
+  const andNode = androidDiag?.standaloneNode || nodeStatus || null;
+  const interfaces = Array.isArray(androidDiag?.interfaces) && androidDiag.interfaces.length > 0
+    ? androidDiag.interfaces
+    : Array.isArray(hostNet.interfaces)
+      ? hostNet.interfaces
+      : [];
+
+  return buildComprehensiveDiagnostics({
+    generatedAt: new Date().toISOString(),
+    app: {
+      version: isAndroid ? (androidDiag?.appVersionName || appVer || hostApp.version || "") : (hostApp.version || state.serverVersion || state.version || ""),
+      rootVersion: hostApp.rootVersion || state.serverVersion || state.version || "",
+      appVersionCode: androidDiag?.appVersionCode || "",
+      packageName: androidDiag?.packageName || "",
+      channel: isAndroid
+        ? (bridge && typeof bridge.getUpdateChannel === "function" ? String(bridge.getUpdateChannel() || "") : "")
+        : state.updateStatus?.channel || "",
+      platform: isAndroid ? "android" : (hostApp.platform || "web"),
+      role: hostApp.role || (isAndroid ? "mobile-client" : "web-client"),
+      deviceId: hostApp.deviceId || state.deviceId || "",
+      serverName: hostApp.serverName || state.serverName || "",
+      port: hostApp.port || 0,
+      locale: resolveUiLocale(activeLangPref()),
+    },
+    runtime: {
+      node: hostRt.node || "",
+      electron: hostRt.electron || "",
+      chrome: hostRt.chrome || "",
+      v8: hostRt.v8 || "",
+      webview: androidDiag?.webViewVersion || "",
+      uptimeSec: hostRt.uptimeSec,
+      memory: hostRt.memory || null,
+      userAgent: nav?.userAgent || "",
+    },
+    system: {
+      osType: hostSys.osType || (isAndroid ? "Android" : ""),
+      osPlatform: hostSys.osPlatform || (isAndroid ? "android" : ""),
+      osRelease: androidDiag?.androidRelease || hostSys.osRelease || "",
+      kernelVersion: androidDiag?.kernelVersion || hostSys.kernelVersion || "",
+      arch: hostSys.arch || "",
+      supportedAbis: androidDiag?.supportedAbis || [],
+      manufacturer: androidDiag?.manufacturer || "",
+      brand: androidDiag?.brand || "",
+      model: androidDiag?.model || "",
+      device: androidDiag?.device || "",
+      sdkInt: androidDiag?.sdkInt || "",
+      securityPatch: androidDiag?.securityPatch || "",
+      hostname: hostSys.hostname || "",
+      totalMemBytes: hostSys.totalMemBytes,
+      freeMemBytes: hostSys.freeMemBytes,
+      uptimeSec: hostSys.uptimeSec,
+      screen: scr ? `${scr.width}x${scr.height}@${window.devicePixelRatio || 1}x` : "",
+      viewport: typeof window !== "undefined" ? `${window.innerWidth}x${window.innerHeight}` : "",
+    },
+    network: {
+      transport: netView.linkRoute || "",
+      latencyMs: state.netStats.lastRttMs,
+      endpointKind: state.netStats.endpointKind || (activeOrig ? inferClientEndpointKind(activeOrig) : ""),
+      netProfile: mpSnap.profileKey || "",
+      natHint: state.netStats.natHint || serverKnownNatHint || hostNet.webrtc?.natHint || "unknown",
+      p2pState: p2pStatus.state || state.netStats.p2pState || "",
+      candidateCount: mpSnap.candidateCount || 0,
+      lastFailReason: p2pStatus.lastFailReason || state.netStats.lastP2pFailReason || state.netStats.lastDowngradeReason || "",
+      connectionInfo: conn
+        ? {
+            effectiveType: conn.effectiveType || "",
+            rtt: conn.rtt,
+            downlink: conn.downlink,
+            saveData: Boolean(conn.saveData),
+          }
+        : null,
+      publicOrigin: hostNet.publicOrigin || activeOrig || "",
+      systemProxy: hostNet.systemProxy || "",
+      tunDetected: typeof hostNet.tunDetected === "boolean" ? hostNet.tunDetected : undefined,
+      tunAdapter: hostNet.tunAdapter || "",
+      tunFakeIp: hostNet.tunFakeIp,
+      lanAddresses: hostNet.lanAddresses || (andNode?.lanIp ? [andNode.lanIp] : []),
+      ipv6Addresses: hostNet.ipv6Addresses || [],
+      activeNetwork: androidDiag?.activeNetwork || null,
+      webrtc: hostNet.webrtc || null,
+      interfaces,
+    },
+    tunnels: {
+      mode: andNode?.tunnelMode || hostTun.mode || state.connectionMode || "",
+      quickTunnel: hostTun.quickTunnel,
+      cfAuthorized: typeof andNode?.cfAuthorized === "boolean" ? andNode.cfAuthorized : undefined,
+      cfHostname: andNode?.cfHostname || "",
+      cfTokenSet: typeof andNode?.cfTokenSet === "boolean" ? andNode.cfTokenSet : undefined,
+      tsOnline: typeof andNode?.tsOnline === "boolean" ? andNode.tsOnline : undefined,
+      funnelReady: typeof andNode?.funnelReady === "boolean" ? andNode.funnelReady : undefined,
+      publicUrl: hostTun.publicUrl || andNode?.mcpUrl || "",
+      lanUrl: andNode?.lanUrl || "",
+      mcpUrl: andNode?.mcpUrl || "",
+      authUrl: andNode?.authUrl || "",
+    },
+    permissions: hostDiag?.permissions || (state.capabilities && typeof state.capabilities === "object" ? state.capabilities : {}),
+    androidPermissions: androidDiag?.permissions || (andNode
+      ? {
+          accessibility: Boolean(andNode.accessibility),
+          accessibilityConfigured: Boolean(andNode.accessibilityConfigured),
+          storageGranted: Boolean(andNode.storageGranted),
+          batteryExempt: Boolean(andNode.batteryIgnored),
+          notifications: Boolean(andNode.notificationsEnabled),
+          shizukuInstalled: Boolean(andNode.shizukuInstalled),
+        }
+      : {}),
+    peers: Array.isArray(hostDiag?.peers) && hostDiag.peers.length > 0 ? hostDiag.peers : clientPeers,
+    engines: Array.isArray(hostDiag?.engines) && hostDiag.engines.length > 0 ? hostDiag.engines : clientEngines,
+    logs: {
+      lastError: state.lastError || "",
+      connectError: state.connectError || "",
+      standaloneNodeLastError: andNode?.lastError || "",
+      androidEvents: Array.isArray(androidDiag?.events) ? androidDiag.events : [],
+    },
+  });
+}
+
 document.addEventListener("click", async (e) => {
   const clickTarget = e.target instanceof Element ? e.target : null;
   const dlAnchor = clickTarget?.closest?.("a[download]");
@@ -35899,7 +36085,7 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "me-copy-diagnostics") {
-    const diagText = currentFeedbackDiagnostics();
+    const diagText = await buildAiDiagnosticsBundle();
     const rCopy = roomCopy();
     if (await copyPlainText(diagText)) {
       pushToast(rCopy.meCopiedDiagnosticsToast || "Sanitized diagnostics copied");
