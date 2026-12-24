@@ -160,6 +160,19 @@ export function findBundledCodexCandidates({
   const list = [];
   if (platform === "win32") {
     const progFiles = env.ProgramFiles || "C:\\Program Files";
+    // Prefer the user-scoped Codex runtime. The WindowsApps MSIX binary can
+    // be readable but still return EPERM when spawned by the LocalMCP child.
+    const standaloneRoot = path.join(localAppData, "OpenAI", "Codex", "bin");
+    const standaloneVersioned = findNewestGlobFile(standaloneRoot, "", ["codex.exe"]);
+    if (standaloneVersioned) list.push(standaloneVersioned);
+    const standaloneRootBin = path.join(standaloneRoot, "codex.exe");
+    if (existsSync(standaloneRootBin)) list.push(standaloneRootBin);
+    const vscodeCodex = findNewestGlobFile(
+      path.join(home, ".vscode", "extensions"),
+      "openai.chatgpt-",
+      ["bin", "windows-x86_64", "codex.exe"]
+    );
+    if (vscodeCodex) list.push(vscodeCodex);
     const msixCodex = findNewestGlobFile(path.join(progFiles, "WindowsApps"), "OpenAI.Codex_", ["app", "resources", "codex.exe"]);
     if (msixCodex) list.push(msixCodex);
     const storeAliases = findWindowsStoreCodexAliases({ home, env });
@@ -271,23 +284,21 @@ export function pickNewestCodexBin(
   });
   if (alts.length === 0) return primaryResult;
   const primaryVer = probeVersionFn(primaryPath, { env, execFileSyncFn });
-  if (!primaryVer) return primaryResult;
   let bestPath = primaryPath;
   let bestVer = primaryVer;
-  let upgraded = false;
+  let selectedAlternative = false;
   for (const cand of alts) {
     const ver = probeVersionFn(cand, { env, execFileSyncFn });
-    if (ver && compareCliSemver(ver, bestVer) > 0) {
-      bestPath = cand;
-      bestVer = ver;
-      upgraded = true;
-    }
+    if (!ver || (bestVer && compareCliSemver(ver, bestVer) <= 0)) continue;
+    bestPath = cand;
+    bestVer = ver;
+    selectedAlternative = true;
   }
-  if (!upgraded) return primaryResult;
+  if (!selectedAlternative) return primaryResult;
   return {
     ...primaryResult,
     path: bestPath,
-    source: "host_bundled_newer",
+    source: primaryVer ? "host_bundled_newer" : "host_bundled_verified",
   };
 }
 

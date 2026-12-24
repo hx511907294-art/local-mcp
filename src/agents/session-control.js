@@ -149,7 +149,7 @@ export function resolveSessionControlCapabilities({
     };
   }
 
-  if (normTransport === "codex_queue") {
+  if (normTransport === "codex_queue" || normTransport === "codex_desktop_wake") {
     return {
       steerSupported: false,
       steerStrategy: "codex_queue",

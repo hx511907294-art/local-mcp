@@ -5,6 +5,7 @@ import http from "node:http";
 import { registerHooks } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -535,7 +536,7 @@ test("trilingual runtime waiting/empty-state localization prevents English leaks
 });
 
 test("frontend Remote Chat URL helpers include deviceId, keep topbar clean, and parse legacy/canonical routes", async () => {
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
   const cssSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "styles.css"), "utf8");
 
@@ -734,7 +735,7 @@ test("resolveRunningPhaseInfo infers accurate DSH-style phase labels across tool
 });
 
 test("UI contract: single-slot mutually-exclusive stop/send button switches on draft/attachments", () => {
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
   const cssSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "styles.css"), "utf8");
 
@@ -862,7 +863,7 @@ test("UI contract: single-slot mutually-exclusive stop/send button switches on d
 });
 
 test("UI contract: ring popover quota mapping and loading/unavailable hints avoid bare dash", () => {
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
   const fracMatch = appSrc.match(/function resolveQuotaBucketFraction\(b\)[\s\S]*?\r?\n\}\r?\n/);
   const quotaMatch = appSrc.match(/function findSurfacedQuotaProvider\(item\)[\s\S]*?function renderComposerRingWrapMarkup/);
@@ -1041,7 +1042,7 @@ test("Antigravity M535 default model mapping, tier ordering, and dropdown defaul
   );
 
   // Frontend dropdown renders "默认模型 · <real model>" and marks default badge on matching option
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
   const modelMatch = appSrc.match(/function resolveEngineCatalog\([\s\S]*?function getEngineQuickCapabilities/);
   const comboMatch = appSrc.match(/function renderComboListMarkup\(kind\)[\s\S]*?if \(kind === "create-effort"\)/);
@@ -1185,7 +1186,7 @@ test("Antigravity per-family effort filtering excludes unsupported none/max acro
   assert.deepEqual(agFull.models.find((m) => m.id === "gemini-pro-orchestrator-neon")?.efforts, []);
 
   // 3. Frontend effort resolver + segmented renderer
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
   assert.match(appSrc, /Boolean\(agCat\.modelsIncomplete\)/, "Bootstrap auto-refresh must detect incomplete cold sync catalog");
 
@@ -1455,7 +1456,7 @@ test("Antigravity live Hub catalog populates all available models, skips hanging
   assert.equal(failCalls, 2, "Manual refresh (force=true) must bypass failure cooldown");
 
   // Frontend create-model dropdown renders all distinct families from Hub catalog
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
   const modelMatch = appSrc.match(/function resolveEngineCatalog\([\s\S]*?function getEngineQuickCapabilities/);
   const comboMatch = appSrc.match(/function renderComboListMarkup\(kind\)[\s\S]*?if \(kind === "create-effort"\)/);
@@ -1584,7 +1585,7 @@ test("Antigravity dynamic placeholderMeta joins Hub without modelId and agy CLI 
   });
 
   // 3) Frontend resolves unknown future placeholder dynamically via modelsByEngine.antigravity.placeholderMeta
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
   const modelMatch = appSrc.match(/function resolveEngineCatalog\([\s\S]*?function getEngineQuickCapabilities/);
   assert.ok(modelMatch);
@@ -1682,7 +1683,7 @@ test("Cross-engine dynamic model catalog surfaces Codex descriptions, Claude sta
   assert.equal(catalog.antigravity.models[0].tag, "New");
 
   // Frontend renders localized New badge and single-line description
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
   const modelMatch = appSrc.match(/function resolveEngineCatalog\([\s\S]*?function getEngineQuickCapabilities/);
   const comboMatch = appSrc.match(/function renderComboListMarkup\(kind\)[\s\S]*?if \(kind === "create-effort"\)/);
@@ -1753,7 +1754,7 @@ test("Cross-engine dynamic model catalog surfaces Codex descriptions, Claude sta
 });
 
 test("UI contract: composer-model popover right-aligns and clamps within detail-pane across 3/2/1-pane, narrow, and mobile layouts; sync-gitee forces tag updates", () => {
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
   const layoutMatch = appSrc.match(/function resolveComposerPopoverLayout\([\s\S]*?function positionComposerPopovers/);
   assert.ok(layoutMatch, "Expected resolveComposerPopoverLayout helper in app.js");
@@ -2710,7 +2711,7 @@ test("long user message auto-collapse thresholds, stable keys, trilingual copy, 
   assert.notEqual(getUiCopy("zh").session.expandUserMessage, getUiCopy("en").session.expandUserMessage);
   assert.notEqual(getUiCopy("zh").session.expandUserMessage, getUiCopy("ja").session.expandUserMessage);
 
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
   const shareSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "share.js"), "utf8");
   const cssSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "styles.css"), "utf8");
@@ -2728,7 +2729,7 @@ test("long user message auto-collapse thresholds, stable keys, trilingual copy, 
 });
 
 test("sidebar session and room cards render compact icon-only status badges with tooltip and in-place sync", async () => {
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
   const cssSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "styles.css"), "utf8");
   const { renderRoomItemMarkup } = await import("../src/ui/public/room-list-module.js");
@@ -2832,7 +2833,7 @@ test("codex quota formatting: prolite planType, ceiled creditsBalance, currency 
 });
 
 test("Composer model and effort overrides are isolated per session without leaking across sessions", () => {
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
 
   // Source-level contract: non-draft composer picks and sends use per-session prefs, not global engine prefs

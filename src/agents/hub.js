@@ -1158,6 +1158,16 @@ export class AgentHub {
     }
   }
 
+  _syncTaskRegisteredAgents(task) {
+    const ids = new Set(task.targetAgent ? [task.targetAgent] : []);
+    if (task.sessionId && task.engine) {
+      for (const reg of this.store.listRegistered({ engine: normalizeEngineName(task.engine) })) {
+        if (reg.targetId && reg.targetId.toLowerCase() === task.sessionId.toLowerCase()) ids.add(reg.agentId);
+      }
+    }
+    for (const id of ids) this._syncRegisteredAgentStatus(id);
+  }
+
   deliverApprovalNotification(taskInput, { source = "", approval = null } = {}) {
     const task = taskInput?.taskId ? this.store.getTask(taskInput.taskId) || taskInput : taskInput;
     if (!task?.taskId) return { delivered: false, reason: "invalid_task" };
@@ -1305,14 +1315,14 @@ export class AgentHub {
     const prevStatus = prev?.status || "";
     const qKey = getTaskQueueKey(task);
     if (task.status === "input_required") {
-      if (task.targetAgent) this._syncRegisteredAgentStatus(task.targetAgent);
+      this._syncTaskRegisteredAgents(task);
       this.deliverApprovalNotification(task);
       this._ensureMonitorTimer();
       return;
     }
     if (task.status === "working") {
-      if (task.targetAgent && prevStatus !== "working") {
-        this._syncRegisteredAgentStatus(task.targetAgent);
+      if (prevStatus !== "working" || prev?.sessionId !== task.sessionId || prev?.targetAgent !== task.targetAgent) {
+        this._syncTaskRegisteredAgents(task);
       }
       if (task.transport !== "acp") {
         this._ensureMonitorTimer();
@@ -1320,13 +1330,14 @@ export class AgentHub {
       return;
     }
     if (task.status === "queued") {
+      this._syncTaskRegisteredAgents(task);
       this._ensureMonitorTimer();
       return;
     }
     if (TERMINAL_TASK_STATUSES.has(task.status)) {
       this._approvalNotifiedKeys.delete(task.taskId);
       this._removeFromSessionQueue(task.taskId, qKey);
-      if (task.targetAgent) this._syncRegisteredAgentStatus(task.targetAgent);
+      this._syncTaskRegisteredAgents(task);
       if (!TERMINAL_TASK_STATUSES.has(prevStatus)) {
         const replyText = extractTaskReplyText(this.store, task);
         this._emitReplyEvent({
@@ -1595,6 +1606,24 @@ export class AgentHub {
       });
       return { task: this.store.getTask(task.taskId) || updated, cancelMeta, cancelError };
     }
+    // Provider-owned turns must stop before we commit an immutable terminal state.
+    // The Codex app-server PID is shared; it is not evidence of per-turn cancellation.
+    if (task.transport === "codex_app_server") {
+      let stopped;
+      try {
+        stopped = await provider?.cancel?.(task, reason);
+      } catch (err) {
+        cancelError = err instanceof Error ? err.message : String(err);
+      }
+      const ok = stopped?.ok === true && stopped.writerReleased === true;
+      if (!ok) cancelError ||= stopped?.warning || "Codex writer release unconfirmed.";
+      return {
+        task: ok ? this.store.updateTask(task.taskId, { status: "cancelled", statusMessage: reason, pid: null })
+          : this.store.getTask(task.taskId) || task,
+        cancelMeta: { ...cancelMeta, ...stopped, ok, writerReleased: stopped?.writerReleased === true },
+        cancelError,
+      };
+    }
     // Desktop owns the turn. A terminal store update cannot be rolled back.
     if (task.transport === "codex_desktop_wake") {
       const stopped = await provider?.cancel?.(task, reason);
@@ -1605,8 +1634,10 @@ export class AgentHub {
           cancelError: stopped?.warning || "Stop this turn in Codex Desktop.",
         };
       }
+      const settled = await this._refreshTask(task.taskId);
       return {
-        task: this.store.updateTask(task.taskId, { status: "cancelled", statusMessage: reason }),
+        task: settled && TERMINAL_TASK_STATUSES.has(settled.status) ? settled :
+          this.store.updateTask(task.taskId, { status: "cancelled", statusMessage: reason }),
         cancelMeta: stopped, cancelError: null,
       };
     }
@@ -1637,7 +1668,9 @@ export class AgentHub {
       if (!active?.taskId || TERMINAL_TASK_STATUSES.has(active.status)) continue;
       if (active.status === "queued") continue;
       const result = await this._cancelActiveTask(active, provider, reason);
-      if (active.transport === "codex_desktop_wake" && result.cancelMeta.ok === false) throw new Error(result.cancelError);
+      if (["codex_desktop_wake", "codex_app_server"].includes(active.transport) && result.cancelMeta.ok === false) {
+        throw new Error(result.cancelError);
+      }
       cancelledIds.push(active.taskId);
     }
     return cancelledIds;
@@ -1658,7 +1691,8 @@ export class AgentHub {
     settleTimeoutMs = 2000,
   } = {}) {
     const toPreempt = existingTasks.filter((t) => t.status !== "queued");
-    const cancelledPids = toPreempt.map((t) => t.pid).filter((p) => Number.isInteger(p) && p > 0);
+    const cancelledPids = toPreempt.filter((t) => t.transport !== "codex_app_server")
+      .map((t) => t.pid).filter((p) => Number.isInteger(p) && p > 0);
     let interruptedTaskIds = [];
     let externalInterrupted = false;
     let cancelTransport = "";
@@ -1680,6 +1714,9 @@ export class AgentHub {
     const shouldInvokeProviderCancel = Boolean(
       !useAcp &&
         provider?.cancel &&
+        // The app-server hook already interrupted the exact turn. A second,
+        // session-only interrupt could stop a queued successor instead.
+        !toPreempt.some((task) => task.transport === "codex_app_server") &&
         (extBusy || interruptedTaskIds.length === 0) &&
         (sessionId || probe?.transport === "cua_ui" || probe?.windowDetected)
     );
@@ -2190,6 +2227,19 @@ export class AgentHub {
         };
       };
       const mapUiStatus = (st) => (st === "running" ? "busy" : st === "waiting" ? "waiting" : "idle");
+      const recentSessionTasks = this.store.listTasks({ limit: 200 });
+      const latestTasksBySession = new Map();
+      for (const task of recentSessionTasks) {
+        if (!task?.sessionId) continue;
+        const key = `${normalizeEngineName(task.engine)}:${task.sessionId}`;
+        if (!latestTasksBySession.has(key)) latestTasksBySession.set(key, task);
+      }
+      const nativeControlMeta = (task) => task?.transport === "codex_desktop_wake" ? {
+        transport: task.transport,
+        ...resolveSessionControlCapabilities({ engine: task.engine, transport: task.transport }),
+        remoteStopSupported: false, queueSupported: true, foregroundPush: false,
+        executionOwner: "original_client", writerReleaseRequired: false, localWriterHeld: false,
+      } : {};
       const mapScannedSession = (s) => {
         const meta = pushMetaFor(s.engine);
         const p = probeMap.get(s.engine);
@@ -2231,6 +2281,7 @@ export class AgentHub {
           status: mapUiStatus(s.status),
           ...meta,
           ...inboxEngineOverride,
+          ...nativeControlMeta(latestTasksBySession.get(s.id || `${s.engine}:${s.sessionId}`)),
           updatedAt: s.updatedAt || new Date(s.mtimeMs || 0).toISOString(),
           preview: String(s.preview || "").slice(0, 140),
         };
@@ -2410,9 +2461,10 @@ export class AgentHub {
       }
 
       const activeTasksBySession = new Map();
-      for (const t of this.store.listTasks({ limit: 200 })) {
-        if (!t?.sessionId || TERMINAL_TASK_STATUSES.has(t.status)) continue;
+      for (const t of recentSessionTasks) {
+        if (!t?.sessionId) continue;
         const sKey = `${normalizeEngineName(t.engine)}:${t.sessionId}`;
+        if (TERMINAL_TASK_STATUSES.has(t.status)) continue;
         const bucket = activeTasksBySession.get(sKey) || { waitingTask: null, workingTask: null, queuedCount: 0 };
         if (t.status === "input_required" && !bucket.waitingTask) bucket.waitingTask = t;
         else if (t.status === "working" && !bucket.workingTask) bucket.workingTask = t;
@@ -2423,6 +2475,8 @@ export class AgentHub {
         if (!item?.id) continue;
         const acpLive = acpById.get(item.id);
         const taskInfo = activeTasksBySession.get(item.id);
+        const controlTask = taskInfo?.workingTask || taskInfo?.waitingTask || latestTasksBySession.get(item.id);
+        Object.assign(item, nativeControlMeta(controlTask));
         if (taskInfo?.waitingTask) {
           item.status = "waiting";
           item.uiStatus = formatTaskUiStatus(taskInfo.waitingTask);
@@ -4011,7 +4065,11 @@ export class AgentHub {
     let task = this.store.getTask(taskId);
     if (!task) return null;
     if (TERMINAL_TASK_STATUSES.has(task.status)) return task;
-    if (task.status === "input_required" && task.inputRequests?.result_verification) return task;
+    // A desktop client-message receipt can conclusively attribute this task.
+    // Do not freeze it behind a heuristic UI "unverified result" marker.
+    const canVerifyDesktopReceipt = (value) => value?.transport === "codex_desktop_wake" &&
+      Boolean(value.desktopMessageId) && isResultVerificationOnlyTask(value);
+    if (task.status === "input_required" && task.inputRequests?.result_verification && !canVerifyDesktopReceipt(task)) return task;
     if (task.status === "queued" || task.pushing) return task;
     if (task.transport === "acp" || this.acpManager.hasTask(task.taskId)) {
       return task;
@@ -4039,7 +4097,8 @@ export class AgentHub {
         const latest = this.store.getTask(taskId);
         const newInputRequest = latest?.status === "input_required" &&
           (current.status !== "input_required" || JSON.stringify(latest.inputRequests || null) !== JSON.stringify(current.inputRequests || null));
-        if (latest && (TERMINAL_TASK_STATUSES.has(latest.status) || latest.inputRequests?.result_verification || newInputRequest)) {
+        if (latest && (TERMINAL_TASK_STATUSES.has(latest.status) ||
+          ((latest.inputRequests?.result_verification || newInputRequest) && !canVerifyDesktopReceipt(latest)))) {
           return latest;
         }
         if (inspected) {
@@ -4083,6 +4142,11 @@ export class AgentHub {
     }
   }
 
+  _codexWriterReleased(task) {
+    return Boolean(task.sessionId && task.codexWriterReleasedFor === task.sessionId) ||
+      this.providers.get(task.engine)?.writerReleased?.(task) === true;
+  }
+
   _formatTaskView(task) {
     const includeLogTail = Boolean(task?.logPath && (task.status === "failed" || task.status === "cancelled"));
     const logTail = includeLogTail ? readTaskLogTail(task.logPath) : "";
@@ -4120,6 +4184,17 @@ export class AgentHub {
     }
     if (task.status === "input_required" && task.inputRequests !== undefined) {
       view.inputRequests = task.inputRequests;
+    }
+    if (task.transport === "codex_app_server" && TERMINAL_TASK_STATUSES.has(task.status)) {
+      view.writerReleased = this._codexWriterReleased(task);
+    }
+    if (task.transport === "codex_desktop_wake") {
+      // This route queues into the original client; LocalMCP never acquires its writer.
+      view.executionOwner = "original_client";
+      view.writerReleaseRequired = false;
+      view.localWriterHeld = false;
+      view.taskSettled = TERMINAL_TASK_STATUSES.has(task.status);
+      view.turnStatus = task.desktopTurnStatus || null;
     }
     return view;
   }
@@ -4160,6 +4235,7 @@ export class AgentHub {
     }
 
     if (action === "cancel") {
+      if (task.transport === "codex_desktop_wake") task = (await this._refreshTask(task.taskId)) || task;
       const qKey = getTaskQueueKey(task);
       const wasQueued = task.status === "queued";
       if (wasQueued) {
@@ -4169,11 +4245,20 @@ export class AgentHub {
       let cancelMeta = { processKilled: false, remoteStopSupported: Boolean(task.remoteStopSupported) };
       let cancelError = null;
       const cancelReason = message || (wasQueued ? "Cancelled while queued" : "Cancelled by caller");
-      if (!wasQueued && !TERMINAL_TASK_STATUSES.has(task.status)) {
+      const appServer = task.transport === "codex_app_server";
+      if (task.transport === "codex_desktop_wake" && TERMINAL_TASK_STATUSES.has(task.status)) {
+        cancelMeta = { ok: true, alreadySettled: true, processKilled: false, remoteStopSupported: false };
+      } else if (appServer && task.status === "cancelled" && this._codexWriterReleased(task)) {
+        cancelMeta.writerReleased = true;
+      } else if (!wasQueued && (!TERMINAL_TASK_STATUSES.has(task.status) || (appServer && task.status === "cancelled"))) {
         const cancelResult = await this._cancelActiveTask(task, provider, cancelReason);
         task = cancelResult.task;
         cancelMeta = cancelResult.cancelMeta;
         cancelError = cancelResult.cancelError;
+      } else if (appServer && !wasQueued) {
+        cancelMeta.ok = false;
+        cancelMeta.writerReleased = this._codexWriterReleased(task);
+        cancelError = `Task already ${task.status}; no active turn to cancel.`;
       } else {
         task = this.store.updateTask(task.taskId, {
           status: "cancelled",
@@ -4189,8 +4274,14 @@ export class AgentHub {
       return this._withPiggyback(
         this._withLogSummary(
           {
-            ok: task.transport !== "codex_desktop_wake" || cancelMeta.ok !== false,
+            ok: (!appServer && task.transport !== "codex_desktop_wake") || cancelMeta.ok !== false,
             action: "cancel",
+            ...(appServer ? { writerReleased: cancelMeta.writerReleased === true } : {}),
+            ...(cancelMeta.alreadySettled ? { alreadySettled: true } : {}),
+            ...(task.transport === "codex_desktop_wake" ? {
+              executionOwner: "original_client", writerReleaseRequired: false, localWriterHeld: false,
+              taskSettled: TERMINAL_TASK_STATUSES.has(task.status),
+            } : {}),
             processKilled: cancelMeta.processKilled,
             remoteStopSupported: cancelMeta.remoteStopSupported,
             ...(cancelError ? { warnings: [`Cancel hook failed: ${cancelError}`] } : {}),
@@ -4412,6 +4503,37 @@ export class AgentHub {
     const shouldResumeTask = Boolean(
       existingTaskBefore && existingTaskBefore.status === "input_required" && targetMatchesTask
     );
+
+    // Codex delivery is asynchronous even when a native queue accepts the message.
+    // Reuse dispatch's persisted task + monitor instead of leaving an untracked
+    // desktop queue entry (and an indefinite writer) behind a successful notify.
+    if (pushEngine === "codex" && pushTargetId && !shouldResumeTask && !isInterruptOnly) {
+      const sent = await this.dispatchTask({
+        target: cleanTo,
+        engine: pushEngine,
+        prompt: message,
+        ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
+        title,
+        as_user,
+        delivery_mode: effectiveDeliveryMode,
+        wait_ms: cappedWaitMs,
+        after_seq: baselineSeq,
+        from_agent: resolvedFromAgent,
+        from_session: resolvedFromSession,
+        reply_to: resolvedReplyTo,
+        from_display_name,
+      }, { caller });
+      const sessionId = sent.task?.sessionId || pushTargetId;
+      await this.audit({
+        tool: "agent_notify", action: mode, toAgent: reg?.agentId || cleanTo,
+        taskId: sent.task?.taskId, delivery: sent.delivery, transport: sent.transport,
+      });
+      this.emitChange({
+        type: "session_notified", engine: pushEngine, sessionId: `${pushEngine}:${sessionId}`,
+        taskId: sent.task?.taskId, delivery: sent.delivery, transport: sent.transport,
+      });
+      return { ...sent, action: mode, toAgent: reg?.agentId || cleanTo, sessionId };
+    }
 
     const provider = pushEngine && this.providers.has(pushEngine) ? this.providers.get(pushEngine) : null;
     if (provider && typeof provider.refreshProbe === "function") {

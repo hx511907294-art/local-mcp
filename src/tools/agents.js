@@ -165,7 +165,7 @@ export function createAgentTools({ config, auth, audit = null, agentHub, getAgen
     {
       name: "agent_list",
       title: "List agents",
-      description: "List/search engines, projects, sessions, tasks, bots; returns quota, workbenchUrl, sessionUrlTemplate.",
+      description: "List agents, projects, sessions and tasks with IDs for follow-up; returns quota and session links.",
       inputSchema: {
         type: "object",
         properties: {
@@ -173,8 +173,8 @@ export function createAgentTools({ config, auth, audit = null, agentHub, getAgen
           engine: { type: "string" },
           project: { type: "string" },
           room_id: { type: "string" },
-          query: { type: "string" },
-          include_sessions: { type: "boolean" },
+          query: { type: "string", description: "Search sessions by conversation topic or text." },
+          include_sessions: { type: "boolean", description: "Include session IDs for follow-up targets." },
           limit: { type: "integer", minimum: 1, maximum: 30 },
           control_pin: { type: "string" },
         },
@@ -299,18 +299,18 @@ export function createAgentTools({ config, auth, audit = null, agentHub, getAgen
     {
       name: "agent_dispatch",
       title: "Dispatch task to an agent",
-      description: "Dispatch task; returns workbenchUrl, key-free sessionUrl.",
+      description: "Continue Codex with target codex:<sessionId>; bare codex starts fresh and returns session links.",
       inputSchema: {
         type: "object",
         properties: {
-          target: { type: "string" },
+          target: { type: "string", description: "For Codex, use codex:<full sessionId> to continue; bare codex starts fresh; locked threads may queue." },
           engine: { type: "string" },
           prompt: { type: "string" },
           project: { type: "string" },
           cwd: { type: "string" },
           create_project: { type: "boolean" },
           git_init: { type: "boolean" },
-          new_session: { type: "boolean" },
+          new_session: { type: "boolean", description: "Set true only when a fresh session is required." },
           interrupt: { type: "boolean" },
           delivery_mode: { type: "string", enum: ["auto", "steer", "queue", "interrupt"] },
           title: { type: "string" },

@@ -282,7 +282,7 @@ test("Codex app-server and Pi RPC distinguish steer vs strict queue and support 
     [
       "import { writeFileSync } from 'node:fs';",
       `const out = ${JSON.stringify(codexTracePath)};`,
-      "const log = { steers: [], interrupts: [], starts: [] };",
+      "const log = { steers: [], interrupts: [], starts: [], releases: [] };",
       "const save = () => writeFileSync(out, JSON.stringify(log), 'utf8');",
       "let turnCount = 0; let buf = '';",
       "process.stdin.setEncoding('utf8');",
@@ -294,6 +294,14 @@ test("Codex app-server and Pi RPC distinguish steer vs strict queue and support 
       "    if (msg.method === 'initialize') { process.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\\n'); }",
       "    else if (msg.method === 'thread/start') { process.stdout.write(JSON.stringify({ id: msg.id, result: { thread: { id: 'thr_ctrl_01' } } }) + '\\n'); }",
       "    else if (msg.method === 'thread/resume') { process.stdout.write(JSON.stringify({ id: msg.id, result: { thread: { id: msg.params.threadId } } }) + '\\n'); }",
+      "    else if (msg.method === 'thread/read') { process.stdout.write(JSON.stringify({ id: msg.id, result: { thread: { id: msg.params.threadId, status: { type: 'idle' } } } }) + '\\n'); }",
+      "    else if (['thread/loaded/list', 'thread/backgroundTerminals/list', 'thread/queue/list'].includes(msg.method)) {",
+      "      process.stdout.write(JSON.stringify({ id: msg.id, result: { data: [], nextCursor: null } }) + '\\n');",
+      "    } else if (msg.method === 'thread/unsubscribe') {",
+      "      log.releases.push(msg.params.threadId); save();",
+      "      process.stdout.write(JSON.stringify({ id: msg.id, result: { status: 'unsubscribed' } }) + '\\n');",
+      "      process.stdout.write(JSON.stringify({ method: 'thread/closed', params: { threadId: msg.params.threadId } }) + '\\n');",
+      "    }",
       "    else if (msg.method === 'turn/start') {",
       "      turnCount += 1; const tid = 'turn_' + turnCount;",
       "      const text = msg.params?.input?.[0]?.text || '';",
@@ -415,6 +423,7 @@ test("Codex app-server and Pi RPC distinguish steer vs strict queue and support 
   const codexTrace = JSON.parse(await readFile(codexTracePath, "utf8"));
   assert.equal(codexTrace.steers.length, 1);
   assert.equal(codexTrace.interrupts.length, 1);
+  assert.deepEqual(codexTrace.releases, ["thr_ctrl_01"]);
 
   // Pi: start -> steer -> queue (native follow_up) -> sessionId-only interrupt (no task_id!)
   const p1 = await hub.dispatchTask({ engine: "pi", prompt: "long pi work", cwd: dir });
