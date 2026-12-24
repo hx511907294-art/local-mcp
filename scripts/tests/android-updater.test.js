@@ -13,6 +13,7 @@ import { createAgentHub } from "../../src/agents/hub.js";
 import {
   ANDROID_UPDATE_CHANNELS,
   ANDROID_UPDATE_MAX_APK_BYTES,
+  ANDROID_UPDATE_MAX_MANIFEST_BYTES,
   DEFAULT_CN_RELEASE_MIRROR_ORIGIN,
   buildAndroidReleaseCandidates,
   buildAndroidVersionManifest,
@@ -32,6 +33,7 @@ import { createRuntimeConfig } from "../../src/core/config.js";
 import { createUiRouter } from "../../src/ui/api.js";
 import { UI_LOCALES } from "../../src/ui/copy.js";
 import {
+  attachReleaseNotesToAndroidManifest,
   generateAndroidVersionManifestFile,
   verifyAndroidVersionManifestAgainstApk,
 } from "../generate-android-version.mjs";
@@ -222,6 +224,62 @@ test("SSRF allowlist strictly permits only ssesweb/local-mcp GitHub Releases and
       }),
     (err) => err?.code === "PAYLOAD_TOO_LARGE"
   );
+
+  // Default manifest cap is 128 KB: accepts > 32 KB (48 KB) and exact 128 KB, rejects > 128 KB
+  assert.equal(ANDROID_UPDATE_MAX_MANIFEST_BYTES, 128 * 1024);
+  const body48k = Buffer.alloc(48 * 1024, 0x61);
+  const ok48k = await fetchAllowlistedAsset(ANDROID_UPDATE_CHANNELS.preview.manifestUrl, {
+    fetchImpl: async () => makeMockResponse({ status: 200, body: body48k }),
+  });
+  assert.equal(ok48k.buffer.length, 48 * 1024);
+
+  const body128k = Buffer.alloc(ANDROID_UPDATE_MAX_MANIFEST_BYTES, 0x62);
+  const ok128k = await fetchAllowlistedAsset(ANDROID_UPDATE_CHANNELS.preview.manifestUrl, {
+    fetchImpl: async () => makeMockResponse({ status: 200, body: body128k }),
+  });
+  assert.equal(ok128k.buffer.length, ANDROID_UPDATE_MAX_MANIFEST_BYTES);
+
+  const bodyOver128k = Buffer.alloc(ANDROID_UPDATE_MAX_MANIFEST_BYTES + 1, 0x63);
+  await assert.rejects(
+    () =>
+      fetchAllowlistedAsset(ANDROID_UPDATE_CHANNELS.preview.manifestUrl, {
+        fetchImpl: async () => makeMockResponse({ status: 200, body: bodyOver128k }),
+      }),
+    (err) => err?.code === "PAYLOAD_TOO_LARGE"
+  );
+
+  // Proxy accepts a valid android-version.json manifest > 32 KB (~48 KB localized notes)
+  const largeNotesI18n = {};
+  for (const loc of ["zh", "zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"]) {
+    largeNotesI18n[loc] = Array.from({ length: 25 }, (_, i) => `${loc}-${i}-${"x".repeat(210)}`);
+  }
+  const largeApk = makeFakeApkBuffer("large-manifest-apk");
+  const largeManifest = buildAndroidVersionManifest({
+    channel: "preview",
+    versionCode: 601099,
+    versionName: "0.3.1-beta.99",
+    apkName: "LocalMCP-android-preview.apk",
+    downloadUrl: ANDROID_UPDATE_CHANNELS.preview.apkUrl,
+    sha256: createHash("sha256").update(largeApk).digest("hex"),
+    sizeBytes: largeApk.length,
+    publishedAt: "2026-12-24T00:00:00.000Z",
+    notesI18n: largeNotesI18n,
+  });
+  const largeManifestJson = JSON.stringify(largeManifest);
+  assert.ok(Buffer.byteLength(largeManifestJson, "utf8") > 32 * 1024);
+  assert.ok(Buffer.byteLength(largeManifestJson, "utf8") <= ANDROID_UPDATE_MAX_MANIFEST_BYTES);
+  const largeProxy = createAndroidUpdateProxy({
+    manifestCacheTtlMs: 0,
+    fetchImpl: async () =>
+      makeMockResponse({
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: largeManifestJson,
+      }),
+  });
+  const fetchedLarge = await largeProxy.fetchManifest("preview");
+  assert.equal(fetchedLarge.versionName, "0.3.1-beta.99");
+  assert.equal(fetchedLarge.notesI18n.zh.length, 25);
 });
 
 test("android-version.json generator, schema validator, SemVer 2.0 phased & stable versionCode math, and tamper verification", () => {
@@ -317,6 +375,50 @@ test("android-version.json generator, schema validator, SemVer 2.0 phased & stab
       () => validateAndroidVersionManifest({ ...manifest, channel: "stable" }, { expectedChannel: "preview" }),
       /channel mismatch/
     );
+
+    // Notes capping: generate-android-version.mjs trims notes and each notesI18n[locale] to 12 items max
+    // to match AppUpdater.kt and keep android-version.json safely below legacy 32 KB limits.
+    const thirtyNotes = (prefix) => Array.from({ length: 30 }, (_, i) => `${prefix} note ${i + 1}`);
+    const fullNotesJsonPath = path.join(tmpDir, "preview-version.json");
+    const cappedNotesPayload = {
+      notes: ["", "   ", ...thirtyNotes("en")],
+      notesI18n: {
+        zh: thirtyNotes("zh"),
+        en: ["", ...thirtyNotes("en")],
+        ja: thirtyNotes("ja"),
+      },
+    };
+    writeFileSync(fullNotesJsonPath, JSON.stringify(cappedNotesPayload), "utf8");
+
+    const cappedApkPath = path.join(tmpDir, "capped-apk.apk");
+    writeFileSync(cappedApkPath, apkBytes);
+    const generatedWithNotes = generateAndroidVersionManifestFile({
+      channel: "preview",
+      versionCode: 30124,
+      versionName: "0.3.1-beta.18",
+      apkPath: cappedApkPath,
+      apkName: "LocalMCP-android-preview.apk",
+      downloadUrl: ANDROID_UPDATE_CHANNELS.preview.apkUrl,
+      notesJson: fullNotesJsonPath,
+      publishedAt: "2026-12-24T00:00:00.000Z",
+    });
+    assert.equal(generatedWithNotes.notes.length, 12);
+    assert.equal(generatedWithNotes.notes[0], "en note 1");
+    assert.equal(generatedWithNotes.notes[11], "en note 12");
+    assert.equal(generatedWithNotes.notesI18n.zh.length, 12);
+    assert.equal(generatedWithNotes.notesI18n.en.length, 12);
+    assert.equal(generatedWithNotes.notesI18n.en[0], "en note 1");
+    assert.equal(generatedWithNotes.notesI18n.ja.length, 12);
+    assert.doesNotThrow(() => validateAndroidVersionManifest(generatedWithNotes, { expectedChannel: "preview" }));
+
+    const attachedManifest = attachReleaseNotesToAndroidManifest(manifestPath, fullNotesJsonPath, {
+      expectedChannel: "preview",
+    });
+    assert.equal(attachedManifest.notes.length, 12);
+    assert.equal(attachedManifest.notesI18n.zh.length, 12);
+    assert.equal(attachedManifest.notesI18n.en.length, 12);
+    assert.equal(attachedManifest.notesI18n.ja.length, 12);
+    assert.doesNotThrow(() => validateAndroidVersionManifest(attachedManifest, { expectedChannel: "preview" }));
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -514,6 +616,7 @@ test("AndroidManifest FileProvider/REQUEST_INSTALL_PACKAGES, Kotlin AppUpdater, 
   assert.match(updaterKt, /6L \* 60L \* 60L \* 1000L/);
   assert.match(updaterKt, /\/api\/mobile\/update-manifest\?channel=/);
   assert.match(updaterKt, /\/api\/mobile\/update-apk\?channel=/);
+  assert.match(updaterKt, /private const val MAX_MANIFEST_BYTES = 128 \* 1024\b/);
   assert.match(updaterKt, /cleanupUpdatesDir/);
 
   const mainKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/MainActivity.kt");
