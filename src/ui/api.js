@@ -2787,7 +2787,8 @@ export function createUiRouter({
         ? resolveUiAuth(req, url, { allowWsTicket: allowProxyTicket, allowMediaTicket: allowProxyMediaTicket })
         : null;
       const isConnectionInfoProxy = /^\/api\/peers\/[^/]+\/ui\/connection-info\/?$/.test(pathname) ||
-        (pathname === "/api/ui/connection-info" && isPeerUiPath);
+        /^\/api\/peers\/[^/]+\/ui\/direct-session\/?$/.test(pathname) ||
+        ((pathname === "/api/ui/connection-info" || pathname === "/api/ui/direct-session") && isPeerUiPath);
       if (isConnectionInfoProxy && (internalP2pAuth || !proxyAuth?.authenticated || proxyAuth.session?.kind === "peer")) {
         sendJson(res, 403, { ok: false, code: "OWNER_REQUIRED", error: "Owner authorization required." }, SECURITY_HEADERS);
         return true;
@@ -7544,23 +7545,27 @@ export function createUiRouter({
         sendJson(res, 403, { ok: false, code: peerContext ? "OWNER_DEVICE_NOT_CONFIRMED" : "OWNER_REQUIRED", error: "Owner authorization required." }, SECURITY_HEADERS);
         return true;
       }
+      const ownEndpoints = peerStore?.getSelfEndpoints?.()?.endpoints || {};
+      const publicUrlCandidate = String(config.state.publicMcpUrl || ownEndpoints.publicHttpUrl || "").trim();
+      let cleanPublicUrl = "";
+      try {
+        const parsedPub = new URL(publicUrlCandidate);
+        if ((parsedPub.protocol === "https:" || parsedPub.protocol === "http:") && !parsedPub.username && !parsedPub.password) {
+          cleanPublicUrl = parsedPub.origin;
+        }
+      } catch {}
+      const lanCandidates = [];
+      for (const addr of [...(ownEndpoints.lanAddresses || []), ...(ownEndpoints.ipv6Addresses || [])]) {
+        try {
+          const parsedLan = new URL(`http://${addr}`);
+          if (!parsedLan.username && !parsedLan.password && !lanCandidates.includes(parsedLan.origin)) {
+            lanCandidates.push(parsedLan.origin);
+          }
+        } catch {}
+      }
       let origin = "";
       if (trustedForward) {
-        const ownEndpoints = peerStore?.getSelfEndpoints?.()?.endpoints || {};
-        const publicUrl = String(config.state.publicMcpUrl || ownEndpoints.publicHttpUrl || "").trim();
-        try {
-          const parsedOrigin = new URL(publicUrl);
-          if ((parsedOrigin.protocol === "https:" || parsedOrigin.protocol === "http:") && !parsedOrigin.username && !parsedOrigin.password) origin = parsedOrigin.origin;
-        } catch {}
-        if (!origin) {
-          const lanAddress = [...(ownEndpoints.lanAddresses || []), ...(ownEndpoints.ipv6Addresses || [])][0];
-          if (lanAddress) {
-            try {
-              const parsedOrigin = new URL(`http://${lanAddress}`);
-              if (!parsedOrigin.username && !parsedOrigin.password) origin = parsedOrigin.origin;
-            } catch {}
-          }
-        }
+        origin = cleanPublicUrl || lanCandidates[0] || "";
       } else {
         origin = auth.publicOrigin(req).replace(/\/+$/, "");
       }
@@ -7569,10 +7574,90 @@ export function createUiRouter({
       const url = !base || config.state.connectionMode === "local" || !secretKey
         ? base
         : `${base}?secret-key=${encodeURIComponent(secretKey)}`;
-      sendJson(res, 200, { ok: true, deviceId: String(config.state.deviceId || ""), url, secretKey }, {
-        ...SECURITY_HEADERS,
-        "Cache-Control": "no-store",
-      });
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          deviceId: String(config.state.deviceId || ""),
+          url,
+          secretKey,
+          publicUrl: cleanPublicUrl,
+          lanCandidates,
+        },
+        {
+          ...SECURITY_HEADERS,
+          "Cache-Control": "no-store",
+        }
+      );
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/direct-session") {
+      const trustedPeer = peerContext?.localRecord;
+      const trustedForward = Boolean(
+        peerContext &&
+          trustedPeer &&
+          peerContext.permission === "readwrite" &&
+          trustedPeer.contactType === "device" &&
+          trustedPeer.permission === "full" &&
+          trustedPeer.peerTokenHash &&
+          trustedPeer.ownerAccessBinding === trustedPeer.peerTokenHash
+      );
+      if ((!isOwner && !trustedForward) || internalP2pAuth) {
+        sendJson(
+          res,
+          403,
+          {
+            ok: false,
+            code: peerContext ? "OWNER_DEVICE_NOT_CONFIRMED" : "OWNER_REQUIRED",
+            error: "Owner authorization required.",
+          },
+          SECURITY_HEADERS
+        );
+        return true;
+      }
+      const issued = signUiSession({ nowMs: currentNowMs() });
+      const ownEndpoints = peerStore?.getSelfEndpoints?.()?.endpoints || {};
+      const publicUrlCandidate = String(config.state.publicMcpUrl || ownEndpoints.publicHttpUrl || "").trim();
+      let cleanPublicUrl = "";
+      try {
+        const parsedPub = new URL(publicUrlCandidate);
+        if ((parsedPub.protocol === "https:" || parsedPub.protocol === "http:") && !parsedPub.username && !parsedPub.password) {
+          cleanPublicUrl = parsedPub.origin;
+        }
+      } catch {}
+      const lanCandidates = [];
+      for (const addr of [...(ownEndpoints.lanAddresses || []), ...(ownEndpoints.ipv6Addresses || [])]) {
+        try {
+          const parsedLan = new URL(`http://${addr}`);
+          if (!parsedLan.username && !parsedLan.password && !lanCandidates.includes(parsedLan.origin)) {
+            lanCandidates.push(parsedLan.origin);
+          }
+        } catch {}
+      }
+      const fallbackOrigin = auth.publicOrigin(req).replace(/\/+$/, "");
+      const origin = cleanPublicUrl || lanCandidates[0] || fallbackOrigin;
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          deviceId: String(config.state.deviceId || ""),
+          alias: String(config.state.serverName || os.hostname() || "LocalMCP"),
+          hostname: os.hostname(),
+          platform: process.platform,
+          token: issued?.token || "",
+          expiresAt: issued?.expiresAt || 0,
+          origin,
+          publicUrl: cleanPublicUrl,
+          lanCandidates,
+        },
+        {
+          ...SECURITY_HEADERS,
+          "Cache-Control": "no-store",
+        }
+      );
       return true;
     }
 

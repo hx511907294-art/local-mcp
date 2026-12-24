@@ -90,6 +90,7 @@ import {
   syncMobileTheme,
   triggerMobileHapticTick,
   upsertLocalNodeDeviceRecord,
+  upsertStandbyMobileDevice,
   writeMobileClipboardText,
 } from "/assets/mobile-bridge.js";
 
@@ -236,8 +237,10 @@ import {
   collectEndpointOriginCandidates,
   fetchWithOriginFallback,
   parseMobileConnectInput,
+  probeBestDeviceClientLatency,
   probeBestMobileOrigin,
   probeMatchingMobileOrigin,
+  probeOriginWithLatency,
 } from "/assets/mobile-connect-helpers.js";
 import {
   createMobileNotificationGate,
@@ -1645,6 +1648,12 @@ const state = {
     return "";
   })(),
   meParentView: "",
+  meReleaseNotesExpanded: false,
+  deviceClientProbeById: new Map(),
+  probingDeviceId: "",
+  webFailoverOrigin: "",
+  webFailoverToken: "",
+  webFailoverDeviceId: "",
   tempFiles: {
     list: [],
     loading: false,
@@ -6154,12 +6163,276 @@ function getTargetAllowedEngines() {
   return allowed.map((x) => String(x || "").trim().toLowerCase()).filter(Boolean);
 }
 
+const WEB_STANDBY_DEVICES_KEY = "localmcp.standbyDevices.v1";
+const failoverSyncAtByDevice = new Map();
+let lastAllDevicesClientProbeAt = 0;
+let failoverInFlight = false;
+let lastFailoverAttemptAt = 0;
+
+function readWebStandbyDevices() {
+  try {
+    const raw = localStorage.getItem(WEB_STANDBY_DEVICES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((d) => d && typeof d === "object" && d.deviceId)
+      .map((d) => ({
+        deviceId: String(d.deviceId || "").trim(),
+        alias: String(d.alias || d.deviceId || "").trim(),
+        platform: String(d.platform || "").trim(),
+        origin: String(d.origin || "").trim().replace(/\/+$/, ""),
+        publicUrl: String(d.publicUrl || "").trim().replace(/\/+$/, ""),
+        lanCandidates: Array.isArray(d.lanCandidates) ? d.lanCandidates : [],
+        backupOrigins: Array.isArray(d.backupOrigins) ? d.backupOrigins : [],
+        token: String(d.token || "").trim(),
+        expiresAt: Number(d.expiresAt || 0),
+        updatedAt: Number(d.updatedAt || 0),
+        savedMobile: false,
+        standbyWeb: true,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function upsertWebStandbyDevice(record) {
+  if (!record || typeof record !== "object" || !record.deviceId) return false;
+  try {
+    const cleanId = String(record.deviceId || "").trim();
+    if (!cleanId) return false;
+    const list = readWebStandbyDevices().filter((d) => d.deviceId !== cleanId);
+    list.unshift({
+      deviceId: cleanId,
+      alias: String(record.alias || cleanId).trim(),
+      platform: String(record.platform || "").trim(),
+      origin: String(record.origin || "").trim().replace(/\/+$/, ""),
+      publicUrl: String(record.publicUrl || "").trim().replace(/\/+$/, ""),
+      lanCandidates: Array.isArray(record.lanCandidates) ? record.lanCandidates : [],
+      backupOrigins: Array.isArray(record.backupOrigins) ? record.backupOrigins : [],
+      token: String(record.token || "").trim(),
+      expiresAt: Number(record.expiresAt || 0),
+      updatedAt: Date.now(),
+    });
+    localStorage.setItem(WEB_STANDBY_DEVICES_KEY, JSON.stringify(list.slice(0, 20)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function collectDeviceOriginCandidates(dev) {
+  if (!dev || typeof dev !== "object") return [];
+  const ep = dev.endpoints && typeof dev.endpoints === "object" ? dev.endpoints : {};
+  const lanUrls = [];
+  for (const raw of Array.isArray(dev.lanCandidates) ? dev.lanCandidates : []) {
+    lanUrls.push(raw);
+  }
+  for (const addr of Array.isArray(ep.lanAddresses) ? ep.lanAddresses : []) {
+    const clean = String(addr || "").trim();
+    if (clean) lanUrls.push(/^https?:\/\//i.test(clean) ? clean : `http://${clean}`);
+  }
+  for (const addr6 of Array.isArray(ep.ipv6Addresses) ? ep.ipv6Addresses : []) {
+    const clean = String(addr6 || "").trim();
+    if (clean) lanUrls.push(/^https?:\/\//i.test(clean) ? clean : `http://${clean}`);
+  }
+  return collectEndpointOriginCandidates({
+    lanCandidates: lanUrls,
+    primaryOrigin: dev.origin || "",
+    publicUrl: dev.publicUrl || dev.tunnelUrl || ep.publicHttpUrl || "",
+    backupOrigins: Array.isArray(dev.backupOrigins) ? dev.backupOrigins : [],
+  });
+}
+
+async function probeSingleDeviceClientLatency(devOrId, { force = false } = {}) {
+  const dev =
+    devOrId && typeof devOrId === "object"
+      ? devOrId
+      : getDeviceSwitcherDevices().find((d) => d.deviceId === devOrId || d.savedDeviceId === devOrId) || null;
+  if (!dev) return null;
+  const devId = String(dev.deviceId || dev.savedDeviceId || "").trim();
+  if (!devId) return null;
+  const prev = state.deviceClientProbeById.get(devId);
+  if (!force && prev && Date.now() - Number(prev.probedAt || 0) < 12_000) {
+    return prev;
+  }
+  const candidates = collectDeviceOriginCandidates(dev);
+  if (candidates.length === 0) return null;
+  const res = await probeBestDeviceClientLatency(candidates, dev.deviceId || devId, 1500);
+  state.deviceClientProbeById.set(devId, res);
+  if (state.mobileTab === "connect") {
+    patchSessionListOnly({ force: true });
+  }
+  return res;
+}
+
+async function probeAllDevicesClientLatency({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && now - lastAllDevicesClientProbeAt < 12_000) return;
+  lastAllDevicesClientProbeAt = now;
+  const devices = getDeviceSwitcherDevices().filter((d) => d && !d.isSelf);
+  await Promise.all(devices.map((d) => probeSingleDeviceClientLatency(d, { force })));
+}
+
+async function syncOwnPeersForFailover(devices) {
+  if (!Array.isArray(devices) || devices.length === 0 || !state.authenticated) return;
+  const isAndroid = isEmbeddedAndroidShell();
+  const now = Date.now();
+  const ownPeers = devices.filter(
+    (d) =>
+      d &&
+      !d.isSelf &&
+      d.contactType !== "contact" &&
+      (d.online || d.status === "online") &&
+      d.permission !== "readonly" &&
+      d.deviceId
+  );
+  for (const peer of ownPeers) {
+    const pid = String(peer.deviceId || "").trim();
+    const lastSync = Number(failoverSyncAtByDevice.get(pid) || 0);
+    if (now - lastSync < 20 * 60 * 1000) continue;
+    failoverSyncAtByDevice.set(pid, now);
+    try {
+      let res = await unifiedFetch(`/api/peers/${encodeURIComponent(pid)}/ui/direct-session`, {
+        method: "POST",
+        headers: { Accept: "application/json" },
+      });
+      let data = await res.json().catch(() => null);
+      if (res.status === 404) {
+        const infoRes = await unifiedFetch(`/api/peers/${encodeURIComponent(pid)}/ui/connection-info`, {
+          method: "GET",
+          headers: { Accept: "application/json" },
+        });
+        const infoData = await infoRes.json().catch(() => null);
+        if (infoRes.ok && infoData?.ok && infoData.secretKey) {
+          const fallbackOrigin = String(infoData.publicUrl || (infoData.lanCandidates || [])[0] || "").trim().replace(/\/+$/, "");
+          if (fallbackOrigin) {
+            const loginRes = await fetch(`${fallbackOrigin}/api/ui/login`, {
+              method: "POST",
+              credentials: "omit",
+              headers: { "Content-Type": "application/json", "X-LocalMCP-Client": "mobile-app" },
+              body: JSON.stringify({ key: infoData.secretKey }),
+            }).catch(() => null);
+            const loginData = loginRes ? await loginRes.json().catch(() => null) : null;
+            if (loginRes?.ok && loginData?.ok && loginData.token) {
+              data = {
+                ok: true,
+                deviceId: pid,
+                alias: peer.alias || peer.hostname || pid,
+                platform: peer.platform || "",
+                token: loginData.token,
+                expiresAt: loginData.expiresAt || 0,
+                origin: fallbackOrigin,
+                publicUrl: infoData.publicUrl || "",
+                lanCandidates: infoData.lanCandidates || [],
+              };
+            }
+          }
+        }
+      }
+      if (!data?.ok || !data.token || !data.origin) continue;
+      const record = {
+        deviceId: pid,
+        alias: data.alias || peer.alias || peer.hostname || pid,
+        platform: data.platform || peer.platform || "",
+        origin: data.origin,
+        publicUrl: data.publicUrl || "",
+        lanCandidates: Array.isArray(data.lanCandidates) ? data.lanCandidates : [],
+        backupOrigins: [],
+        token: data.token,
+        expiresAt: Number(data.expiresAt || 0),
+        lastWorkingOrigin: data.origin,
+      };
+      if (isAndroid) {
+        upsertStandbyMobileDevice(record);
+      } else {
+        upsertWebStandbyDevice(record);
+      }
+    } catch {}
+  }
+}
+
+async function tryFailoverToOnlineDevice({ reason = "host_offline", preferredDeviceId = "" } = {}) {
+  if (IS_DESKTOP_EMBED_SHELL || state.hostUpdateFlow?.active || failoverInFlight) return false;
+  const now = Date.now();
+  if (!preferredDeviceId && now - lastFailoverAttemptAt < 8_000) return false;
+  lastFailoverAttemptAt = now;
+  failoverInFlight = true;
+  try {
+    const isAndroid = isEmbeddedAndroidShell();
+    const currentOrigin = resolveApiOrigin();
+    const currentHostId = String(state.hostDeviceId || state.deviceId || "").trim();
+    const pool = isAndroid ? listSavedMobileDevices() : readWebStandbyDevices();
+    const cleanPref = String(preferredDeviceId || "").trim();
+    const candidates = pool.filter((d) => {
+      if (!d || !d.deviceId) return false;
+      if (cleanPref) return d.deviceId === cleanPref;
+      if (d.deviceId === currentHostId) return false;
+      if (!d.token && !d.peerToken) return false;
+      return collectDeviceOriginCandidates(d).length > 0;
+    });
+    if (candidates.length === 0) return false;
+
+    const probed = await Promise.all(
+      candidates.map(async (dev) => {
+        const origins = collectDeviceOriginCandidates(dev).filter((o) => {
+          if (typeof window !== "undefined" && window.location?.protocol === "https:" && o.startsWith("http://") && !isAndroid) {
+            return false;
+          }
+          return o !== currentOrigin;
+        });
+        if (origins.length === 0) return null;
+        const best = await probeBestDeviceClientLatency(origins, dev.deviceId, 1600);
+        if (!best.ok || !best.origin) return null;
+        return { dev, best };
+      })
+    );
+    const reachable = probed.filter(Boolean).sort((a, b) => a.best.rttMs - b.best.rttMs);
+    if (reachable.length === 0) return false;
+    const chosen = reachable[0];
+    const targetDev = chosen.dev;
+    const targetOrigin = chosen.best.origin;
+    const displayName = formatCleanDeviceName(targetDev.alias || targetDev.deviceId, targetDev.deviceId);
+    const rCopy = roomCopy();
+
+    if (isAndroid) {
+      if (!selectMobileDeviceEndpoint(targetDev.deviceId, targetOrigin)) return false;
+      mobileActiveOriginOverride = { deviceId: targetDev.deviceId, origin: targetOrigin };
+      bootedMobileOrigin = targetOrigin;
+      await resetWorkbenchForNativeOriginSwitch(targetDev.deviceId);
+      pushToast((rCopy.failoverSwitchedToast || "Host offline, switched to {name}").replace("{name}", displayName));
+      return true;
+    }
+
+    state.webFailoverOrigin = targetOrigin;
+    state.webFailoverToken = String(targetDev.token || "");
+    state.webFailoverDeviceId = targetDev.deviceId;
+    state.hostDeviceId = targetDev.deviceId;
+    state.activeDeviceId = targetDev.deviceId;
+    state.deviceFilters = [];
+    closeActiveSocketsOnly();
+    const ok = await loadCockpitData({ initial: true, targetId: state.selectedId });
+    if (ok) {
+      startLiveTransport();
+      patchShellRegionsAfterSWR({ syncHeaderMeta: true, timelineChanged: Boolean(state.activeDetail), forceList: true });
+      pushToast((rCopy.failoverSwitchedToast || "Host offline, switched to {name}").replace("{name}", displayName));
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    failoverInFlight = false;
+  }
+}
+
 function getDeviceSwitcherDevices() {
   const isAndroid = isEmbeddedAndroidShell();
   const activeMobile = isAndroid ? readActiveMobileDevice() : null;
+  const savedDevices = isAndroid ? listSavedMobileDevices() : readWebStandbyDevices();
   return buildOwnDeviceList({
     isAndroid,
-    savedDevices: isAndroid ? listSavedMobileDevices() : [],
+    savedDevices,
     peerDevices: state.peersDevices || [],
     activeDeviceId: state.activeDeviceId || activeMobile?.deviceId || state.hostDeviceId || state.deviceId || "",
     activeOrigin: isAndroid ? getMobileApiBaseUrl() || activeMobile?.origin || "" : resolveApiOrigin(),
@@ -6317,7 +6590,7 @@ function resolveApiUrl(pathOrUrl) {
   const raw = String(pathOrUrl || "").trim();
   if (!raw) return raw;
   if (/^https?:\/\//i.test(raw)) return raw;
-  const baseUrl = getMobileApiBaseUrl();
+  const baseUrl = getMobileApiBaseUrl() || (!IS_DESKTOP_EMBED_SHELL ? String(state.webFailoverOrigin || "").trim().replace(/\/+$/, "") : "");
   if (!baseUrl) return raw;
   if (raw.startsWith("/api/") || raw === "/api") {
     return `${baseUrl}${raw}`;
@@ -6328,11 +6601,14 @@ function resolveApiUrl(pathOrUrl) {
 function resolveApiOrigin() {
   const baseUrl = getMobileApiBaseUrl();
   if (baseUrl) return baseUrl;
+  if (!IS_DESKTOP_EMBED_SHELL && state.webFailoverOrigin) {
+    return String(state.webFailoverOrigin).trim().replace(/\/+$/, "");
+  }
   return typeof window !== "undefined" ? window.location?.origin || "" : "";
 }
 
 function resolveApiHostname() {
-  const baseUrl = getMobileApiBaseUrl();
+  const baseUrl = getMobileApiBaseUrl() || (!IS_DESKTOP_EMBED_SHELL ? state.webFailoverOrigin : "");
   if (baseUrl) {
     try {
       return new URL(baseUrl).hostname || "";
@@ -6373,6 +6649,9 @@ function buildUnifiedRequestHeaders(extraHeaders = {}, { includeJsonContentType 
       out.Authorization = `Bearer ${token}`;
       seen.add("authorization");
     }
+  } else if (!IS_DESKTOP_EMBED_SHELL && state.webFailoverOrigin && state.webFailoverToken && !seen.has("authorization")) {
+    out.Authorization = `Bearer ${state.webFailoverToken}`;
+    seen.add("authorization");
   }
   return out;
 }
@@ -6725,7 +7004,12 @@ async function unifiedFetch(pathOrUrl, options = {}) {
 
     const targetUrl = resolveApiUrl(pathOrUrl);
     const apiOrigin = resolveApiOrigin();
-    const isCrossOriginMobile = Boolean(getMobileApiBaseUrl() && apiOrigin && pageOrigin && apiOrigin !== pageOrigin);
+    const isCrossOriginMobile = Boolean(
+      (getMobileApiBaseUrl() || (!IS_DESKTOP_EMBED_SHELL && state.webFailoverOrigin)) &&
+      apiOrigin &&
+      pageOrigin &&
+      apiOrigin !== pageOrigin
+    );
     const credentials = restOptions.credentials ?? (isCrossOriginMobile ? "omit" : "same-origin");
     const headers = buildUnifiedRequestHeaders(restOptions.headers, { includeJsonContentType });
 
@@ -8946,20 +9230,36 @@ function renderMobileMoreUpdateItemsMarkup({ variant = "popover" } = {}) {
             classPrefix: "rn",
           })
         : "";
+    const androidExpanded = Boolean(state.meReleaseNotesExpanded);
     const notesMarkup =
       summary || notesBodyHtml || releasePage
         ? `<div class="me-release-box">
-            <div class="me-release-head">
-              <span class="me-release-kicker">${esc(rCopy.meWhatsNewTag || "What's New")}</span>
-              ${verLabel ? `<span class="me-release-ver">${esc(verLabel)}</span>` : ""}
+            <button
+              type="button"
+              class="me-release-toggle"
+              data-action="toggle-release-notes"
+              data-release-notes-toggle="true"
+              aria-expanded="${androidExpanded ? "true" : "false"}"
+            >
+              <span class="me-release-toggle-left">
+                <span class="me-release-kicker">${esc(rCopy.meWhatsNewTag || "What's New")}</span>
+                ${verLabel ? `<span class="me-release-ver">${esc(verLabel)}</span>` : ""}
+                ${!androidExpanded && summary ? `<span class="me-release-preview">${esc(summary)}</span>` : ""}
+              </span>
+              <span class="me-release-toggle-right">
+                <span class="me-release-action-label">${esc(androidExpanded ? rCopy.releaseNotesCollapse || "Collapse" : rCopy.releaseNotesExpand || "Expand")}</span>
+                <span class="me-release-chev${androidExpanded ? " is-expanded" : ""}" aria-hidden="true">${ICONS.chevronDown || ICONS.chevronRight || ""}</span>
+              </span>
+            </button>
+            <div class="me-release-body" data-release-notes-body="true"${androidExpanded ? "" : " hidden"}>
+              ${summary ? `<p class="me-release-summary">${esc(summary)}</p>` : ""}
+              ${notesBodyHtml ? `<div class="me-release-scroll" data-release-notes-scroll="true">${notesBodyHtml}</div>` : ""}
+              ${
+                releasePage
+                  ? `<a class="me-release-link" href="${esc(releasePage)}" target="_blank" rel="noopener noreferrer">${esc(rCopy.meFullChangelogBtn || "Full Changelog")}</a>`
+                  : ""
+              }
             </div>
-            ${summary ? `<p class="me-release-summary">${esc(summary)}</p>` : ""}
-            ${notesBodyHtml ? `<div class="me-release-scroll" data-release-notes-scroll="true">${notesBodyHtml}</div>` : ""}
-            ${
-              releasePage
-                ? `<a class="me-release-link" href="${esc(releasePage)}" target="_blank" rel="noopener noreferrer">${esc(rCopy.meFullChangelogBtn || "Full Changelog")}</a>`
-                : ""
-            }
           </div>`
         : "";
     return `
@@ -11799,6 +12099,9 @@ async function bootstrap() {
       });
       schedulePersistBootSnapshot({ immediate: true });
     } else {
+      if (!IS_DESKTOP_EMBED_SHELL && !state.hostUpdateFlow?.active) {
+        void tryFailoverToOnlineDevice({ reason: "boot_offline" });
+      }
       patchSessionListOnly({ force: true });
       patchLoadingBarsOnly();
     }
@@ -19377,6 +19680,9 @@ function scheduleLiveReconnect() {
     delay = Math.max(delay, isAndroidKeepAliveActive() ? 3_000 : 30_000);
   }
   liveReconnectAttempts += 1;
+  if (liveReconnectAttempts >= 3 && !state.hostUpdateFlow?.active) {
+    void tryFailoverToOnlineDevice({ reason: "transport_offline" });
+  }
   liveReconnectTimer = setTimeout(() => {
     liveReconnectTimer = null;
     if (!state.authenticated) return;
@@ -22155,6 +22461,9 @@ function renderSessionListMarkup() {
         deviceNoteDraft: state.connectDeviceNoteDraft,
         deviceMetaSaving: Boolean(state.connectDeviceMetaSaving),
         deviceMetaOverrides: state.connectDeviceMetaOverrides || {},
+        deviceClientProbes: state.deviceClientProbeById,
+        activeHostRttMs: state.netStats?.lastRttMs ?? null,
+        probingDeviceId: state.probingDeviceId || "",
         lanPeers: state.connectLanPeers || [],
         addOpen: Boolean(state.connectAddOpen),
         manualOpen: Boolean(state.connectManualOpen),
@@ -22226,6 +22535,7 @@ function renderSessionListMarkup() {
         mobileNotifMode: normalizeMobileNotifMode(state.mobileNotifMode),
         meSubView: state.meSubView || "",
         meParentView: state.meParentView || "",
+        releaseNotesExpanded: Boolean(state.meReleaseNotesExpanded),
         devicesCount: Math.max(1, (state.peersDevices || []).length),
         pendingQuestionCount: state.pendingQuestionCount || 0,
         updateStatus: state.updateStatus || null,
@@ -30881,6 +31191,9 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
     if (hadRemoteOwnPeers && state.authenticated && typeof refreshAggregatedPeerSessions === "function") {
       void refreshAggregatedPeerSessions({ background: true, patchAfter: !state.booting });
     }
+    if (hadRemoteOwnPeers && state.authenticated) {
+      void syncOwnPeersForFailover(norm.devices);
+    }
     schedulePersistBootSnapshot();
     return true;
   } catch {
@@ -31343,6 +31656,16 @@ async function switchActiveDevice(nextDeviceId, { preserveTab = false } = {}) {
 
   if (prevDevId && prevDevId !== cleanId) {
     abortAttachmentUploads();
+  }
+  if (!isEmbeddedAndroidShell() && !IS_DESKTOP_EMBED_SHELL && cleanId !== hostId) {
+    const hostOffline = state.transportState === "reconnecting" || state.netStats.online === false;
+    if (hostOffline) {
+      const switched = await tryFailoverToOnlineDevice({
+        reason: "manual_switch_offline",
+        preferredDeviceId: cleanId,
+      });
+      if (switched) return;
+    }
   }
   state.activeDeviceId = cleanId;
   state.deviceFilters = cleanId === hostId ? [] : [cleanId];
@@ -34812,6 +35135,9 @@ document.addEventListener("click", async (e) => {
     }
     syncConnectLanDiscoveryLifecycle();
     render();
+    if (nextTab === "connect") {
+      void probeAllDevicesClientLatency({ force: false });
+    }
     if (rawTab === "automation") {
       void refreshPendingQuestions({ silent: true });
       void loadAllRoomTriggersForAutomation();
@@ -35154,6 +35480,7 @@ document.addEventListener("click", async (e) => {
     state.connectDeviceNameDraft = formatCleanDeviceName(rawName, devId);
     state.connectDeviceNoteDraft = rawNote.trim();
     patchSessionListOnly({ force: true });
+    void probeSingleDeviceClientLatency(dev || devId);
     return;
   }
 
@@ -36391,6 +36718,16 @@ document.addEventListener("click", async (e) => {
     } else if (nativeAppUpdateState) {
       nativeAppUpdateState = { ...nativeAppUpdateState, dismissed: true };
       patchMobileAppUpdateSlot();
+    }
+    return;
+  }
+
+  if (action === "toggle-release-notes") {
+    state.meReleaseNotesExpanded = !state.meReleaseNotesExpanded;
+    if (isEmbeddedAndroidShell()) {
+      patchMobileAppUpdateSlot();
+    } else {
+      patchSessionListOnly({ force: true });
     }
     return;
   }
@@ -37745,6 +38082,33 @@ document.addEventListener("click", async (e) => {
     const devId = actionEl.dataset.deviceId || "";
     const perm = actionEl.dataset.perm === "readonly" ? "readonly" : "full";
     if (devId) await updateWebPeer(devId, { permission: perm });
+    return;
+  }
+
+  if (action === "peer-toggle-permission") {
+    const devId = String(actionEl.dataset.deviceId || "").trim();
+    const nextPerm = String(actionEl.dataset.permission || "").trim();
+    if (devId && (nextPerm === "full" || nextPerm === "readonly")) {
+      await updateWebPeer(devId, { permission: nextPerm });
+    }
+    return;
+  }
+
+  if (action === "connect-probe-device") {
+    const devId = String(actionEl.dataset.deviceId || "").trim();
+    if (!devId || state.probingDeviceId) return;
+    state.probingDeviceId = devId;
+    patchSessionListOnly({ force: true });
+    try {
+      await probeSingleDeviceClientLatency(devId, { force: true });
+      if (devId !== hostUiDeviceId()) {
+        await unifiedFetch(`/api/peers/${encodeURIComponent(devId)}/ping`, { method: "POST" }).catch(() => {});
+        await refreshWebPeers({ silent: true, renderAfter: false }).catch(() => {});
+      }
+    } finally {
+      state.probingDeviceId = "";
+      patchSessionListOnly({ force: true });
+    }
     return;
   }
 

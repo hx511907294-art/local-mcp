@@ -68,6 +68,9 @@ const CopySecurityModal = lazy(() =>
 const PeerManagerModal = lazy(() =>
   import("./PeerManagerModal.jsx").then((m) => ({ default: m.PeerManagerModal }))
 );
+const DeviceDetailModal = lazy(() =>
+  import("./DeviceDetailModal.jsx").then((m) => ({ default: m.DeviceDetailModal }))
+);
 const GroupMeshModal = lazy(() =>
   import("./GroupMeshModal.jsx").then((m) => ({ default: m.GroupMeshModal }))
 );
@@ -2365,6 +2368,8 @@ export default function App() {
   const [copySecurityOpen, setCopySecurityOpen] = useState(false);
   const [sessionCopyAcked, setSessionCopyAcked] = useState(false);
   const [peerModalOpen, setPeerModalOpen] = useState(false);
+  const [detailDeviceId, setDetailDeviceId] = useState("");
+  const [releaseNotesExpanded, setReleaseNotesExpanded] = useState(false);
   const [peerTelemetryOpen, setPeerTelemetryOpen] = useState(false);
   const [peerTelemetryTargetId, setPeerTelemetryTargetId] = useState("");
   const [peerTriggerRect, setPeerTriggerRect] = useState(null);
@@ -6819,7 +6824,7 @@ export default function App() {
                                         onMouseLeave={!isSelf ? scheduleClosePeerTelemetry : undefined}
                                         onClick={() => {
                                           setPeerTelemetryOpen(false);
-                                          setPeerModalOpen(true);
+                                          setDetailDeviceId(devId);
                                         }}
                                         className="flex w-full cursor-pointer flex-col gap-1 rounded-[2px] border border-border bg-card/75 px-2.5 py-2 text-left transition-colors hover:border-foreground/30 hover:bg-muted/50"
                                       >
@@ -9713,23 +9718,57 @@ export default function App() {
                         (localizedNotes.length > 0 ||
                           localizedUpdateHighlights.length > 0 ||
                           pickTechnicalDetails(state.updateInfo).length > 0) && (
-                          <div className="py-3" data-update-release-notes>
+                          <div className="py-2" data-update-release-notes>
                             <div className="border-l-2 border-[var(--hg-accent)] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
-                              <div className="mb-1.5 flex items-start justify-between gap-2 font-mono text-[13px] text-foreground/85">
-                                <span className="min-w-0 break-words leading-snug">
-                                  v
-                                  {state.updateInfo?.hasUpdate
-                                    ? state.updateInfo.latestVersion
-                                    : state.updateInfo?.currentVersion || state.version}
-                                  {localizedUpdateSummary ? ` · ${localizedUpdateSummary}` : ""}
-                                </span>
+                              <div className="flex items-center justify-between gap-2 font-mono text-[13px] text-foreground/85">
+                                <button
+                                  type="button"
+                                  data-release-notes-toggle="true"
+                                  aria-expanded={releaseNotesExpanded ? "true" : "false"}
+                                  onClick={() => setReleaseNotesExpanded((v) => !v)}
+                                  className="flex min-h-[36px] min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-[2px] py-1 pr-1 text-left transition-colors hover:text-foreground"
+                                >
+                                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                                    <span className="shrink-0 font-sans text-[13px] font-semibold text-foreground">
+                                      {dCopy.peers?.releaseNotesTitle || "版本说明"}
+                                    </span>
+                                    <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
+                                      v
+                                      {state.updateInfo?.hasUpdate
+                                        ? state.updateInfo.latestVersion
+                                        : state.updateInfo?.currentVersion || state.version}
+                                    </span>
+                                    {!releaseNotesExpanded && localizedUpdateSummary && (
+                                      <span className="min-w-0 truncate font-sans text-[13px] text-muted-foreground">
+                                        {localizedUpdateSummary}
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="inline-flex shrink-0 items-center gap-1 font-sans text-[13px] text-muted-foreground">
+                                    <span>
+                                      {releaseNotesExpanded
+                                        ? dCopy.peers?.releaseNotesCollapse || "收起"
+                                        : dCopy.peers?.releaseNotesExpand || "展开"}
+                                    </span>
+                                    <ChevronDown
+                                      size={ICON_SIZE.sm}
+                                      strokeWidth={ICON_STROKE}
+                                      className={cn(
+                                        ICON_CLS.sm,
+                                        "transition-transform duration-150",
+                                        releaseNotesExpanded && "rotate-180"
+                                      )}
+                                    />
+                                  </span>
+                                </button>
                                 {(state.updateInfo?.releasePage || state.updateInfo?.releaseUrl) && (
                                   <button
                                     type="button"
                                     aria-label="Release Notes"
                                     title={state.updateInfo?.releasePage || state.updateInfo?.releaseUrl}
-                                    className="inline-flex shrink-0 cursor-pointer items-center text-[13px] text-muted-foreground transition-colors hover:text-foreground"
-                                    onClick={() => {
+                                    className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-[13px] text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
                                       const targetUrl =
                                         state.updateInfo?.releasePage || state.updateInfo?.releaseUrl || "";
                                       if (targetUrl) {
@@ -9741,90 +9780,102 @@ export default function App() {
                                   </button>
                                 )}
                               </div>
-                              <div
-                                className="flex max-h-[300px] flex-col gap-1.5 overflow-y-auto pr-1.5 text-[13px] leading-relaxed"
-                                data-release-notes-scroll="true"
-                              >
-                                {parseReleaseNotesBlocks(
-                                  localizedNotes.length > 0 ? localizedNotes : localizedUpdateHighlights,
-                                  {
-                                    technicalDetails: pickTechnicalDetails(state.updateInfo),
-                                    technicalSummary: getTechnicalDetailsLabel(resolvedLang),
-                                  }
-                                ).map((block, bIdx) => {
-                                  const renderInline = (txt) =>
-                                    parseInlineTokens(txt).map((tok, tIdx) => {
-                                      if (tok.type === "bold") {
-                                        return <strong key={tIdx} className="font-semibold text-foreground">{tok.text}</strong>;
+                              {releaseNotesExpanded && (
+                                <div
+                                  data-release-notes-body="true"
+                                  className="mt-2 flex flex-col gap-1.5"
+                                >
+                                  {localizedUpdateSummary && (
+                                    <p className="m-0 text-[13px] font-medium text-foreground/90">
+                                      {localizedUpdateSummary}
+                                    </p>
+                                  )}
+                                  <div
+                                    className="flex max-h-[300px] flex-col gap-1.5 overflow-y-auto pr-1.5 text-[13px] leading-relaxed"
+                                    data-release-notes-scroll="true"
+                                  >
+                                    {parseReleaseNotesBlocks(
+                                      localizedNotes.length > 0 ? localizedNotes : localizedUpdateHighlights,
+                                      {
+                                        technicalDetails: pickTechnicalDetails(state.updateInfo),
+                                        technicalSummary: getTechnicalDetailsLabel(resolvedLang),
                                       }
-                                      if (tok.type === "code") {
+                                    ).map((block, bIdx) => {
+                                      const renderInline = (txt) =>
+                                        parseInlineTokens(txt).map((tok, tIdx) => {
+                                          if (tok.type === "bold") {
+                                            return <strong key={tIdx} className="font-semibold text-foreground">{tok.text}</strong>;
+                                          }
+                                          if (tok.type === "code") {
+                                            return (
+                                              <code
+                                                key={tIdx}
+                                                className="rounded-[2px] bg-muted px-1 py-0.5 font-mono text-[13px] text-foreground"
+                                              >
+                                                {tok.text}
+                                              </code>
+                                            );
+                                          }
+                                          if (tok.type === "link") {
+                                            return (
+                                              <button
+                                                key={tIdx}
+                                                type="button"
+                                                className="cursor-pointer underline decoration-border underline-offset-2 hover:text-foreground"
+                                                onClick={() => {
+                                                  void api.invoke("openExternalUrl", { url: tok.href }).catch(() => {});
+                                                }}
+                                              >
+                                                {tok.text}
+                                              </button>
+                                            );
+                                          }
+                                          return tok.text;
+                                        });
+                                      if (block.type === "heading") {
                                         return (
-                                          <code
-                                            key={tIdx}
-                                            className="rounded-[2px] bg-muted px-1 py-0.5 font-mono text-[13px] text-foreground"
+                                          <div
+                                            key={bIdx}
+                                            className={cn(
+                                              "text-[13px] font-semibold text-foreground",
+                                              block.level <= 4 ? "mt-1" : "mt-0.5 text-foreground/90"
+                                            )}
                                           >
-                                            {tok.text}
-                                          </code>
+                                            {renderInline(block.text)}
+                                          </div>
                                         );
                                       }
-                                      if (tok.type === "link") {
+                                      if (block.type === "paragraph") {
+                                        return <p key={bIdx} className="m-0 break-words">{renderInline(block.text)}</p>;
+                                      }
+                                      if (block.type === "list") {
                                         return (
-                                          <button
-                                            key={tIdx}
-                                            type="button"
-                                            className="cursor-pointer underline decoration-border underline-offset-2 hover:text-foreground"
-                                            onClick={() => {
-                                              void api.invoke("openExternalUrl", { url: tok.href }).catch(() => {});
-                                            }}
-                                          >
-                                            {tok.text}
-                                          </button>
+                                          <ul key={bIdx} className="m-0 flex list-disc flex-col gap-1 pl-4">
+                                            {block.items.map((item, iIdx) => (
+                                              <li key={iIdx} className="break-words">{renderInline(item)}</li>
+                                            ))}
+                                          </ul>
                                         );
                                       }
-                                      return tok.text;
-                                    });
-                                  if (block.type === "heading") {
-                                    return (
-                                      <div
-                                        key={bIdx}
-                                        className={cn(
-                                          "text-[13px] font-semibold text-foreground",
-                                          block.level <= 4 ? "mt-1" : "mt-0.5 text-foreground/90"
-                                        )}
-                                      >
-                                        {renderInline(block.text)}
-                                      </div>
-                                    );
-                                  }
-                                  if (block.type === "paragraph") {
-                                    return <p key={bIdx} className="m-0 break-words">{renderInline(block.text)}</p>;
-                                  }
-                                  if (block.type === "list") {
-                                    return (
-                                      <ul key={bIdx} className="m-0 flex list-disc flex-col gap-1 pl-4">
-                                        {block.items.map((item, iIdx) => (
-                                          <li key={iIdx} className="break-words">{renderInline(item)}</li>
-                                        ))}
-                                      </ul>
-                                    );
-                                  }
-                                  if (block.type === "details") {
-                                    return (
-                                      <details key={bIdx} className="mt-1 border-t border-border pt-1.5">
-                                        <summary className="cursor-pointer select-none font-mono text-[13px] text-muted-foreground hover:text-foreground">
-                                          {block.summary}
-                                        </summary>
-                                        <ul className="m-0 mt-1 flex list-disc flex-col gap-1 pl-4 font-mono text-[13px] text-muted-foreground">
-                                          {block.items.map((item, iIdx) => (
-                                            <li key={iIdx} className="break-words">{renderInline(item)}</li>
-                                          ))}
-                                        </ul>
-                                      </details>
-                                    );
-                                  }
-                                  return null;
-                                })}
-                              </div>
+                                      if (block.type === "details") {
+                                        return (
+                                          <details key={bIdx} className="mt-1 border-t border-border pt-1.5">
+                                            <summary className="cursor-pointer select-none font-mono text-[13px] text-muted-foreground hover:text-foreground">
+                                              {block.summary}
+                                            </summary>
+                                            <ul className="m-0 mt-1 flex list-disc flex-col gap-1 pl-4 font-mono text-[13px] text-muted-foreground">
+                                              {block.items.map((item, iIdx) => (
+                                                <li key={iIdx} className="break-words">{renderInline(item)}</li>
+                                              ))}
+                                            </ul>
+                                          </details>
+                                        );
+                                      }
+                                      return null;
+                                    })}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           </div>
                         )}
@@ -10773,6 +10824,76 @@ export default function App() {
           />
         </Suspense>
       )}
+      {detailDeviceId && (() => {
+        const linkedPeers = Array.isArray(peersState?.peers) ? peersState.peers : [];
+        const selfRaw = peersState?.self || null;
+        const selfId = String(selfRaw?.deviceId || selfRaw?.hubId || "local").trim() || "local";
+        const selfEntry = {
+          ...(selfRaw || {}),
+          deviceId: selfId,
+          alias:
+            state.settings.deviceName ||
+            selfRaw?.displayName ||
+            selfRaw?.hostname ||
+            "LocalMCP",
+          hostname: selfRaw?.hostname || "",
+          platform: selfRaw?.platform || state.platform || "win32",
+          isSelf: true,
+          online: true,
+        };
+        const targetDevice =
+          detailDeviceId === selfId || detailDeviceId === "local"
+            ? selfEntry
+            : linkedPeers.find((p) => p && p.deviceId === detailDeviceId) || null;
+        if (!targetDevice) return null;
+        const localBase = state.settings.port
+          ? `http://127.0.0.1:${state.settings.port}/mcp`
+          : "";
+        const selfUrl =
+          state.connectorUrl ||
+          (state.publicOrigin ? `${state.publicOrigin.replace(/\/+$/, "")}/mcp` : localBase);
+        return (
+          <Suspense fallback={null}>
+            <DeviceDetailModal
+              open={true}
+              device={targetDevice}
+              selfEndpoints={peersState?.self?.endpoints || null}
+              selfConnectionInfo={{
+                url: selfUrl,
+                secretKey: state.settings.secretKey || "",
+              }}
+              dCopy={dCopy}
+              pushToast={pushToast}
+              onClose={() => setDetailDeviceId("")}
+              onSaveSelfMeta={async ({ alias }) => {
+                const ok = await updateSetting({ deviceName: alias });
+                await refreshPeersState();
+                return { ok: ok !== false };
+              }}
+              onUpdatePeer={async (deviceId, patch) => {
+                const res = await api?.invoke("updatePeer", { deviceId, ...(patch || {}) });
+                await refreshPeersState();
+                return res;
+              }}
+              onRemovePeer={async (deviceId) => {
+                const res = await api?.invoke("removePeer", { deviceId });
+                await refreshPeersState();
+                return res;
+              }}
+              onPingPeer={handlePingPeer}
+              onCopyText={async (text) => {
+                await api?.invoke("copyText", { text });
+              }}
+              onFetchPeerConnectionInfo={async (deviceId) => {
+                return await api?.invoke("workbenchApi", {
+                  method: "GET",
+                  pathname: `/api/peers/${encodeURIComponent(deviceId)}/ui/connection-info`,
+                });
+              }}
+            />
+          </Suspense>
+        );
+      })()}
 
       {groupMeshModalOpen && (
         <Suspense fallback={null}>

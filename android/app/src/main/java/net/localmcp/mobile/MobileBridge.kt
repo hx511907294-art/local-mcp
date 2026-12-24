@@ -110,6 +110,18 @@ class MobileBridge(
     }
 
     @JavascriptInterface
+    fun upsertStandbyDevice(recordJson: String): Boolean {
+        return try {
+            val obj = JSONObject(recordJson)
+            val record = DeviceRecord.fromJson(obj) ?: return false
+            deviceStore.upsertDevice(record, setActive = false)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JavascriptInterface
     fun selectDevice(deviceId: String, preferredOrigin: String): Boolean {
         val ok = deviceStore.selectDevice(deviceId, preferredOrigin) != null
         if (ok) host.onActiveDeviceChanged()

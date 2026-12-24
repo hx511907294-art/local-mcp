@@ -340,6 +340,18 @@ export function saveAndConnectMobileDevice(record) {
   }
 }
 
+export function upsertStandbyMobileDevice(record) {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.upsertStandbyDevice !== "function" || !record || typeof record !== "object") {
+    return false;
+  }
+  try {
+    return Boolean(bridge.upsertStandbyDevice(JSON.stringify(record)));
+  } catch {
+    return false;
+  }
+}
+
 export function removeSavedMobileDevice(deviceId) {
   const bridge = getNativeBridge();
   const cleanId = String(deviceId || "").trim();
