@@ -505,6 +505,8 @@ export function renderPortalPageHtml({
         linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
       background-size: 28px 28px;
       -webkit-font-smoothing: antialiased;
+      user-select: none;
+      -webkit-user-select: none;
     }
     .portal-shell {
       min-height: 100dvh;
@@ -729,6 +731,8 @@ export function renderPortalPageHtml({
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      user-select: text;
+      -webkit-user-select: text;
     }
     .id-value-mono {
       font-family: var(--font-mono);
@@ -743,6 +747,7 @@ export function renderPortalPageHtml({
       text-overflow: ellipsis;
       white-space: nowrap;
       user-select: all;
+      -webkit-user-select: all;
     }
     .copy-mini {
       appearance: none;
@@ -756,6 +761,8 @@ export function renderPortalPageHtml({
       padding: 4px 8px;
       cursor: pointer;
       flex-shrink: 0;
+      user-select: none;
+      -webkit-user-select: none;
       transition: border-color 120ms ease;
     }
     .copy-mini:hover { border-color: var(--gold); }

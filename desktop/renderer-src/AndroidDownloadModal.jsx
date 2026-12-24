@@ -59,7 +59,7 @@ export function AndroidDownloadModal({ ui, locale, version, channel, api, onClos
                 </Button>
               ))}
             </div>
-            <span className="truncate font-mono text-[13px] text-muted-foreground" title={active.url}>{new URL(active.url).hostname}</span>
+            <span className="truncate font-mono text-[13px] text-muted-foreground select-text" title={active.url}>{new URL(active.url).hostname}</span>
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-3">

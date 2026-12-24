@@ -216,6 +216,8 @@ body,
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   -webkit-text-size-adjust: 100%;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 * {
@@ -24696,4 +24698,133 @@ html.dark .a2ui-card {
   .bp-sheet {
     max-height: 100dvh;
   }
+}
+
+/* =========================================================================
+   Text Selectability Contract (Static Chrome = none, Content Allowlist = text)
+   ========================================================================= */
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="color"]),
+textarea,
+[contenteditable="true"],
+[contenteditable=""],
+.select-text,
+.turn-user-bubble,
+.turn-user-quote-text,
+.md-prose,
+.md-body,
+.stage-commentary-body,
+.thinking-body,
+.tool-details,
+.assistant-memory-citation pre,
+.turn-failed-reason,
+.timeline-error-text,
+.permission-title,
+.permission-meta,
+.ask-q-prompt,
+.ask-option-btn.is-readonly,
+.ask-durable-title,
+.ask-durable-ctx,
+.composer-snippet-preview,
+.bg-task-cmd,
+.bg-task-log-pre,
+.bg-task-log-empty.is-error,
+.queue-banner-item,
+#bot-chat-history,
+.room-system-pill.is-danger,
+.a2ui-text,
+.a2ui-table,
+.a2ui-field-error,
+.a2ui-form-status,
+.wb-file-preview-pre,
+.wb-md-preview,
+.wb-csv-wrap,
+.wb-diff-section .tool-detail-pre,
+.shell-viewport,
+.subagent-drawer-turn-body,
+.share-code-text,
+.share-art-md,
+.share-unavailable-desc,
+.file-share-name,
+.connect-node-meta-text,
+.connect-detail-origin,
+.contact-detail-value,
+.bp-hero-purpose,
+.bp-hero-note,
+.bp-confirm-id,
+.bp-error,
+.me-policy-token-val,
+.me-release-body,
+.me-release-summary,
+.me-release-scroll,
+.me-net-diag-card strong,
+.engine-hint-body,
+.bot-tpl-detail,
+.bot-import-plan,
+.wb-delete-item-path,
+.connect-inline-err,
+.auth-error,
+.env-secret-row-error,
+.share-disabled-banner,
+.temp-file-disabled-banner {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.select-all,
+.file-share-sha-val {
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+button,
+[role="button"],
+summary,
+.select-none,
+.md-code-bar,
+.md-mermaid-stage,
+.md-file-link,
+.md-copy-btn,
+.md-mermaid-toggle,
+.turn-foot,
+.turn-user-toggle-row,
+.turn-user-skills-summary,
+.turn-user-skills-chips,
+.turn-user-att-gallery,
+.turn-user-att-files,
+.turn-user-quote-icon,
+.turn-failed-actions,
+.turn-quota-rescue-bar,
+.turn-optimistic-badge,
+.turn-handoff-tag,
+.turn-reply-ticket-tag,
+.handoff-divider-row,
+.process-header,
+.tool-row,
+.tool-detail-head,
+.tool-code-fold-row,
+.collab-node-row,
+.collab-event-head,
+.collab-event-status,
+.ask-history-head,
+.ask-history-mark,
+.ask-opt-badge,
+.ask-card-head,
+.ask-card-foot,
+.ask-card-actions,
+.ask-durable-head,
+.ask-durable-actions,
+.room-agent-avatar,
+.room-agent-head,
+.room-user-sender-row,
+.wb-file-gutter,
+.wb-code-gutter,
+.wb-code-eol,
+.wb-diff-title,
+.shell-prompt-badge,
+.subagent-drawer-turn-head,
+.share-code-num,
+.selection-float-bar {
+  user-select: none;
+  -webkit-user-select: none;
 }

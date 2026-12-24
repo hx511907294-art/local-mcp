@@ -358,6 +358,8 @@ export function renderNotFoundPageHtml({
         linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
       background-size: 28px 28px;
       -webkit-font-smoothing: antialiased;
+      user-select: none;
+      -webkit-user-select: none;
     }
     .nf-shell {
       min-height: 100dvh;
@@ -611,6 +613,8 @@ export function renderNotFoundPageHtml({
       text-overflow: ellipsis;
       white-space: nowrap;
       min-width: 0;
+      user-select: text;
+      -webkit-user-select: text;
     }
     .panel-foot {
       padding: 14px 22px;

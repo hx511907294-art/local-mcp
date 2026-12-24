@@ -9893,7 +9893,7 @@ export default function App() {
                                     </p>
                                   )}
                                   <div
-                                    className="flex max-h-[300px] flex-col gap-1.5 overflow-y-auto pr-1.5 text-[13px] leading-relaxed"
+                                    className="flex max-h-[300px] flex-col gap-1.5 overflow-y-auto pr-1.5 text-[13px] leading-relaxed select-text"
                                     data-release-notes-scroll="true"
                                   >
                                     {parseReleaseNotesBlocks(

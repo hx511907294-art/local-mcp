@@ -233,6 +233,14 @@
     color: var(--foreground);
     -webkit-font-smoothing: antialiased;
     user-select: none;
+    -webkit-user-select: none;
+  }
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="color"]),
+  textarea,
+  [contenteditable="true"],
+  [contenteditable=""] {
+    user-select: text;
+    -webkit-user-select: text;
   }
   .font-mono {
     font-variant-numeric: tabular-nums;

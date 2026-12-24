@@ -1047,6 +1047,16 @@ export function renderAuthPageHtml({
       background-size: 24px 24px;
       color: var(--fg);
       -webkit-font-smoothing: antialiased;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]),
+    textarea,
+    .host-val,
+    .req-val,
+    .err-box {
+      user-select: text;
+      -webkit-user-select: text;
     }
     .wrap {
       min-height: 100dvh;

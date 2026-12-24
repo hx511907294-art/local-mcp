@@ -106,6 +106,14 @@
       font-size: 14px;
       line-height: 1.45;
       -webkit-font-smoothing: antialiased;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]),
+    textarea,
+    .status-bar.is-error {
+      user-select: text;
+      -webkit-user-select: text;
     }
     .shell {
       min-height: 100dvh;

@@ -389,7 +389,7 @@ export function GroupMeshModal({ open, initialTab = "ask", onClose, api, rCopy =
             <div className="flex flex-col gap-3">
               <div className="flex items-center gap-2 text-[13px]">
                 <span className="text-muted-foreground">{rCopy.mePolicyTokenLabel || "POLICY_ACK"}</span>
-                <code className="flex-1 truncate rounded-[2px] border border-border bg-muted/50 px-2 py-1 font-mono text-[13px]">
+                <code className="flex-1 truncate rounded-[2px] border border-border bg-muted/50 px-2 py-1 font-mono text-[13px] select-all">
                   {policy?.policyAckToken || "—"}
                 </code>
                 <Button size="xs" variant="outline" className="h-8 rounded-[2px] text-[13px]" onClick={() => void handleSavePolicy(true)}>

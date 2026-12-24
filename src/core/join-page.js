@@ -578,6 +578,14 @@ export function renderJoinPageHtml({
         linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
       background-size: 28px 28px;
       -webkit-font-smoothing: antialiased;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]),
+    textarea,
+    .err-box {
+      user-select: text;
+      -webkit-user-select: text;
     }
     .join-shell { min-height: 100dvh; display: flex; flex-direction: column; }
     .topbar {
@@ -855,6 +863,7 @@ export function renderJoinPageHtml({
       text-overflow: ellipsis;
       white-space: nowrap;
       user-select: all;
+      -webkit-user-select: all;
       min-width: 0;
     }
     .manual-form {

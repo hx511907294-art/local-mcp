@@ -409,7 +409,7 @@ export function DeviceDetailModal({
                     </span>
                   </div>
                   {metaParts.length > 0 && (
-                    <div className="mt-0.5 truncate font-mono text-[13px] text-muted-foreground">
+                    <div className="mt-0.5 truncate font-mono text-[13px] text-muted-foreground select-text">
                       {metaParts.join(" · ")}
                     </div>
                   )}
@@ -447,7 +447,7 @@ export function DeviceDetailModal({
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/80 pt-2.5 text-[13px]">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[13px] text-muted-foreground">
                   <span>{formatPeerChannel(device, copy)}</span>
-                  {device.remoteAddress && <span>{device.remoteAddress}</span>}
+                  {device.remoteAddress && <span className="select-text">{device.remoteAddress}</span>}
                 </div>
                 <Button
                   type="button"

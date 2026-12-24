@@ -1239,6 +1239,12 @@ function buildZeroDepBootRecoveryHtml({
     font-size: 14px;
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  textarea, .path-chip, #statusMsg {
+    user-select: text;
+    -webkit-user-select: text;
   }
   .shell {
     min-height: 100vh;
@@ -4032,7 +4038,7 @@ class McpDesktopApplication {
     const html = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>LocalMCP 恢复模式</title>
 <style>
-  body{margin:0;background:#111110;color:#ecebe6;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:${isMac ? "44px 28px 28px" : "28px"};line-height:1.55;font-size:14px}
+  body{margin:0;background:#111110;color:#ecebe6;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:${isMac ? "44px 28px 28px" : "28px"};line-height:1.55;font-size:14px;user-select:none;-webkit-user-select:none}
   .box{max-width:740px;margin:0 auto;border:1px solid #2c2a24;border-top:2px solid #dfb053;background:#181714;border-radius:3px;padding:22px}
   h1{margin:0 0 8px;font-size:18px;color:#dfb053}
   p{margin:0 0 12px;font-size:14px;color:#a8a498}
@@ -4042,9 +4048,9 @@ class McpDesktopApplication {
   button:hover:not(:disabled){border-color:#dfb053}
   button:disabled{opacity:0.55;cursor:not-allowed}
   button.primary{background:#dfb053;color:#16130d;border-color:#dfb053}
-  .cli{margin:10px 0;padding:8px 10px;background:#0e0e0c;border:1px solid #2c2a24;border-radius:2px;font-family:Consolas,monospace;font-size:13px;color:#dfb053;word-break:break-all;user-select:all}
-  textarea{width:100%;height:190px;box-sizing:border-box;background:#0e0e0c;color:#c9c5b8;border:1px solid #2c2a24;border-radius:2px;padding:10px;font-family:Consolas,monospace;font-size:13px;resize:vertical}
-  #msg{font-size:13.5px;color:#dfb053;min-height:22px;margin-top:8px}
+  .cli{margin:10px 0;padding:8px 10px;background:#0e0e0c;border:1px solid #2c2a24;border-radius:2px;font-family:Consolas,monospace;font-size:13px;color:#dfb053;word-break:break-all;user-select:all;-webkit-user-select:all}
+  textarea{width:100%;height:190px;box-sizing:border-box;background:#0e0e0c;color:#c9c5b8;border:1px solid #2c2a24;border-radius:2px;padding:10px;font-family:Consolas,monospace;font-size:13px;resize:vertical;user-select:text;-webkit-user-select:text}
+  #msg{font-size:13.5px;color:#dfb053;min-height:22px;margin-top:8px;user-select:text;-webkit-user-select:text}
 </style></head><body><div class="box">
 <h1>界面加载异常 · 恢复救生艇</h1>
 <p>若因程序文件缺失或版本异常导致白屏，优先点击「一键下载并覆盖重装」（即使当前已是最新版本号也可强制修复）；也可打开官方下载页或复制终端命令。</p>

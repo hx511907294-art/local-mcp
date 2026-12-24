@@ -1100,7 +1100,9 @@ export async function buildOfflineShareHtml({
 :root{--bg:#111110;--panel:#191815;--panel2:#1d1b18;--text:#f2efe9;--muted:#9e988e;--border:rgba(242,239,233,.12);--gold:#dfb053;--gold-fg:#16130d;--ok:#3fb984;--err:#e55353;--code-bg:#151412}
 [data-theme="light"]{--bg:#f5f4f1;--panel:#ffffff;--panel2:#eeece6;--text:#161513;--muted:#666159;--border:rgba(22,21,19,.13);--gold:#e0ac42;--gold-fg:#16130d;--code-bg:#eeece6}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:14px/1.65 "Segoe UI Variable","Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.65 "Segoe UI Variable","Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;user-select:none;-webkit-user-select:none}
+.msg-bubble,.md-body,.drawer-body pre,.drawer-body .md-body{user-select:text;-webkit-user-select:text}
+button,.btn,.md-code-head,.msg-toggle-row,.proc-summary,.md-file-link{user-select:none;-webkit-user-select:none}
 .topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--border);overflow:hidden}
 .top-left{display:flex;align-items:center;gap:10px;min-width:0;flex:1;overflow:hidden}
 .brand{width:24px;height:24px;flex-shrink:0}
