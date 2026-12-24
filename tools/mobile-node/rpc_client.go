@@ -22,9 +22,58 @@ func newRPCClient(baseURL, bridgeTok string) *rpcClient {
 		baseURL:   strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		bridgeTok: strings.TrimSpace(bridgeTok),
 		httpClient: &http.Client{
-			Timeout: 35 * time.Second,
+			Timeout:   130 * time.Second,
+			Transport: &http.Transport{DisableKeepAlives: true},
 		},
 	}
+}
+
+func computeRPCTimeout(action string, params map[string]any) time.Duration {
+	const (
+		defaultTimeout = 30 * time.Second
+		maxBatch       = 120 * time.Second
+		maxSingle      = 60 * time.Second
+	)
+	if action == "batch" {
+		count := 0
+		if raw, ok := params["steps"].([]any); ok {
+			count = len(raw)
+		} else if raw, ok := params["actions"].([]any); ok {
+			count = len(raw)
+		}
+		d := time.Duration(count)*8*time.Second + 10*time.Second
+		if d < defaultTimeout {
+			return defaultTimeout
+		}
+		if d > maxBatch {
+			return maxBatch
+		}
+		return d
+	}
+	if params != nil {
+		if raw, ok := params["timeout_ms"]; ok {
+			var ms int64
+			switch v := raw.(type) {
+			case int:
+				ms = int64(v)
+			case int64:
+				ms = v
+			case float64:
+				ms = int64(v)
+			}
+			if ms > 0 {
+				d := time.Duration(ms)*time.Millisecond + 10*time.Second
+				if d < defaultTimeout {
+					return defaultTimeout
+				}
+				if d > maxSingle {
+					return maxSingle
+				}
+				return d
+			}
+		}
+	}
+	return defaultTimeout
 }
 
 func (c *rpcClient) health(ctx context.Context) (map[string]any, error) {
@@ -64,11 +113,13 @@ func (c *rpcClient) call(ctx context.Context, action string, params map[string]a
 	if params == nil {
 		params = map[string]any{}
 	}
+	timeout := computeRPCTimeout(action, params)
 	payload := map[string]any{
 		"action":     action,
 		"params":     params,
 		"caller":     caller,
-		"deadlineMs": time.Now().Add(30 * time.Second).UnixMilli(),
+		"timeoutMs":  timeout.Milliseconds(),
+		"deadlineMs": time.Now().Add(timeout).UnixMilli(),
 		"leaseTtlMs": 10000,
 	}
 	body, err := json.Marshal(payload)

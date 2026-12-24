@@ -756,10 +756,30 @@ test("Node protocol recognizes Android standalone deviceId prefix, label, and ph
   }
 
   assert.equal(classifyToolPermission("phone_clipboard", { action: "get" }).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("phone_clipboard", { action: "read" }).allowedInReadonly, true);
   assert.equal(classifyToolPermission("phone_clipboard", { action: "set", text: "hi" }).allowedInReadonly, false);
+  assert.equal(classifyToolPermission("phone_clipboard", { action: "write", text: "hi" }).allowedInReadonly, false);
   assert.equal(classifyToolPermission("phone_files", { action: "list" }).allowedInReadonly, true);
   assert.equal(classifyToolPermission("phone_files", { action: "get", path: "a.txt" }).allowedInReadonly, true);
   assert.equal(classifyToolPermission("phone_files", { action: "put", path: "a.txt" }).allowedInReadonly, false);
+
+  // Converged 6-tool granular readonly gating
+  assert.equal(classifyToolPermission("phone_inspect", {}).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("phone_inspect", { action: "find", text: "OK" }).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("phone_inspect", { action: "list_apps" }).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("phone_inspect", { action: "click" }).allowedInReadonly, false);
+  assert.equal(classifyToolPermission("phone_notifications", {}).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("phone_notifications", { action: "list" }).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("phone_notifications", { action: "reply", reply_key: "k", message: "m" }).allowedInReadonly, false);
+  assert.equal(classifyToolPermission("phone_act", { action: "status" }).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("phone_act", { action: "clipboard", clipboard_action: "read" }).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("phone_act", { action: "clipboard", clipboard_action: "write", text: "x" }).allowedInReadonly, false);
+  assert.equal(classifyToolPermission("phone_act", { action: "files", file_action: "stat", path: "a.txt" }).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("phone_act", { action: "files", file_action: "write", path: "a.txt" }).allowedInReadonly, false);
+  assert.equal(classifyToolPermission("phone_act", { steps: [{ action: "status" }, { action: "find", text: "OK" }] }).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("phone_act", { steps: [{ action: "status" }, { action: "click", x: 1, y: 2 }] }).allowedInReadonly, false);
+  assert.equal(classifyToolPermission("phone_act", { steps: [{ action: "status", steps: [] }] }).allowedInReadonly, false);
+  assert.equal(classifyToolPermission("phone_act", { steps: [] }).allowedInReadonly, false);
 
   for (const rwTool of ["phone_click", "phone_type", "phone_scroll", "phone_open_app", "phone_reply_notification"]) {
     assert.equal(classifyToolPermission(rwTool, {}).allowedInReadonly, false, `${rwTool} must be blocked readonly`);

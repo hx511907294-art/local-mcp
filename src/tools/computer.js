@@ -38,6 +38,55 @@ export const READONLY_COMPUTER_ACTIONS = new Set([
 
 const STEP_ACTIONS = COMPUTER_ACTIONS.filter((action) => action !== "batch");
 
+export function resolveComputerBatchSteps(args) {
+  if (!isPlainObject(args)) {
+    throw new Error("Arguments must be an object.");
+  }
+  const hasSteps = args.steps !== undefined;
+  const hasActions = args.actions !== undefined;
+  if (hasSteps && hasActions) {
+    throw new Error("Pass either steps or actions, not both.");
+  }
+  const rawAction = typeof args.action === "string" ? args.action.trim() : "";
+  const hasAction = args.action !== undefined && rawAction !== "";
+  if (hasSteps || hasActions) {
+    if (hasAction && rawAction !== "batch") {
+      throw new Error("Cannot combine non-batch action with steps or actions.");
+    }
+    return { mode: "batch", steps: hasSteps ? args.steps : args.actions };
+  }
+  if (rawAction === "batch") {
+    return { mode: "batch", steps: args.steps };
+  }
+  if (!hasAction) {
+    throw new Error("action or steps is required.");
+  }
+  return { mode: "single", action: rawAction };
+}
+
+export function isReadOnlyComputerCall(args) {
+  if (!isPlainObject(args)) return false;
+  let resolved;
+  try {
+    resolved = resolveComputerBatchSteps(args);
+  } catch {
+    return false;
+  }
+  if (resolved.mode === "single") {
+    return READONLY_COMPUTER_ACTIONS.has(resolved.action.toLowerCase());
+  }
+  if (!Array.isArray(resolved.steps) || resolved.steps.length === 0 || resolved.steps.length > 20) {
+    return false;
+  }
+  for (const step of resolved.steps) {
+    if (!isPlainObject(step)) return false;
+    if ("steps" in step || "actions" in step || "control_pin" in step) return false;
+    const stepAction = typeof step.action === "string" ? step.action.trim().toLowerCase() : "";
+    if (!READONLY_COMPUTER_ACTIONS.has(stepAction)) return false;
+  }
+  return true;
+}
+
 const INSPECT_ACTION_MAP = Object.freeze({
   windows: "list_windows",
   list_apps: "list_apps",
@@ -383,7 +432,7 @@ export function createComputerTool({
   return {
     name: "computer",
     title: "Control computer",
-    description: "Inspect or control desktop apps, capture screens, open targets, or run batches.",
+    description: "Inspect or control desktop apps, capture screens, open targets, or batch steps/actions (up to 20, screenshot last).",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -393,37 +442,39 @@ export function createComputerTool({
         arguments: { type: "object" },
         control_pin: { type: "string" },
         steps: { type: "array", minItems: 1, maxItems: 20, items: { type: "object" } },
+        actions: { type: "array", minItems: 1, maxItems: 20, items: { type: "object" } },
       },
-      required: ["action"],
     },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false },
     _meta: toolMeta("Controlling computer", "Computer action finished", CONTROL_SECURITY_SCHEMES),
     async handler(args, context) {
       auth.requireControlAuth(args.control_pin, context.authContext);
-      if (args.action !== "batch") return runOne(args, context);
-      if (!Array.isArray(args.steps) || args.steps.length === 0) {
+      const resolved = resolveComputerBatchSteps(args);
+      if (resolved.mode === "single") return runOne({ ...args, action: resolved.action }, context);
+      const batchSteps = resolved.steps;
+      if (!Array.isArray(batchSteps) || batchSteps.length === 0) {
         throw new Error("steps is required for batch.");
       }
-      if (args.steps.length > 20) {
+      if (batchSteps.length > 20) {
         throw new Error("batch supports at most 20 steps.");
       }
-      for (const [index, step] of args.steps.entries()) {
+      for (const [index, step] of batchSteps.entries()) {
         if (!isPlainObject(step)) {
           throw new Error(`Invalid batch step at index ${index}; expected an object.`);
         }
-        if ("steps" in step || "control_pin" in step) {
-          throw new Error(`Invalid batch step at index ${index}; nested steps or control_pin are not allowed.`);
+        if ("steps" in step || "actions" in step || "control_pin" in step) {
+          throw new Error(`Invalid batch step at index ${index}; nested steps, actions, or control_pin are not allowed.`);
         }
         if (!STEP_ACTIONS.includes(step.action)) {
           throw new Error(`Invalid batch step action at index ${index}: ${String(step.action || "")}`);
         }
-        if (step.action === "screenshot" && index !== args.steps.length - 1) {
+        if (step.action === "screenshot" && index !== batchSteps.length - 1) {
           throw new Error("Invalid batch steps; screenshot is only allowed as the final step.");
         }
       }
       const results = [];
       const images = [];
-      for (const [index, step] of args.steps.entries()) {
+      for (const [index, step] of batchSteps.entries()) {
         let result;
         try {
           result = await runOne({ ...step, ...pin(args) }, context);

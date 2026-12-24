@@ -37,10 +37,24 @@ final class RpcDispatcher {
     static final String PARAM_CALLER_ID = "_caller_id";
     private static final Set<String> MUTATING = new HashSet<>(Arrays.asList(
             "click", "type", "clipboard", "files", "scroll", "drag", "pinch", "key", "global_action", "open_app",
-            "open_url", "reply_notification", "read_list", "update"));
+            "open_url", "reply_notification", "read_list", "update", "batch"));
     private static final Set<String> OVERLAY_ACTIONS = new HashSet<>(Arrays.asList(
             "get_tree", "screenshot", "wait", "click", "type", "clipboard", "scroll", "drag", "pinch", "key", "global_action",
-            "open_app", "open_url", "read_list", "update"));
+            "open_app", "open_url", "read_list", "update", "batch"));
+    static final int BATCH_MAX_STEPS = 20;
+    private static final Set<String> BATCH_KEYS = new HashSet<>(Arrays.asList(
+            "steps", "actions", "return_tree", "return_screenshot", "settle"));
+    private static final Set<String> BATCH_ALLOWED_STEP_ACTIONS = new HashSet<>(Arrays.asList(
+            "status", "get_tree", "find", "screenshot", "list_apps", "get_notifications", "wait",
+            "click", "type", "scroll", "drag", "pinch", "key", "global_action",
+            "open_app", "open_url", "clipboard", "files", "reply_notification", "read_list"));
+    private static final Set<String> BATCH_READONLY_STEP_ACTIONS = new HashSet<>(Arrays.asList(
+            "status", "get_tree", "find", "screenshot", "list_apps", "get_notifications", "wait"));
+    private static final Set<String> STEP_SUPPORTS_TREE_SETTLE = new HashSet<>(Arrays.asList(
+            "click", "type", "scroll", "drag", "pinch", "key", "global_action",
+            "open_app", "open_url", "read_list", "wait"));
+    private static final Set<String> STEP_SUPPORTS_SCREENSHOT = new HashSet<>(Arrays.asList(
+            "click", "drag", "pinch"));
 
     /** Actions that capture or touch whatever is on screen right now. */
     private static final Set<String> SCREEN_INPUTS = new HashSet<>(Arrays.asList(
@@ -416,9 +430,83 @@ final class RpcDispatcher {
             case "reply_notification":
                 return p.optString("message").length() + " chars"
                         + (p.has("operation_id") ? " op=" + shorten(p.optString("operation_id")) : "");
+            case "batch": {
+                JSONArray steps = p.optJSONArray("steps");
+                if (steps == null) steps = p.optJSONArray("actions");
+                return "batch x" + (steps == null ? 0 : steps.length());
+            }
             default:
                 return action;
         }
+    }
+
+    static boolean isAllowedBatchStepAction(String stepAction) {
+        return stepAction != null && BATCH_ALLOWED_STEP_ACTIONS.contains(stepAction);
+    }
+
+    static JSONObject prepareBatchStepParams(
+            String stepAction,
+            JSONObject rawStep,
+            boolean isLast,
+            boolean parentReturnTree,
+            boolean parentReturnScreenshot,
+            String parentSettle,
+            String callerId) throws Exception {
+        if (rawStep.has("steps") || rawStep.has("actions")) {
+            throw BridgeException.notSent("invalid_args", "Nested steps or actions are not allowed inside batch.");
+        }
+        JSONObject out = new JSONObject();
+        java.util.Iterator<String> keys = rawStep.keys();
+        while (keys.hasNext()) {
+            String k = keys.next();
+            if ("action".equals(k)) {
+                continue;
+            }
+            out.put(k, rawStep.get(k));
+        }
+        if ("clipboard".equals(stepAction) && rawStep.has("clipboard_action")) {
+            out.put("action", rawStep.get("clipboard_action"));
+            out.remove("clipboard_action");
+        } else if ("global_action".equals(stepAction) && rawStep.has("global_action")) {
+            out.put("action", rawStep.get("global_action"));
+            out.remove("global_action");
+        } else if ("files".equals(stepAction) && rawStep.has("file_action")) {
+            out.put("action", rawStep.get("file_action"));
+            out.remove("file_action");
+        }
+        if (callerId != null && !callerId.isEmpty()) {
+            out.put(PARAM_CALLER_ID, callerId);
+        }
+        if (STEP_SUPPORTS_TREE_SETTLE.contains(stepAction)) {
+            if (!isLast) {
+                if (!out.has("return_tree")) out.put("return_tree", false);
+                if (!out.has("settle")) out.put("settle", "fast");
+            } else {
+                if (!out.has("return_tree")) out.put("return_tree", parentReturnTree);
+                if (!out.has("settle") && parentSettle != null && !parentSettle.isEmpty()) {
+                    out.put("settle", parentSettle);
+                }
+            }
+        }
+        if (STEP_SUPPORTS_SCREENSHOT.contains(stepAction)) {
+            if (!isLast) {
+                if (!out.has("return_screenshot")) out.put("return_screenshot", false);
+            } else if (!out.has("return_screenshot") && parentReturnScreenshot) {
+                out.put("return_screenshot", true);
+            }
+        }
+        return out;
+    }
+
+    static String aggregateBatchFailureOutcome(int executedBeforeFailure, String stepOutcome) {
+        String normalized = (stepOutcome == null || stepOutcome.isEmpty()) ? BridgeException.UNKNOWN : stepOutcome;
+        if (executedBeforeFailure <= 0) {
+            return normalized;
+        }
+        if (BridgeException.UNKNOWN.equals(normalized)) {
+            return BridgeException.UNKNOWN;
+        }
+        return BridgeException.SENT;
     }
 
     private JSONObject dispatchInner(String action, JSONObject p, long deadline) throws Exception {
@@ -585,6 +673,10 @@ final class RpcDispatcher {
             return PhoneFiles.dispatch(ctx, ax, p);
         }
 
+        if ("batch".equals(action)) {
+            return executeBatch(p, deadline);
+        }
+
         if (ax == null) {
             throw AccessibilityMonitor.disconnected(ctx);
         }
@@ -630,7 +722,7 @@ final class RpcDispatcher {
             return ax.scroll(p, deadline);
         }
         if ("drag".equals(action)) {
-            return ax.drag(p);
+            return ax.drag(p, deadline);
         }
         if ("pinch".equals(action)) {
             return ax.pinch(p);
@@ -646,6 +738,133 @@ final class RpcDispatcher {
         }
 
         throw BridgeException.notSent("unknown_action", "Unknown action: " + action);
+    }
+
+    private JSONObject executeBatch(JSONObject p, long deadline) throws Exception {
+        PhoneAccessibilityService.validateOptions(p, BATCH_KEYS, true, "phone_batch", null);
+        boolean hasSteps = p.has("steps") && !p.isNull("steps");
+        boolean hasActions = p.has("actions") && !p.isNull("actions");
+        if (hasSteps && hasActions) {
+            throw BridgeException.notSent("invalid_args", "Pass either steps or actions, not both.");
+        }
+        JSONArray steps = hasSteps ? p.optJSONArray("steps") : p.optJSONArray("actions");
+        if (steps == null || steps.length() == 0) {
+            throw BridgeException.notSent("invalid_args", "batch requires a non-empty steps array.");
+        }
+        if (steps.length() > BATCH_MAX_STEPS) {
+            throw BridgeException.notSent("invalid_args", "batch supports at most " + BATCH_MAX_STEPS + " steps.");
+        }
+        for (int i = 0; i < steps.length(); i++) {
+            JSONObject step = steps.optJSONObject(i);
+            if (step == null) {
+                throw BridgeException.notSent("invalid_args", "Batch step " + i + " must be an object.");
+            }
+            if (step.has("steps") || step.has("actions")) {
+                throw BridgeException.notSent("invalid_args", "Batch step " + i + " cannot nest steps or actions.");
+            }
+            String stepAction = step.optString("action", "").trim();
+            if (!isAllowedBatchStepAction(stepAction)) {
+                throw BridgeException.notSent("invalid_args", "Invalid batch step action at index " + i + ": " + stepAction);
+            }
+            if ("screenshot".equals(stepAction) && i != steps.length() - 1) {
+                throw BridgeException.notSent("invalid_args", "screenshot is only allowed as the final batch step.");
+            }
+        }
+
+        boolean parentReturnTree = p.optBoolean("return_tree", true);
+        boolean parentReturnScreenshot = p.optBoolean("return_screenshot", false);
+        String parentSettle = p.has("settle") && !p.isNull("settle") ? p.optString("settle", "") : "";
+        String callerId = p.optString(PARAM_CALLER_ID, "");
+
+        long batchStart = SystemClock.uptimeMillis();
+        JSONArray results = new JSONArray();
+        JSONObject hoistedScreen = null;
+        int executed = 0;
+
+        for (int i = 0; i < steps.length(); i++) {
+            JSONObject rawStep = steps.getJSONObject(i);
+            String stepAction = rawStep.optString("action", "").trim();
+            boolean isLast = i == steps.length() - 1;
+            if (InputPauseGuard.blocked(ctx) && !"status".equals(stepAction)) {
+                return buildBatchFailure(i, stepAction, executed, BridgeException.NOT_SENT,
+                        "paused", "LocalMCP is paused on the phone.", results, hoistedScreen, batchStart);
+            }
+            if (SystemClock.uptimeMillis() >= deadline) {
+                return buildBatchFailure(i, stepAction, executed, BridgeException.NOT_SENT,
+                        "deadline_exceeded", "Batch deadline expired before step " + i + ".", results, hoistedScreen, batchStart);
+            }
+            JSONObject stepParams = prepareBatchStepParams(
+                    stepAction, rawStep, isLast, parentReturnTree, parentReturnScreenshot, parentSettle, callerId);
+            // Invalidate cached generation mark before mutating steps, matching single-step dispatchOnce.
+            if (!BATCH_READONLY_STEP_ACTIONS.contains(stepAction) && !isReadOnlyFilesCall(stepAction, stepParams)) {
+                PhoneAccessibilityService ax = PhoneAccessibilityService.instance;
+                if (ax != null) ax.noteInput();
+            }
+            JSONObject stepResult;
+            try {
+                stepResult = dispatchInner(stepAction, stepParams, deadline);
+            } catch (BridgeException e) {
+                stepResult = failure(e, stepParams, MUTATING.contains(stepAction));
+            } catch (Throwable t) {
+                Log.e(TAG, "Batch step " + i + " (" + stepAction + ") failed", t);
+                stepResult = BridgeException.unknown("internal_error", String.valueOf(t)).toJson(true);
+            }
+            if (stepResult.has("screen")) {
+                hoistedScreen = stepResult.optJSONObject("screen");
+            }
+            JSONObject entry = new JSONObject();
+            entry.put("index", i);
+            entry.put("action", stepAction);
+            entry.put("result", stepResult);
+            results.put(entry);
+
+            boolean failed = Boolean.FALSE.equals(stepResult.opt("ok")) || stepResult.has("error_code");
+            if (failed) {
+                String stepOutcome = stepResult.optString("outcome", BridgeException.UNKNOWN);
+                String errCode = stepResult.optString("error_code", "step_failed");
+                String errMsg = stepResult.optString("error", "Batch step " + i + " failed.");
+                return buildBatchFailure(i, stepAction, executed, stepOutcome, errCode, errMsg,
+                        results, hoistedScreen, batchStart);
+            }
+            executed++;
+        }
+
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("outcome", BridgeException.SENT);
+        out.put("executed", executed);
+        out.put("took_ms", Math.max(0L, SystemClock.uptimeMillis() - batchStart));
+        out.put("results", results);
+        if (hoistedScreen != null) {
+            out.put("screen", hoistedScreen);
+        }
+        return out;
+    }
+
+    private static JSONObject buildBatchFailure(
+            int failedStep,
+            String failedAction,
+            int executedBeforeFailure,
+            String stepOutcome,
+            String errorCode,
+            String errorMessage,
+            JSONArray results,
+            JSONObject hoistedScreen,
+            long batchStart) throws Exception {
+        JSONObject out = new JSONObject();
+        out.put("ok", false);
+        out.put("outcome", aggregateBatchFailureOutcome(executedBeforeFailure, stepOutcome));
+        out.put("failed_step", failedStep);
+        out.put("failed_action", failedAction);
+        out.put("executed", executedBeforeFailure);
+        out.put("error_code", errorCode);
+        out.put("error", errorMessage);
+        out.put("took_ms", Math.max(0L, SystemClock.uptimeMillis() - batchStart));
+        out.put("results", results);
+        if (hoistedScreen != null) {
+            out.put("screen", hoistedScreen);
+        }
+        return out;
     }
 
     private JSONObject listApps(String query) throws Exception {

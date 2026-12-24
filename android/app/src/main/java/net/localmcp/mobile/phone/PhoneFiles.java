@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Locale;
@@ -24,6 +25,7 @@ import org.json.JSONObject;
 final class PhoneFiles {
     private static final String ERR_STORAGE_PERMISSION = "STORAGE_PERMISSION_REQUIRED";
     private static final String ERR_READONLY = "READONLY_MODE";
+    static final long MAX_STAT_HASH_BYTES = 4L * 1024L * 1024L;
 
     private PhoneFiles() {}
 
@@ -236,14 +238,21 @@ final class PhoneFiles {
         out.put("ok", true);
         out.put("location", location);
         out.put("path", relPath);
-        out.put("exists", target.exists());
+        boolean isSymlink = Files.isSymbolicLink(target.toPath());
+        boolean exists = target.exists();
+        boolean isFile = target.isFile();
+        long size = exists && isFile ? target.length() : 0L;
+        out.put("exists", exists);
         out.put("is_dir", target.isDirectory());
-        out.put("is_file", target.isFile());
-        out.put("is_symlink", Files.isSymbolicLink(target.toPath()));
-        out.put("size", target.exists() && target.isFile() ? target.length() : 0L);
-        out.put("modified_ms", target.exists() ? target.lastModified() : 0L);
+        out.put("is_file", isFile);
+        out.put("is_symlink", isSymlink);
+        out.put("size", size);
+        out.put("modified_ms", exists ? target.lastModified() : 0L);
         out.put("can_read", target.canRead());
         out.put("can_write", target.canWrite());
+        if (exists && isFile && !isSymlink && size <= MAX_STAT_HASH_BYTES && target.canRead()) {
+            out.put("sha256", sha256File(target));
+        }
         return out;
     }
 
@@ -371,17 +380,54 @@ final class PhoneFiles {
                 throw guardedError("path_outside_root", "Parent directory escapes allowed root.");
             }
         }
+        String chunkSha = sha256Bytes(bytes);
         try (FileOutputStream fos = new FileOutputStream(target, append)) {
             fos.write(bytes);
         }
+        long finalSize = target.length();
         JSONObject out = new JSONObject();
         out.put("ok", true);
         out.put("outcome", BridgeException.SENT);
         out.put("location", location);
         out.put("path", FileRules.relativize(rootDir, target));
         out.put("bytes_written", bytes.length);
-        out.put("size", target.length());
+        out.put("size", finalSize);
+        out.put("chunk_sha256", chunkSha);
+        if (!append) {
+            out.put("sha256", chunkSha);
+        } else if (finalSize <= MAX_STAT_HASH_BYTES && target.canRead()) {
+            out.put("sha256", sha256File(target));
+        }
         return out;
+    }
+
+    static String sha256Bytes(byte[] data) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] digest = md.digest(data == null ? new byte[0] : data);
+        return toHex(digest);
+    }
+
+    static String sha256File(File file) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] buf = new byte[16 * 1024];
+        try (FileInputStream fis = new FileInputStream(file)) {
+            int n;
+            while ((n = fis.read(buf)) >= 0) {
+                if (n > 0) md.update(buf, 0, n);
+            }
+        }
+        return toHex(md.digest());
+    }
+
+    private static String toHex(byte[] bytes) {
+        char[] digits = "0123456789abcdef".toCharArray();
+        char[] hex = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            int v = bytes[i] & 0xff;
+            hex[i * 2] = digits[v >>> 4];
+            hex[i * 2 + 1] = digits[v & 0x0f];
+        }
+        return new String(hex);
     }
 
     private static JSONObject handleMkdir(String location, File rootDir, JSONObject p) throws Exception {

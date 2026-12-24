@@ -28,6 +28,7 @@ import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
@@ -127,6 +128,20 @@ public class PhoneAccessibilityService extends AccessibilityService {
     volatile BlackScreen blackScreen;
     final ControlScreenHold screenHold = new ControlScreenHold(this);
     private final VolumePause volumePause = new VolumePause();
+    private final Object gestureCbLock = new Object();
+    private HandlerThread gestureCbThread;
+    private Handler gestureCbHandler;
+
+    private Handler ensureGestureCallbackHandler() {
+        synchronized (gestureCbLock) {
+            if (gestureCbThread == null || !gestureCbThread.isAlive()) {
+                gestureCbThread = new HandlerThread("lmcp-gesture-cb");
+                gestureCbThread.start();
+                gestureCbHandler = new Handler(gestureCbThread.getLooper());
+            }
+            return gestureCbHandler;
+        }
+    }
 
     /** Only MainActivity's local action starts this session. Never restore it on reconnect. */
     boolean startBlackScreen() {
@@ -307,6 +322,13 @@ public class PhoneAccessibilityService extends AccessibilityService {
         clearScreenshots();
         screenHold.cancel();
         LegacyScreenCapture.release(this);
+        synchronized (gestureCbLock) {
+            if (gestureCbThread != null) {
+                gestureCbThread.quitSafely();
+                gestureCbThread = null;
+                gestureCbHandler = null;
+            }
+        }
         super.onDestroy();
         if (overlay != null) {
             overlay.destroy();
@@ -714,8 +736,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * live tickers) leaves the signature unchanged once geometry settles.
      */
     private String layoutSignature() {
+        return layoutSignature(Long.MAX_VALUE);
+    }
+
+    private String layoutSignature(long deadline) {
+        if (now() >= deadline) return null;
         String winSig = windowsSignature();
         if (winSig == null) return null;
+        if (now() >= deadline) return null;
         StringBuilder sb = new StringBuilder(winSig);
         AccessibilityNodeInfo root = getActiveRoot();
         if (root != null) {
@@ -727,6 +755,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
             q.add(root);
             while (!q.isEmpty()) {
+                if (now() >= deadline) return null;
                 AccessibilityNodeInfo n = q.poll();
                 int cc = n.getChildCount();
                 if (n == root || n.isVisibleToUser()) {
@@ -738,6 +767,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     hash = 31 * hash + cc;
                 }
                 for (int i = 0; i < cc && sampled < LAYOUT_SAMPLE_NODES; i++) {
+                    if (now() >= deadline) return null;
                     AccessibilityNodeInfo c = n.getChild(i);
                     if (c == null) continue;
                     if (c.isVisibleToUser()) {
@@ -762,10 +792,15 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * updates (timers, spinners, live feeds) exit once structure stops moving.
      */
     private void settleLayout(long actionAt, int quietMs, int churnSettleMs, int maxMs, boolean checkLayout) {
+        settleLayout(actionAt, quietMs, churnSettleMs, maxMs, checkLayout, Long.MAX_VALUE);
+    }
+
+    private void settleLayout(long actionAt, int quietMs, int churnSettleMs, int maxMs, boolean checkLayout,
+            long rpcDeadline) {
         long start = now();
         int pollMs = quietMs > 0 ? Math.min(LAYOUT_POLL_MS, Math.max(40, quietMs / 2)) : LAYOUT_POLL_MS;
         long minEnd = checkLayout ? start + Math.max(quietMs, pollMs * 2L + 40L) : start;
-        long end = Math.max(actionAt + maxMs, minEnd);
+        long end = Math.min(Math.max(actionAt + maxMs, minEnd), rpcDeadline);
         String prevSig = null;
         long prevSampleAt = Long.MIN_VALUE;
         boolean layoutStable = !checkLayout;
@@ -788,7 +823,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 if (spaced) {
                     refreshCache();
                     refreshed = true;
-                    String sig = layoutSignature();
+                    String sig = layoutSignature(end);
                     layoutStable = prevSampleAt != Long.MIN_VALUE && sig != null && sig.equals(prevSig);
                     prevSig = sig;
                     prevSampleAt = t;
@@ -796,7 +831,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 } else if ((allQuiet || churnSettled) && layoutStable) {
                     refreshCache();
                     refreshed = true;
-                    String sig = layoutSignature();
+                    String sig = layoutSignature(end);
                     if (sig == null || !sig.equals(prevSig)) {
                         layoutStable = false;
                         prevSig = sig;
@@ -836,30 +871,38 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     private void settleForAction(long actionAt, SettleMode mode, boolean checkLayout) {
+        settleForAction(actionAt, mode, checkLayout, Long.MAX_VALUE);
+    }
+
+    private void settleForAction(long actionAt, SettleMode mode, boolean checkLayout, long rpcDeadline) {
         if (mode == SettleMode.NONE) {
             if (checkLayout) refreshCache();
             return;
         }
         if (mode == SettleMode.FAST) {
-            settleLayout(actionAt, FAST_SETTLE_QUIET_MS, FAST_SETTLE_CHURN_MS, FAST_SETTLE_MAX_MS, checkLayout);
+            settleLayout(actionAt, FAST_SETTLE_QUIET_MS, FAST_SETTLE_CHURN_MS, FAST_SETTLE_MAX_MS, checkLayout, rpcDeadline);
         } else {
-            settleLayout(actionAt, SETTLE_QUIET_MS, SETTLE_CHURN_MS, SETTLE_MAX_MS, checkLayout);
+            settleLayout(actionAt, SETTLE_QUIET_MS, SETTLE_CHURN_MS, SETTLE_MAX_MS, checkLayout, rpcDeadline);
         }
     }
 
     private void settleScrollStep(long actionAt, SettleMode mode, boolean loop) {
+        settleScrollStep(actionAt, mode, loop, Long.MAX_VALUE);
+    }
+
+    private void settleScrollStep(long actionAt, SettleMode mode, boolean loop, long rpcDeadline) {
         if (mode == SettleMode.NONE) {
             if (loop) {
-                settleLayout(actionAt, MIN_LOOP_SETTLE_QUIET_MS, MIN_LOOP_SETTLE_CHURN_MS, MIN_LOOP_SETTLE_MAX_MS, false);
+                settleLayout(actionAt, MIN_LOOP_SETTLE_QUIET_MS, MIN_LOOP_SETTLE_CHURN_MS, MIN_LOOP_SETTLE_MAX_MS, false, rpcDeadline);
             } else {
                 refreshCache();
             }
             return;
         }
         if (mode == SettleMode.FAST) {
-            settleLayout(actionAt, FAST_SCROLL_SETTLE_QUIET_MS, FAST_SCROLL_SETTLE_CHURN_MS, FAST_SCROLL_SETTLE_MAX_MS, true);
+            settleLayout(actionAt, FAST_SCROLL_SETTLE_QUIET_MS, FAST_SCROLL_SETTLE_CHURN_MS, FAST_SCROLL_SETTLE_MAX_MS, true, rpcDeadline);
         } else {
-            settleLayout(actionAt, SCROLL_SETTLE_QUIET_MS, SCROLL_SETTLE_CHURN_MS, SCROLL_SETTLE_MAX_MS, true);
+            settleLayout(actionAt, SCROLL_SETTLE_QUIET_MS, SCROLL_SETTLE_CHURN_MS, SCROLL_SETTLE_MAX_MS, true, rpcDeadline);
         }
     }
 
@@ -1972,28 +2015,79 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * Settles after an input and attaches the resulting screen. window_changed
      * and app_changed are observations of what the input led to, not errors.
      */
+    static final class ActionTiming {
+        final String label;
+        final long startMs;
+        long gestureMs;
+        long settleMs;
+        long captureMs;
+
+        ActionTiming(String label, long startMs) {
+            this.label = label;
+            this.startMs = startMs;
+        }
+
+        static ActionTiming start(String label) {
+            return new ActionTiming(label, now());
+        }
+    }
+
+    static JSONObject buildTimingJson(long gestureMs, long settleMs, long captureMs, long totalMs) throws Exception {
+        JSONObject t = new JSONObject();
+        t.put("gesture_ms", Math.max(0L, gestureMs));
+        t.put("settle_ms", Math.max(0L, settleMs));
+        t.put("capture_ms", Math.max(0L, captureMs));
+        t.put("total_ms", Math.max(0L, totalMs));
+        return t;
+    }
+
+    private static void attachTiming(JSONObject out, ActionTiming timing) throws Exception {
+        long totalMs = Math.max(0L, now() - timing.startMs);
+        JSONObject obj = buildTimingJson(timing.gestureMs, timing.settleMs, timing.captureMs, totalMs);
+        out.put("timing", obj);
+        if (totalMs > 2000L) {
+            Log.w(TAG, "Slow action " + timing.label + " timing=" + obj);
+        }
+    }
+
     public void finishAction(JSONObject out, Snapshot before, long actionAt, JSONObject p) throws Exception {
-        finishAction(out, before, actionAt, p, false);
+        finishAction(out, before, actionAt, p, false, Long.MAX_VALUE, null);
     }
 
     private void finishAction(JSONObject out, Snapshot before, long actionAt, JSONObject p, boolean alreadySettled)
             throws Exception {
+        finishAction(out, before, actionAt, p, alreadySettled, Long.MAX_VALUE, null);
+    }
+
+    private void finishAction(JSONObject out, Snapshot before, long actionAt, JSONObject p,
+            boolean alreadySettled, long rpcDeadline, ActionTiming timing) throws Exception {
         boolean tree = p.optBoolean("return_tree", true);
         SettleMode mode = parseSettle(p, true);
         boolean wantSettle = wantsSettle(p, mode);
-        if (!tree && !wantSettle) return;
+        if (!tree && !wantSettle) {
+            if (timing != null) attachTiming(out, timing);
+            return;
+        }
         if (wantSettle && !alreadySettled) {
-            settleForAction(actionAt, mode, true);
+            long sStart = now();
+            settleForAction(actionAt, mode, true, rpcDeadline);
+            if (timing != null) timing.settleMs += Math.max(0L, now() - sStart);
         } else if (tree && !alreadySettled) {
             refreshCache();
         }
-        if (!tree) return;
+        if (!tree) {
+            if (timing != null) attachTiming(out, timing);
+            return;
+        }
+        long cStart = now();
         Capture cap = capture(p);
+        if (timing != null) timing.captureMs += Math.max(0L, now() - cStart);
         if (before != null) {
             out.put("window_changed", !before.sameWindow(cap.snap));
             out.put("app_changed", !eq(before.fgPkg, cap.snap.fgPkg));
         }
         out.put("screen", cap.screen);
+        if (timing != null) attachTiming(out, timing);
     }
 
     /** The screen attached to a failed input, after whatever it set off has settled. */
@@ -2669,7 +2763,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 result.set(Gesture.CANCELLED);
                 latch.countDown();
             }
-        }, null);
+        }, ensureGestureCallbackHandler());
         if (!dispatched) return Gesture.REJECTED;
         try {
             latch.await(totalDurationMs + 2000, TimeUnit.MILLISECONDS);
@@ -2831,7 +2925,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                         result.set(Gesture.CANCELLED);
                         latch.countDown();
                     }
-                }, null);
+                }, ensureGestureCallbackHandler());
                 if (!moved) {
                     // The hold already touched the screen; never report not_sent.
                     result.set(Gesture.CANCELLED);
@@ -2844,7 +2938,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 result.set(Gesture.CANCELLED);
                 latch.countDown();
             }
-        }, null);
+        }, ensureGestureCallbackHandler());
         if (!dispatched) {
             requireCompleted(Gesture.REJECTED);
             return;
@@ -3869,6 +3963,42 @@ public class PhoneAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo match;
         String matched;
         int fingerprint = 17;
+        int boundsFingerprint = 17;
+        final List<String> labels = new ArrayList<>();
+    }
+
+    static boolean looksLikeClockTick(String before, String after) {
+        if (before == null || after == null || before.equals(after)) return false;
+        String b = before.trim();
+        String a = after.trim();
+        String timeRe = "^\\d{1,2}:\\d{2}(:\\d{2})?(\\s?[AaPp][Mm])?$";
+        return b.matches(timeRe) && a.matches(timeRe);
+    }
+
+    static boolean hasScrollMoved(
+            int beforeFp,
+            int beforeBoundsFp,
+            List<String> beforeLabels,
+            int afterFp,
+            int afterBoundsFp,
+            List<String> afterLabels) {
+        if (beforeFp == afterFp) return false;
+        if (beforeBoundsFp != afterBoundsFp) return true;
+        if (beforeLabels == null || afterLabels == null) return true;
+        if (beforeLabels.size() != afterLabels.size()) return true;
+        int diffs = 0;
+        for (int i = 0; i < beforeLabels.size(); i++) {
+            String b = beforeLabels.get(i);
+            String a = afterLabels.get(i);
+            if (b == null ? a != null : !b.equals(a)) {
+                diffs++;
+                if (diffs > 1 || !looksLikeClockTick(b, a)) {
+                    return true;
+                }
+            }
+        }
+        // Fingerprint changed outside the sampled 64 labels.
+        return diffs == 0;
     }
 
     /**
@@ -3893,6 +4023,19 @@ public class PhoneAccessibilityService extends AccessibilityService {
             h = 31 * h + r.right;
             h = 31 * h + r.bottom;
             s.fingerprint = h;
+            int bh = s.boundsFingerprint;
+            bh = 31 * bh + r.left;
+            bh = 31 * bh + r.top;
+            bh = 31 * bh + r.right;
+            bh = 31 * bh + r.bottom;
+            s.boundsFingerprint = bh;
+            if (s.labels.size() < 64) {
+                String label = t != null && t.length() > 0 ? t.toString().trim()
+                        : (d != null && d.length() > 0 ? d.toString().trim() : "");
+                if (!label.isEmpty()) {
+                    s.labels.add(label.length() > 40 ? label.substring(0, 40) : label);
+                }
+            }
             if (q != null && !exactHit[0] && !n.isEditable()) {
                 String[] td = shownText(n);
                 String tl = Selector.norm(td[0]);
@@ -3928,38 +4071,17 @@ public class PhoneAccessibilityService extends AccessibilityService {
         String method;
     }
 
-    private Step scrollStep(AccessibilityNodeInfo node, String dir, boolean waitForCursor) throws BridgeException {
-        Step step = new Step();
-        if (node != null) {
-            int action = scrollActionFor(node, dir);
-            if (action != 0) {
-                aimCursorAt(node, false, waitForCursor);
-                long at = now();
-                InputPauseGuard.beforeInput(this);
-                boolean ok = node.performAction(action);
-                long took = now() - at;
-                if (ok) cursorNudgeNode(node, dir);
-                if (!ok && took > SLOW_ACTION_MS) {
-                    throw BridgeException.unknown("action_timeout",
-                            "The app took " + took + "ms to refuse the scroll; it may still have moved.")
-                            .withScreen();
-                }
-                step.delivered = true;
-                step.moved = ok;
-                step.method = "accessibility_scroll";
-                return step;
-            }
-            if (hasAnyScrollAction(node)) {
-                // The view drops the action for a direction it cannot scroll any further.
-                step.delivered = false;
-                step.moved = false;
-                step.method = "accessibility_scroll";
-                return step;
-            }
-        }
+    private static int clampCoord(int value, int min, int max) {
+        if (value < min) return min;
+        if (value > max) return max;
+        return value;
+    }
 
-        // Gesture fallback, kept inside the scrolling area and off the keyboard:
-        // a swipe across Gboard would glide-type.
+    private Step gestureSwipeStep(AccessibilityNodeInfo node, String dir, boolean waitForCursor, boolean fallback)
+            throws BridgeException {
+        Step step = new Step();
+        // Gesture path, kept inside the scrolling area, off the keyboard, and inset >=24px from horizontal edges
+        // so OriginOS/system edge-back gestures do not swallow horizontal page swipes.
         List<AccessibilityWindowInfo> ws = windowsSafe();
         int[] size = screenSize();
         Rect area = new Rect();
@@ -3986,6 +4108,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
             throw BridgeException.notSent("no_scroll_area",
                     "There is no room to swipe outside the keyboard.").withScreen();
         }
+        int edgeInset = Math.min(24, Math.max(0, size[0] / 8));
+        int maxAreaX = Math.max(area.left, area.right - 1);
+        int minSafeX = clampCoord(edgeInset, area.left, maxAreaX);
+        int maxSafeX = Math.min(maxAreaX, Math.max(minSafeX, size[0] - 1 - edgeInset));
         int x1 = area.centerX(), x2 = area.centerX(), y1 = area.centerY(), y2 = area.centerY();
         int near = 28, far = 72;
         switch (dir) {
@@ -3994,12 +4120,12 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 y2 = area.top + area.height() * far / 100;
                 break;
             case "left":
-                x1 = area.left + area.width() * 20 / 100;
-                x2 = area.left + area.width() * 80 / 100;
+                x1 = clampCoord(area.left + area.width() * 20 / 100, minSafeX, maxSafeX);
+                x2 = clampCoord(area.left + area.width() * 80 / 100, minSafeX, maxSafeX);
                 break;
             case "right":
-                x1 = area.left + area.width() * 80 / 100;
-                x2 = area.left + area.width() * 20 / 100;
+                x1 = clampCoord(area.left + area.width() * 80 / 100, minSafeX, maxSafeX);
+                x2 = clampCoord(area.left + area.width() * 20 / 100, minSafeX, maxSafeX);
                 break;
             default:
                 y1 = area.top + area.height() * far / 100;
@@ -4012,8 +4138,45 @@ public class PhoneAccessibilityService extends AccessibilityService {
         requireCompleted(swipe(x1, y1, x2, y2, 350));
         step.delivered = true;
         step.moved = null;
-        step.method = "gesture_swipe";
+        step.method = fallback ? "gesture_swipe_fallback" : "gesture_swipe";
         return step;
+    }
+
+    private Step scrollStep(AccessibilityNodeInfo node, String dir, boolean waitForCursor) throws BridgeException {
+        return scrollStep(node, dir, waitForCursor, false);
+    }
+
+    private Step scrollStep(AccessibilityNodeInfo node, String dir, boolean waitForCursor, boolean preferGesture)
+            throws BridgeException {
+        Step step = new Step();
+        if (!preferGesture && node != null) {
+            int action = scrollActionFor(node, dir);
+            if (action != 0) {
+                aimCursorAt(node, false, waitForCursor);
+                long at = now();
+                InputPauseGuard.beforeInput(this);
+                boolean ok = node.performAction(action);
+                long took = now() - at;
+                if (ok) cursorNudgeNode(node, dir);
+                if (!ok && took > SLOW_ACTION_MS) {
+                    throw BridgeException.unknown("action_timeout",
+                            "The app took " + took + "ms to refuse the scroll; it may still have moved.")
+                            .withScreen();
+                }
+                step.delivered = true;
+                step.moved = ok;
+                step.method = "accessibility_scroll";
+                return step;
+            }
+            if (hasAnyScrollAction(node)) {
+                // The view drops the action for a direction it cannot scroll any further.
+                step.delivered = false;
+                step.moved = false;
+                step.method = "accessibility_scroll";
+                return step;
+            }
+        }
+        return gestureSwipeStep(node, dir, waitForCursor, false);
     }
 
     public JSONObject scroll(JSONObject p, long deadline) throws Exception {
@@ -4025,7 +4188,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 throw BridgeException.notSent("invalid_args",
                         "Do not combine coordinate swipe (x1, y1, x2, y2) with direction, node_id, until_text, exact or max_scrolls.");
             }
-            return coordinateSwipe(p);
+            return coordinateSwipe(p, deadline);
         }
         SettleMode settleMode = parseSettle(p, true);
         if (hasValue(p, "coord_space") || hasValue(p, "screenshot_id") || hasValue(p, "duration_ms")) {
@@ -4057,13 +4220,17 @@ public class PhoneAccessibilityService extends AccessibilityService {
             node = pickScrollable(root, dir);
         }
 
+        ActionTiming timing = ActionTiming.start("scroll");
         Snapshot before = snapshot();
         JSONObject out = new JSONObject();
         long loopEnd = Math.min(now() + SCROLL_LOOP_BUDGET_MS, deadline - TREE_RESERVE_MS);
+        long settleDeadline = Math.max(now(), deadline - TREE_RESERVE_MS);
         long at = now();
         int scrolls = 0;
         boolean reachedEnd = false;
         boolean budgetExhausted = false;
+        boolean preferGestureFallback = false;
+        String fallbackFrom = null;
         String method = null;
         String stoppedBy = null;
         String stoppedMsg = null;
@@ -4098,16 +4265,16 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 }
             }
             Step step;
+            long stepStart = now();
             try {
-                step = scrollStep(node, dir, scrolls == 0 && waitCursor(settleMode));
+                step = scrollStep(node, dir, scrolls == 0 && waitCursor(settleMode), preferGestureFallback);
             } catch (BridgeException e) {
-                // A step whose delivery is unknown makes the whole call unknown,
-                // however many scrolls went out before it.
                 if (failsWholeLoop(scrolls, e)) throw e.put("scrolls", scrolls);
-                // Earlier scrolls already moved the screen; report where it stopped.
                 stoppedBy = e.code;
                 stoppedMsg = e.getMessage();
                 break;
+            } finally {
+                timing.gestureMs += Math.max(0L, now() - stepStart);
             }
             method = step.method;
             if (!step.delivered) {
@@ -4117,16 +4284,27 @@ public class PhoneAccessibilityService extends AccessibilityService {
             scrolls++;
             at = now();
             settledAfterScroll = false;
+            boolean usedAccessibility = "accessibility_scroll".equals(step.method);
             boolean last = untilText == null;
-            if (last && !p.optBoolean("return_tree", true)) {
+            if (!usedAccessibility && last && !p.optBoolean("return_tree", true)) {
                 if (Boolean.FALSE.equals(step.moved)) reachedEnd = true;
                 if (hasExplicitSettle(p) && settleMode != SettleMode.NONE) {
-                    settleScrollStep(at, settleMode, false);
+                    long sStart = now();
+                    settleScrollStep(at, settleMode, false, settleDeadline);
+                    timing.settleMs += Math.max(0L, now() - sStart);
                     settledAfterScroll = true;
                 }
                 break;
             }
-            settleScrollStep(at, settleMode, untilText != null);
+            long sStart = now();
+            if (usedAccessibility && settleMode == SettleMode.NONE) {
+                long waitMs = Math.min(100L, Math.max(0L, settleDeadline - now()));
+                if (waitMs > 0L) sleep(waitMs);
+                refreshCache();
+            } else {
+                settleScrollStep(at, settleMode, untilText != null, settleDeadline);
+            }
+            timing.settleMs += Math.max(0L, now() - sStart);
             settledAfterScroll = true;
             root = getActiveRoot();
             Scan after = scan(root, untilText, exact);
@@ -4135,15 +4313,73 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 found = true;
                 break;
             }
-            if (Boolean.FALSE.equals(step.moved)) {
-                reachedEnd = true;
-                break;
-            }
-            if (after.fingerprint == seen.fingerprint) {
+            boolean moved = !Boolean.FALSE.equals(step.moved) && hasScrollMoved(
+                    seen.fingerprint, seen.boundsFingerprint, seen.labels,
+                    after.fingerprint, after.boundsFingerprint, after.labels);
+            if (!moved) {
+                if (usedAccessibility) {
+                    String stop = stepStop();
+                    if (stop != null) {
+                        stoppedBy = stop;
+                        break;
+                    }
+                    if (now() + 800 <= deadline) {
+                        Step fb;
+                        long fbStart = now();
+                        try {
+                            fb = gestureSwipeStep(node, dir, false, true);
+                        } catch (BridgeException e) {
+                            if (failsWholeLoop(scrolls, e)) throw e.put("scrolls", scrolls);
+                            stoppedBy = e.code;
+                            stoppedMsg = e.getMessage();
+                            break;
+                        } finally {
+                            timing.gestureMs += Math.max(0L, now() - fbStart);
+                        }
+                        method = fb.method;
+                        fallbackFrom = "accessibility_scroll";
+                        at = now();
+                        long fbSettleStart = now();
+                        if (settleMode == SettleMode.NONE) {
+                            long waitMs = Math.min(100L, Math.max(0L, settleDeadline - now()));
+                            if (waitMs > 0L) sleep(waitMs);
+                            refreshCache();
+                        } else {
+                            settleScrollStep(at, settleMode, untilText != null, settleDeadline);
+                        }
+                        timing.settleMs += Math.max(0L, now() - fbSettleStart);
+                        settledAfterScroll = true;
+                        root = getActiveRoot();
+                        Scan afterFb = scan(root, untilText, exact);
+                        if (untilText != null && afterFb.match != null) {
+                            seen = afterFb;
+                            found = true;
+                            break;
+                        }
+                        boolean fbMoved = hasScrollMoved(
+                                seen.fingerprint, seen.boundsFingerprint, seen.labels,
+                                afterFb.fingerprint, afterFb.boundsFingerprint, afterFb.labels);
+                        if (fbMoved) {
+                            preferGestureFallback = true;
+                            seen = afterFb;
+                            if (last) break;
+                            continue;
+                        }
+                        reachedEnd = true;
+                        break;
+                    }
+                    reachedEnd = true;
+                    break;
+                }
+                if (Boolean.FALSE.equals(step.moved)) {
+                    reachedEnd = true;
+                    break;
+                }
                 if (settleMode == SettleMode.NONE) {
                     if (untilText == null) break;
-                    // A 60ms loop step may precede the next frame's scroll update; confirm once before declaring reached_end.
-                    settleLayout(at, SCROLL_SETTLE_QUIET_MS, SCROLL_SETTLE_CHURN_MS, SCROLL_SETTLE_MAX_MS, true);
+                    long confirmStart = now();
+                    settleLayout(at, SCROLL_SETTLE_QUIET_MS, SCROLL_SETTLE_CHURN_MS, SCROLL_SETTLE_MAX_MS, true, settleDeadline);
+                    timing.settleMs += Math.max(0L, now() - confirmStart);
                     root = getActiveRoot();
                     after = scan(root, untilText, exact);
                     if (after.match != null) {
@@ -4151,7 +4387,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
                         found = true;
                         break;
                     }
-                    if (after.fingerprint == seen.fingerprint) {
+                    if (!hasScrollMoved(
+                            seen.fingerprint, seen.boundsFingerprint, seen.labels,
+                            after.fingerprint, after.boundsFingerprint, after.labels)) {
                         reachedEnd = true;
                         break;
                     }
@@ -4161,6 +4399,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 }
             }
             seen = after;
+            if (last) break;
         }
 
         if (scrolls == 0 && !found) {
@@ -4174,6 +4413,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         out.put("outcome", BridgeException.SENT);
         out.put("scrolls", scrolls);
         if (method != null) out.put("method", method);
+        if (fallbackFrom != null) out.put("fallback_from", fallbackFrom);
         if (reachedEnd) out.put("reached_end", true);
         if (budgetExhausted) out.put("budget_exhausted", true);
         if (stoppedBy != null) putStop(out, stoppedBy, stoppedMsg);
@@ -4187,10 +4427,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo match = found ? seen.match : null;
         String matched = found ? seen.matched : null;
         if (p.optBoolean("return_tree", true)) {
-            finishAction(out, before, at, p, scrolls == 0 || settledAfterScroll);
-        } else if (match != null) {
-            // The match needs an id from a live generation to be clickable.
-            captureScreen(p);
+            finishAction(out, before, at, p, scrolls == 0 || settledAfterScroll, deadline, timing);
+        } else {
+            if (match != null) {
+                long capStart = now();
+                captureScreen(p);
+                timing.captureMs += Math.max(0L, now() - capStart);
+            }
+            attachTiming(out, timing);
         }
         if (match != null && match.refresh()) out.put("match", matchJson(match, matched));
         return out;
@@ -4573,6 +4817,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         boolean settledAfterScroll = true;
         String stoppedBy = null;
         String method = null;
+        boolean preferGestureFallback = false;
         long at = now();
 
         String stoppedMsg = null;
@@ -4739,7 +4984,12 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
                 Step step;
                 try {
-                    step = scrollStep(scroller, dir, scrolls == 0 && waitCursor(settleMode));
+                    if (retryScroll && "accessibility_scroll".equals(method)) {
+                        preferGestureFallback = true;
+                    }
+                    step = preferGestureFallback
+                            ? gestureSwipeStep(scroller, dir, scrolls == 0 && waitCursor(settleMode), true)
+                            : scrollStep(scroller, dir, scrolls == 0 && waitCursor(settleMode), false);
                 } catch (BridgeException e) {
                     if (failsWholeLoop(scrolls, e)) throw e.put("scrolls", scrolls);
                     stoppedBy = e.code;
@@ -4760,7 +5010,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     stoppedBy = "end";
                     break;
                 }
-                settleScrollStep(at, settleMode, true);
+                settleScrollStep(at, settleMode, true, deadline);
                 settledAfterScroll = true;
             }
         } catch (Selector.RegexTimeout e) {
@@ -4848,7 +5098,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         return null;
     }
 
-    private JSONObject coordinateSwipe(JSONObject p) throws Exception {
+    private JSONObject coordinateSwipe(JSONObject p, long deadline) throws Exception {
         SettleMode settleMode = parseSettle(p, true);
         Integer x1 = strictInt(p, "x1", true), y1 = strictInt(p, "y1", true),
                 x2 = strictInt(p, "x2", true), y2 = strictInt(p, "y2", true);
@@ -4873,17 +5123,27 @@ public class PhoneAccessibilityService extends AccessibilityService {
                         + ") is outside the " + ctx.width + "x" + ctx.height + " screen.");
             }
         }
+        if (x1.intValue() == x2.intValue() && y1.intValue() == y2.intValue()) {
+            throw BridgeException.notSent("invalid_args", "Start and end points must differ.");
+        }
         aimCursor(x1, y1, waitCursor(settleMode));
         rejectIfCovered(x1, y1, -1, false);
+        rejectIfCovered(x2, y2, -1, false);
+        ActionTiming timing = ActionTiming.start("coordinate_swipe");
         Snapshot before = snapshot();
         cursorDrag(x1, y1, x2, y2, duration);
-        long at = now();
+        long gStart = now();
         requireCompleted(swipe(x1, y1, x2, y2, duration));
+        timing.gestureMs = Math.max(0L, now() - gStart);
         JSONObject out = new JSONObject();
         out.put("outcome", BridgeException.SENT);
         out.put("method", "gesture_swipe_xy");
+        out.put("x1", x1);
+        out.put("y1", y1);
+        out.put("x2", x2);
+        out.put("y2", y2);
         out.put("duration_ms", duration);
-        finishAction(out, before, now(), p);
+        finishAction(out, before, now(), p, false, deadline, timing);
         return out;
     }
 
@@ -4929,6 +5189,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     public JSONObject drag(JSONObject p) throws Exception {
+        return drag(p, now() + 30_000L);
+    }
+
+    public JSONObject drag(JSONObject p, long deadline) throws Exception {
         validateOptions(p, DRAG_KEYS, true, "phone_drag", null);
         SettleMode settleMode = parseSettle(p, true);
         Integer fromNodeId = strictInt(p, "from_node_id", true);
@@ -4962,8 +5226,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
             throw BridgeException.notSent("invalid_args",
                     "Use coord_space and screenshot_id only with x1/y1 or x2/y2.");
         }
-        int holdMs = boundedInt(p, "hold_ms", 500, 0, 3000, true);
-        int durationMs = boundedInt(p, "duration_ms", 500, 50, 5000, true);
+        int holdMs = boundedInt(p, "hold_ms", 0, 0, 3000, true);
+        int durationMs = boundedInt(p, "duration_ms", 350, 50, 5000, true);
         guardInput(false);
 
         Screenshot.ScreenContext ctx = screenContext();
@@ -5034,8 +5298,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
         aimCursor(sx, sy, waitCursor(settleMode));
         rejectIfCovered(sx, sy, fromWinId, false);
         rejectIfCovered(ex, ey, toWinId, false);
+        ActionTiming timing = ActionTiming.start("drag");
         Snapshot before = snapshot();
+        long gStart = now();
         dragGesture(sx, sy, ex, ey, toWinId, holdMs, durationMs);
+        timing.gestureMs = Math.max(0L, now() - gStart);
 
         JSONObject out = new JSONObject();
         out.put("outcome", BridgeException.SENT);
@@ -5046,7 +5313,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         out.put("y2", ey);
         out.put("hold_ms", holdMs);
         out.put("duration_ms", durationMs);
-        finishAction(out, before, now(), p);
+        finishAction(out, before, now(), p, false, deadline, timing);
         return out;
     }
 

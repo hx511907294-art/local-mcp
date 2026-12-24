@@ -328,4 +328,64 @@ test("mcp-gateway and transport classify computer readonly vs mutating actions i
   }
   assert.equal(classifyToolPermission("computer", {}).allowedInReadonly, false);
   assert.equal(isIdempotentPeerRpc({ method: "tools/call", params: { name: "computer", arguments: {} } }), false);
+
+  // Batch readonly vs mutating/nested/conflicting checks (explicit and implicit steps/actions)
+  const roBatch = { steps: [{ action: "windows" }, { action: "screenshot" }] };
+  const roActions = { actions: [{ action: "list_apps" }, { action: "cursor" }] };
+  const mixedBatch = { steps: [{ action: "windows" }, { action: "click", x: 1, y: 2 }] };
+  const nestedBatch = { steps: [{ action: "windows", actions: [{ action: "cursor" }] }] };
+  const conflictBatch = { steps: [{ action: "windows" }], actions: [{ action: "cursor" }] };
+  assert.equal(classifyToolPermission("computer", roBatch).allowedInReadonly, true);
+  assert.equal(isIdempotentPeerRpc({ method: "tools/call", params: { name: "computer", arguments: roBatch } }), true);
+  assert.equal(classifyToolPermission("computer", roActions).allowedInReadonly, true);
+  assert.equal(isIdempotentPeerRpc({ method: "tools/call", params: { name: "computer", arguments: roActions } }), true);
+  assert.equal(classifyToolPermission("computer", mixedBatch).allowedInReadonly, false);
+  assert.equal(isIdempotentPeerRpc({ method: "tools/call", params: { name: "computer", arguments: mixedBatch } }), false);
+  assert.equal(classifyToolPermission("computer", nestedBatch).allowedInReadonly, false);
+  assert.equal(isIdempotentPeerRpc({ method: "tools/call", params: { name: "computer", arguments: nestedBatch } }), false);
+  assert.equal(classifyToolPermission("computer", conflictBatch).allowedInReadonly, false);
+  assert.equal(isIdempotentPeerRpc({ method: "tools/call", params: { name: "computer", arguments: conflictBatch } }), false);
+});
+
+test("computer supports omitting action with direct steps[] or actions[] and rejects invalid combinations", async () => {
+  const { tool, sleeps } = makeUnitDeps("win32");
+  const implicitSteps = await tool.handler(
+    { steps: [{ action: "wait", wait_ms: 5 }, { action: "screenshot", window_id: 2 }] },
+    { authContext: { kind: "secret-key" } }
+  );
+  assert.equal(implicitSteps.isError, undefined);
+  assert.equal(implicitSteps.structuredContent.results.length, 2);
+
+  const implicitActions = await tool.handler(
+    { actions: [{ action: "wait", wait_ms: 7 }, { action: "wait", wait_ms: 9 }] },
+    { authContext: { kind: "secret-key" } }
+  );
+  assert.equal(implicitActions.isError, undefined);
+  assert.deepEqual(sleeps, [5, 7, 9]);
+
+  await assert.rejects(
+    () => tool.handler({ steps: [{ action: "wait" }], actions: [{ action: "wait" }] }, { authContext: { kind: "secret-key" } }),
+    /not both/
+  );
+  await assert.rejects(
+    () => tool.handler({ action: "click", steps: [{ action: "wait" }] }, { authContext: { kind: "secret-key" } }),
+    /non-batch/
+  );
+  await assert.rejects(
+    () => tool.handler({ steps: [{ action: "wait", actions: [] }] }, { authContext: { kind: "secret-key" } }),
+    /nested/
+  );
+
+  // Ajv accepts direct steps[] / actions[] without action.
+  const registry = createToolRegistry({
+    config: makeRegistryConfig("win32"),
+    auth: makeMockAuth(),
+    audit: { async record() {} },
+    agentHub: {},
+  });
+  const viaAjv = await registry.callTool(
+    { params: { name: "computer", arguments: { actions: [{ action: "windows" }] } } },
+    { kind: "secret-key" }
+  );
+  assert.equal(viaAjv.isError, undefined);
 });

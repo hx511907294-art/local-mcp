@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -1121,5 +1122,201 @@ func TestOAuthFailClosedWhenSecretEmpty(t *testing.T) {
 	h.ServeHTTP(authRec, authReq)
 	if authRec.Code != http.StatusForbidden {
 		t.Fatalf("expected fail-closed 403 when secretKey empty, got %d body=%s", authRec.Code, authRec.Body.String())
+	}
+}
+
+func TestConvergedSixToolsAndLegacyDispatch(t *testing.T) {
+	if len(phoneTools) != 6 {
+		t.Fatalf("expected exactly 6 converged phone tools, got %d", len(phoneTools))
+	}
+	want := map[string]bool{
+		"phone_act":           false,
+		"phone_status":        false,
+		"phone_inspect":       false,
+		"phone_screenshot":    false,
+		"phone_files":         false,
+		"phone_notifications": false,
+	}
+	for _, spec := range phoneTools {
+		if _, ok := want[spec.Name]; !ok {
+			t.Fatalf("unexpected tool in converged phoneTools: %q", spec.Name)
+		}
+		want[spec.Name] = true
+	}
+	for name, seen := range want {
+		if !seen {
+			t.Fatalf("missing converged tool %q", name)
+		}
+	}
+
+	// Verify /mcp tools/list returns 6 tools and /api/peer/status reports toolCount=6.
+	var lastAction string
+	var lastParams map[string]any
+	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		lastAction, _ = req["action"].(string)
+		lastParams, _ = req["params"].(map[string]any)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "action": lastAction})
+	}))
+	defer bridge.Close()
+
+	srv := &nodeServer{
+		deviceID:   "and_23456789abcd",
+		deviceName: "Converged Phone",
+		secretKey:  "top-secret",
+		permission: "full",
+		rpc:        newRPCClient(bridge.URL, "bridge-tok"),
+		tunnels:    newTunnelManager(context.Background(), newEventEmitter(&bytes.Buffer{}), 0, t.TempDir(), "", "and_23456789abcd"),
+	}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	reqList, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	reqList.Header.Set("Content-Type", "application/json")
+	reqList.Header.Set("Authorization", "Bearer top-secret")
+	respList, err := http.DefaultClient.Do(reqList)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respList.Body.Close()
+	var listOut struct {
+		Result struct {
+			Tools []map[string]any `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(respList.Body).Decode(&listOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(listOut.Result.Tools) != 6 {
+		t.Fatalf("tools/list expected 6 tools, got %d", len(listOut.Result.Tools))
+	}
+
+	reqStatus, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/peer/status", nil)
+	reqStatus.Header.Set("Authorization", "Bearer top-secret")
+	respStatus, err := http.DefaultClient.Do(reqStatus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respStatus.Body.Close()
+	var stOut struct {
+		ToolCount int `json:"toolCount"`
+	}
+	if err := json.NewDecoder(respStatus.Body).Decode(&stOut); err != nil {
+		t.Fatal(err)
+	}
+	if stOut.ToolCount != 6 {
+		t.Fatalf("/api/peer/status expected toolCount=6, got %d", stOut.ToolCount)
+	}
+
+	// Legacy tool names remain callable.
+	for name := range legacyPhoneToolActions {
+		res, err := resolvePhoneToolCall(name, map[string]any{"x": float64(10.2)})
+		if err != nil {
+			t.Fatalf("legacy tool %q failed to resolve: %v", name, err)
+		}
+		if res.RpcAction == "" {
+			t.Fatalf("legacy tool %q resolved empty action", name)
+		}
+	}
+
+	// Disambiguation of phone_act sub-actions.
+	ga, err := resolvePhoneToolCall("phone_act", map[string]any{"action": "global_action", "global_action": "home"})
+	if err != nil || ga.RpcAction != "global_action" || ga.Args["action"] != "home" {
+		t.Fatalf("unexpected global_action resolve: %+v err=%v", ga, err)
+	}
+	la, err := resolvePhoneToolCall("phone_act", map[string]any{"action": "launch_app", "app": "Settings"})
+	if err != nil || la.RpcAction != "open_app" || la.Args["app"] != "Settings" {
+		t.Fatalf("unexpected launch_app resolve: %+v err=%v", la, err)
+	}
+	ca, err := resolvePhoneToolCall("phone_act", map[string]any{"action": "clipboard", "clipboard_action": "read"})
+	if err != nil || ca.RpcAction != "clipboard" || ca.Args["action"] != "read" {
+		t.Fatalf("unexpected clipboard resolve: %+v err=%v", ca, err)
+	}
+
+	// Implicit batch call forwards action=batch with disambiguated steps.
+	reqCall, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"phone_act","arguments":{"steps":[{"action":"click","x":12.6,"y":34.2},{"action":"clipboard","clipboard_action":"read"}]}}}`))
+	reqCall.Header.Set("Content-Type", "application/json")
+	reqCall.Header.Set("Authorization", "Bearer top-secret")
+	respCall, err := http.DefaultClient.Do(reqCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respCall.Body.Close()
+	if lastAction != "batch" {
+		t.Fatalf("expected bridge action=batch, got %q", lastAction)
+	}
+	steps, ok := lastParams["steps"].([]any)
+	if !ok || len(steps) != 2 {
+		t.Fatalf("expected 2 normalized steps, got %+v", lastParams)
+	}
+	s0 := steps[0].(map[string]any)
+	if s0["x"] != float64(13) || s0["y"] != float64(34) {
+		t.Fatalf("expected rounded coords in step 0, got %+v", s0)
+	}
+	s1 := steps[1].(map[string]any)
+	if s1["action"] != "clipboard" || s1["clipboard_action"] != "read" {
+		t.Fatalf("expected disambiguated clipboard step 1, got %+v", s1)
+	}
+}
+
+func TestPhoneActBatchReadonlyAndTimeoutAndFileIntKeys(t *testing.T) {
+	roBatch, err := resolvePhoneToolCall("phone_act", map[string]any{
+		"steps": []any{
+			map[string]any{"action": "status"},
+			map[string]any{"action": "clipboard", "clipboard_action": "read"},
+			map[string]any{"action": "files", "file_action": "stat", "path": "a.txt"},
+		},
+	})
+	if err != nil || !isResolvedPhoneCallAllowedInReadonly(roBatch) {
+		t.Fatalf("expected readonly batch allowed: %+v err=%v", roBatch, err)
+	}
+
+	mutBatch, err := resolvePhoneToolCall("phone_act", map[string]any{
+		"actions": []any{
+			map[string]any{"action": "status"},
+			map[string]any{"action": "click", "x": 1, "y": 2},
+		},
+	})
+	if err != nil || isResolvedPhoneCallAllowedInReadonly(mutBatch) {
+		t.Fatalf("expected mutating batch blocked in readonly: %+v err=%v", mutBatch, err)
+	}
+
+	if _, err := resolvePhoneToolCall("phone_act", map[string]any{
+		"steps":   []any{map[string]any{"action": "status"}},
+		"actions": []any{map[string]any{"action": "status"}},
+	}); err == nil {
+		t.Fatal("expected conflicting steps and actions to fail")
+	}
+
+	if _, err := resolvePhoneToolCall("phone_act", map[string]any{
+		"steps": []any{map[string]any{"action": "screenshot"}, map[string]any{"action": "status"}},
+	}); err == nil {
+		t.Fatal("expected non-final screenshot step to fail")
+	}
+
+	if _, err := resolvePhoneToolCall("phone_act", map[string]any{
+		"steps": []any{map[string]any{"action": "status", "steps": []any{}}},
+	}); err == nil {
+		t.Fatal("expected nested steps to fail")
+	}
+
+	if got := computeRPCTimeout("batch", map[string]any{"steps": make([]any, 10)}); got != 90*time.Second {
+		t.Fatalf("expected 90s batch timeout for 10 steps, got %v", got)
+	}
+	if got := computeRPCTimeout("batch", map[string]any{"steps": make([]any, 20)}); got != 120*time.Second {
+		t.Fatalf("expected 120s clamped batch timeout for 20 steps, got %v", got)
+	}
+	if got := computeRPCTimeout("wait", map[string]any{"timeout_ms": float64(45000)}); got != 55*time.Second {
+		t.Fatalf("expected 55s wait timeout, got %v", got)
+	}
+
+	fileArgs := normalizePhoneToolArgs("phone_files", map[string]any{
+		"action":    "read",
+		"offset":    float64(1024.4),
+		"max_bytes": float64(4096.6),
+	})
+	if fileArgs["offset"] != int64(1024) || fileArgs["max_bytes"] != int64(4097) {
+		t.Fatalf("expected offset/max_bytes coerced to int64, got %+v", fileArgs)
 	}
 }

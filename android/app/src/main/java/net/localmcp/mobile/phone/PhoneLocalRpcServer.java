@@ -1,8 +1,10 @@
 package net.localmcp.mobile.phone;
 
 import android.content.Context;
+import android.os.SystemClock;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetAddress;
@@ -24,6 +26,8 @@ import org.json.JSONObject;
 final class PhoneLocalRpcServer {
     private static final int MAX_HEADER_BYTES = 32 * 1024;
     private static final int MAX_BODY_BYTES = 8 * 1024 * 1024;
+    static final long DEFAULT_RPC_TTL_MS = 30_000L;
+    static final long MAX_RPC_TTL_MS = 125_000L;
 
     private final Context ctx;
     private final String bridgeToken;
@@ -83,7 +87,7 @@ final class PhoneLocalRpcServer {
 
     private void handleClient(Socket sock) {
         try (Socket s = sock) {
-            s.setSoTimeout(35_000);
+            s.setSoTimeout(125_000);
             BufferedInputStream in = new BufferedInputStream(s.getInputStream());
             OutputStream out = s.getOutputStream();
 
@@ -155,7 +159,16 @@ final class PhoneLocalRpcServer {
                     params = new JSONObject();
                 }
                 String caller = req.optString("caller", "mobile-node");
-                long deadlineMs = req.optLong("deadlineMs", System.currentTimeMillis() + 30_000L);
+                long deadlineEpochMs = req.has("deadlineMs") ? req.optLong("deadlineMs", 0L) : 0L;
+                long timeoutMs = req.has("timeoutMs") ? req.optLong("timeoutMs", 0L) : 0L;
+                long deadlineMs = toUptimeDeadlineMs(
+                    deadlineEpochMs,
+                    timeoutMs,
+                    System.currentTimeMillis(),
+                    SystemClock.uptimeMillis(),
+                    DEFAULT_RPC_TTL_MS,
+                    MAX_RPC_TTL_MS
+                );
                 long leaseTtlMs = req.optLong("leaseTtlMs", 10_000L);
                 JSONObject result = dispatcher.dispatch(action, params, deadlineMs, caller, leaseTtlMs);
                 writeJson(out, 200, "OK", result != null ? result.toString() : "{\"ok\":false}");
@@ -198,13 +211,37 @@ final class PhoneLocalRpcServer {
         return null;
     }
 
+    static long toUptimeDeadlineMs(
+            long reqDeadlineEpochMs,
+            long reqTimeoutMs,
+            long nowEpochMs,
+            long nowUptimeMs,
+            long defaultTtlMs,
+            long maxTtlMs) {
+        long ttlMs;
+        if (reqTimeoutMs > 0L) {
+            ttlMs = reqTimeoutMs;
+        } else if (reqDeadlineEpochMs > 0L) {
+            // Legacy callers send Unix epoch ms; compute relative TTL before anchoring to uptimeMillis.
+            ttlMs = reqDeadlineEpochMs - nowEpochMs;
+        } else {
+            ttlMs = defaultTtlMs;
+        }
+        if (ttlMs <= 0L) {
+            ttlMs = 0L;
+        } else if (ttlMs > maxTtlMs) {
+            ttlMs = maxTtlMs;
+        }
+        return nowUptimeMs + ttlMs;
+    }
+
     private static byte[] readExact(BufferedInputStream in, int length) throws IOException {
         byte[] out = new byte[length];
         int offset = 0;
         while (offset < length) {
             int n = in.read(out, offset, length - offset);
             if (n < 0) {
-                break;
+                throw new EOFException("Unexpected EOF after " + offset + " of " + length + " bytes.");
             }
             offset += n;
         }

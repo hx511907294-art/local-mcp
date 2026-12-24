@@ -13,7 +13,7 @@ import { platformLabel } from "../core/config.js";
 import { corsHeaders, errorResult, okResult, sendJson } from "../core/protocol.js";
 import { safeEqualStr } from "../core/safe-equal.js";
 import { acceptWebSocketUpgrade, computeWebSocketAccept, encodeWsFrame } from "../core/ws-server.js";
-import { READONLY_COMPUTER_ACTIONS } from "../tools/computer.js";
+import { isReadOnlyComputerCall } from "../tools/computer.js";
 
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 const MAX_RPC_TIMEOUT_MS = 130_000;
@@ -21,6 +21,198 @@ const DEFAULT_HTTP_PROXY_TIMEOUT_MS = 30_000;
 const MAX_HTTP_PROXY_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_DEVICE_DESC_CHARS = 140;
 const SHORT_DEVICE_DESC = "See localmcp_info; omit=local.";
+
+export const CONVERGED_PHONE_TOOL_NAMES = Object.freeze([
+  "phone_act",
+  "phone_status",
+  "phone_inspect",
+  "phone_screenshot",
+  "phone_files",
+  "phone_notifications",
+]);
+
+export const LEGACY_PHONE_TOOL_NAMES = new Set([
+  "phone_get_tree",
+  "phone_find",
+  "phone_list_apps",
+  "phone_get_notifications",
+  "phone_wait",
+  "phone_click",
+  "phone_type",
+  "phone_scroll",
+  "phone_drag",
+  "phone_pinch",
+  "phone_key",
+  "phone_global_action",
+  "phone_open_app",
+  "phone_open_url",
+  "phone_clipboard",
+  "phone_reply_notification",
+  "phone_read_list",
+  "phone_release",
+]);
+
+export const ALL_PHONE_TOOL_NAMES = new Set([
+  ...CONVERGED_PHONE_TOOL_NAMES,
+  ...LEGACY_PHONE_TOOL_NAMES,
+]);
+
+export function isPhoneToolName(toolName) {
+  return ALL_PHONE_TOOL_NAMES.has(String(toolName || "").trim());
+}
+
+const READONLY_PHONE_STEP_ACTIONS = new Set([
+  "status",
+  "get_tree",
+  "find",
+  "screenshot",
+  "list_apps",
+  "get_notifications",
+  "wait",
+]);
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isPhoneFilesReadOnlyOp(action) {
+  return action === "list" || action === "get" || action === "read" || action === "stat";
+}
+
+function isPhoneClipboardReadOnlyOp(action) {
+  return action === "get" || action === "read";
+}
+
+function resolveClipboardOp(args) {
+  if (!isPlainObject(args)) return "";
+  if (typeof args.clipboard_action === "string") return args.clipboard_action.trim().toLowerCase();
+  if (typeof args.op === "string") return args.op.trim().toLowerCase();
+  if (args.get === true) return "read";
+  if (args.set !== undefined) return "write";
+  return "";
+}
+
+function resolveFilesOp(args) {
+  if (!isPlainObject(args)) return "";
+  if (typeof args.file_action === "string") return args.file_action.trim().toLowerCase();
+  if (typeof args.op === "string") return args.op.trim().toLowerCase();
+  return "";
+}
+
+function isReadOnlyPhoneActCall(safeArgs) {
+  if (!isPlainObject(safeArgs)) return false;
+  const hasSteps = safeArgs.steps !== undefined;
+  const hasActions = safeArgs.actions !== undefined;
+  if (hasSteps && hasActions) return false;
+  const rawAction = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
+  if (hasSteps || hasActions || rawAction === "batch") {
+    if (rawAction && rawAction !== "batch") return false;
+    const steps = hasSteps ? safeArgs.steps : safeArgs.actions;
+    if (!Array.isArray(steps) || steps.length === 0 || steps.length > 20) return false;
+    for (const step of steps) {
+      if (!isPlainObject(step)) return false;
+      if ("steps" in step || "actions" in step) return false;
+      const stepAction = typeof step.action === "string" ? step.action.trim().toLowerCase() : "";
+      if (READONLY_PHONE_STEP_ACTIONS.has(stepAction)) continue;
+      if (stepAction === "clipboard" && isPhoneClipboardReadOnlyOp(resolveClipboardOp(step))) continue;
+      if (stepAction === "files" && isPhoneFilesReadOnlyOp(resolveFilesOp(step))) continue;
+      return false;
+    }
+    return true;
+  }
+  if (READONLY_PHONE_STEP_ACTIONS.has(rawAction)) return true;
+  if (rawAction === "clipboard") return isPhoneClipboardReadOnlyOp(resolveClipboardOp(safeArgs));
+  if (rawAction === "files") return isPhoneFilesReadOnlyOp(resolveFilesOp(safeArgs));
+  return false;
+}
+
+const CONVERGED_PHONE_TOOL_DESCRIPTORS = Object.freeze([
+  {
+    name: "phone_act",
+    description: "Run Android actions (click, type, scroll, drag, key, open_app, clipboard) or batch steps/actions (max 20, screenshot last).",
+    inputSchema: {
+      type: "object",
+      additionalProperties: true,
+      properties: {
+        action: { type: "string" },
+        steps: { type: "array", minItems: 1, maxItems: 20, items: { type: "object" } },
+        actions: { type: "array", minItems: 1, maxItems: 20, items: { type: "object" } },
+        return_tree: { type: "boolean" },
+        return_screenshot: { type: "boolean" },
+        settle: { type: "string" },
+      },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false },
+  },
+  {
+    name: "phone_status",
+    description: "Read Android node accessibility, pause, and service status.",
+    inputSchema: { type: "object", additionalProperties: false, properties: {} },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+  },
+  {
+    name: "phone_inspect",
+    description: "Inspect Android UI via get_tree (default), find nodes, list_apps, or wait for UI state.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: true,
+      properties: {
+        action: { type: "string" },
+        format: { type: "string" },
+        only_interactive: { type: "boolean" },
+        max_nodes: { type: "integer" },
+        settle: { type: "string" },
+      },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+  },
+  {
+    name: "phone_screenshot",
+    description: "Capture a screenshot of the current Android screen.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: true,
+      properties: {
+        max_width: { type: "integer" },
+        quality: { type: "integer" },
+        grid: { type: "boolean" },
+      },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+  },
+  {
+    name: "phone_files",
+    description: "List, stat, read, write, mkdir, copy, or delete files in Android inbox or shared storage.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: true,
+      properties: {
+        action: { type: "string" },
+        location: { type: "string" },
+        path: { type: "string" },
+        offset: { type: "integer" },
+        max_bytes: { type: "integer" },
+      },
+      required: ["action"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false, idempotentHint: false },
+  },
+  {
+    name: "phone_notifications",
+    description: "Read active Android notifications (list) or reply to a replyable notification (reply).",
+    inputSchema: {
+      type: "object",
+      additionalProperties: true,
+      properties: {
+        action: { type: "string" },
+        package_filter: { type: "string" },
+        limit: { type: "integer" },
+        only_replyable: { type: "boolean" },
+      },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: false },
+  },
+]);
 
 const READONLY_ALLOWED_TOOLS = new Set([
   "computer_status",
@@ -119,13 +311,13 @@ export function classifyToolPermission(toolName, args = {}) {
   }
 
   if (name === "computer") {
-    const action = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
-    if (READONLY_COMPUTER_ACTIONS.has(action)) {
+    if (isReadOnlyComputerCall(safeArgs)) {
       return { allowedInReadonly: true, reason: "" };
     }
+    const action = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
     return {
       allowedInReadonly: false,
-      reason: `computer action '${action || "unknown"}' mutates desktop state and is blocked in readonly mode.`,
+      reason: `computer action '${action || (safeArgs.steps || safeArgs.actions ? "batch" : "unknown")}' mutates desktop state and is blocked in readonly mode.`,
     };
   }
 
@@ -202,7 +394,7 @@ export function classifyToolPermission(toolName, args = {}) {
 
   if (name === "phone_clipboard") {
     const action = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
-    if (action === "get") {
+    if (isPhoneClipboardReadOnlyOp(action)) {
       return { allowedInReadonly: true, reason: "" };
     }
     return {
@@ -213,12 +405,45 @@ export function classifyToolPermission(toolName, args = {}) {
 
   if (name === "phone_files") {
     const action = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
-    if (action === "list" || action === "get" || action === "read" || action === "stat") {
+    if (isPhoneFilesReadOnlyOp(action)) {
       return { allowedInReadonly: true, reason: "" };
     }
     return {
       allowedInReadonly: false,
       reason: `phone_files action '${action || "unknown"}' mutates phone files and is blocked in readonly mode.`,
+    };
+  }
+
+  if (name === "phone_inspect") {
+    const action = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
+    if (!action || ["tree", "get_tree", "find", "apps", "list_apps", "wait"].includes(action)) {
+      return { allowedInReadonly: true, reason: "" };
+    }
+    return {
+      allowedInReadonly: false,
+      reason: `phone_inspect action '${action}' is not allowed in readonly mode.`,
+    };
+  }
+
+  if (name === "phone_notifications") {
+    const action = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
+    if (!action || ["list", "get", "get_notifications"].includes(action)) {
+      return { allowedInReadonly: true, reason: "" };
+    }
+    return {
+      allowedInReadonly: false,
+      reason: `phone_notifications action '${action}' mutates notification state and is blocked in readonly mode.`,
+    };
+  }
+
+  if (name === "phone_act") {
+    if (isReadOnlyPhoneActCall(safeArgs)) {
+      return { allowedInReadonly: true, reason: "" };
+    }
+    const action = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
+    return {
+      allowedInReadonly: false,
+      reason: `phone_act action '${action || (safeArgs.steps || safeArgs.actions ? "batch" : "unknown")}' mutates phone state and is blocked in readonly mode.`,
     };
   }
 
@@ -1546,10 +1771,14 @@ export function createPeerMcpGateway({
     return listPeers().length > 0;
   }
 
+  function hasMobileNodePeers() {
+    return listPeers().some((p) => isMobileNodePeer(p));
+  }
+
   function getSchemaVersion() {
     const peers = listPeers();
     if (peers.length === 0) return "0";
-    const summary = peers.map((p) => `${p.deviceId}:${p.alias}:${p.hostname}:${p.status}`).join("|");
+    const summary = peers.map((p) => `${p.deviceId}:${p.alias}:${p.hostname}:${p.status}:${p.role || ""}`).join("|");
     return createHash("sha256").update(summary).digest("hex").slice(0, 12);
   }
 
@@ -1564,7 +1793,7 @@ export function createPeerMcpGateway({
       type: "string",
       description: SHORT_DEVICE_DESC,
     };
-    return baseDescriptors.map((descriptor) => {
+    const injectedBase = baseDescriptors.map((descriptor) => {
       const schema = descriptor?.inputSchema;
       if (!schema || schema.type !== "object" || !schema.properties) {
         return descriptor;
@@ -1582,6 +1811,23 @@ export function createPeerMcpGateway({
         },
       };
     });
+    if (!peers.some((p) => isMobileNodePeer(p))) {
+      return injectedBase;
+    }
+    const existingNames = new Set(injectedBase.map((d) => d?.name));
+    const phoneDescriptors = CONVERGED_PHONE_TOOL_DESCRIPTORS
+      .filter((d) => !existingNames.has(d.name))
+      .map((descriptor) => ({
+        ...descriptor,
+        inputSchema: {
+          ...descriptor.inputSchema,
+          properties: {
+            ...descriptor.inputSchema.properties,
+            device: shortDeviceProp,
+          },
+        },
+      }));
+    return [...injectedBase, ...phoneDescriptors];
   }
 
   function resolveTarget(rawQuery) {
@@ -1721,11 +1967,44 @@ export function createPeerMcpGateway({
     }
 
     if (!deviceSpec) {
+      if (isPhoneToolName(toolName)) {
+        const mobilePeers = listPeers().filter((p) => isMobileNodePeer(p));
+        if (mobilePeers.length === 0) {
+          return {
+            mode: "error",
+            errorResult: buildStructuredErrorResult(
+              "NO_MOBILE_PEER",
+              `No paired mobile-node device is available for '${toolName}'.`
+            ),
+          };
+        }
+        if (mobilePeers.length === 1) {
+          return { mode: "remote", peer: mobilePeers[0], cleanArgs };
+        }
+        const list = mobilePeers.map((c) => `${c.alias || c.hostname}(${c.deviceId})`).join(", ");
+        return {
+          mode: "error",
+          errorResult: buildStructuredErrorResult(
+            "AMBIGUOUS_DEVICE",
+            `Multiple mobile-node devices are paired for '${toolName}'. Specify device: ${list}.`,
+            { candidates: mobilePeers.map(sanitizePeerForExport) }
+          ),
+        };
+      }
       return { mode: "local", cleanArgs };
     }
 
     const resolution = resolveTarget(deviceSpec);
     if (resolution.kind === "local") {
+      if (isPhoneToolName(toolName)) {
+        return {
+          mode: "error",
+          errorResult: buildStructuredErrorResult(
+            "UNSUPPORTED_ON_TARGET_DEVICE",
+            `Tool '${toolName}' is only supported on Android mobile-node devices.`
+          ),
+        };
+      }
       return { mode: "local", cleanArgs };
     }
     if (resolution.kind === "ambiguous") {
@@ -1749,6 +2028,17 @@ export function createPeerMcpGateway({
           "PEER_NOT_FOUND",
           `Unknown target device '${deviceSpec}'. Available devices: ${availText}.`,
           { query: deviceSpec, availableDevices: resolution.available }
+        ),
+      };
+    }
+
+    if (isPhoneToolName(toolName) && !isMobileNodePeer(resolution.peer)) {
+      return {
+        mode: "error",
+        errorResult: buildStructuredErrorResult(
+          "UNSUPPORTED_ON_TARGET_DEVICE",
+          `Tool '${toolName}' is only supported on Android mobile-node devices.`,
+          { deviceId: resolution.peer.deviceId, role: resolution.peer.role }
         ),
       };
     }
@@ -1933,8 +2223,21 @@ export function createPeerMcpGateway({
     }
 
     const started = Date.now();
+    const rawStepList = Array.isArray(route.cleanArgs?.steps)
+      ? route.cleanArgs.steps
+      : Array.isArray(route.cleanArgs?.actions)
+        ? route.cleanArgs.actions
+        : null;
+    let requestedTimeoutMs = rpcTimeoutMs;
+    if (route.cleanArgs?.timeoutMs) {
+      requestedTimeoutMs = Number(route.cleanArgs.timeoutMs) + 5000;
+    } else if (route.cleanArgs?.timeout_ms) {
+      requestedTimeoutMs = Number(route.cleanArgs.timeout_ms) + 10_000;
+    } else if (isPhoneToolName(toolName) && rawStepList) {
+      requestedTimeoutMs = rawStepList.length * 8000 + 15_000;
+    }
     const timeoutMs = Math.min(
-      Math.max(Number(route.cleanArgs?.timeoutMs ? Number(route.cleanArgs.timeoutMs) + 5000 : rpcTimeoutMs) || rpcTimeoutMs, 5000),
+      Math.max(Number(requestedTimeoutMs) || rpcTimeoutMs, 5000),
       MAX_RPC_TIMEOUT_MS
     );
     const selfDeviceId = String(config?.state?.deviceId || "").trim();
@@ -3117,6 +3420,8 @@ export function createPeerMcpGateway({
     onChange,
     emitChange,
     hasPeers,
+    hasMobileNodePeers,
+    isRemotePhoneTool: isPhoneToolName,
     getSchemaVersion,
     getSelfDeviceInfo,
     listPeers: listPublicPeers,

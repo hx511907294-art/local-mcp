@@ -16,7 +16,8 @@ import {
 import { createLanDiscovery } from "../../src/peers/lan-discovery.js";
 import { createPeersRouter } from "../../src/peers/router.js";
 import { createPeerStore } from "../../src/peers/store.js";
-import { PeerTransportManager } from "../../src/peers/transport.js";
+import { PeerTransportManager, isIdempotentPeerRpc } from "../../src/peers/transport.js";
+import { createToolRegistry } from "../../src/tools/registry.js";
 import { createUiRouter } from "../../src/ui/api.js";
 import { getUiCopy } from "../../src/ui/copy.js";
 import { resolveEffectiveDeviceLatency as resolveHelperLatency } from "../../src/ui/public/mobile-connect-helpers.js";
@@ -1083,4 +1084,138 @@ test("Issue #115: PeerTelemetryPopover, web app.js, mobile-tabs, and 9-locale co
   assert.equal(pairedHtml.includes(zhCopy.linkRelay), false);
   assert.equal(pairedHtml.includes('<span class="device-link-tag"></span>'), false);
   assert.equal(pairedHtml.includes(zhCopy.statusReconnecting), true);
+});
+
+test("gateway aggregates 6 phone_* descriptors only when mobile-node paired, routes safely, and keeps external-bot fail-closed", async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "lmcp-gw-phone-"));
+  const serverCalls = [];
+  const phoneServer = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    serverCalls.push(body);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: '{"ok":true}' }], structuredContent: { ok: true } } }));
+  });
+  await new Promise((resolve) => phoneServer.listen(0, "127.0.0.1", resolve));
+  const phonePort = phoneServer.address().port;
+
+  try {
+    const config = createRuntimeConfig({
+      env: {
+        LOCALMCP_ARTIFACT_DIR: tmpDir,
+        LOCALMCP_SECRET_KEY: "desktop-secret",
+        SECRET_KEY: "desktop-secret",
+        CONNECTION_MODE: "tunnel",
+        LOCAL_CONTROL_ROOTS: tmpDir,
+      },
+    });
+    config.state.platform = "win32";
+    const peerStore = createPeerStore({ config, artifactDir: config.state.artifactDir, allowMemoryFallback: true });
+    const auth = createAuthService({ config, peerStore });
+    const audit = createAuditLogger({ auditDir: config.state.auditDir });
+    const gateway = createPeerMcpGateway({ config, auth, audit, peerStore });
+    const registry = createToolRegistry({ config, auth, audit, agentHub: {}, peerGateway: gateway });
+
+    // No peers -> zero bytes added to tools/list
+    const baseList = registry.descriptorsFor({ kind: "secret-key" });
+    const injectedEmpty = gateway.getInjectedDescriptors(baseList);
+    assert.equal(Buffer.byteLength(JSON.stringify(injectedEmpty), "utf8"), Buffer.byteLength(JSON.stringify(baseList), "utf8"));
+    assert.equal(baseList.some((d) => d.name.startsWith("phone_")), false);
+
+    // Non-mobile peer only -> no phone_* tools injected; NO_MOBILE_PEER error on direct call
+    peerStore.upsertPeer({
+      deviceId: "mac_peer01",
+      alias: "Mac Peer",
+      platform: "darwin",
+      role: "peer",
+      permission: "full",
+      outboundToken: "mac-tok",
+      endpoints: { lanAddresses: ["127.0.0.1:65530"] },
+    });
+    const listWithMac = registry.descriptorsFor({ kind: "secret-key" });
+    assert.equal(listWithMac.some((d) => d.name.startsWith("phone_")), false);
+    const noMobile = await registry.callTool({ params: { name: "phone_status", arguments: {} } }, { kind: "secret-key" });
+    assert.equal(noMobile.isError, true);
+    assert.equal(noMobile.structuredContent?.code, "NO_MOBILE_PEER");
+    const macSchemaVer = gateway.getSchemaVersion();
+
+    // Adding 1 mobile-node changes schemaVersion and appends exactly the 6 converged phone_* tools
+    peerStore.upsertPeer({
+      deviceId: "and_phone01",
+      alias: "Phone One",
+      platform: "android",
+      role: "mobile-node",
+      permission: "full",
+      outboundToken: "phone-tok",
+      endpoints: { lanAddresses: [`127.0.0.1:${phonePort}`] },
+    });
+    assert.notEqual(gateway.getSchemaVersion(), macSchemaVer);
+    const listWithPhone = registry.descriptorsFor({ kind: "secret-key" });
+    const phoneNames = listWithPhone.filter((d) => d.name.startsWith("phone_")).map((d) => d.name).sort();
+    assert.deepEqual(phoneNames, [
+      "phone_act",
+      "phone_files",
+      "phone_inspect",
+      "phone_notifications",
+      "phone_screenshot",
+      "phone_status",
+    ]);
+
+    // Single mobile-node auto-routes phone_act and legacy phone_click without explicit device
+    const actRes = await registry.callTool(
+      { params: { name: "phone_act", arguments: { steps: [{ action: "status" }, { action: "find", text: "OK" }] } } },
+      { kind: "secret-key" }
+    );
+    assert.equal(actRes.isError, undefined);
+    assert.equal(serverCalls.length, 1);
+    assert.equal(serverCalls[0].params.name, "phone_act");
+
+    const legacyRes = await registry.callTool(
+      { params: { name: "phone_click", arguments: { x: 1, y: 2 } } },
+      { kind: "secret-key" }
+    );
+    assert.equal(legacyRes.isError, undefined);
+    assert.equal(serverCalls.length, 2);
+
+    // Targeting a desktop peer with phone_* fails with UNSUPPORTED_ON_TARGET_DEVICE
+    const wrongTarget = await registry.callTool(
+      { params: { name: "phone_status", arguments: { device: "mac_peer01" } } },
+      { kind: "secret-key" }
+    );
+    assert.equal(wrongTarget.isError, true);
+    assert.equal(wrongTarget.structuredContent?.code, "UNSUPPORTED_ON_TARGET_DEVICE");
+
+    // external-bot remains strictly fail-closed (no descriptors, call denied)
+    const botList = registry.descriptorsFor({ kind: "external-bot", botId: "b1", scopes: ["full_access"] });
+    assert.equal(botList.some((d) => d.name.startsWith("phone_")), false);
+    const botCall = await registry.callTool(
+      { params: { name: "phone_status", arguments: {} } },
+      { kind: "external-bot", botId: "b1", credentialHash: "h1", scopes: ["full_access"] }
+    );
+    assert.equal(botCall.isError, true);
+
+    // Adding a 2nd mobile-node requires explicit device (AMBIGUOUS_DEVICE)
+    peerStore.upsertPeer({
+      deviceId: "and_phone02",
+      alias: "Phone Two",
+      platform: "android",
+      role: "mobile-node",
+      permission: "full",
+      outboundToken: "phone-tok-2",
+      endpoints: { lanAddresses: [`127.0.0.1:${phonePort}`] },
+    });
+    const ambiguous = await registry.callTool({ params: { name: "phone_status", arguments: {} } }, { kind: "secret-key" });
+    assert.equal(ambiguous.isError, true);
+    assert.equal(ambiguous.structuredContent?.code, "AMBIGUOUS_DEVICE");
+
+    // Idempotency agrees with readonly gating for phone_act and phone_clipboard
+    assert.equal(isIdempotentPeerRpc({ method: "tools/call", params: { name: "phone_clipboard", arguments: { action: "read" } } }), true);
+    assert.equal(isIdempotentPeerRpc({ method: "tools/call", params: { name: "phone_clipboard", arguments: { action: "write", text: "x" } } }), false);
+    assert.equal(isIdempotentPeerRpc({ method: "tools/call", params: { name: "phone_act", arguments: { steps: [{ action: "status" }] } } }), true);
+    assert.equal(isIdempotentPeerRpc({ method: "tools/call", params: { name: "phone_act", arguments: { steps: [{ action: "click", x: 1, y: 2 }] } } }), false);
+  } finally {
+    await new Promise((resolve) => phoneServer.close(resolve));
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -24,6 +24,7 @@ import {
   BOT_READ_TOOLS,
 } from "../bots/scopes.js";
 import { isSensitiveReadOnlyPath, stripWindowsVerbatimPrefix } from "../core/config.js";
+import { classifyToolPermission } from "../peers/mcp-gateway.js";
 
 const BOT_BLOCKED_PATH_MARKERS = Object.freeze([
   "localmcp-botauthority",
@@ -488,6 +489,20 @@ export function createToolRegistry({
     } else {
       if (toolName === "bot_create" && !["secret-key", "local"].includes(authContext?.kind)) return errorResult(new Error("Owner authorization required."));
       if (botToolNames.has(toolName)) return errorResult(new Error("Tool is not authorized."));
+    }
+    if (!tool && peerGateway?.isRemotePhoneTool?.(toolName)) {
+      if (authContext?.kind === "external-bot") {
+        return errorResult(new Error("Tool is not authorized."));
+      }
+      const perm = classifyToolPermission(toolName, args);
+      if (perm.allowedInReadonly) {
+        auth.requireReadAuth(authContext);
+      } else {
+        auth.requireControlAuth(args?.control_pin, authContext);
+      }
+      return peerGateway.callTool(toolName, args, authContext, () =>
+        errorResult(new Error(`Tool '${toolName}' is only supported on Android mobile-node devices.`))
+      );
     }
     if (!tool) {
       return errorResult(new Error(`Unknown tool: ${toolName}`));
