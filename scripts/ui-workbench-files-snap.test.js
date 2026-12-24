@@ -417,7 +417,7 @@ test("Playwright E2E: bilateral resizer magnetic snap, narrow sidebar graceful h
       fLeft: f.left,
     };
   });
-  assert.ok(aligned2.stored > 416 && aligned2.stored <= 696, `Expected wider bounded pane: ${JSON.stringify(aligned2)}`);
+  assert.ok(aligned2.stored > 416 && aligned2.stored <= 796, `Expected wider bounded pane: ${JSON.stringify(aligned2)}`);
   assert.ok(Math.abs(aligned2.paneWidth - aligned2.stored) <= 1, `Expected persisted pane width: ${JSON.stringify(aligned2)}`);
   assert.ok(Math.abs(aligned2.paneLeft - aligned2.wRight - 8) <= 1, `Expected workspace button beside pane: ${JSON.stringify(aligned2)}`);
   assert.ok(Math.abs(aligned2.paneLeft - aligned2.fLeft) <= 1, `Expected Files tab at pane edge: ${JSON.stringify(aligned2)}`);
@@ -446,6 +446,60 @@ test("Playwright E2E: bilateral resizer magnetic snap, narrow sidebar graceful h
   assert.ok(Math.abs(aligned2b.paneWidth - 280) <= 1, `Expected 280px pane: ${JSON.stringify(aligned2b)}`);
   assert.ok(Math.abs(aligned2b.paneLeft - aligned2b.wRight - 8) <= 1, `Expected workspace button beside pane: ${JSON.stringify(aligned2b)}`);
   assert.ok(Math.abs(aligned2b.paneLeft - aligned2b.fLeft) <= 1, `Expected Files tab at pane edge: ${JSON.stringify(aligned2b)}`);
+
+  // 3c. Collapse left sidebar and drag right pane far left to verify wide preview + narrow 320px chat column.
+  await page.click('.topbar [data-action="toggle-pc-sidebar"]');
+  await page.waitForTimeout(80);
+  const rHandleWide = await page.locator(".pane-resizer-right").boundingBox();
+  assert.ok(rHandleWide, "Expected right resizer with collapsed left sidebar");
+  const rxWide = rHandleWide.x + rHandleWide.width / 2;
+  await page.mouse.move(rxWide, ry);
+  await page.mouse.down();
+  await page.mouse.move(120, ry, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(80);
+  const wideCheck = await page.evaluate(() => {
+    const body = document.getElementById("cockpit-body");
+    const detail = document.querySelector(".detail-pane").getBoundingClientRect();
+    const pane = document.querySelector("#right-pane-region").getBoundingClientRect();
+    const header = document.getElementById("detail-header-region")?.getBoundingClientRect();
+    const headerActions = document.querySelector(".detail-header-actions")?.getBoundingClientRect();
+    const composerBar = document.querySelector("#composer-form .composer-bar")?.getBoundingClientRect();
+    const sendBtn = document.querySelector("#composer-form .composer-send-btn")?.getBoundingClientRect();
+    return {
+      stored: Number(localStorage.getItem("lmcp_ui_right_w")),
+      detailWidth: detail.width,
+      paneWidth: pane.width,
+      centerTight: body.classList.contains("is-center-tight"),
+      centerCompact: body.classList.contains("is-center-compact"),
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+      headerRightOk: !header || !headerActions || headerActions.right <= detail.right + 1,
+      composerOk: !composerBar || !sendBtn || sendBtn.right <= detail.right + 1,
+    };
+  });
+  assert.equal(wideCheck.stored, 1112, `Expected full wide right pane (1440 - 8 - 320 = 1112): ${JSON.stringify(wideCheck)}`);
+  assert.ok(Math.abs(wideCheck.paneWidth - 1112) <= 1, `Expected rendered right pane 1112px: ${JSON.stringify(wideCheck)}`);
+  assert.ok(Math.abs(wideCheck.detailWidth - 320) <= 1, `Expected narrow 320px chat column: ${JSON.stringify(wideCheck)}`);
+  assert.equal(wideCheck.centerTight, true, `Expected is-center-tight at 320px: ${JSON.stringify(wideCheck)}`);
+  assert.equal(wideCheck.centerCompact, true, `Expected is-center-compact at 320px: ${JSON.stringify(wideCheck)}`);
+  assert.ok(wideCheck.overflow <= 1, `Expected zero page overflow at wide right pane: ${JSON.stringify(wideCheck)}`);
+  assert.equal(wideCheck.headerRightOk, true, `Detail header actions overflowed 320px pane: ${JSON.stringify(wideCheck)}`);
+  assert.equal(wideCheck.composerOk, true, `Composer controls overflowed 320px pane: ${JSON.stringify(wideCheck)}`);
+
+  // Re-expand left sidebar while wide rightWidth is stored and confirm center stays >= 320px
+  await page.click('.topbar [data-action="toggle-pc-sidebar"]');
+  await page.waitForTimeout(80);
+  const reopenCheck = await page.evaluate(() => {
+    const detail = document.querySelector(".detail-pane").getBoundingClientRect();
+    const pane = document.querySelector("#right-pane-region").getBoundingClientRect();
+    return {
+      detailWidth: detail.width,
+      paneWidth: pane.width,
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  assert.ok(reopenCheck.detailWidth >= 319, `Center pane must stay >= 320px when sidebar reopens: ${JSON.stringify(reopenCheck)}`);
+  assert.ok(reopenCheck.overflow <= 1, `Zero overflow when sidebar reopens: ${JSON.stringify(reopenCheck)}`);
 
   // Reset right resizer via double-click (back to 416)
   const rHandle3 = await page.locator(".pane-resizer-right").boundingBox();
