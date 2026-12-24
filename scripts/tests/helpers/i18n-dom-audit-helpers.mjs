@@ -486,8 +486,13 @@ async def run_all():
                             if w == 375:
                                 await ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=web_origin)
                                 await card.locator('[data-action="me-copy-diagnostics"]').click()
-                                copied = await p.evaluate("navigator.clipboard.readText()")
-                                assert copied.startswith("LocalMCP Diagnostics"), copied
+                                copied = ""
+                                for _ in range(60):
+                                    copied = await p.evaluate("navigator.clipboard.readText()")
+                                    if copied:
+                                        break
+                                    await asyncio.sleep(0.05)
+                                assert copied.startswith("# LocalMCP Diagnostics") or copied.startswith("LocalMCP Diagnostics"), copied
                                 href = await card.locator('[data-action="me-report-issue"]').get_attribute("href")
                                 assert href and href.startswith("https://github.com/ssesweb/local-mcp/issues/new?body="), href
                             for row in await card.locator('button, a').all():

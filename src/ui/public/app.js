@@ -34942,18 +34942,31 @@ function currentFeedbackDiagnostics() {
   });
 }
 
-async function buildAiDiagnosticsBundle() {
-  const isAndroid = isEmbeddedAndroidShell();
-  const bridge = isAndroid ? getMobileBridge() : null;
-  const appVer = bridge && typeof bridge.getAppVersion === "function" ? String(bridge.getAppVersion() || "").trim() : "";
-  const netView = resolveNetworkTelemetryView();
-  const p2pStatus = liveP2p.getStatus();
-  const mpSnap = multipathEngine.getSnapshot();
-  const activeOrig = isAndroid ? getMobileApiBaseUrl() || readActiveMobileDevice()?.origin || "" : "";
-  const androidDiag = isAndroid ? readAndroidDiagnostics() : null;
-  const nodeStatus = isAndroid ? readStandaloneNodeStatus() : null;
-  let hostDiag = null;
-  if (state.authenticated) {
+const HOST_DIAGNOSTICS_CACHE_TTL_MS = 15_000;
+
+function currentDiagnosticsDeviceKey() {
+  return String(state.activeDeviceId || state.deviceId || "").trim();
+}
+
+function readCachedHostDiagnostics() {
+  const cached = state.hostDiagnosticsCache;
+  if (!cached || typeof cached !== "object" || !cached.data) return null;
+  if (cached.deviceKey !== currentDiagnosticsDeviceKey()) return null;
+  if (Date.now() - Number(cached.at || 0) >= HOST_DIAGNOSTICS_CACHE_TTL_MS) return null;
+  return cached.data;
+}
+
+function prefetchHostDiagnostics({ force = false } = {}) {
+  if (!state.authenticated) return Promise.resolve(null);
+  const deviceKey = currentDiagnosticsDeviceKey();
+  if (!force) {
+    const fresh = readCachedHostDiagnostics();
+    if (fresh) return Promise.resolve(fresh);
+  }
+  if (state.hostDiagnosticsPromise && state.hostDiagnosticsPromiseKey === deviceKey) {
+    return state.hostDiagnosticsPromise;
+  }
+  const reqPromise = (async () => {
     try {
       const controller = typeof AbortController === "function" ? new AbortController() : null;
       const timer = controller ? setTimeout(() => controller.abort(), 2500) : null;
@@ -34963,13 +34976,39 @@ async function buildAiDiagnosticsBundle() {
           ...(controller ? { signal: controller.signal } : {}),
         });
         if (res?.ok && res.data && typeof res.data === "object") {
-          hostDiag = res.data;
+          state.hostDiagnosticsCache = {
+            data: res.data,
+            at: Date.now(),
+            deviceKey,
+          };
+          return res.data;
         }
       } finally {
         if (timer) clearTimeout(timer);
       }
     } catch {}
-  }
+    return null;
+  })().finally(() => {
+    if (state.hostDiagnosticsPromise === reqPromise) {
+      state.hostDiagnosticsPromise = null;
+      state.hostDiagnosticsPromiseKey = "";
+    }
+  });
+  state.hostDiagnosticsPromise = reqPromise;
+  state.hostDiagnosticsPromiseKey = deviceKey;
+  return reqPromise;
+}
+
+function formatAiDiagnosticsBundleSync(hostDiag = null) {
+  const isAndroid = isEmbeddedAndroidShell();
+  const bridge = isAndroid ? getMobileBridge() : null;
+  const appVer = bridge && typeof bridge.getAppVersion === "function" ? String(bridge.getAppVersion() || "").trim() : "";
+  const netView = resolveNetworkTelemetryView();
+  const p2pStatus = liveP2p.getStatus();
+  const mpSnap = multipathEngine.getSnapshot();
+  const activeOrig = isAndroid ? getMobileApiBaseUrl() || readActiveMobileDevice()?.origin || "" : "";
+  const androidDiag = isAndroid ? readAndroidDiagnostics() : null;
+  const nodeStatus = isAndroid ? readStandaloneNodeStatus() : null;
 
   const nav = typeof navigator !== "undefined" ? navigator : null;
   const scr = typeof window !== "undefined" ? window.screen : null;
@@ -35125,6 +35164,11 @@ async function buildAiDiagnosticsBundle() {
       androidEvents: Array.isArray(androidDiag?.events) ? androidDiag.events : [],
     },
   });
+}
+
+async function buildAiDiagnosticsBundle() {
+  const hostDiag = await prefetchHostDiagnostics();
+  return formatAiDiagnosticsBundleSync(hostDiag);
 }
 
 document.addEventListener("click", async (e) => {
@@ -35489,6 +35533,8 @@ document.addEventListener("click", async (e) => {
     patchSessionListOnly({ force: true });
     if (nextSub === "devices" || nextSub === "network") {
       void refreshWebPeers({ silent: true, renderAfter: true });
+    } else if (nextSub === "about") {
+      void prefetchHostDiagnostics();
     } else if (nextSub === "automation") {
       void refreshPendingQuestions({ silent: true });
       void loadAllRoomTriggersForAutomation();
@@ -36085,7 +36131,10 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "me-copy-diagnostics") {
-    const diagText = await buildAiDiagnosticsBundle();
+    const cachedHostDiag = readCachedHostDiagnostics();
+    const diagText = cachedHostDiag
+      ? formatAiDiagnosticsBundleSync(cachedHostDiag)
+      : await buildAiDiagnosticsBundle();
     const rCopy = roomCopy();
     if (await copyPlainText(diagText)) {
       pushToast(rCopy.meCopiedDiagnosticsToast || "Sanitized diagnostics copied");
