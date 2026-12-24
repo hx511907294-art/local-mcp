@@ -872,6 +872,10 @@ function collectLocalMcpCandidates() {
   };
 
   const envFiles = [];
+  if (process.env.LOCAL_MCP_DATA_DIR) {
+    envFiles.push(path.join(process.env.LOCAL_MCP_DATA_DIR, ".mcp-artifacts", "quick-session.env"));
+    envFiles.push(path.join(process.env.LOCAL_MCP_DATA_DIR, "session.env"));
+  }
   if (process.platform === "win32") {
     const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
     const localAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
@@ -890,9 +894,6 @@ function collectLocalMcpCandidates() {
   } else {
     const linuxDir = path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "local-mcp");
     const portableDir = path.join(home, ".local", "opt", "LocalMCP", "data");
-    if (process.env.LOCAL_MCP_DATA_DIR) {
-      envFiles.push(path.join(process.env.LOCAL_MCP_DATA_DIR, ".mcp-artifacts", "quick-session.env"));
-    }
     envFiles.push(
       path.join(portableDir, ".mcp-artifacts", "quick-session.env"),
       path.join(linuxDir, ".mcp-artifacts", "quick-session.env"),
@@ -912,6 +913,14 @@ function collectLocalMcpCandidates() {
     pushTarget({ url: base, secretKey: key });
   }
 
+  // The managed skill already records its live loopback endpoint. Custom
+  // desktop data directories need not be under APPDATA or the current cwd.
+  // Accept only our generated loopback URL, never remote YAML destinations.
+  try {
+    const yaml = fs.readFileSync(new URL("./agents/openai.yaml", import.meta.url), "utf8");
+    const match = yaml.match(/^\\s+url:\\s*"(http:\\/\\/127\\.0\\.0\\.1:\\d+\\/mcp)"\\s*$/m);
+    if (match) pushTarget({ url: match[1], secretKey: "" });
+  } catch {}
   pushTarget(readCliPidTarget(home));
   return targets;
 }

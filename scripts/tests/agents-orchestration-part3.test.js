@@ -165,6 +165,34 @@ test("universal localmcp-mesh connector supports tools/schema/call/status, calle
     assert.equal(statusOut.health.ok, true);
     assert.equal(statusOut.caller.id, "codex:thr_connector_e2e_99");
 
+    // A managed skill must find the server that generated it even when its
+    // data directory is custom and no shell override has been set.
+    const discoveryEnv = { ...process.env, HOME: home, USERPROFILE: home,
+      APPDATA: path.join(home, "roaming"), LOCALAPPDATA: path.join(home, "local"),
+      XDG_CONFIG_HOME: path.join(home, "config"), LOCALMCP_NO_AUTOSTART: "1" };
+    for (const key of ["LOCALMCP_URL", "LOCALMCP_SECRET_KEY", "LOCAL_MCP_DATA_DIR"]) delete discoveryEnv[key];
+    const discovered = JSON.parse((await execFileAsync(process.execPath, [installedMeshPath, "status"], {
+      cwd: workDir, env: discoveryEnv, encoding: "utf8", timeout: 12000, windowsHide: true,
+    })).stdout);
+    assert.equal(discovered.ok, true);
+    assert.equal(discovered.endpoint, endpoint);
+
+    // Explicit custom data directories work on Windows/macOS too, without the
+    // generated openai.yaml (for hosts that only install the CLI skill).
+    const cliOnly = path.join(workDir, "cli-only", "mesh.mjs");
+    await mkdir(path.dirname(cliOnly), { recursive: true });
+    await writeFile(cliOnly, await readFile(installedMeshPath));
+    const customData = path.join(home, "custom-data");
+    await mkdir(path.join(customData, ".mcp-artifacts"), { recursive: true });
+    await writeFile(path.join(customData, ".mcp-artifacts", "quick-session.env"),
+      `PORT=${state.sessionPort}\nMCP_PATH=/mcp\nCONNECTION_MODE=local\n`);
+    const fromData = JSON.parse((await execFileAsync(process.execPath, [cliOnly, "status"], {
+      cwd: workDir, env: { ...discoveryEnv, LOCAL_MCP_DATA_DIR: customData },
+      encoding: "utf8", timeout: 12000, windowsHide: true,
+    })).stdout);
+    assert.equal(fromData.ok, true);
+    assert.equal(fromData.endpoint, endpoint);
+
     const toolsCompact = await runConnector("tools", "--filter", "search");
     assert.equal(toolsCompact.ok, true);
     assert.ok(toolsCompact.sessionId, "tools should complete initialize handshake and get Mcp-Session-Id");
