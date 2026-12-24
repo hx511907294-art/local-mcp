@@ -93,7 +93,7 @@ function isSameOrSubPath(parentNorm, childNorm) {
   return Boolean(rel && rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-async function assertNotProtectedRootOrHome(targetPath, config, actionLabel) {
+export async function assertNotProtectedRootOrHome(targetPath, config, actionLabel) {
   const targetNorm = await resolveNormalizedComparePath(targetPath);
   const parsedRoot = normalizePathForCompare(path.parse(targetNorm).root);
   if (targetNorm === parsedRoot) {
