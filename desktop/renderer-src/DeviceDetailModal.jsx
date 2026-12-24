@@ -1,16 +1,23 @@
 import React, { useEffect, useState } from "react";
 import {
   Activity,
+  ChevronRight,
   Copy,
+  ExternalLink,
   KeyRound,
   Link2,
+  QrCode,
   Shield,
+  SlidersHorizontal,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { ICON_CLS, ICON_SIZE, ICON_STROKE } from "@/lib/icons";
+import { cn } from "@/lib/utils";
 import {
   PeerSignalBars,
   formatPeerChannel,
@@ -24,17 +31,32 @@ export function DeviceDetailModal({
   device,
   selfEndpoints = null,
   selfConnectionInfo = null,
+  selfConnected = false,
+  selfPermissions = null,
+  permDefs = [],
+  isReadOnlyTier = false,
+  isFullControlTier = false,
+  canOpenSelfWorkbench = false,
   dCopy = {},
   pushToast,
   onClose,
   onSaveSelfMeta,
+  onCopySelfConnectorUrl,
+  onOpenSelfWorkbench,
+  onSetPermissionTier,
+  onTogglePermission,
+  onOpenAllPerms,
   onUpdatePeer,
   onRemovePeer,
   onPingPeer,
   onCopyText,
   onFetchPeerConnectionInfo,
+  onOpenPeerWorkbench,
+  onOpenPeerManager,
 }) {
   const copy = dCopy?.peers || {};
+  const permsCopy = dCopy?.perms || {};
+  const connectCopy = dCopy?.connect || {};
   const isSelf = Boolean(device?.isSelf);
   const devId = String(device?.deviceId || "local").trim() || "local";
   const initialName = formatCleanDeviceName(
@@ -114,6 +136,60 @@ export function DeviceDetailModal({
   const sysLabel = formatPeerSystemLabel(device);
   if (sysLabel && sysLabel !== "--") metaParts.push(sysLabel);
 
+  const tierCode = isReadOnlyTier
+    ? "READ-ONLY"
+    : isFullControlTier
+      ? "FULL CONTROL"
+      : permsCopy.modeCustom || "CUSTOM";
+  const tierDesc = isReadOnlyTier
+    ? permsCopy.modeReadOnlyDesc || ""
+    : isFullControlTier
+      ? permsCopy.modeFullDesc || ""
+      : permsCopy.modeCustomDesc || "";
+
+  const selfPermItems =
+    isSelf && selfPermissions
+      ? [
+          {
+            key: "FS_READ",
+            code: "FS.READ",
+            title: permsCopy.readSearch || "Search & read files",
+            enabled: true,
+            toggleable: false,
+          },
+          {
+            key: "SENSITIVE_PATH_GUARD",
+            code: "SEC.GUARD",
+            title: permsCopy.sensitiveGuard || "Sensitive path guard",
+            enabled: isReadOnlyTier ? true : selfPermissions.SENSITIVE_PATH_GUARD !== false,
+            toggleable: !isReadOnlyTier,
+          },
+          ...(Array.isArray(permDefs) ? permDefs : []).map((d) => ({
+            key: d.key,
+            code: d.code,
+            title: d.title,
+            enabled: Boolean(selfPermissions[d.key]),
+            toggleable: !isReadOnlyTier,
+          })),
+        ]
+      : [];
+
+  const peerTransportSummary = [
+    formatPeerChannel(device, copy),
+    osLabel || (sysLabel && sysLabel !== "--" ? sysLabel : ""),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const peerCapabilitySummary = [
+    perm === "readonly" ? copy.permReadonly || "Read-only" : copy.permFull || "Full control",
+    device.ownerAccess ? copy.ownerAllowBtn || "Key access ON" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const selfCopyUrlDisabled = Boolean(busyAction) || (Boolean(onCopySelfConnectorUrl) && !selfConnected);
+
   const handleSaveMeta = async (e) => {
     e.preventDefault();
     if (savingMeta) return;
@@ -146,6 +222,10 @@ export function DeviceDetailModal({
     if (busyAction) return;
     setBusyAction(kind);
     try {
+      if (isSelf && kind === "url" && onCopySelfConnectorUrl) {
+        await onCopySelfConnectorUrl();
+        return;
+      }
       let value = "";
       if (isSelf) {
         value =
@@ -171,6 +251,39 @@ export function DeviceDetailModal({
       pushToast?.(copy.copiedBtn || "Copied");
     } catch (err) {
       pushToast?.(err?.message || copy.infoUnavailableToast || "Failed", true);
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleSelfTierChange = async (tier) => {
+    if (!isSelf || !onSetPermissionTier || busyAction) return;
+    if ((tier === "readonly" && isReadOnlyTier) || (tier === "full" && isFullControlTier)) return;
+    setBusyAction(`selfTier:${tier}`);
+    try {
+      await onSetPermissionTier(tier);
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleSelfPermToggle = async (key, checked) => {
+    if (!isSelf || !onTogglePermission || busyAction) return;
+    setBusyAction(`selfPerm:${key}`);
+    try {
+      await onTogglePermission(key, checked);
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleOpenPeerWorkbench = async () => {
+    if (isSelf || !isOnline || !onOpenPeerWorkbench || busyAction) return;
+    setBusyAction("remoteWorkbench");
+    try {
+      await onOpenPeerWorkbench(devId, device);
+    } catch (err) {
+      pushToast?.(err?.message || copy.infoUnavailableToast || "Unavailable", true);
     } finally {
       setBusyAction("");
     }
@@ -310,7 +423,27 @@ export function DeviceDetailModal({
               </div>
             </div>
 
-            {!isSelf && (
+            {isSelf ? (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/80 pt-2.5 text-[13px]">
+                <span className="font-mono text-[13px] text-muted-foreground">
+                  {tierCode}
+                </span>
+                {onOpenSelfWorkbench && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-device-detail-open-workbench="true"
+                    disabled={!canOpenSelfWorkbench}
+                    onClick={() => onOpenSelfWorkbench()}
+                    className="h-7 shrink-0 gap-1.5 rounded-[2px] px-2.5 text-[13px]"
+                  >
+                    <QrCode size={13} strokeWidth={ICON_STROKE} />
+                    <span>{copy.mobileConnectBtn || "Mobile QR"}</span>
+                  </Button>
+                )}
+              </div>
+            ) : (
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/80 pt-2.5 text-[13px]">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[13px] text-muted-foreground">
                   <span>{formatPeerChannel(device, copy)}</span>
@@ -394,15 +527,28 @@ export function DeviceDetailModal({
               <button
                 type="button"
                 data-device-detail-copy-url="true"
-                disabled={Boolean(busyAction)}
+                disabled={isSelf ? selfCopyUrlDisabled : Boolean(busyAction)}
                 onClick={() => void handleCopyConnectionValue("url")}
-                className="flex h-11 w-full cursor-pointer items-center justify-between gap-3 px-3.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-muted/50 disabled:opacity-50"
+                className={cn(
+                  "flex h-11 w-full cursor-pointer items-center justify-between gap-3 px-3.5 text-left text-[13px] transition-colors disabled:opacity-50",
+                  isSelf
+                    ? "bg-[var(--hg-accent)]/10 font-semibold text-foreground hover:bg-[var(--hg-accent)]/18"
+                    : "font-medium text-foreground hover:bg-muted/50"
+                )}
               >
-                <span className="flex items-center gap-2.5">
-                  <Link2 size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="text-muted-foreground" />
-                  <span>{copy.copyUrlBtn || "Copy URL"}</span>
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <Link2
+                    size={ICON_SIZE.sm}
+                    strokeWidth={ICON_STROKE}
+                    className={isSelf ? "shrink-0 text-[var(--hg-accent-text)]" : "shrink-0 text-muted-foreground"}
+                  />
+                  <span className="truncate">
+                    {isSelf
+                      ? copy.copyConnectorUrlBtn || connectCopy.copyUrl || copy.copyUrlBtn || "Copy URL"
+                      : copy.copyUrlBtn || "Copy URL"}
+                  </span>
                 </span>
-                <Copy size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="text-muted-foreground" />
+                <Copy size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
               </button>
               <button
                 type="button"
@@ -411,22 +557,155 @@ export function DeviceDetailModal({
                 onClick={() => void handleCopyConnectionValue("key")}
                 className="flex h-11 w-full cursor-pointer items-center justify-between gap-3 px-3.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-muted/50 disabled:opacity-50"
               >
-                <span className="flex items-center gap-2.5">
-                  <KeyRound size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="text-muted-foreground" />
-                  <span>{copy.copyKeyBtn || "Copy access key"}</span>
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <KeyRound size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
+                  <span className="truncate">{copy.copyKeyBtn || "Copy access key"}</span>
                 </span>
-                <Copy size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="text-muted-foreground" />
+                <Copy size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
               </button>
             </div>
           </section>
 
-          {/* Section 3: Manage (peers only) */}
-          {!isSelf && (
+          {/* Section 3: Manage & Permissions */}
+          {isSelf ? (
+            <section className="space-y-2" data-device-detail-self-manage="true">
+              <div className="font-mono text-[13px] font-semibold text-muted-foreground">
+                {copy.managePermsTag || "Manage & Permissions"}
+              </div>
+              <div className="divide-y divide-border overflow-hidden rounded-[3px] border border-border bg-card/60">
+                <div className="flex min-h-[44px] flex-wrap items-center justify-between gap-2.5 px-3.5 py-2">
+                  <span className="text-[13px] font-medium text-foreground">
+                    {dCopy?.nav?.perms || copy.permLabel || "Permissions"}
+                  </span>
+                  <div
+                    role="group"
+                    aria-label={dCopy?.nav?.perms || "Permissions"}
+                    className="inline-grid h-8 shrink-0 grid-cols-2 items-center rounded-[2px] border border-border bg-muted/40 p-0.5"
+                  >
+                    <button
+                      type="button"
+                      data-device-detail-self-perm="readonly"
+                      disabled={Boolean(busyAction) || !onSetPermissionTier}
+                      onClick={() => void handleSelfTierChange("readonly")}
+                      className={cn(
+                        "h-full cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 text-[13px] font-medium transition-colors disabled:opacity-50",
+                        isReadOnlyTier
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {permsCopy.modeReadOnly || copy.permReadonly || "Read-Only"}
+                    </button>
+                    <button
+                      type="button"
+                      data-device-detail-self-perm="full"
+                      disabled={Boolean(busyAction) || !onSetPermissionTier}
+                      onClick={() => void handleSelfTierChange("full")}
+                      className={cn(
+                        "h-full cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 text-[13px] font-medium transition-colors disabled:opacity-50",
+                        isFullControlTier
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {permsCopy.modeFull || copy.permFull || "Full Control"}
+                    </button>
+                  </div>
+                </div>
+                {tierDesc && (
+                  <div className="flex min-h-[38px] items-center justify-between gap-3 px-3.5 py-2 text-[13px]">
+                    <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
+                      {tierCode}
+                    </span>
+                    <span className="min-w-0 truncate text-right text-muted-foreground">
+                      {tierDesc}
+                    </span>
+                  </div>
+                )}
+                {selfPermItems.map((item) => (
+                  <div
+                    key={item.code}
+                    className="flex min-h-[42px] items-center justify-between gap-3 px-3.5 py-1.5"
+                  >
+                    <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
+                      <span className="w-[78px] shrink-0 font-mono text-[13px] text-muted-foreground">
+                        {item.code}
+                      </span>
+                      <span
+                        className={cn(
+                          "min-w-0 truncate text-[13px]",
+                          item.enabled ? "text-foreground" : "text-muted-foreground"
+                        )}
+                        title={item.title}
+                      >
+                        {item.title}
+                      </span>
+                    </div>
+                    <Switch
+                      checked={item.enabled}
+                      disabled={!item.toggleable || Boolean(busyAction) || !onTogglePermission}
+                      data-device-detail-perm-switch={item.key}
+                      aria-label={item.title}
+                      onCheckedChange={(checked) => {
+                        if (item.toggleable) void handleSelfPermToggle(item.key, checked);
+                      }}
+                    />
+                  </div>
+                ))}
+                {onOpenAllPerms && (
+                  <button
+                    type="button"
+                    data-device-detail-all-perms="true"
+                    disabled={Boolean(busyAction)}
+                    onClick={() => onOpenAllPerms()}
+                    className="flex h-11 w-full cursor-pointer items-center justify-between gap-3 px-3.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-muted/50 disabled:opacity-50"
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <SlidersHorizontal
+                        size={ICON_SIZE.sm}
+                        strokeWidth={ICON_STROKE}
+                        className="shrink-0 text-muted-foreground"
+                      />
+                      <span className="truncate">{copy.allPermsBtn || dCopy?.nav?.perms || "All permissions"}</span>
+                    </span>
+                    <ChevronRight
+                      size={ICON_SIZE.sm}
+                      strokeWidth={ICON_STROKE}
+                      className="shrink-0 text-muted-foreground"
+                    />
+                  </button>
+                )}
+              </div>
+            </section>
+          ) : (
             <section className="space-y-2">
               <div className="font-mono text-[13px] font-semibold text-muted-foreground">
                 {copy.telemetryManageBtn || "Manage"}
               </div>
               <div className="divide-y divide-border overflow-hidden rounded-[3px] border border-border bg-card/60">
+                <div
+                  data-device-detail-peer-summary="true"
+                  className="grid grid-cols-1 gap-1.5 bg-muted/25 px-3.5 py-2.5 text-[13px]"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="shrink-0 text-muted-foreground">
+                      {copy.summaryCapabilityLabel || "Effective access"}
+                    </span>
+                    <span className="min-w-0 truncate font-mono text-[13px] text-foreground">
+                      {peerCapabilitySummary}
+                    </span>
+                  </div>
+                  {peerTransportSummary && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="shrink-0 text-muted-foreground">
+                        {copy.summaryTransportLabel || "Link & platform"}
+                      </span>
+                      <span className="min-w-0 truncate font-mono text-[13px] text-foreground">
+                        {peerTransportSummary}
+                      </span>
+                    </div>
+                  )}
+                </div>
                 <div className="flex min-h-[44px] items-center justify-between gap-3 px-3.5 py-2">
                   <span className="text-[13px] font-medium text-foreground">
                     {copy.permLabel || "Device permission"}
@@ -466,15 +745,15 @@ export function DeviceDetailModal({
                       onClick={() => void handleToggleOwnerAccess(false)}
                       className="flex h-11 w-full cursor-pointer items-center justify-between gap-3 px-3.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-muted/50 disabled:opacity-50"
                     >
-                      <span className="flex items-center gap-2.5">
-                        <Shield size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="text-muted-foreground" />
-                        <span>
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <Shield size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="shrink-0 text-muted-foreground" />
+                        <span className="truncate">
                           {device.ownerAccess
                             ? copy.ownerRevokeBtn || "Revoke key access"
                             : copy.ownerAllowBtn || "Allow key access"}
                         </span>
                       </span>
-                      <span className="font-mono text-[13px] text-muted-foreground">
+                      <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
                         {device.ownerAccess ? "ON" : "OFF"}
                       </span>
                     </button>
@@ -510,6 +789,56 @@ export function DeviceDetailModal({
                       </div>
                     )}
                   </>
+                )}
+                {onOpenPeerWorkbench && (
+                  <button
+                    type="button"
+                    data-device-detail-open-remote-workbench="true"
+                    disabled={!isOnline || Boolean(busyAction)}
+                    onClick={() => void handleOpenPeerWorkbench()}
+                    className="flex h-11 w-full cursor-pointer items-center justify-between gap-3 px-3.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-muted/50 disabled:opacity-50"
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <ExternalLink
+                        size={ICON_SIZE.sm}
+                        strokeWidth={ICON_STROKE}
+                        className="shrink-0 text-muted-foreground"
+                      />
+                      <span className="truncate">
+                        {copy.openRemoteWorkbenchBtn || "Open remote workbench"}
+                      </span>
+                    </span>
+                    <ChevronRight
+                      size={ICON_SIZE.sm}
+                      strokeWidth={ICON_STROKE}
+                      className="shrink-0 text-muted-foreground"
+                    />
+                  </button>
+                )}
+                {onOpenPeerManager && (
+                  <button
+                    type="button"
+                    data-device-detail-open-peer-manager="true"
+                    disabled={Boolean(busyAction)}
+                    onClick={() => onOpenPeerManager()}
+                    className="flex h-11 w-full cursor-pointer items-center justify-between gap-3 px-3.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-muted/50 disabled:opacity-50"
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <Users
+                        size={ICON_SIZE.sm}
+                        strokeWidth={ICON_STROKE}
+                        className="shrink-0 text-muted-foreground"
+                      />
+                      <span className="truncate">
+                        {copy.peerOverviewBtn || "Device collaboration"}
+                      </span>
+                    </span>
+                    <ChevronRight
+                      size={ICON_SIZE.sm}
+                      strokeWidth={ICON_STROKE}
+                      className="shrink-0 text-muted-foreground"
+                    />
+                  </button>
                 )}
                 <button
                   type="button"
