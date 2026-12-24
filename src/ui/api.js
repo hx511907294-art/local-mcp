@@ -3414,6 +3414,34 @@ export function createUiRouter({
       return true;
     }
 
+    if (pathname === "/api/peers/register-node") {
+      if (req.method === "OPTIONS") {
+        return peersRouter.handle(req, res, url);
+      }
+      if (peerContext || internalP2pAuth) {
+        sendJson(
+          res,
+          403,
+          { ok: false, code: "OWNER_REQUIRED", error: "Owner authorization required." },
+          SECURITY_HEADERS
+        );
+        return true;
+      }
+      const regAuth = resolveUiAuth(req, url);
+      const regPeerAuth = resolveUiPeerAuth(req, url);
+      const regIsOwner = Boolean(regAuth.authenticated && regAuth.session?.kind !== "peer");
+      if (regPeerAuth || !regIsOwner) {
+        sendJson(
+          res,
+          403,
+          { ok: false, code: "OWNER_REQUIRED", error: "Owner authorization required." },
+          SECURITY_HEADERS
+        );
+        return true;
+      }
+      return peersRouter.handle(req, res, url);
+    }
+
     if (pathname === "/api/peers" || pathname.startsWith("/api/peers/")) {
       return peersRouter.handle(req, res, url);
     }
