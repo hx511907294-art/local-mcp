@@ -6767,7 +6767,7 @@ export default function App() {
                             <section
                               key={grp.kind}
                               data-devices-panel-group={grp.kind}
-                              className="flex flex-col gap-1.5"
+                              className="flex shrink-0 flex-col gap-1.5"
                             >
                               <div className="flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground">
                                 <DeviceTypeIcon kind={grp.iconKind} size={13} className="opacity-80" />
@@ -6826,7 +6826,7 @@ export default function App() {
                                           setPeerTelemetryOpen(false);
                                           setDetailDeviceId(devId);
                                         }}
-                                        className="flex w-full cursor-pointer flex-col gap-1 rounded-[2px] border border-border bg-card/75 px-2.5 py-2 text-left transition-colors hover:border-foreground/30 hover:bg-muted/50"
+                                        className="flex w-full shrink-0 cursor-pointer flex-col gap-1.5 rounded-[2px] border border-border bg-card/75 px-2.5 py-2.5 text-left transition-colors hover:border-foreground/30 hover:bg-muted/50"
                                       >
                                       <span className="flex w-full min-w-0 items-center justify-between gap-2">
                                         <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -6854,7 +6854,7 @@ export default function App() {
                                         )}
                                       </span>
                                       <span
-                                        className={`truncate pl-[36px] font-mono text-[13px] leading-none tabular-nums ${
+                                        className={`truncate pl-[36px] font-mono text-[13px] leading-[1.35] tabular-nums ${
                                           !isSelf && !isOnline
                                             ? "text-amber-500"
                                             : "text-muted-foreground"
@@ -10862,6 +10862,12 @@ export default function App() {
                 url: selfUrl,
                 secretKey: state.settings.secretKey || "",
               }}
+              selfConnected={state.phase === "connected"}
+              selfPermissions={state.permissions || null}
+              permDefs={permDefs}
+              isReadOnlyTier={isReadOnlyTier}
+              isFullControlTier={isFullControlTier}
+              canOpenSelfWorkbench={hasAvailableRemoteEndpoint}
               dCopy={dCopy}
               pushToast={pushToast}
               onClose={() => setDetailDeviceId("")}
@@ -10869,6 +10875,33 @@ export default function App() {
                 const ok = await updateSetting({ deviceName: alias });
                 await refreshPeersState();
                 return { ok: ok !== false };
+              }}
+              onCopySelfConnectorUrl={async () => {
+                if (state.phase !== "connected") {
+                  pushToast(dCopy.peers?.infoUnavailableToast || "Unavailable", true);
+                  return { ok: false };
+                }
+                if (!local && !state.settings.copySecurityAcked && !sessionCopyAcked) {
+                  setDetailDeviceId("");
+                  setCopySecurityOpen(true);
+                  return { ok: false, awaitingAck: true };
+                }
+                const res = await api.invoke("copyConnectorUrl");
+                if (res?.canceled) return { ok: false, canceled: true };
+                setCopiedFlag(true);
+                pushToast(local ? dCopy.connect.copiedLocalToast : dCopy.connect.copiedTunnelToast);
+                setTimeout(() => setCopiedFlag(false), 1600);
+                return { ok: true };
+              }}
+              onOpenSelfWorkbench={() => {
+                setDetailDeviceId("");
+                openWorkbench();
+              }}
+              onSetPermissionTier={setPermissionTier}
+              onTogglePermission={toggleSinglePerm}
+              onOpenAllPerms={() => {
+                setDetailDeviceId("");
+                setView("perms");
               }}
               onUpdatePeer={async (deviceId, patch) => {
                 const res = await api?.invoke("updatePeer", { deviceId, ...(patch || {}) });
@@ -10889,6 +10922,57 @@ export default function App() {
                   method: "GET",
                   pathname: `/api/peers/${encodeURIComponent(deviceId)}/ui/connection-info`,
                 });
+              }}
+              onOpenPeerWorkbench={async (deviceId, dev) => {
+                let connRes = null;
+                try {
+                  connRes = await api?.invoke("workbenchApi", {
+                    method: "GET",
+                    pathname: `/api/peers/${encodeURIComponent(deviceId)}/ui/connection-info`,
+                  });
+                } catch (err) {
+                  connRes = { ok: false, error: err?.message || String(err) };
+                }
+                const candidates = [
+                  connRes?.publicUrl,
+                  connRes?.url,
+                  dev?.publicUrl,
+                  dev?.tunnelUrl,
+                  dev?.endpoints?.publicHttpUrl,
+                ];
+                let safeOrigin = "";
+                for (const raw of candidates) {
+                  const trimmed = String(raw || "").trim();
+                  if (!trimmed) continue;
+                  try {
+                    const parsed = new URL(trimmed);
+                    if (parsed.username || parsed.password) continue;
+                    if (
+                      parsed.protocol === "https:" ||
+                      (parsed.protocol === "http:" &&
+                        (parsed.hostname === "127.0.0.1" ||
+                          parsed.hostname === "localhost" ||
+                          parsed.hostname === "[::1]"))
+                    ) {
+                      safeOrigin = parsed.origin;
+                      break;
+                    }
+                  } catch {}
+                }
+                if (!safeOrigin) {
+                  pushToast(connRes?.error || dCopy.peers?.infoUnavailableToast || "Unavailable", true);
+                  return { ok: false };
+                }
+                const secretKey = connRes?.ok ? String(connRes.secretKey || "").trim() : "";
+                const targetUrl = `${safeOrigin}/remote/chat${
+                  secretKey ? `#k=${encodeURIComponent(secretKey)}` : ""
+                }`;
+                await api.invoke("openExternalUrl", { url: targetUrl });
+                return { ok: true };
+              }}
+              onOpenPeerManager={() => {
+                setDetailDeviceId("");
+                setPeerModalOpen(true);
               }}
             />
           </Suspense>

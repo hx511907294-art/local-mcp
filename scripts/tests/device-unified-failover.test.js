@@ -52,6 +52,48 @@ test("2. Desktop and Mobile/Web render unified Device Detail view on device clic
   assert.match(mobileTabs, /data-action="peer-toggle-permission"/);
 });
 
+test("2b. Desktop 02 // Devices row avoids clipping and DeviceDetailModal exposes real self/remote controls", () => {
+  const desktopApp = readRepo("desktop/renderer-src/App.jsx");
+  const rowStart = desktopApp.indexOf("data-devices-panel-row={devId}");
+  assert.ok(rowStart > 0);
+  const rowEnd = desktopApp.indexOf("</button>", rowStart);
+  assert.ok(rowEnd > rowStart);
+  const rowSlice = desktopApp.slice(rowStart, rowEnd);
+  assert.match(rowSlice, /flex w-full shrink-0 cursor-pointer flex-col gap-1\.5 rounded-\[2px\] border border-border bg-card\/75 px-2\.5 py-2\.5/);
+  assert.match(rowSlice, /pl-\[36px\] font-mono text-\[13px\] leading-\[1\.35\] tabular-nums/);
+  assert.doesNotMatch(rowSlice, /pl-\[36px\] font-mono text-\[13px\] leading-none/);
+
+  // Real App.jsx wiring into DeviceDetailModal
+  const modalStart = desktopApp.indexOf("<DeviceDetailModal");
+  assert.ok(modalStart > 0);
+  const modalEnd = desktopApp.indexOf("/>", modalStart);
+  assert.ok(modalEnd > modalStart);
+  const modalSlice = desktopApp.slice(modalStart, modalEnd);
+  assert.match(modalSlice, /selfPermissions=\{state\.permissions \|\| null\}/);
+  assert.match(modalSlice, /permDefs=\{permDefs\}/);
+  assert.match(modalSlice, /onSetPermissionTier=\{setPermissionTier\}/);
+  assert.match(modalSlice, /onTogglePermission=\{toggleSinglePerm\}/);
+  assert.match(modalSlice, /api\.invoke\("copyConnectorUrl"\)/);
+  assert.match(modalSlice, /openWorkbench\(\)/);
+  assert.match(modalSlice, /setView\("perms"\)/);
+  assert.match(modalSlice, /setPeerModalOpen\(true\)/);
+  assert.match(modalSlice, /api\.invoke\("openExternalUrl", \{ url: targetUrl \}\)/);
+
+  const detailModal = readRepo("desktop/renderer-src/DeviceDetailModal.jsx");
+  assert.match(detailModal, /data-device-detail-self-manage="true"/);
+  assert.match(detailModal, /data-device-detail-self-perm="readonly"/);
+  assert.match(detailModal, /data-device-detail-self-perm="full"/);
+  assert.match(detailModal, /data-device-detail-perm-switch=\{item\.key\}/);
+  assert.match(detailModal, /key:\s*"FS_READ"/);
+  assert.match(detailModal, /key:\s*"SENSITIVE_PATH_GUARD"/);
+  assert.match(detailModal, /data-device-detail-all-perms="true"/);
+  assert.match(detailModal, /data-device-detail-open-workbench="true"/);
+  assert.match(detailModal, /data-device-detail-peer-summary="true"/);
+  assert.match(detailModal, /data-device-detail-open-remote-workbench="true"/);
+  assert.match(detailModal, /data-device-detail-open-peer-manager="true"/);
+  assert.doesNotMatch(detailModal, /\bwindow\.(?:confirm|alert|prompt)\b/);
+});
+
 test("3. resolveEffectiveDeviceLatency distinguishes client-direct vs via-master combined latency", async () => {
   const { resolveEffectiveDeviceLatency, probeOriginWithLatency, probeBestDeviceClientLatency } = await import(
     "../../src/ui/public/mobile-connect-helpers.js"
