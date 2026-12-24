@@ -10,6 +10,7 @@ import {
   preferFullAntigravityTranscriptPath,
 } from "../../agents/providers/antigravity-transcript.js";
 import { isUuid } from "../../agents/providers/bin-resolve.js";
+import { isActiveSpawnedTask } from "../../agents/providers/cli-runner.js";
 import { isPidAlive } from "../../agents/process-utils.js";
 import { aggregateEngineViews } from "../../agents/catalog.js";
 import { resolveSessionControlCapabilities } from "../../agents/session-control.js";
@@ -103,7 +104,7 @@ export function healAntigravityMisboundTask(agentHub, task) {
 export function mapTaskStatusToUi(task) {
   if (!task) return "ready";
   if (task.status === "working" || task.status === "queued") {
-    if (task.pid && !isPidAlive(task.pid)) return "error";
+    if (task.pid && !isPidAlive(task.pid) && !isActiveSpawnedTask(task.taskId)) return "error";
     return "running";
   }
   if (task.status === "input_required") return "waiting";
@@ -776,7 +777,8 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
   const baselineMtime = Number(authTask.baselineMtimeMs || authTask.baseline?.mtimeMs || 0);
   const dispatchedAtMs = Number(authTask.dispatchedAtMs || 0) || taskCreatedMs;
 
-  if (hasDeadPid && !isAlreadyTerminal) {
+  const isLiveSpawned = isActiveSpawnedTask(authTask.taskId);
+  if (hasDeadPid && !isAlreadyTerminal && !isLiveSpawned) {
     effStatus = "waiting";
     const pendingTask = scheduleTaskInspectReconcile(authTask, {
       markUnverified: true,
@@ -791,7 +793,7 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
       reason: "ACP session no longer active",
     });
   } else if (rawUiStatus === "running" || rawUiStatus === "waiting") {
-    if (hasAlivePid || isLiveAcp) {
+    if (hasAlivePid || isLiveAcp || isLiveSpawned) {
       effStatus = rawUiStatus;
       showPendingPermission = authTask.status === "input_required";
     } else {
