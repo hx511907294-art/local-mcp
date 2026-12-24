@@ -1326,3 +1326,132 @@ test("Windows app delta keeps serving tools/list until the new backend is ready"
   assert.equal(mgr.phase, "connected");
   t.diagnostic("Successful tools/list calls spanning port transfer: " + count);
 });
+
+test("stale persisted and in-memory downloading/retrying/verifying flags auto-heal on boot and downloadAndPrepareUpdate", async (t) => {
+  const dir = await temporary(t);
+  const payload = Buffer.from("localmcp-stale-flag-auto-heal-installer-bytes-0123456789");
+  const validSha = createHash("sha256").update(payload).digest("hex");
+  const assetName =
+    process.platform === "darwin"
+      ? "LocalMCP-9.9.19-mac-arm64.zip"
+      : process.platform === "linux"
+      ? "LocalMCP-9.9.19-linux-x64.AppImage"
+      : "LocalMCP-9.9.19-win-x64.msi";
+
+  let srvOrigin = "";
+  const srv = createHttpServer((req, res) => {
+    if (req.url === "/version.json") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "9.9.19",
+          channel: "preview",
+          downloads: {
+            winSetup: `${srvOrigin}/${assetName}`,
+            macZip: `${srvOrigin}/${assetName}`,
+            linuxAppImage: `${srvOrigin}/${assetName}`,
+            checksums: `${srvOrigin}/SHA256SUMS.txt`,
+          },
+        })
+      );
+      return;
+    }
+    if (req.url === "/SHA256SUMS.txt") {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end(`${validSha}  ${assetName}\n`);
+      return;
+    }
+    if (req.url === `/${assetName}`) {
+      if (req.method === "HEAD") {
+        res.writeHead(200, { "Content-Length": String(payload.length) }).end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": String(payload.length) });
+      res.end(payload);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  srvOrigin = `http://127.0.0.1:${srv.address().port}`;
+  t.after(() => srv.close());
+
+  // 1. Persisted stale flags in update-state.json are cleared and written back immediately on boot
+  const dataDir = path.join(dir, "rt-stale-flags");
+  const artDir = path.join(dataDir, ".mcp-artifacts");
+  await mkdir(artDir, { recursive: true });
+  const cachePath = path.join(artDir, "update-state.json");
+  await writeFile(
+    cachePath,
+    JSON.stringify({
+      updateChannel: "preview",
+      latestVersion: "9.9.19",
+      hasUpdate: true,
+      readyToApply: false,
+      downloadUrl: `${srvOrigin}/${assetName}`,
+      checksumsUrl: `${srvOrigin}/SHA256SUMS.txt`,
+      sha256Map: { [assetName]: validSha },
+      checking: true,
+      downloading: true,
+      verifying: true,
+      retrying: true,
+      applying: true,
+      applyingVersion: "9.9.19",
+      applyStage: "downloading",
+      downloadSpeedBytesPerSec: 1234,
+      downloadEtaSeconds: 9,
+      checkedAt: new Date().toISOString(),
+    }) + "\n",
+    "utf8"
+  );
+
+  const mgr = new RuntimeManager(root, {
+    dataDir,
+    isBundled: true,
+    mode: "installed",
+    updateSources: [`${srvOrigin}/version.json`],
+    allowLoopbackPatchForTests: true,
+    downloadRetryDelaysMs: [10],
+  });
+  t.after(() => mgr.dispose());
+  mgr.appVersion = "9.9.18";
+  mgr.settings.updateChannel = "preview";
+  mgr.loadCachedUpdateState();
+
+  assert.equal(mgr.updateInfo.hasUpdate, true);
+  assert.equal(mgr.updateInfo.latestVersion, "9.9.19");
+  assert.equal(mgr.updateInfo.checking, false);
+  assert.equal(mgr.updateInfo.downloading, false);
+  assert.equal(mgr.updateInfo.verifying, false);
+  assert.equal(mgr.updateInfo.retrying, false);
+  assert.equal(mgr.updateInfo.applying, false);
+  assert.equal(mgr.updateInfo.applyStage, "");
+
+  const healedDisk = JSON.parse(await readFile(cachePath, "utf8"));
+  assert.equal(healedDisk.downloading, false);
+  assert.equal(healedDisk.verifying, false);
+  assert.equal(healedDisk.retrying, false);
+  assert.equal(healedDisk.applying, false);
+  assert.equal(healedDisk.applyStage, "");
+
+  // 2. Orphaned in-memory downloading/retrying/verifying flags with no live session auto-heal and start cleanly
+  mgr.updateInfo = {
+    ...mgr.updateInfo,
+    downloading: true,
+    retrying: true,
+    verifying: true,
+    readyToApply: true,
+    stagedAppBundlePath: path.join(dir, "stale-bundle"),
+    error: "",
+  };
+  assert.equal(mgr._downloadInFlight, null);
+  assert.equal(mgr._downloadSessionId, 0);
+
+  const dlRes = await mgr.downloadAndPrepareUpdate({ force: true });
+  assert.equal(dlRes.ok, true);
+  assert.equal(dlRes.sha256, validSha);
+  assert.equal(mgr.updateInfo.downloading, false);
+  assert.equal(mgr.updateInfo.verifying, false);
+  assert.equal(mgr.updateInfo.retrying, false);
+  assert.equal(mgr.updateInfo.readyToApply, true);
+});

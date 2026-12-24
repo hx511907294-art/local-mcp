@@ -1221,3 +1221,334 @@ test("UI changelog surfaces display all 14+ items safely in scrollable container
   assert.match(cssSrc, /\.me-release-scroll\s*\{[\s\S]*?overflow-y:\s*auto/);
   assert.match(cssSrc, /\.host-update-notes\s*\{[\s\S]*?overflow-y:\s*auto/);
 });
+
+test("remote host update apply with recheck=false never self-rejects, stays idempotent while active, and auto-heals stale flags", async (t) => {
+  const sandbox = mkdtempSync(path.join(os.tmpdir(), "lmcp-remote-upd-inprog-"));
+  const payloadBytes = Buffer.from("localmcp-remote-inprogress-idempotent-installer-bytes-9999");
+  const payloadSha = createHash("sha256").update(payloadBytes).digest("hex");
+  const assetName =
+    process.platform === "darwin"
+      ? "LocalMCP-9.9.19-mac-arm64.zip"
+      : process.platform === "linux"
+      ? "LocalMCP-9.9.19-linux-x64.AppImage"
+      : "LocalMCP-9.9.19-win-x64.msi";
+
+  let releaseDownload = null;
+  let downloadGate = null;
+  let downloadStartedResolve = null;
+  let downloadStarted = new Promise((r) => { downloadStartedResolve = r; });
+
+  const armDownloadGate = () => {
+    downloadGate = new Promise((r) => { releaseDownload = r; });
+    downloadStarted = new Promise((r) => { downloadStartedResolve = r; });
+  };
+  armDownloadGate();
+
+  let srvOrigin = "";
+  const mockSrv = http.createServer(async (req, res) => {
+    if (req.url === "/version.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "9.9.19",
+          downloads: {
+            winSetup: `${srvOrigin}/${assetName}`,
+            macZip: `${srvOrigin}/${assetName}`,
+            linuxAppImage: `${srvOrigin}/${assetName}`,
+            checksums: `${srvOrigin}/SHA256SUMS.txt`,
+          },
+        })
+      );
+      return;
+    }
+    if (req.url === "/SHA256SUMS.txt") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(`${payloadSha}  ${assetName}\n`);
+      return;
+    }
+    if (req.url === `/${assetName}`) {
+      if (req.method === "HEAD") {
+        res.writeHead(200, { "content-length": String(payloadBytes.length) }).end();
+        return;
+      }
+      downloadStartedResolve?.();
+      await downloadGate;
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(payloadBytes.length),
+      });
+      res.end(payloadBytes);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => mockSrv.listen(0, "127.0.0.1", r));
+  srvOrigin = `http://127.0.0.1:${mockSrv.address().port}`;
+
+  const desktopDataDir = path.join(sandbox, "desktop-rt");
+  const manager = new RuntimeManager(REPO_ROOT, {
+    dataDir: desktopDataDir,
+    isBundled: true,
+    mode: "installed",
+    updateSources: [`${srvOrigin}/version.json`],
+    allowLoopbackPatchForTests: true,
+    downloadRetryDelaysMs: [10],
+  });
+  t.after(async () => {
+    releaseDownload?.();
+    await manager.dispose();
+    mockSrv.closeAllConnections?.();
+    await new Promise((r) => mockSrv.close(r));
+    rmSync(sandbox, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+  });
+  manager.nodeBinary = process.execPath;
+  manager.saveSettings({ connectionMode: "local", language: "zh", allowedRoots: [desktopDataDir] });
+
+  const applyEvents = [];
+  manager.on("request-full-apply", (prep) => applyEvents.push(prep));
+
+  try {
+    const rtState = await manager.startSession();
+    assert.equal(rtState.phase, "connected", rtState.errorMessage);
+    const uiOrigin = `http://127.0.0.1:${rtState.sessionPort}`;
+
+    // Check first so updateInfo has known target + downloadUrl (exact state on mobile UI before tapping Update)
+    const checkRes = await fetch(`${uiOrigin}/api/ui/update/check`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: uiOrigin },
+      body: JSON.stringify({ silent: false }),
+    });
+    assert.equal(checkRes.status, 200);
+    const checkJson = await checkRes.json();
+    assert.equal(checkJson.updateInfo.hasUpdate, true);
+    assert.equal(checkJson.updateInfo.latestVersion, "9.9.19");
+
+    // 1. Trigger apply with recheck=false (real Android mobile UI path) -> must NOT self-reject
+    const firstApplyRes = await fetch(`${uiOrigin}/api/ui/update/apply`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: uiOrigin },
+      body: JSON.stringify({ force: true, rotateSource: false, recheck: false }),
+    });
+    assert.equal(firstApplyRes.status, 200);
+    const firstApplyJson = await firstApplyRes.json();
+    assert.equal(firstApplyJson.ok, true);
+    assert.equal(firstApplyJson.started, true);
+    assert.equal(firstApplyJson.stage, "downloading");
+
+    await Promise.race([
+      downloadStarted,
+      delay(5000).then(() => { throw new Error("Timed out waiting for active download request"); }),
+    ]);
+
+    // 2. Concurrent apply while genuinely downloading must return HTTP 200 ok=true, inProgress=true
+    const secondApplyRes = await fetch(`${uiOrigin}/api/ui/update/apply`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: uiOrigin },
+      body: JSON.stringify({ force: true, rotateSource: false, recheck: false }),
+    });
+    assert.equal(secondApplyRes.status, 200);
+    const secondApplyJson = await secondApplyRes.json();
+    assert.equal(secondApplyJson.ok, true);
+    assert.equal(secondApplyJson.started, true);
+    assert.equal(secondApplyJson.inProgress, true);
+    assert.equal(secondApplyJson.alreadyInProgress, true);
+
+    const midStatusRes = await fetch(`${uiOrigin}/api/ui/update-status`);
+    const midStatusJson = await midStatusRes.json();
+    assert.equal(midStatusJson.updateInfo.downloading || midStatusJson.updateInfo.verifying, true);
+    assert.doesNotMatch(String(midStatusJson.updateInfo.error || ""), /正在下载或校验中/);
+
+    // Release download gate and confirm clean completion through request-full-apply
+    releaseDownload();
+    for (let i = 0; i < 80; i += 1) {
+      if (applyEvents.length > 0) break;
+      await delay(50);
+    }
+    assert.equal(applyEvents.length, 1);
+    assert.equal(applyEvents[0].sha256, payloadSha);
+    assert.doesNotMatch(String(manager.updateInfo.error || ""), /正在下载或校验中/);
+
+    // 3. Inject stale in-memory downloading/verifying flags with no live session and call apply(recheck=false)
+    if (manager.hotSwapTimer) {
+      clearTimeout(manager.hotSwapTimer);
+      manager.hotSwapTimer = null;
+    }
+    manager.updateInfo = {
+      ...manager.updateInfo,
+      downloading: true,
+      retrying: true,
+      verifying: true,
+      applying: false,
+      applyStage: "",
+      readyToApply: false,
+      error: "",
+    };
+    assert.equal(manager._downloadInFlight, null);
+    assert.equal(manager._downloadSessionId, 0);
+
+    const healedApplyRes = await fetch(`${uiOrigin}/api/ui/update/apply`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: uiOrigin },
+      body: JSON.stringify({ force: true, rotateSource: false, recheck: false }),
+    });
+    assert.equal(healedApplyRes.status, 200);
+    const healedApplyJson = await healedApplyRes.json();
+    assert.equal(healedApplyJson.ok, true);
+    assert.equal(healedApplyJson.started, true);
+
+    for (let i = 0; i < 80; i += 1) {
+      if (applyEvents.length >= 2) break;
+      await delay(50);
+    }
+    assert.equal(applyEvents.length, 2);
+    assert.doesNotMatch(String(manager.updateInfo.error || ""), /正在下载或校验中/);
+  } finally {
+    releaseDownload?.();
+    await manager.dispose();
+  }
+});
+
+test("startHostUpdateFlow attaches to live progress on inProgress/active responses and preserves real error handling", async () => {
+  const { readFileSync } = await import("node:fs");
+  const vm = await import("node:vm");
+  const appSrc = readFileSync(path.join(REPO_ROOT, "src", "ui", "public", "app.js"), "utf8");
+  const startIdx = appSrc.indexOf("async function startHostUpdateFlow(");
+  const endIdx = appSrc.indexOf("\nfunction applyNativeAppUpdateState(", startIdx);
+  assert.ok(startIdx > 0 && endIdx > startIdx, "expected startHostUpdateFlow source range");
+  const fnSource = appSrc.slice(startIdx, endIdx);
+
+  const runScenario = async (apiResponse, initialUpdateStatus = null) => {
+    const failedCalls = [];
+    const pollCalls = [];
+    const completedCalls = [];
+    const state = {
+      serverVersion: "0.3.1-beta.18",
+      updateStatus: initialUpdateStatus || {
+        currentVersion: "0.3.1-beta.18",
+        latestVersion: "0.3.1-beta.19",
+        hasUpdate: true,
+        updateInfo: {
+          currentVersion: "0.3.1-beta.18",
+          latestVersion: "0.3.1-beta.19",
+          hasUpdate: true,
+          expectedBytes: 1024,
+        },
+      },
+      hostUpdatePromptOpen: true,
+      hostUpdateFlow: null,
+    };
+    const ctx = {
+      IS_DESKTOP_EMBED_SHELL: false,
+      state,
+      hostUpdateFlowSeq: 0,
+      closeAllTransientMenus() {},
+      clearHostUpdateTimers() {},
+      getHostUpdateTimings: () => ({ applyTimeoutMs: 5000, pollIntervalMs: 500 }),
+      getHostUpdateVersions: (upd, fallback) => ({
+        currentVersion: upd?.currentVersion || upd?.updateInfo?.currentVersion || fallback || "0.3.1-beta.18",
+        latestVersion: upd?.latestVersion || upd?.updateInfo?.latestVersion || "",
+      }),
+      getCurrentHostUpdateDeviceKey: () => "host-1",
+      getCurrentHostUpdateDeviceName: () => "Host 1",
+      compareSemverSimple,
+      cleanVersionString: (v) => String(v || "").replace(/^v/i, "").trim(),
+      isHostUpdateInProgress,
+      patchHostUpdateUi() {},
+      buildHostUpdateFetchOptions: () => ({}),
+      apiFetch: async () => apiResponse,
+      wbCopy: () => ({ hostUpdateStageFailed: "更新未能完成", errorNetwork: "网络错误" }),
+      failHostUpdateFlow(seq, msg, opts) {
+        failedCalls.push({ seq, msg, opts });
+        state.hostUpdateFlow.phase = "error";
+        state.hostUpdateFlow.error = msg;
+      },
+      completeHostUpdateFlow(seq, ver, data) {
+        completedCalls.push({ seq, ver, data });
+        state.hostUpdateFlow.phase = "completed";
+      },
+      scheduleHostUpdatePoll(seq, delayMs) {
+        pollCalls.push({ seq, delayMs });
+      },
+      AbortController,
+      setTimeout,
+      clearTimeout,
+      Date,
+      Number,
+      String,
+      Boolean,
+      Set,
+      Math,
+      Error,
+    };
+    vm.createContext(ctx);
+    vm.runInContext(`${fnSource}\nthis.__start = startHostUpdateFlow;`, ctx);
+    await ctx.__start({ rotateSource: false });
+    return { state, failedCalls, pollCalls, completedCalls };
+  };
+
+  // 1. HTTP 200 ok=true inProgress=true -> smoothly polls active progress
+  const resInProg = await runScenario({
+    ok: true,
+    status: 200,
+    data: {
+      ok: true,
+      started: true,
+      inProgress: true,
+      alreadyInProgress: true,
+      stage: "downloading",
+      targetVersion: "0.3.1-beta.19",
+      updateInfo: { downloading: true, downloadProgress: 38, downloadedBytes: 380, totalBytes: 1000 },
+    },
+  });
+  assert.equal(resInProg.failedCalls.length, 0);
+  assert.equal(resInProg.pollCalls.length, 1);
+  assert.equal(resInProg.state.hostUpdateFlow.phase, "downloading");
+  assert.equal(resInProg.state.hostUpdateFlow.percent, 38);
+
+  // 2. HTTP 409 with active verifying updateInfo -> NEVER shows red error modal
+  const res409 = await runScenario({
+    ok: false,
+    status: 409,
+    data: {
+      ok: false,
+      inProgress: true,
+      error: "更新包正在下载或校验中，请稍候",
+      updateInfo: { verifying: true, latestVersion: "0.3.1-beta.19" },
+    },
+  });
+  assert.equal(res409.failedCalls.length, 0);
+  assert.equal(res409.pollCalls.length, 1);
+  assert.equal(res409.state.hostUpdateFlow.phase, "verifying");
+
+  // 3. Real policy/checksum/disk failure still shows red error modal
+  const resDisabled = await runScenario({
+    ok: true,
+    status: 200,
+    data: {
+      ok: false,
+      started: false,
+      blocked: true,
+      reason: "updates_disabled",
+      error: "当前更新策略已设为 disabled",
+    },
+  });
+  assert.equal(resDisabled.failedCalls.length, 1);
+  assert.equal(resDisabled.pollCalls.length, 0);
+  assert.equal(resDisabled.state.hostUpdateFlow.phase, "error");
+
+  const resDiskFull = await runScenario(
+    {
+      ok: false,
+      status: 500,
+      data: { ok: false, started: false, error: "ENOSPC: disk full" },
+    },
+    {
+      currentVersion: "0.3.1-beta.18",
+      latestVersion: "0.3.1-beta.19",
+      updateInfo: { downloading: true, latestVersion: "0.3.1-beta.19" },
+    }
+  );
+  assert.equal(resDiskFull.failedCalls.length, 1);
+  assert.equal(resDiskFull.pollCalls.length, 0);
+  assert.equal(resDiskFull.state.hostUpdateFlow.phase, "error");
+});

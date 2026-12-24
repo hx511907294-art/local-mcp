@@ -9736,15 +9736,75 @@ async function startHostUpdateFlow({ rotateSource = false, recheck = false } = {
   const flow = state.hostUpdateFlow;
   if (!flow || !flow.active || flow.flowSeq !== flowSeq) return;
 
-  if (!res.ok) {
-    const errMsg = res.data?.error || res.data?.message || `HTTP ${res.status || "error"}`;
-    failHostUpdateFlow(flowSeq, errMsg, { retryable: true });
+  const data = res.data && typeof res.data === "object" ? res.data : {};
+  const hasFreshUpdatePayload = Boolean(data.updateInfo || data.state);
+  if (hasFreshUpdatePayload) {
+    state.updateStatus = data;
+  }
+  const activeStageSet = new Set(["checking", "downloading", "verifying", "installing", "restarting", "reconnecting"]);
+  const isHardFailure = Boolean(
+    data.blocked ||
+      data.reason === "updates_disabled" ||
+      res.status === 401 ||
+      res.status === 403 ||
+      /sha-?256|checksum|disk|enospc|disabled|kill\s*switch|offline|校验|磁盘|空间|禁用/i.test(
+        String(data.error || data.message || "")
+      )
+  );
+  const responseInProgress = Boolean(
+    !data.blocked &&
+      (data.inProgress ||
+        data.alreadyInProgress ||
+        isHostUpdateInProgress(data) ||
+        (!hasFreshUpdatePayload && !isHardFailure && isHostUpdateInProgress(state.updateStatus)))
+  );
+  if (responseInProgress) {
+    const statusSource = hasFreshUpdatePayload ? data : state.updateStatus || data;
+    const infoSrc = statusSource?.updateInfo && typeof statusSource.updateInfo === "object"
+      ? statusSource.updateInfo
+      : statusSource;
+    const rawStage = String(
+      data.stage ||
+        data.applyStage ||
+        statusSource?.applyStage ||
+        infoSrc?.applyStage ||
+        ""
+    ).trim().toLowerCase();
+    const nextStage = activeStageSet.has(rawStage)
+      ? rawStage
+      : statusSource?.applying || infoSrc?.applying
+        ? "installing"
+        : infoSrc?.verifying
+          ? "verifying"
+          : infoSrc?.checking
+            ? "checking"
+            : "downloading";
+    flow.phase = nextStage;
+    flow.lastActivePhase = nextStage;
+    flow.error = "";
+    if (data.previousVersion) flow.fromVersion = cleanVersionString(data.previousVersion);
+    const nextTarget = cleanVersionString(
+      data.targetVersion || statusSource?.applyingVersion || infoSrc?.applyingVersion || infoSrc?.latestVersion || ""
+    );
+    if (nextTarget) flow.toVersion = nextTarget;
+    if (nextStage === "installing" || nextStage === "restarting") {
+      flow.sawApplying = true;
+      flow.applyingSinceAt = Date.now();
+    }
+    flow.percent = Math.max(flow.percent, Number(infoSrc?.downloadProgress || 0) || 0);
+    flow.downloadedBytes = Math.max(flow.downloadedBytes, Number(infoSrc?.downloadedBytes || 0) || 0);
+    flow.totalBytes = Number(infoSrc?.totalBytes || infoSrc?.expectedBytes || flow.totalBytes || 0) || 0;
+    flow.speedBytesPerSec = Number(infoSrc?.downloadSpeedBytesPerSec || 0) || 0;
+    flow.lastProgressAt = Date.now();
+    patchHostUpdateUi();
+    scheduleHostUpdatePoll(flowSeq, timings.pollIntervalMs);
     return;
   }
 
-  const data = res.data && typeof res.data === "object" ? res.data : {};
-  if (data.updateInfo || data.state) {
-    state.updateStatus = data;
+  if (!res.ok) {
+    const errMsg = data.error || data.message || `HTTP ${res.status || "error"}`;
+    failHostUpdateFlow(flowSeq, errMsg, { retryable: true });
+    return;
   }
   if (data.alreadyLatest) {
     completeHostUpdateFlow(flowSeq, data.currentVersion || flow.fromVersion, data);

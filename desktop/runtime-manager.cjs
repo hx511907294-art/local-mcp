@@ -1559,6 +1559,14 @@ class RuntimeManager extends EventEmitter {
         artifactDir: this.artifactDir,
         dataDir: this.dataDir,
       });
+      const hadStaleInProgressFlags = Boolean(
+        cached.checking ||
+          cached.downloading ||
+          cached.verifying ||
+          cached.retrying ||
+          cached.applying ||
+          cached.applyStage
+      );
       this.updateInfo = {
         ...this.updateInfo,
         ...unified.updateInfo,
@@ -1604,6 +1612,25 @@ class RuntimeManager extends EventEmitter {
         hotFallbackRecommended: Boolean(hasUpdate && !readyToApply && cached.hotFallbackRecommended),
         justUpdated: unified.justUpdated,
       };
+      if (hadStaleInProgressFlags) {
+        this.updateInfo = {
+          ...this.updateInfo,
+          checking: false,
+          downloading: false,
+          verifying: false,
+          retrying: false,
+          applying: false,
+          applyingVersion: "",
+          applyStage: "",
+          downloadSpeedBytesPerSec: 0,
+          downloadEtaSeconds: 0,
+        };
+        this.saveCachedUpdateState();
+        this.writeAppLog(
+          "warn",
+          `Cleared stale persisted update progress flags on boot (target=${latestVersion || "unknown"})`
+        );
+      }
     } catch {}
   }
 
@@ -2469,6 +2496,51 @@ class RuntimeManager extends EventEmitter {
   }
 
   recoverStuckVerifyingIfExpired() {
+    const hasLiveSession = Boolean(this._downloadInFlight || this._downloadSessionId > 0);
+    const hasStaleProgressFlags = Boolean(
+      this.updateInfo?.downloading || this.updateInfo?.retrying || this.updateInfo?.verifying
+    );
+    if (!hasLiveSession && hasStaleProgressFlags) {
+      const wasVerifying = Boolean(this.updateInfo?.verifying);
+      const clearReady = wasVerifying || !this.updateInfo?.stagedInstallerPath;
+      const staleFlags = [
+        this.updateInfo?.downloading ? "downloading" : "",
+        this.updateInfo?.retrying ? "retrying" : "",
+        this.updateInfo?.verifying ? "verifying" : "",
+      ].filter(Boolean);
+      this._verifyingStartedAt = 0;
+      if (wasVerifying) {
+        safeRemoveDirSync(this.macUpdateStageDir);
+        if (this.updateInfo?.latestVersion) {
+          safeRemoveDirSync(this.resolveAppDeltaStageDir(this.updateInfo.latestVersion));
+        }
+      }
+      this.updateInfo = {
+        ...this.updateInfo,
+        ...(clearReady
+          ? {
+              readyToApply: false,
+              readySinceAt: "",
+              stagedAppBundlePath: "",
+              stagedWinDirPath: "",
+              stagedExePath: "",
+              stagedAppDirPath: "",
+            }
+          : {}),
+        downloading: false,
+        retrying: false,
+        verifying: false,
+        downloadSpeedBytesPerSec: 0,
+        downloadEtaSeconds: 0,
+      };
+      this.saveCachedUpdateState();
+      this.emitState();
+      this.writeAppLog(
+        "warn",
+        `Auto-healed stale update progress flags (${staleFlags.join(",")}) with no active download session (target=${this.updateInfo.latestVersion || "unknown"})`
+      );
+      return true;
+    }
     if (!this.updateInfo?.verifying) return false;
     const startedAt = Number(this._verifyingStartedAt || 0);
     if (!startedAt) {
@@ -7265,14 +7337,19 @@ class RuntimeManager extends EventEmitter {
       }
 
       if (action === "apply" && msg.asyncStart) {
-        if (this.isDownloadActive() || this.updateInfo.applying) {
+        if (
+          this.isDownloadActive() ||
+          this.updateInfo.applying ||
+          Boolean(this._checkInFlight && this.updateInfo.checking)
+        ) {
           const snap = this.buildUpgradeInfoSnapshot(langPref);
           const stage =
             snap.applyStage ||
-            (snap.applying ? "installing" : snap.verifying ? "verifying" : "downloading");
+            (snap.applying ? "installing" : snap.verifying ? "verifying" : snap.checking ? "checking" : "downloading");
           reply(true, {
             ok: true,
             started: true,
+            inProgress: true,
             alreadyInProgress: true,
             stage,
             previousVersion: this.appVersion,
@@ -7306,10 +7383,15 @@ class RuntimeManager extends EventEmitter {
 
         const previousVersion = this.appVersion;
         const knownTarget = this.updateInfo.hasUpdate ? String(this.updateInfo.latestVersion || "").trim() : "";
+        const needCheck =
+          Boolean(msg.recheck) ||
+          !this.updateInfo.hasUpdate ||
+          !this.updateInfo.latestVersion ||
+          (!this.updateInfo.downloadUrl && !this.updateInfo.appDeltaUrl);
         const initialStage =
-          this.updateInfo.readyToApply && knownTarget
+          this.updateInfo.readyToApply && knownTarget && !needCheck
             ? "installing"
-            : knownTarget && (this.updateInfo.downloadUrl || this.updateInfo.appDeltaUrl)
+            : !needCheck && knownTarget && (this.updateInfo.downloadUrl || this.updateInfo.appDeltaUrl)
             ? "downloading"
             : "checking";
 
@@ -7318,13 +7400,32 @@ class RuntimeManager extends EventEmitter {
           error: "",
           downloadError: null,
           checking: initialStage === "checking",
-          downloading: initialStage === "downloading",
+          downloading: false,
           verifying: false,
           retrying: false,
           applying: initialStage === "installing",
           applyingVersion: knownTarget,
           applyStage: initialStage,
         };
+
+        let prepPromise = null;
+        if (initialStage === "downloading") {
+          // Start the single-flight download session synchronously before exposing downloading=true
+          // so downloadAndPrepareUpdate never rejects its own eager flag and concurrent taps attach.
+          prepPromise = this.downloadAndPrepareUpdate({
+            force: true,
+            forceFull: Boolean(msg.forceFull),
+            rotateSource: Boolean(msg.rotateSource),
+          });
+          prepPromise.catch(() => {});
+          if (this._downloadInFlight && !this.updateInfo.verifying && !this.updateInfo.readyToApply) {
+            this.updateInfo = {
+              ...this.updateInfo,
+              downloading: true,
+              applyStage: this.updateInfo.applyStage || "downloading",
+            };
+          }
+        }
         this.saveCachedUpdateState();
         this.emitState();
 
@@ -7346,11 +7447,6 @@ class RuntimeManager extends EventEmitter {
         void (async () => {
           try {
             let info = this.updateInfo;
-            const needCheck =
-              Boolean(msg.recheck) ||
-              !info.hasUpdate ||
-              !info.latestVersion ||
-              (!info.downloadUrl && !info.appDeltaUrl);
             if (needCheck) {
               this.updateInfo = {
                 ...this.updateInfo,
@@ -7387,20 +7483,28 @@ class RuntimeManager extends EventEmitter {
               return;
             }
             const targetVersion = String(info.latestVersion || "").trim();
-            this.updateInfo = {
-              ...this.updateInfo,
-              checking: false,
-              applyingVersion: targetVersion,
-              applyStage: this.updateInfo.readyToApply ? "installing" : "downloading",
-              error: "",
-            };
-            this.emitState();
+            if (!prepPromise) {
+              this.updateInfo = {
+                ...this.updateInfo,
+                checking: false,
+                applyingVersion: targetVersion,
+                applyStage: this.updateInfo.readyToApply
+                  ? "installing"
+                  : this.updateInfo.verifying
+                  ? "verifying"
+                  : "downloading",
+                error: "",
+              };
+              this.emitState();
+            }
 
-            const prep = await this.downloadAndPrepareUpdate({
-              force: true,
-              forceFull: Boolean(msg.forceFull),
-              rotateSource: Boolean(msg.rotateSource),
-            });
+            const prep = prepPromise
+              ? await prepPromise
+              : await this.downloadAndPrepareUpdate({
+                  force: true,
+                  forceFull: Boolean(msg.forceFull),
+                  rotateSource: Boolean(msg.rotateSource),
+                });
             if (prep?.cancelled) {
               this.updateInfo = {
                 ...this.updateInfo,
