@@ -298,8 +298,8 @@ export function spawnAsyncCli({
       }
     } finally {
       activeSpawnedTaskIds.delete(taskId);
+      if (onDone) onDone(code);
     }
-    if (onDone) onDone(code);
   });
 
   return child;
