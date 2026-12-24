@@ -66,7 +66,9 @@ export function exhaustedQuotaForModel(quota, engine, model, now = Date.now()) {
   const updatedAt = Date.parse(quota.updatedAt || "");
   if (!Number.isFinite(updatedAt) || now - updatedAt > 60_000 || updatedAt > now + 30_000) return null;
   const needle = String(model).toLowerCase().replace(/[^a-z0-9]+/g, "");
-  const matches = quota.tiers.filter((tier) => {
+  const candidates =
+    Array.isArray(quota.modelTiers) && quota.modelTiers.length > 0 ? [...quota.tiers, ...quota.modelTiers] : quota.tiers;
+  const matches = candidates.filter((tier) => {
     const ids = Array.isArray(tier.modelIds) ? tier.modelIds : [tier.model || tier.modelId || tier.label || ""];
     return ids.some((id) => String(id).toLowerCase().replace(/[^a-z0-9]+/g, "") === needle);
   });
