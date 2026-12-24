@@ -438,6 +438,21 @@ class AppUpdater(
     }
 
     private fun fetchManifestWithFallback(targetChannel: String, manual: Boolean): Pair<AndroidUpdateManifest, Boolean> {
+        val directUrl = if (targetChannel == CHANNEL_STABLE) STABLE_MANIFEST_URL else PREVIEW_MANIFEST_URL
+        val manifestCandidates = buildReleaseCandidates(directUrl)
+        val (cdnCandidates, githubCandidates) = partitionCdnAndGitHubCandidates(manifestCandidates)
+        var lastManifestErr: Exception? = null
+
+        for (candidateUrl in cdnCandidates) {
+            try {
+                val raw = fetchSmallTextFromGitHub(candidateUrl, connectTimeoutMs = 4_000, readTimeoutMs = 6_000)
+                val parsed = parseAndValidateManifest(raw, targetChannel)
+                return Pair(parsed, false)
+            } catch (err: Exception) {
+                lastManifestErr = err
+            }
+        }
+
         val active = deviceStore.getActiveDevice()
         if (active != null && hasDeviceCredential(active) && EndpointPolicy.isAllowedNetworkUrl(active.origin)) {
             val proxyUrl = buildString {
@@ -455,16 +470,14 @@ class AppUpdater(
                 }
                 val parsed = parseAndValidateManifest(raw, proxyChannel)
                 return Pair(parsed, true)
-            } catch (_: Exception) {
+            } catch (err: Exception) {
+                lastManifestErr = err
             }
         }
 
-        val directUrl = if (targetChannel == CHANNEL_STABLE) STABLE_MANIFEST_URL else PREVIEW_MANIFEST_URL
-        val manifestCandidates = buildReleaseCandidates(directUrl)
-        var lastManifestErr: Exception? = null
-        for (candidateUrl in manifestCandidates) {
+        for (candidateUrl in githubCandidates) {
             try {
-                val raw = fetchSmallTextFromGitHub(candidateUrl)
+                val raw = fetchSmallTextFromGitHub(candidateUrl, connectTimeoutMs = 8_000, readTimeoutMs = 12_000)
                 val parsed = parseAndValidateManifest(raw, targetChannel)
                 return Pair(parsed, false)
             } catch (err: Exception) {
@@ -479,33 +492,71 @@ class AppUpdater(
         targetChannel: String,
         destFile: File
     ): Boolean {
-        val active = deviceStore.getActiveDevice()
-        if (active != null && hasDeviceCredential(active) && EndpointPolicy.isAllowedNetworkUrl(active.origin)) {
-            val proxyUrl = "${active.origin.trimEnd('/')}/api/mobile/update-apk?channel=$targetChannel"
-            try {
-                destFile.delete()
-                val conn = openProxyConnection(proxyUrl, active, connectTimeoutMs = 8_000, readTimeoutMs = 25_000)
-                try {
-                    if (conn.responseCode == HttpURLConnection.HTTP_OK) {
-                        streamResponseToFile(conn, destFile, manifest.sizeBytes)
-                        if (verifyDownloadedApk(destFile, manifest.sha256)) return true
-                        destFile.delete()
-                    }
-                } finally {
-                    conn.disconnect()
-                }
-            } catch (_: Exception) {
-                destFile.delete()
-            }
-        }
-
         val apkCandidates = buildReleaseCandidates(
             manifest.downloadUrl,
             extraMirrors = manifest.mirrors,
             includeCnMirror = true
         )
+        val (cdnCandidates, githubCandidates) = partitionCdnAndGitHubCandidates(apkCandidates)
         var lastApkErr: Exception? = null
-        for ((idx, candidateUrl) in apkCandidates.withIndex()) {
+
+        // 1. Direct CDN mirrors first (extraMirrors -> dl-cn EdgeOne -> dl.localmcp.net)
+        // so we never route a 35 MB APK through the user's PC tunnel when CDN is reachable.
+        for (candidateUrl in cdnCandidates) {
+            destFile.delete()
+            try {
+                val conn = openAllowlistedGitHubConnection(
+                    candidateUrl,
+                    accept = "application/vnd.android.package-archive, application/octet-stream",
+                    connectTimeoutMs = 5_000,
+                    readTimeoutMs = 25_000,
+                    extraMirrors = manifest.mirrors
+                )
+                try {
+                    if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                        throw IOException("HTTP ${conn.responseCode}")
+                    }
+                    streamResponseToFile(conn, destFile, manifest.sizeBytes)
+                } finally {
+                    conn.disconnect()
+                }
+                if (!verifyDownloadedApk(destFile, manifest.sha256)) {
+                    destFile.delete()
+                    lastApkErr = IOException("Mirror SHA-256 verification failed")
+                    continue
+                }
+                return false
+            } catch (err: Exception) {
+                destFile.delete()
+                lastApkErr = err
+            }
+        }
+
+        // 2. Authenticated PC proxy fallback for intranet/offline-CDN devices.
+        val active = deviceStore.getActiveDevice()
+        if (active != null && hasDeviceCredential(active) && EndpointPolicy.isAllowedNetworkUrl(active.origin)) {
+            val proxyUrl = "${active.origin.trimEnd('/')}/api/mobile/update-apk?channel=$targetChannel"
+            try {
+                destFile.delete()
+                val conn = openProxyConnection(proxyUrl, active, connectTimeoutMs = 6_000, readTimeoutMs = 25_000)
+                try {
+                    if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+                        streamResponseToFile(conn, destFile, manifest.sizeBytes)
+                        if (verifyDownloadedApk(destFile, manifest.sha256)) return true
+                        destFile.delete()
+                        lastApkErr = IOException("Proxy SHA-256 verification failed")
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (err: Exception) {
+                destFile.delete()
+                lastApkErr = err
+            }
+        }
+
+        // 3. Direct GitHub Releases origin fallback.
+        for ((idx, candidateUrl) in githubCandidates.withIndex()) {
             destFile.delete()
             try {
                 val conn = openAllowlistedGitHubConnection(
@@ -523,7 +574,7 @@ class AppUpdater(
                 } finally {
                     conn.disconnect()
                 }
-                if (idx < apkCandidates.lastIndex && !verifyDownloadedApk(destFile, manifest.sha256)) {
+                if (idx < githubCandidates.lastIndex && !verifyDownloadedApk(destFile, manifest.sha256)) {
                     destFile.delete()
                     lastApkErr = IOException("Mirror SHA-256 verification failed")
                     continue
@@ -602,12 +653,16 @@ class AppUpdater(
         }
     }
 
-    private fun fetchSmallTextFromGitHub(urlStr: String): String {
+    private fun fetchSmallTextFromGitHub(
+        urlStr: String,
+        connectTimeoutMs: Int = 8_000,
+        readTimeoutMs: Int = 12_000
+    ): String {
         val conn = openAllowlistedGitHubConnection(
             urlStr,
             accept = "application/json",
-            connectTimeoutMs = 8_000,
-            readTimeoutMs = 12_000
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs
         )
         try {
             if (conn.responseCode != HttpURLConnection.HTTP_OK) {
@@ -1090,6 +1145,24 @@ class AppUpdater(
             }
             addIfAllowed(clean)
             return if (out.isNotEmpty()) out else listOf(clean)
+        }
+
+        fun partitionCdnAndGitHubCandidates(candidates: List<String>): Pair<List<String>, List<String>> {
+            val cdn = mutableListOf<String>()
+            val github = mutableListOf<String>()
+            for (url in candidates) {
+                val host = try {
+                    URL(url).host?.lowercase(Locale.US) ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+                if (host == "github.com") {
+                    github.add(url)
+                } else {
+                    cdn.add(url)
+                }
+            }
+            return Pair(cdn, github)
         }
 
         fun isAllowedGitHubReleaseUrl(

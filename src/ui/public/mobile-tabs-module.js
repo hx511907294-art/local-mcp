@@ -806,22 +806,37 @@ export function renderMobileConnectTabMarkup({
   const nodeBatteryOk = Boolean(node?.batteryIgnored);
   const nodeNotifOk = Boolean(node?.notificationsEnabled);
   const nodeShizukuInstalled = Boolean(node?.shizukuInstalled);
-  const nodeErr = String(node?.lastError || "").trim();
+  const rawNodeErr = String(node?.lastError || "").trim();
+  const nodeAuthUrl = String(node?.authUrl || "").trim();
+  const hasSafeAuthUrl = nodeEnabled && /^https:\/\/[^\s"'<>]+$/i.test(nodeAuthUrl);
+  const nodeErr = !rawNodeErr
+    ? ""
+    : /netlinkrib|route ip\+net.*permission denied|network interface lookup \(netlink\)/i.test(rawNodeErr)
+      ? c.nodeNetlinkErrorHint || "Android blocked network interface lookup (netlink). Update the app or switch tunnel mode."
+      : /https must be enabled|magicdns|enable https/i.test(rawNodeErr)
+        ? c.nodeFunnelHttpsHint || rawNodeErr
+        : /funnel.*not available|funnel.*node attribute|funnel acl/i.test(rawNodeErr)
+          ? c.nodeFunnelAclHint || rawNodeErr
+          : rawNodeErr;
   const nodeNeedsAttention = nodeEnabled && (!nodeA11y || !nodeBatteryOk);
   const nodeToneCls = nodeErr
     ? "tone-err"
-    : nodeIsOnline
-      ? "tone-ok"
-      : nodeEnabled
-        ? "tone-gold"
-        : "tone-muted";
+    : hasSafeAuthUrl
+      ? "tone-gold"
+      : nodeIsOnline
+        ? "tone-ok"
+        : nodeEnabled
+          ? "tone-gold"
+          : "tone-muted";
   const nodeStateText = nodeErr
     ? c.nodeStateError || "Error"
     : !nodeEnabled
       ? c.nodeStateOff || "Off"
-      : nodeIsOnline
-        ? c.nodeStateOnline || "Online"
-        : c.nodeStateStarting || "Starting";
+      : hasSafeAuthUrl
+        ? c.nodeLoginRequired || "Tailscale login required"
+        : nodeIsOnline
+          ? c.nodeStateOnline || "Online"
+          : c.nodeStateStarting || "Starting";
   const permSummaryText = nodePerm === "readwrite" ? c.nodePermReadwrite || "Control" : c.nodePermReadonly || "Read-only";
 
   if (isAndroid && nodeSubView) {
@@ -979,7 +994,6 @@ export function renderMobileConnectTabMarkup({
       options: [{ id: "none", label: c.nodeTunnelLocal || "LAN Only" }],
     },
   ];
-  const nodeAuthUrl = String(node?.authUrl || "").trim();
   const nodeCardHtml = isAndroid
     ? `<section class="connect-hero-card connect-node-hero${nodeEnabled ? " is-enabled" : ""}" data-standalone-node-card="1">
         <div class="connect-hero-body">
@@ -1016,7 +1030,7 @@ export function renderMobileConnectTabMarkup({
               </select>
             </div>
             ${
-              nodeMode === "tailscale_funnel" && nodeAuthUrl
+              hasSafeAuthUrl
                 ? `<div class="connect-node-meta">
                     <span class="connect-node-meta-text">${esc(c.nodeLoginRequired || "Tailscale login required")}</span>
                     <a class="btn btn-sm btn-gold connect-node-copy" href="${esc(nodeAuthUrl)}" target="_blank" rel="noopener noreferrer">${esc(c.nodeLoginBtn || "Sign in")}</a>
