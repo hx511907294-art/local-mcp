@@ -298,6 +298,22 @@ export const BOT_AVATAR_STATES = Object.freeze(["idle", "thinking", "working", "
 
 const BRIGHT_COLORS = BOT_AVATAR_PALETTE.filter((s) => s.value !== "#f4f4f4" && s.value !== "#7a7a7a").map((s) => s.value);
 
+export const BOT_AVATAR_GALLERY_IDS = Object.freeze(BOT_AVATAR_GALLERY.map((item) => item.id));
+export const BOT_AVATAR_BRIGHT_COLORS = Object.freeze([...BRIGHT_COLORS]);
+
+export function getPaletteAvatarColor(rawColor) {
+  if (typeof rawColor !== "string") return null;
+  const trimmed = rawColor.trim().toLowerCase();
+  if (!trimmed) return null;
+  const expanded = /^#[0-9a-f]{3}$/.test(trimmed)
+    ? `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`
+    : trimmed;
+  const match = BOT_AVATAR_PALETTE.find(
+    (entry) => entry.value.toLowerCase() === expanded || entry.name.toLowerCase() === trimmed
+  );
+  return match ? match.value.toLowerCase() : null;
+}
+
 export function hashBotAvatarSeed(seed) {
   const text = String(seed || "bot").trim() || "bot";
   let h = 2166136261;

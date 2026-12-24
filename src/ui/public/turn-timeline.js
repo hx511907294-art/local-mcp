@@ -521,6 +521,9 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
   const localBotAttr = !inbound && c.fromBotId ? ` data-from-bot-id="${esc(c.fromBotId)}"` : "";
   const peer = c.peerTitle || step.target || step.summary || "Agent";
   const peerIconHtml = resolveCollabEngineIconMarkup(c.peerEngine, stateCtx.renderEngineIcon, "", 14);
+  const renderBadge = typeof stateCtx.renderPlatformBadge === "function" ? stateCtx.renderPlatformBadge : null;
+  const peerSourceBadge = renderBadge && c.peerSource ? renderBadge(c.peerSource) : "";
+  const localSourceBadge = !inbound && renderBadge && c.fromSource ? renderBadge(c.fromSource) : "";
   const direction = inbound ? cCopy.inbound : cCopy.outbound;
   const rawStatusKey = c.status || step.status || "ok";
   const activeSubIds = stateCtx.activeSubagentIds;
@@ -538,10 +541,18 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
     : c.replyPreview ? "replied"
     : inbound ? "inbound" : "sent";
   const statusText = cCopy[statusKey] || statusKey;
+  const peerTitleHtml = peerSourceBadge
+    ? `<span class="collab-peer-icon has-platform-badge" aria-hidden="true">${peerIconHtml || ""}${peerSourceBadge}</span>`
+    : peerIconHtml
+    ? `<span class="collab-peer-icon" aria-hidden="true">${peerIconHtml}</span>`
+    : "";
+  const localTitleHtml = localSourceBadge
+    ? `<span class="collab-local-wrap">${localSourceBadge}<span class="collab-local" title="${esc(localTooltip)}"${localBotAttr}>${esc(local)}</span></span>`
+    : `<span class="collab-local" title="${esc(localTooltip)}"${localBotAttr}>${esc(local)}</span>`;
   const route = `<span class="collab-route">
-    <span class="collab-local" title="${esc(localTooltip)}"${localBotAttr}>${esc(local)}</span>
+    ${localTitleHtml}
     <span class="collab-path" role="img" aria-label="${esc(direction || "")}"></span>
-    ${peerIconHtml ? `<span class="collab-peer-icon" aria-hidden="true">${peerIconHtml}</span>` : ""}
+    ${peerTitleHtml}
     <span class="collab-peer-title" title="${esc(peer)}">${esc(peer)}</span>
   </span>`;
   const message = c.promptPreview || c.inboundPreview;
@@ -938,13 +949,16 @@ function normalizeCurrentSessionTitle(rawTitle, detailId = "") {
 
 export function renderInboundCollabMarkup(
   inboundCollab,
-  { UI_COPY, ICONS, engineLabel, detailId, currentSessionTitle = "", renderEngineIcon = null }
+  { UI_COPY, ICONS, engineLabel, detailId, currentSessionTitle = "", renderEngineIcon = null, renderPlatformBadge = null }
 ) {
   if (!inboundCollab) return "";
   const cCopy = UI_COPY?.session?.collab || {};
   const fromEng = String(inboundCollab.fromEngine || "").trim();
   const senderEngineIcon = resolveCollabEngineIconMarkup(fromEng, renderEngineIcon, "", 15);
   const iconHtml = senderEngineIcon || (fromEng.toLowerCase() === "bot" ? ICONS.bot || ICONS.agent : ICONS.agent) || "";
+  const platformBadgeHtml = typeof renderPlatformBadge === "function" && inboundCollab.fromSource
+    ? renderPlatformBadge(inboundCollab.fromSource)
+    : "";
   const engLabel = formatCollabEngineLabel(fromEng, engineLabel);
   const eng = engLabel ? `<span class="collab-engine-badge">${esc(engLabel)}</span>` : "";
   const botAttr = inboundCollab.fromBotId ? ` data-from-bot-id="${esc(inboundCollab.fromBotId)}"` : "";
@@ -965,7 +979,7 @@ export function renderInboundCollabMarkup(
       : "";
   return `
     <div class="inbound-collab-bar"${botAttr}>
-      <span class="inbound-collab-icon${senderEngineIcon ? " is-engine-icon" : ""}" aria-hidden="true">${iconHtml}</span>
+      <span class="inbound-collab-icon${senderEngineIcon ? " is-engine-icon" : ""}${platformBadgeHtml ? " has-platform-badge" : ""}" aria-hidden="true">${iconHtml}${platformBadgeHtml}</span>
       <span class="collab-dir-label">${esc(cCopy.inbound || "From")}</span>
       <span class="collab-peer-title" title="${esc(peerTooltip)}">${esc(peerLabel)}</span>
       ${eng}

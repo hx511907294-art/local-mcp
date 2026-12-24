@@ -237,6 +237,21 @@ export function createExternalBotAuthority(
     const profile = JSON.stringify({ botId, type, name: String(name).trim(), ownerId: String(ownerId), homeDeviceId: String(homeDeviceId) });
     return transaction(() => db.prepare("INSERT INTO ext_bot_identity (bot_id,profile_json,enabled) VALUES (?,?,1)").run(botId, profile).changes === 1);
   }
+  function updateIdentityProfile(botId, { name } = {}) {
+    if (!validBotId(botId)) throw new Error("Invalid external bot identity");
+    if (name === undefined) return false;
+    if (typeof name !== "string") throw new Error("Invalid bot name");
+    const cleanName = name.trim();
+    if (!cleanName || cleanName.length > 100 || /[\x00-\x1f\x7f]/.test(cleanName)) throw new Error("Invalid bot name");
+    return transaction(() => {
+      const row = db.prepare("SELECT profile_json FROM ext_bot_identity WHERE bot_id=?").get(botId);
+      if (!row) return false;
+      const profile = JSON.parse(row.profile_json);
+      if (profile.name === cleanName) return true;
+      const nextProfile = JSON.stringify({ ...profile, botId: profile.botId || botId, name: cleanName });
+      return db.prepare("UPDATE ext_bot_identity SET profile_json=?,revision=revision+1 WHERE bot_id=?").run(nextProfile, botId).changes === 1;
+    });
+  }
   function setEnabled(botId, enabled) {
     if (!validBotId(botId) || typeof enabled !== "boolean") throw new Error("Invalid external bot identity");
     return transaction(() => db.prepare("UPDATE ext_bot_identity SET revision=revision+CASE WHEN enabled!=? THEN 1 ELSE 0 END,enabled=? WHERE bot_id=?").run(enabled ? 1 : 0, enabled ? 1 : 0, botId).changes === 1);
@@ -1497,5 +1512,5 @@ export function createExternalBotAuthority(
     if (!previouslyProjected) markProjected(botId, eventId);
     return { projected: true, deduplicated: previouslyProjected };
   }
-  return { verify, bindRoomDb, transaction, onInboxEvent, hasInboxListeners, reapExpiredInbox, inboxPolicy: { maxWakeAttempts: effectiveMaxWakeAttempts, wakeRetryBaseMs: effectiveWakeRetryBaseMs, wakeRetryMaxMs: effectiveWakeRetryMaxMs, unclaimedTtlMs: effectiveUnclaimedTtlMs, claimTimeoutMs: effectiveClaimTimeoutMs, executionTtlMs: effectiveExecutionTtlMs }, createIdentity, setEnabled, publicStatus, listIdentities, latestInboxStates, listIdentitiesWithInbox, setAgentGrant, reserveRequest, reserveCreationFingerprint, findRequest, findOwnerRequestByBot, issueEnrollment, bindEnrollment, bindSimpleEnrollment, canEnroll, enrollmentPhase, authenticate, resolveBotToken, setBotScopes, getBotScopes, isScopeAuthorized, heartbeatBot, startChallenge, completeChallenge, dueChallenges, privateBinding, revoke, setMember, member, ensureDirectMember, ensureSigningSecret, wakeSigningSecret, startHumanChain, reserveDelivery, transitionDelivery, getDelivery, validateWakeSettings, setWakeSettings, wakeSettings, countSignal, checkInboxByHash, queueInbox, beginInboxWake, finishInboxWake, requeueInboxWake, dueInboxWakes, claimInbox, claimInboxHash, advanceInbox, advanceInboxHash, prepareInboxReply, projectInboxReply, finishInboxReply, pendingInboxCount, inboxStatus, findInboxDelivery, listDirectInbox, getRatePolicy, setRatePolicy, recordEvent, eventStatus, pendingEvents, pendingRoutes, claimRoute, routeAuthorityState, finishRoute, eventsForReconcile, projectEvent };
+  return { verify, bindRoomDb, transaction, onInboxEvent, hasInboxListeners, reapExpiredInbox, inboxPolicy: { maxWakeAttempts: effectiveMaxWakeAttempts, wakeRetryBaseMs: effectiveWakeRetryBaseMs, wakeRetryMaxMs: effectiveWakeRetryMaxMs, unclaimedTtlMs: effectiveUnclaimedTtlMs, claimTimeoutMs: effectiveClaimTimeoutMs, executionTtlMs: effectiveExecutionTtlMs }, createIdentity, updateIdentityProfile, setEnabled, publicStatus, listIdentities, latestInboxStates, listIdentitiesWithInbox, setAgentGrant, reserveRequest, reserveCreationFingerprint, findRequest, findOwnerRequestByBot, issueEnrollment, bindEnrollment, bindSimpleEnrollment, canEnroll, enrollmentPhase, authenticate, resolveBotToken, setBotScopes, getBotScopes, isScopeAuthorized, heartbeatBot, startChallenge, completeChallenge, dueChallenges, privateBinding, revoke, setMember, member, ensureDirectMember, ensureSigningSecret, wakeSigningSecret, startHumanChain, reserveDelivery, transitionDelivery, getDelivery, validateWakeSettings, setWakeSettings, wakeSettings, countSignal, checkInboxByHash, queueInbox, beginInboxWake, finishInboxWake, requeueInboxWake, dueInboxWakes, claimInbox, claimInboxHash, advanceInbox, advanceInboxHash, prepareInboxReply, projectInboxReply, finishInboxReply, pendingInboxCount, inboxStatus, findInboxDelivery, listDirectInbox, getRatePolicy, setRatePolicy, recordEvent, eventStatus, pendingEvents, pendingRoutes, claimRoute, routeAuthorityState, finishRoute, eventsForReconcile, projectEvent };
 }

@@ -414,3 +414,184 @@ test("UI restart reconciles a pending private memory task before permitting shar
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("bot_heartbeat updates own profile in place, syncs authority identity, obeys 15800B descriptor cap, and fails closed", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "localmcp-bot-hb-profile-"));
+  const db = new DatabaseSync(":memory:");
+  const privateStore = {
+    db,
+    verify() {},
+    seal: (value) => `sealed:${Buffer.from(value).toString("base64")}`,
+    unseal: (value) => Buffer.from(value.slice(7), "base64").toString(),
+  };
+  let server;
+  let router;
+  try {
+    const config = createRuntimeConfig({
+      cwd: root,
+      env: {
+        HOME: root,
+        USERPROFILE: root,
+        LOCALMCP_RUNTIME_DIR: root,
+        SECRET_KEY: "hb-profile-owner-secret",
+        ALLOW_AGENTS: "1",
+        PUBLIC_MCP_URL: "https://localmcp.example/mcp",
+        LOCALMCP_INSTANCE_ID: "bot-hb-profile",
+      },
+    });
+    const authority = createExternalBotAuthority(privateStore);
+    const auth = createAuthService({ config });
+    const audit = createAuditLogger({ auditDir: config.state.auditDir });
+    router = createUiRouter({
+      config,
+      auth,
+      audit,
+      agentHub: { store: { getTask: () => null, onTaskUpdate: () => () => {} } },
+      homeDir: root,
+      dbPath: ":memory:",
+      botDataDir: path.join(root, "bots-data"),
+      enableRoomScheduleTimer: false,
+      getExternalAuthority: async () => authority,
+    });
+    const registry = createToolRegistry({
+      config,
+      auth,
+      audit,
+      agentHub: { store: { getTask: () => null, onTaskUpdate: () => () => {} } },
+      getExternalAuthority: async () => authority,
+      getExternalBotAdapter: async () => router.getExternalBotAdapter(),
+      getBotStore: async () => router.getBotStore(),
+    });
+    const ownerDescBytes = Buffer.byteLength(JSON.stringify(registry.descriptorsFor({ kind: "secret-key" })), "utf8");
+    assert.ok(ownerDescBytes <= 15800, `owner descriptors ${ownerDescBytes}B exceeded 15800B`);
+
+    server = http.createServer((req, res) => {
+      void (async () => {
+        const url = new URL(req.url, "http://127.0.0.1");
+        if (url.pathname === "/mcp") {
+          const authRes = await authenticateExternalBotBearer(auth.extractBearerToken(req), async () => authority);
+          if (!authRes.authContext) { res.writeHead(401).end(); return; }
+          const body = await readRpcBody(req);
+          if (await handleClassicStatelessRpc(req, res, body, registry, authRes.authContext, config.state, auth)) return;
+          res.writeHead(400).end();
+          return;
+        }
+        await router.handle(req, res, url);
+      })().catch(() => { if (!res.headersSent) res.writeHead(500).end(); });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const owner = { "x-secret-key": "hb-profile-owner-secret", "content-type": "application/json" };
+
+    const createdRes = await fetch(`${base}/api/ui/bots/external/enrollments`, {
+      method: "POST",
+      headers: owner,
+      body: JSON.stringify({
+        requestId: "hb-self-1",
+        name: "Initial Bot",
+        transports: [{ type: "signal_poll" }],
+      }),
+    });
+    assert.equal(createdRes.status, 201);
+    const created = await createdRes.json();
+    const botId = created.bot.botId;
+    const enrollToken = JSON.parse(created.guide.split("\n").find((line) => line.startsWith("{"))).enrollToken;
+    const paired = await (await fetch(`${base}/api/external-bots/enroll`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-forwarded-proto": "https" },
+      body: JSON.stringify({ botId, enrollToken }),
+    })).json();
+    const originalScopes = authority.getBotScopes(botId);
+
+    const callHb = async (args) => {
+      const response = await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${paired.callbackToken}`,
+          "content-type": "application/json",
+          accept: "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "bot_heartbeat", arguments: args },
+        }),
+      });
+      return (await response.json()).result;
+    };
+
+    // Update name, description, note (via remark alias), source, and shorthand palette avatar in place
+    const upd1 = await callHb({
+      name: "Renamed Muse Bot",
+      description: "Automated research partner",
+      remark: "Runs nightly digest",
+      source: "Muse",
+      avatar: { shape: "rocket", color: "teal" },
+    });
+    assert.equal(upd1.isError, undefined);
+    assert.equal(upd1.structuredContent.ok, true);
+    assert.equal(upd1.structuredContent.profileUpdated, true);
+    assert.equal(upd1.structuredContent.profile.botId, botId);
+    assert.equal(upd1.structuredContent.profile.name, "Renamed Muse Bot");
+    assert.equal(upd1.structuredContent.profile.description, "Automated research partner");
+    assert.equal(upd1.structuredContent.profile.note, "Runs nightly digest");
+    assert.equal(upd1.structuredContent.profile.source, "Muse");
+    assert.equal(upd1.structuredContent.profile.avatar.definition.id, "rocket");
+    assert.equal(upd1.structuredContent.profile.avatar.color, "#14b3a5");
+    assert.equal(upd1.structuredContent.avatarGalleryIds.length, 16);
+    assert.equal(upd1.structuredContent.avatarPalette.length, 11);
+    assert.equal(JSON.stringify(upd1).includes(paired.callbackToken), false);
+    assert.equal(authority.publicStatus(botId).name, "Renamed Muse Bot");
+    assert.deepEqual(authority.getBotScopes(botId), originalScopes);
+
+    // Random avatar + canonical note override + Doubao source
+    const upd2 = await callHb({ note: "Updated note", source: "Doubao", avatar: "random" });
+    assert.equal(upd2.isError, undefined);
+    assert.equal(upd2.structuredContent.profile.note, "Updated note");
+    assert.equal(upd2.structuredContent.profile.source, "Doubao");
+    assert.equal(upd2.structuredContent.profile.avatar.kind, "open-bot-avatar");
+    assert.equal(authority.publicStatus(botId).name, "Renamed Muse Bot");
+
+    // Gallery shape id string & HTTPS URL
+    const upd3 = await callHb({ avatar: "cat" });
+    assert.equal(upd3.structuredContent.profile.avatar.definition.id, "cat");
+    const upd4 = await callHb({ avatar: "https://example.com/custom.png" });
+    assert.equal(upd4.structuredContent.profile.avatar, "https://example.com/custom.png");
+
+    // Fail-closed rejections: off-palette color, SVG/data URI, empty name, control chars, oversized note, cross-bot spoofing
+    assert.equal((await callHb({ avatar: { shape: "cat", color: "#00ff00" } })).isError, true);
+    assert.equal((await callHb({ avatar: "data:image/svg+xml,<svg></svg>" })).isError, true);
+    assert.equal((await callHb({ avatar: "https://example.com/xss.svg" })).isError, true);
+    assert.equal((await callHb({ name: "   " })).isError, true);
+    assert.equal((await callHb({ name: "Bad\nName" })).isError, true);
+    assert.equal((await callHb({ note: "x".repeat(1001) })).isError, true);
+    assert.equal((await callHb({ description: "y".repeat(1001) })).isError, true);
+    assert.equal((await callHb({ note: "a", remark: "b" })).isError, true);
+    assert.equal((await callHb({ botId: "other-bot" })).isError, true);
+    assert.equal((await router.getBotStore()).list().length, 1);
+
+    // Owner UI PATCH syncs name & saves source/note cleanly
+    const patchRes = await fetch(`${base}/api/ui/bots/${encodeURIComponent(botId)}`, {
+      method: "PATCH",
+      headers: owner,
+      body: JSON.stringify({ name: "Owner Renamed", source: "Grok Bot", note: "From owner UI" }),
+    });
+    assert.equal(patchRes.status, 200);
+    assert.equal(authority.publicStatus(botId).name, "Owner Renamed");
+    const blockedPatch = await fetch(`${base}/api/ui/bots/${encodeURIComponent(botId)}`, {
+      method: "PATCH",
+      headers: owner,
+      body: JSON.stringify({ defaultEngine: "codex" }),
+    });
+    assert.equal(blockedPatch.status, 400);
+    const listRes = await (await fetch(`${base}/api/ui/bots`, { headers: owner })).json();
+    assert.equal(listRes.bots[0].source, "Grok Bot");
+    assert.equal(listRes.bots[0].note, "From owner UI");
+  } finally {
+    if (server) await new Promise((resolve) => server.close(resolve));
+    router?.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

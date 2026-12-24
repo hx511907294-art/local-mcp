@@ -249,6 +249,7 @@ export function resolveInboundCollabMeta(
     taskId,
     fromRef,
     ...(fromBotId ? { fromBotId } : {}),
+    ...(resolvedBot?.source ? { fromSource: resolvedBot.source } : {}),
     replyTo: rawReplyTo,
     fromId,
     fromEngine: senderEngine,
@@ -310,6 +311,7 @@ export function buildSessionCollaborationContext({ sessions = [], tasks = [], re
       name,
       runtimeKind: String(b?.runtimeKind || "local").trim().toLowerCase() || "local",
       engine: String(b?.engine || b?.defaultEngine || "").trim().toLowerCase(),
+      source: String(b?.source || "").trim(),
     };
     botsById.set(botId.toLowerCase(), entry);
     const nameKey = name.toLowerCase();
@@ -963,9 +965,11 @@ export function mergeCollabStepsInTurn(steps, collabCtx = null, { currentSession
             direction: c.direction || "outbound",
             ...(effectiveFrom ? { fromRef: effectiveFrom } : {}),
             ...(fromBotId ? { fromBotId } : {}),
+            ...(fromBotResolved?.source ? { fromSource: fromBotResolved.source } : {}),
             ...(fromEngine ? { fromEngine } : {}),
             ...(fromTitle ? { fromTitle } : {}),
             ...(peerBotResolved?.botId ? { peerBotId: peerBotResolved.botId } : {}),
+            ...(peerBotResolved?.source ? { peerSource: peerBotResolved.source } : {}),
             peerId,
             peerSessionId,
             peerEngine,
@@ -990,8 +994,10 @@ export function mergeCollabStepsInTurn(steps, collabCtx = null, { currentSession
       if (!meta.fromTitle && fromTitle) meta.fromTitle = fromTitle;
       if (!meta.fromRef && effectiveFrom) meta.fromRef = effectiveFrom;
       if (!meta.fromBotId && fromBotId) meta.fromBotId = fromBotId;
+      if (!meta.fromSource && fromBotResolved?.source) meta.fromSource = fromBotResolved.source;
       if (!meta.fromEngine && fromEngine) meta.fromEngine = fromEngine;
       if (!meta.peerBotId && peerBotResolved?.botId) meta.peerBotId = peerBotResolved.botId;
+      if (!meta.peerSource && peerBotResolved?.source) meta.peerSource = peerBotResolved.source;
       meta.callCount += 1;
       if (c.actionKind === "dispatch" || c.actionKind === "subagent") meta.dispatchCount += 1;
       else if (c.actionKind === "notify") meta.notifyCount += 1;
@@ -1264,6 +1270,8 @@ export function hydrateTimelineCollabNodes(timeline, collabCtx = null, { current
       nextTitle = peerBot.name;
     }
     const nextPeerBotId = peerBot?.botId || c.peerBotId || "";
+    const nextFromSource = fromBot?.source || c.fromSource || "";
+    const nextPeerSource = peerBot?.source || c.peerSource || "";
     const live = mapRemoteTaskStatus(task?.status);
     const taskCompleted = live ? hasCompletion(task.status, task.result) : c.taskCompleted;
     const replyPreview = taskReply(task) || c.replyPreview;
@@ -1277,7 +1285,9 @@ export function hydrateTimelineCollabNodes(timeline, collabCtx = null, { current
       nextFromBotId !== (c.fromBotId || "") ||
       nextFromTitle !== (c.fromTitle || "") ||
       nextFromEngine !== (c.fromEngine || "") ||
-      nextPeerBotId !== (c.peerBotId || "");
+      nextFromSource !== (c.fromSource || "") ||
+      nextPeerBotId !== (c.peerBotId || "") ||
+      nextPeerSource !== (c.peerSource || "");
     if (!changed) return step;
 
     return {
@@ -1300,7 +1310,9 @@ export function hydrateTimelineCollabNodes(timeline, collabCtx = null, { current
         ...(nextFromBotId ? { fromBotId: nextFromBotId } : {}),
         ...(nextFromTitle ? { fromTitle: nextFromTitle } : {}),
         ...(nextFromEngine ? { fromEngine: nextFromEngine } : {}),
+        ...(nextFromSource ? { fromSource: nextFromSource } : {}),
         ...(nextPeerBotId ? { peerBotId: nextPeerBotId } : {}),
+        ...(nextPeerSource ? { peerSource: nextPeerSource } : {}),
       },
     };
   };
@@ -1329,6 +1341,7 @@ export function hydrateTimelineCollabNodes(timeline, collabCtx = null, { current
       const changed =
         next.fromId !== (cur.fromId || "") ||
         (next.fromBotId || "") !== (cur.fromBotId || "") ||
+        (next.fromSource || "") !== (cur.fromSource || "") ||
         next.fromEngine !== (cur.fromEngine || "") ||
         next.fromTitle !== curTitle ||
         Boolean(next.canNavigate) !== Boolean(cur.canNavigate) ||

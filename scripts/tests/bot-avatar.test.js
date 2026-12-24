@@ -10,15 +10,18 @@ import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 import { validateAvatar } from "../../src/ui/public/bot-avatar-runtime.js";
 import {
+  BOT_AVATAR_BRIGHT_COLORS,
   BOT_AVATAR_GALLERY,
   BOT_AVATAR_PALETTE,
   BOT_AVATAR_STATES,
   randomBotAvatar,
   seedBotAvatar,
 } from "../../src/ui/public/bot-avatar-gallery.js";
+import { renderBotAvatarMarkup } from "../../src/ui/public/bot-avatar.js";
 import {
   mapBotRuntimeToAvatarState,
   normalizeBotAvatar,
+  normalizeExternalSelfAvatar,
   validateAvatarUpload,
 } from "../../src/bots/avatar.js";
 import { createBotStore } from "../../src/bots/store.js";
@@ -330,4 +333,72 @@ test("real UI renders open-bot-avatar picker, 4 template presets, state transiti
   }
 
   assert.deepEqual(errors, []);
+});
+
+test("external self-avatar enforces palette colors, supports random/shorthand/URL, and renders dual-layer platform badges", () => {
+  const byShape = normalizeExternalSelfAvatar("rocket");
+  assert.equal(byShape.kind, "open-bot-avatar");
+  assert.equal(byShape.definition.id, "rocket");
+  assert.ok(BOT_AVATAR_PALETTE.some((p) => p.value === byShape.color));
+
+  const byShorthandName = normalizeExternalSelfAvatar({ shape: "shield", color: "teal" });
+  assert.equal(byShorthandName.definition.id, "shield");
+  assert.equal(byShorthandName.color, "#14b3a5");
+  assert.equal(byShorthandName.material, "flat");
+
+  const byShorthandHex = normalizeExternalSelfAvatar({ id: "cat", color: "#8B5CF6", material: "flat" });
+  assert.equal(byShorthandHex.definition.id, "cat");
+  assert.equal(byShorthandHex.color, "#8b5cf6");
+
+  const byColorOnly = normalizeExternalSelfAvatar({ color: "orange" }, { currentAvatar: byShorthandName });
+  assert.equal(byColorOnly.definition.id, "shield");
+  assert.equal(byColorOnly.color, "#ff6a1a");
+
+  const rand = normalizeExternalSelfAvatar("random", { currentAvatar: byShorthandName });
+  assert.equal(rand.kind, "open-bot-avatar");
+  assert.ok(BOT_AVATAR_BRIGHT_COLORS.includes(rand.color));
+  assert.notEqual(rand.definition.id, "shield");
+
+  const randColor = normalizeExternalSelfAvatar({ shape: "star", color: "random" });
+  assert.equal(randColor.definition.id, "star");
+  assert.ok(BOT_AVATAR_BRIGHT_COLORS.includes(randColor.color));
+
+  const fullWithPalette = normalizeExternalSelfAvatar({
+    kind: "open-bot-avatar",
+    definition: BOT_AVATAR_GALLERY[0],
+    color: "#1FBF68",
+    material: "flat",
+  });
+  assert.equal(fullWithPalette.color, "#1fbf68");
+  assert.equal(normalizeExternalSelfAvatar("https://example.com/bot.png"), "https://example.com/bot.png");
+
+  // Fail-closed: reject off-palette clashing colors, unknown shapes, XSS/SVG/private URLs, unknown keys
+  assert.throws(() => normalizeExternalSelfAvatar({ shape: "cat", color: "#00ff00" }), /palette/i);
+  assert.throws(() => normalizeExternalSelfAvatar({ kind: "open-bot-avatar", definition: BOT_AVATAR_GALLERY[0], color: "#ff00ff" }), /palette/i);
+  assert.throws(() => normalizeExternalSelfAvatar("unicorn"), /shape/i);
+  assert.throws(() => normalizeExternalSelfAvatar({ shape: "cat", extra: "bad" }));
+  assert.throws(() => normalizeExternalSelfAvatar("data:image/svg+xml,<svg></svg>"));
+  assert.throws(() => normalizeExternalSelfAvatar("javascript:alert(1)"));
+  assert.throws(() => normalizeExternalSelfAvatar("http://example.com/bot.png"));
+  assert.throws(() => normalizeExternalSelfAvatar("https://example.com/bot.svg"));
+  assert.throws(() => normalizeExternalSelfAvatar("https://127.0.0.1/bot.png"));
+  assert.throws(() => normalizeExternalSelfAvatar(""));
+
+  // Dual-layer platform corner badge rendering
+  for (const [source, expectedKey] of [
+    ["Muse", "muse"],
+    ["Grok Bot", "grokbot"],
+    ["Doubao", "doubao"],
+    ["豆包", "doubao"],
+    ["Gemini Agent", "gemini"],
+  ]) {
+    const html = renderBotAvatarMarkup({ avatar: byShorthandName, seedName: "Bot", size: 24, source, showStateDot: true });
+    assert.match(html, new RegExp(`data-platform-badge="${expectedKey}"`));
+    assert.match(html, /oba-state-dot/);
+    assert.match(html, /oba-avatar-host/);
+  }
+  const plain = renderBotAvatarMarkup({ avatar: byShorthandName, seedName: "Bot", size: 24, source: "" });
+  assert.doesNotMatch(plain, /data-platform-badge=/);
+  const custom = renderBotAvatarMarkup({ avatar: byShorthandName, seedName: "Bot", size: 24, source: "MyCustomRelay" });
+  assert.doesNotMatch(custom, /data-platform-badge=/);
 });

@@ -1,10 +1,18 @@
 import { validateAvatar } from "../ui/public/bot-avatar-runtime.js";
 import { isResultVerificationOnlyTask } from "../agents/store.js";
 import {
+  BOT_AVATAR_BRIGHT_COLORS,
+  BOT_AVATAR_GALLERY,
+  BOT_AVATAR_GALLERY_IDS,
   BOT_AVATAR_MATERIALS,
+  BOT_AVATAR_PALETTE,
   BOT_AVATAR_STATES,
   defaultColorForShape,
+  getGalleryAvatarById,
+  getPaletteAvatarColor,
+  randomBotAvatar,
 } from "../ui/public/bot-avatar-gallery.js";
+import { validateWebhookUrl } from "./external-transport.js";
 
 const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 const LOCAL_AVATAR_PATH_RE = /^\/api\/ui\/bots\/avatars\/([a-f0-9]{16,64}\.(?:png|webp|jpg|jpeg))$/i;
@@ -200,4 +208,143 @@ export function validateAvatarUpload({ dataBase64 = "", mimeType = "" } = {}) {
   throw new Error(`Unsupported avatar image format (${String(mimeType || "unknown")}).`);
 }
 
-export { BOT_AVATAR_STATES, LOCAL_AVATAR_PATH_RE };
+function formatAllowedPaletteList() {
+  return BOT_AVATAR_PALETTE.map((item) => `${item.name}(${item.value})`).join(", ");
+}
+
+function resolveSelfPaletteColor(rawColor, fallbackColor) {
+  if (rawColor === undefined || rawColor === null || rawColor === "") {
+    return fallbackColor;
+  }
+  if (typeof rawColor !== "string") {
+    throw new Error(`Invalid bot avatar color. Allowed palette colors: ${formatAllowedPaletteList()}, or "random".`);
+  }
+  const clean = rawColor.trim().toLowerCase();
+  if (!clean) return fallbackColor;
+  if (clean === "random") {
+    const pool = BOT_AVATAR_BRIGHT_COLORS;
+    return pool[Math.floor(Math.random() * pool.length)] || fallbackColor;
+  }
+  const matched = getPaletteAvatarColor(clean);
+  if (!matched) {
+    throw new Error(`Invalid bot avatar color "${clean}". Allowed palette colors: ${formatAllowedPaletteList()}, or "random".`);
+  }
+  return matched;
+}
+
+function validateSelfAvatarUrl(rawUrl) {
+  if (rawUrl.length > 2048 || /[\x00-\x1f\x7f]/.test(rawUrl)) throw new Error("Invalid bot avatar");
+  let parsed;
+  try {
+    parsed = validateWebhookUrl(rawUrl);
+  } catch {
+    throw new Error("Invalid bot avatar URL");
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+    throw new Error("Invalid bot avatar URL");
+  }
+  if (/\.svgz?$/i.test(parsed.pathname || "")) {
+    throw new Error("SVG avatar URLs are not allowed");
+  }
+  return parsed.href;
+}
+
+const SHORTHAND_AVATAR_KEYS = new Set(["shape", "id", "color", "material"]);
+
+export function externalBotAvatarGuideInfo() {
+  return {
+    shapeIds: [...BOT_AVATAR_GALLERY_IDS],
+    palette: BOT_AVATAR_PALETTE.map((item) => ({ name: item.name, value: item.value })),
+  };
+}
+
+export function normalizeExternalSelfAvatar(raw, { currentAvatar = null } = {}) {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) throw new Error("Invalid bot avatar");
+    if (trimmed.length > 2048 || /[\x00-\x1f\x7f]/.test(trimmed)) throw new Error("Invalid bot avatar");
+    if (trimmed.startsWith("{")) {
+      let parsed;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        throw new Error("Invalid bot avatar");
+      }
+      return normalizeExternalSelfAvatar(parsed, { currentAvatar });
+    }
+    const lower = trimmed.toLowerCase();
+    if (lower === "random") {
+      const currentShapeId = currentAvatar?.kind === "open-bot-avatar" ? String(currentAvatar?.definition?.id || "") : "";
+      const currentColor = currentAvatar?.kind === "open-bot-avatar" ? String(currentAvatar?.color || "") : "";
+      return randomBotAvatar({ excludeShapeId: currentShapeId, excludeColor: currentColor, material: "flat" });
+    }
+    const galleryShape = getGalleryAvatarById(lower);
+    if (galleryShape) {
+      return {
+        kind: "open-bot-avatar",
+        definition: galleryShape,
+        color: defaultColorForShape(galleryShape.id),
+        material: "flat",
+      };
+    }
+    if (/^[a-z0-9-]+$/i.test(trimmed) && !trimmed.includes(".")) {
+      throw new Error(`Unknown bot avatar shape "${trimmed}". Allowed shapes: ${BOT_AVATAR_GALLERY_IDS.join(", ")}, or "random".`);
+    }
+    return validateSelfAvatarUrl(trimmed);
+  }
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const isFullAvatar = raw.kind === "open-bot-avatar" || Object.hasOwn(raw, "body") || Object.hasOwn(raw, "eyes") || Object.hasOwn(raw, "definition");
+    if (isFullAvatar) {
+      const normalized = normalizeBotAvatar(raw);
+      const color = resolveSelfPaletteColor(raw.color, defaultColorForShape(normalized.definition.id));
+      return {
+        kind: "open-bot-avatar",
+        definition: normalized.definition,
+        color,
+        material: normalized.material,
+      };
+    }
+    const keys = Object.keys(raw);
+    if (keys.some((k) => !SHORTHAND_AVATAR_KEYS.has(k))) {
+      throw new Error("Invalid bot avatar object");
+    }
+    if (raw.shape !== undefined && raw.id !== undefined && String(raw.shape).trim().toLowerCase() !== String(raw.id).trim().toLowerCase()) {
+      throw new Error("Conflicting bot avatar shape and id");
+    }
+    const rawShape = raw.shape ?? raw.id;
+    let shape = null;
+    if (rawShape !== undefined && rawShape !== null && String(rawShape).trim() !== "") {
+      if (typeof rawShape !== "string") throw new Error("Invalid bot avatar shape");
+      const cleanShape = rawShape.trim().toLowerCase();
+      if (cleanShape === "random") {
+        const picked = randomBotAvatar({ material: "flat" });
+        shape = picked.definition;
+      } else {
+        shape = getGalleryAvatarById(cleanShape);
+        if (!shape) {
+          throw new Error(`Unknown bot avatar shape "${cleanShape}". Allowed shapes: ${BOT_AVATAR_GALLERY_IDS.join(", ")}, or "random".`);
+        }
+      }
+    } else if (currentAvatar?.kind === "open-bot-avatar" && currentAvatar?.definition) {
+      const checked = validateAvatar(currentAvatar.definition);
+      if (checked.ok) shape = checked.value;
+    }
+    if (!shape) {
+      throw new Error(`Bot avatar shape is required. Allowed shapes: ${BOT_AVATAR_GALLERY_IDS.join(", ")}, or "random".`);
+    }
+    const color = resolveSelfPaletteColor(raw.color, defaultColorForShape(shape.id));
+    const material = raw.material === undefined ? "flat" : String(raw.material || "").trim();
+    if (!BOT_AVATAR_MATERIALS.includes(material)) {
+      throw new Error("Invalid bot avatar material");
+    }
+    return {
+      kind: "open-bot-avatar",
+      definition: shape,
+      color,
+      material,
+    };
+  }
+  throw new Error("Invalid bot avatar");
+}
+
+export { BOT_AVATAR_GALLERY, BOT_AVATAR_GALLERY_IDS, BOT_AVATAR_PALETTE, BOT_AVATAR_STATES, LOCAL_AVATAR_PATH_RE };

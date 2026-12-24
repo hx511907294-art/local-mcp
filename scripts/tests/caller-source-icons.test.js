@@ -119,6 +119,33 @@ test("caller-source reuses offline engine icons and provides clean offline fallb
   assert.match(unknownMarkup, /data-caller-icon="unknown"/);
 });
 
+test("caller-source expands recommended clients and resolves Muse, Grok Bot, Doubao, Gemini Agent with zero fallback", () => {
+  const ids = RECOMMENDED_ACCESS_CLIENTS.map((c) => c.id);
+  for (const expectedId of ["gemini", "cursor", "claude", "codex", "muse", "grok", "doubao"]) {
+    assert.ok(ids.includes(expectedId), `missing recommended client ${expectedId}`);
+  }
+  assert.equal(RECOMMENDED_ACCESS_CLIENTS.find((c) => c.id === "gemini")?.label, "Gemini Agent");
+  assert.equal(RECOMMENDED_ACCESS_CLIENTS.find((c) => c.id === "grok")?.label, "Grok Bot");
+  assert.equal(RECOMMENDED_ACCESS_CLIENTS.find((c) => c.id === "doubao")?.label, "Doubao");
+
+  for (const client of RECOMMENDED_ACCESS_CLIENTS) {
+    const info = parseCallerSource(client.id);
+    assert.notEqual(info.key, "client", `client ${client.id} fell back to generic client icon`);
+    assert.notEqual(info.engineId, "fallback", `client ${client.id} fell back to fallback sprite`);
+    const spec = getCallerIconRenderSpec(info);
+    assert.notEqual(spec.id, "fallback", `client ${client.id} rendered fallback icon`);
+  }
+
+  assert.equal(parseCallerSource("grok-build").key, "cursor");
+  assert.equal(parseCallerSource("Grok Bot").key, "grokbot");
+  assert.equal(parseCallerSource("Grok Bot").label, "Grok Bot");
+  assert.equal(parseCallerSource("grok").key, "grok");
+  assert.equal(parseCallerSource("Doubao").key, "doubao");
+  assert.equal(parseCallerSource("豆包").key, "doubao");
+  assert.equal(parseCallerSource("Gemini Agent").key, "gemini");
+  assert.equal(parseCallerSource("Muse").key, "muse");
+});
+
 test("all 9 supported locales define callerUnknown and callerLocal under desktop.logs", () => {
   assert.equal(SUPPORTED_UI_LOCALES.length, 9);
   for (const locale of SUPPORTED_UI_LOCALES) {

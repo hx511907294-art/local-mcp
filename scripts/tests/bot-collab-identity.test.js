@@ -454,8 +454,8 @@ test("external bot scopes, anti-spoofing, anti-loop, full_access bounds, and Bot
 
 test("standard session and external-bot DM notification components render Bot sender identity", async () => {
   const bots = [
-    { botId: "f7fe4336-832d-4403-bf48-4288e0d5e30f", name: "ShenQiwu", runtimeKind: "external", engine: "external" },
-    { botId: "ab8bf584-3c36-4d1c-bed0-c21e83b3c65f", name: "AtaGrok", runtimeKind: "external", engine: "external" },
+    { botId: "f7fe4336-832d-4403-bf48-4288e0d5e30f", name: "ShenQiwu", runtimeKind: "external", engine: "external", source: "Muse" },
+    { botId: "ab8bf584-3c36-4d1c-bed0-c21e83b3c65f", name: "AtaGrok", runtimeKind: "external", engine: "external", source: "Grok Bot" },
   ];
   const collabCtx = buildSessionCollaborationContext({
     sessions: [{ id: "codex:sess-target", sessionId: "sess-target", engine: "codex", title: "Target Session" }],
@@ -510,10 +510,12 @@ test("standard session and external-bot DM notification components render Bot se
 
   const inboundHtml = renderInboundCollabMarkup(folded[0].inboundCollab, {
     ...baseCtx,
+    renderPlatformBadge: (source) => source === "Muse" ? '<span class="oba-platform-badge is-collab" data-platform-badge="muse"></span>' : "",
     detailId: "codex:sess-target",
     currentSessionTitle: "Target Session",
   });
   assert.match(inboundHtml, /data-from-bot-id="f7fe4336-832d-4403-bf48-4288e0d5e30f"/);
+  assert.match(inboundHtml, /data-platform-badge="muse"/);
   assert.match(inboundHtml, /ShenQiwu/);
   assert.match(inboundHtml, /<span class="collab-engine-badge">Bot<\/span>/);
 

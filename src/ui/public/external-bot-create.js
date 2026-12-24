@@ -6,6 +6,40 @@ import {
 
 const ALLOWED_TRANSPORTS = new Set(["webhook", "email", "signal_poll"]);
 
+export const EXTERNAL_BOT_SOURCE_PRESETS = Object.freeze([
+  "Muse",
+  "Grok Bot",
+  "Doubao",
+  "Gemini Agent",
+  "Claude",
+  "ChatGPT",
+  "OpenClaw",
+]);
+
+export function renderExternalBotSourcePickerMarkup({
+  source = "",
+  copy: c = {},
+  escape: esc = (v) => String(v ?? ""),
+  inputId = "external-bot-source",
+  inputName = "source",
+  scope = "create",
+  disabled = false,
+} = {}) {
+  const dis = disabled ? "disabled" : "";
+  const clean = String(source || "").trim();
+  const isPreset = EXTERNAL_BOT_SOURCE_PRESETS.some((preset) => preset.toLowerCase() === clean.toLowerCase());
+  const isCustom = Boolean(clean && !isPreset);
+  const presetBtns = EXTERNAL_BOT_SOURCE_PRESETS.map((preset) => {
+    const selected = clean.toLowerCase() === preset.toLowerCase();
+    return `<button type="button" class="external-source-chip${selected ? " is-selected" : ""}" data-action="external-bot-select-source" data-source-scope="${esc(scope)}" data-source-value="${esc(preset)}" aria-pressed="${selected ? "true" : "false"}" ${dis}>${esc(preset)}</button>`;
+  }).join("");
+  const customBtn = `<button type="button" class="external-source-chip${isCustom ? " is-selected" : ""}" data-action="external-bot-select-source" data-source-scope="${esc(scope)}" data-source-value="__custom__" aria-pressed="${isCustom ? "true" : "false"}" ${dis}>${esc(c.externalBotSourceCustom || "Custom")}</button>`;
+  return `<div class="external-source-picker" data-source-picker="${esc(scope)}">
+    <div class="external-source-chips" role="group" aria-label="${esc(c.externalBotSource || "Source")}">${presetBtns}${customBtn}</div>
+    <input id="${esc(inputId)}" name="${esc(inputName)}" class="field-input external-source-input" type="text" maxlength="64" value="${esc(clean)}" placeholder="${esc(c.externalBotSourcePlaceholder || "Optional platform (e.g. Muse, Grok Bot)")}" autocomplete="off" ${dis} />
+  </div>`;
+}
+
 export function externalBotAvatarUrl(value) {
   try {
     const url = new URL(String(value || ""));
@@ -42,6 +76,8 @@ export function renderExternalBotCreate({
   avatar = null,
   avatarUrl = "",
   description = "",
+  note = "",
+  source = "",
   defaultCwd = "",
   projectOptions = [],
   soul = "",
@@ -76,8 +112,18 @@ export function renderExternalBotCreate({
   const cwdList = Array.isArray(projectOptions) ? projectOptions.filter((item) => item?.path) : [];
   const hasDefaultCwd = defaultCwd && cwdList.some((item) => item.path === defaultCwd);
   const cwdSelectHtml = `<div class="field-group"><label class="field-label" for="external-bot-cwd">${esc(c.botCwd || "Working Directory")}</label><select id="external-bot-cwd" name="defaultCwd" class="field-input" ${disabled}><option value="">${esc(c.botCwdAuto || "Default directory")}</option>${defaultCwd && !hasDefaultCwd ? `<option value="${esc(defaultCwd)}" selected>${esc(defaultCwd)}</option>` : ""}${cwdList.map((item) => `<option value="${esc(item.path)}"${item.path === defaultCwd ? " selected" : ""}>${esc(item.name || item.path)}${item.sub && item.sub !== item.name ? ` (${esc(item.sub)})` : ""}</option>`).join("")}</select></div>`;
+  const sourcePickerHtml = renderExternalBotSourcePickerMarkup({
+    source,
+    copy: c,
+    escape: esc,
+    inputId: "external-bot-source",
+    inputName: "source",
+    scope: "create",
+    disabled: saving,
+  });
   return `<form id="external-bot-create-form" class="modal-form"><div class="modal-body"><fieldset style="border:0;padding:0;margin:0;min-width:0" ${disabled}>
     <div class="field-group"><label class="field-label" for="external-bot-name">${esc(c.botName)}</label><input id="external-bot-name" name="name" class="field-input" value="${esc(defaultName)}" maxlength="100" required /></div>
+    <div class="field-group"><span class="field-label">${esc(c.externalBotSource || "Source")}</span>${sourcePickerHtml}</div>
     <div class="field-group"><span class="field-label">${esc(c.externalBotAvatar)}</span>${pickerHtml}</div>
     <div class="field-group"><span class="field-label">${esc(c.externalBotRuntime)}</span><span>${esc(c.externalBotExternal)}</span></div>
     ${cwdSelectHtml}
@@ -87,6 +133,7 @@ export function renderExternalBotCreate({
       <summary class="external-bot-advanced-summary">${esc(c.externalBotAdvanced || "Advanced settings")}</summary>
       <div class="external-bot-advanced-body">
         <div class="field-group"><label class="field-label" for="external-bot-description">${esc(c.externalBotDescription)}</label><textarea id="external-bot-description" name="description" class="field-input field-textarea" rows="2" maxlength="1000">${esc(description)}</textarea></div>
+        <div class="field-group"><label class="field-label" for="external-bot-note">${esc(c.externalBotNote || "Note")}</label><textarea id="external-bot-note" name="note" class="field-input field-textarea" rows="2" maxlength="1000" placeholder="${esc(c.externalBotNotePlaceholder || "")}">${esc(note)}</textarea></div>
         <fieldset class="external-bot-fields"><legend>${esc(c.externalBotAdapters)}</legend>${transports}</fieldset>
         <fieldset class="external-bot-fields"><legend>${esc(c.externalBotTools)}</legend>${tools}</fieldset>
       </div>
@@ -100,10 +147,13 @@ export function externalBotCreatePayload(form, caps, requestId) {
   if (!name || name.length > 100) throw new Error("name");
   const avatarInput = String(fd.get("avatar") || "").trim();
   const description = String(fd.get("description") || "").trim();
+  const note = String(fd.get("note") || "").trim();
+  const source = String(fd.get("source") || "").trim();
   const defaultCwd = String(fd.get("defaultCwd") || "").trim();
   const soul = String(fd.get("soul") || "");
   const memory = String(fd.get("memory") || "");
-  if (description.length > 1000 || avatarInput.length > caps.avatar.maxLength || defaultCwd.length > 1024 || soul.length > 64000 || memory.length > 8000) throw new Error("profile");
+  if (source && (source.length > 64 || /[\x00-\x1f\x7f]/.test(source))) throw new Error("source");
+  if (description.length > 1000 || note.length > 1000 || avatarInput.length > caps.avatar.maxLength || defaultCwd.length > 1024 || soul.length > 64000 || memory.length > 8000) throw new Error("profile");
   let avatar = "";
   if (avatarInput) {
     const localUrl = safeAvatarImageUrl(avatarInput);
@@ -147,6 +197,8 @@ export function externalBotCreatePayload(form, caps, requestId) {
     name,
     avatar,
     description,
+    ...(source ? { source } : {}),
+    ...(note ? { note } : {}),
     ...(defaultCwd ? { defaultCwd } : {}),
     ...(soul ? { soul } : {}),
     ...(memory ? { memory } : {}),
