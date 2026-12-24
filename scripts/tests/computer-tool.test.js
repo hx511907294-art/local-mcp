@@ -378,14 +378,21 @@ test("computer supports omitting action with direct steps[] or actions[] and rej
 
   // Ajv accepts direct steps[] / actions[] without action.
   const registry = createToolRegistry({
-    config: makeRegistryConfig("win32"),
+    config: makeRegistryConfig(process.platform),
     auth: makeMockAuth(),
     audit: { async record() {} },
     agentHub: {},
   });
-  const viaAjv = await registry.callTool(
-    { params: { name: "computer", arguments: { actions: [{ action: "windows" }] } } },
+  const viaAjvActions = await registry.callTool(
+    { params: { name: "computer", arguments: { actions: [{ action: "wait", wait_ms: 1 }] } } },
     { kind: "secret-key" }
   );
-  assert.equal(viaAjv.isError, undefined);
+  assert.equal(viaAjvActions.isError, undefined);
+  assert.equal(viaAjvActions.structuredContent?.ok, true);
+  const viaAjvSteps = await registry.callTool(
+    { params: { name: "computer", arguments: { steps: [{ action: "wait", wait_ms: 1 }] } } },
+    { kind: "secret-key" }
+  );
+  assert.equal(viaAjvSteps.isError, undefined);
+  assert.equal(viaAjvSteps.structuredContent?.ok, true);
 });
