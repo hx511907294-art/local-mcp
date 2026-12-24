@@ -1416,6 +1416,356 @@ html.perf-lite .hg-progress-indeterminate::after {
   color: var(--foreground);
 }
 
+.hg-star-hero-count {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+
+.hg-star-stage {
+  background-color: var(--muted);
+  background-image: radial-gradient(rgba(15, 23, 42, 0.10) 1px, transparent 1px);
+  background-size: 14px 14px;
+}
+
+.dark .hg-star-stage {
+  background-color: #14120f;
+  background-image: radial-gradient(rgba(245, 243, 238, 0.08) 1px, transparent 1px);
+}
+
+.hg-star-stage-glow {
+  background: radial-gradient(circle at 50% 48%, var(--hg-accent-dim) 0%, transparent 68%);
+  opacity: 0.35;
+  animation: hg-star-glow 4s ease-in-out infinite;
+}
+
+.hg-star-stage-tick {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-color: var(--border-strong);
+  border-style: solid;
+  border-width: 0;
+  opacity: 0.65;
+}
+
+.hg-star-stage-tick.is-tl { top: 8px; left: 8px; border-top-width: 1px; border-left-width: 1px; }
+.hg-star-stage-tick.is-tr { top: 8px; right: 8px; border-top-width: 1px; border-right-width: 1px; }
+.hg-star-stage-tick.is-bl { bottom: 8px; left: 8px; border-bottom-width: 1px; border-left-width: 1px; }
+.hg-star-stage-tick.is-br { bottom: 8px; right: 8px; border-bottom-width: 1px; border-right-width: 1px; }
+
+.hg-star-demo-btn {
+  border-color: var(--border-strong);
+  background: var(--muted);
+  color: var(--foreground);
+  animation: hg-star-btn-state 4s ease-in-out infinite;
+}
+
+.hg-star-demo-icon-outline {
+  color: var(--muted-foreground);
+  animation: hg-star-outline-out 4s ease-in-out infinite;
+}
+
+.hg-star-demo-icon-filled {
+  color: var(--hg-accent-text);
+  opacity: 0;
+  transform: scale(0.35) rotate(-24deg);
+  animation: hg-star-filled-in 4s cubic-bezier(0.22, 1.4, 0.36, 1) infinite;
+}
+
+.hg-star-demo-label-idle {
+  animation: hg-star-label-out 4s ease-in-out infinite;
+}
+
+.hg-star-demo-label-active {
+  color: var(--hg-accent-text);
+  opacity: 0;
+  animation: hg-star-label-in 4s ease-in-out infinite;
+}
+
+.hg-star-demo-ripple {
+  border: 1px solid var(--hg-accent);
+  opacity: 0;
+  animation: hg-star-ripple 4s ease-out infinite;
+}
+
+.hg-star-demo-spark {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--hg-accent);
+  opacity: 0;
+  animation: hg-star-spark 4s ease-out infinite;
+}
+
+.hg-star-demo-cursor {
+  opacity: 0;
+  transform: translate(34px, 28px);
+  animation: hg-star-cursor 4s cubic-bezier(0.32, 0.08, 0.24, 1) infinite;
+}
+
+.hg-star-demo-progress {
+  transform: scaleX(0);
+  animation: hg-star-progress 4s linear infinite;
+}
+
+@keyframes hg-star-glow {
+  0%, 34%, 90%, 100% {
+    opacity: 0.22;
+    transform: scale(0.92);
+  }
+  42%, 74% {
+    opacity: 0.95;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes hg-star-btn-state {
+  0%, 24% {
+    border-color: var(--border-strong);
+    background: var(--muted);
+    transform: scale(1);
+    box-shadow: none;
+  }
+  30%, 34% {
+    border-color: var(--hg-accent);
+    background: var(--accent);
+    transform: scale(1);
+    box-shadow: none;
+  }
+  37% {
+    border-color: var(--hg-accent);
+    background: var(--hg-accent-dim);
+    transform: scale(0.94);
+    box-shadow: 0 0 0 1px var(--hg-accent-dim);
+  }
+  42%, 78% {
+    border-color: var(--hg-accent);
+    background: var(--hg-accent-dim);
+    transform: scale(1);
+    box-shadow: 0 0 14px -4px var(--hg-accent-dim);
+  }
+  88%, 100% {
+    border-color: var(--border-strong);
+    background: var(--muted);
+    transform: scale(1);
+    box-shadow: none;
+  }
+}
+
+@keyframes hg-star-outline-out {
+  0%, 35%, 88%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  40%, 82% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+@keyframes hg-star-filled-in {
+  0%, 36%, 88%, 100% {
+    opacity: 0;
+    transform: scale(0.35) rotate(-24deg);
+  }
+  42% {
+    opacity: 1;
+    transform: scale(1.26) rotate(8deg);
+  }
+  47%, 80% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes hg-star-label-out {
+  0%, 35%, 88%, 100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  40%, 82% {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes hg-star-label-in {
+  0%, 36%, 88%, 100% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  42%, 80% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hg-star-ripple {
+  0%, 37%, 100% {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  39% {
+    opacity: 0.8;
+    transform: scale(1);
+  }
+  54% {
+    opacity: 0;
+    transform: scale(1.16, 1.48);
+  }
+}
+
+@keyframes hg-star-spark {
+  0%, 38%, 100% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.4);
+  }
+  41% {
+    opacity: 1;
+    transform: translate(calc(var(--sx) * 0.45), calc(var(--sy) * 0.45)) scale(1.15);
+  }
+  54% {
+    opacity: 0;
+    transform: translate(var(--sx), var(--sy)) scale(0.5);
+  }
+}
+
+@keyframes hg-star-cursor {
+  0% {
+    opacity: 0;
+    transform: translate(34px, 28px) scale(1);
+  }
+  12% {
+    opacity: 1;
+    transform: translate(28px, 22px) scale(1);
+  }
+  28%, 34% {
+    opacity: 1;
+    transform: translate(-18px, -12px) scale(1);
+  }
+  37% {
+    opacity: 1;
+    transform: translate(-18px, -11px) scale(0.84);
+  }
+  41% {
+    opacity: 1;
+    transform: translate(-18px, -12px) scale(1);
+  }
+  56%, 72% {
+    opacity: 1;
+    transform: translate(16px, 14px) scale(1);
+  }
+  84%, 100% {
+    opacity: 0;
+    transform: translate(34px, 28px) scale(1);
+  }
+}
+
+@keyframes hg-star-progress {
+  0% {
+    transform: scaleX(0);
+    opacity: 0.8;
+  }
+  86% {
+    transform: scaleX(1);
+    opacity: 0.8;
+  }
+  96%, 100% {
+    transform: scaleX(1);
+    opacity: 0;
+  }
+}
+
+html.perf-paused .hg-star-stage-glow,
+html.perf-paused .hg-star-demo-btn,
+html.perf-paused .hg-star-demo-icon-outline,
+html.perf-paused .hg-star-demo-icon-filled,
+html.perf-paused .hg-star-demo-label-idle,
+html.perf-paused .hg-star-demo-label-active,
+html.perf-paused .hg-star-demo-ripple,
+html.perf-paused .hg-star-demo-spark,
+html.perf-paused .hg-star-demo-cursor,
+html.perf-paused .hg-star-demo-progress,
+html.perf-unfocused .hg-star-stage-glow,
+html.perf-unfocused .hg-star-demo-btn,
+html.perf-unfocused .hg-star-demo-icon-outline,
+html.perf-unfocused .hg-star-demo-icon-filled,
+html.perf-unfocused .hg-star-demo-label-idle,
+html.perf-unfocused .hg-star-demo-label-active,
+html.perf-unfocused .hg-star-demo-ripple,
+html.perf-unfocused .hg-star-demo-spark,
+html.perf-unfocused .hg-star-demo-cursor,
+html.perf-unfocused .hg-star-demo-progress {
+  animation-play-state: paused !important;
+}
+
+html.perf-lite .hg-star-stage-glow,
+html.perf-lite .hg-star-demo-btn,
+html.perf-lite .hg-star-demo-icon-outline,
+html.perf-lite .hg-star-demo-icon-filled,
+html.perf-lite .hg-star-demo-label-idle,
+html.perf-lite .hg-star-demo-label-active,
+html.perf-lite .hg-star-demo-ripple,
+html.perf-lite .hg-star-demo-spark,
+html.perf-lite .hg-star-demo-cursor,
+html.perf-lite .hg-star-demo-progress {
+  animation: none !important;
+}
+
+html.perf-lite .hg-star-demo-btn {
+  border-color: var(--hg-accent);
+  background: var(--hg-accent-dim);
+}
+html.perf-lite .hg-star-demo-icon-outline,
+html.perf-lite .hg-star-demo-label-idle,
+html.perf-lite .hg-star-demo-cursor,
+html.perf-lite .hg-star-demo-ripple,
+html.perf-lite .hg-star-demo-spark {
+  display: none;
+}
+html.perf-lite .hg-star-demo-icon-filled,
+html.perf-lite .hg-star-demo-label-active {
+  opacity: 1;
+  transform: none;
+}
+html.perf-lite .hg-star-demo-progress {
+  transform: scaleX(1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hg-star-stage-glow,
+  .hg-star-demo-btn,
+  .hg-star-demo-icon-outline,
+  .hg-star-demo-icon-filled,
+  .hg-star-demo-label-idle,
+  .hg-star-demo-label-active,
+  .hg-star-demo-ripple,
+  .hg-star-demo-spark,
+  .hg-star-demo-cursor,
+  .hg-star-demo-progress {
+    animation: none !important;
+  }
+  .hg-star-demo-btn {
+    border-color: var(--hg-accent);
+    background: var(--hg-accent-dim);
+  }
+  .hg-star-demo-icon-outline,
+  .hg-star-demo-label-idle,
+  .hg-star-demo-cursor,
+  .hg-star-demo-ripple,
+  .hg-star-demo-spark {
+    display: none;
+  }
+  .hg-star-demo-icon-filled,
+  .hg-star-demo-label-active {
+    opacity: 1;
+    transform: none;
+  }
+  .hg-star-demo-progress {
+    transform: scaleX(1);
+  }
+}
+
 .hg-dir-open-btn {
   display: inline-flex;
   align-items: center;

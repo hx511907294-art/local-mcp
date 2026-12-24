@@ -2122,6 +2122,106 @@ function LibraryPage({
   );
 }
 
+function StarActionDemo({ label, onClick }) {
+  const sparks = [
+    { x: "0px", y: "-19px" },
+    { x: "17px", y: "-10px" },
+    { x: "17px", y: "10px" },
+    { x: "0px", y: "19px" },
+    { x: "-17px", y: "10px" },
+    { x: "-17px", y: "-10px" },
+  ];
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="hg-star-stage group relative flex w-[236px] shrink-0 cursor-pointer flex-col items-center justify-center overflow-hidden rounded-[3px] border border-border p-4 text-left outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring"
+    >
+      <span className="hg-star-stage-glow pointer-events-none absolute inset-0" aria-hidden="true" />
+      <span className="hg-star-stage-tick is-tl pointer-events-none" aria-hidden="true" />
+      <span className="hg-star-stage-tick is-tr pointer-events-none" aria-hidden="true" />
+      <span className="hg-star-stage-tick is-bl pointer-events-none" aria-hidden="true" />
+      <span className="hg-star-stage-tick is-br pointer-events-none" aria-hidden="true" />
+
+      <div
+        className="relative z-10 w-full overflow-hidden rounded-[3px] border border-border bg-card shadow-[0_10px_24px_-12px_rgba(0,0,0,0.45)] transition-colors duration-150 group-hover:border-[var(--hg-accent)]/55"
+        aria-hidden="true"
+      >
+        <div className="flex items-center gap-2 border-b border-border bg-muted/45 px-3 py-2">
+          <svg
+            viewBox="0 0 16 16"
+            className="size-4 shrink-0 fill-current text-foreground"
+            aria-hidden="true"
+          >
+            <path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38l-.01-1.49c-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.42 7.42 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48l-.01 2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0Z" />
+          </svg>
+          <span className="truncate font-mono text-[13px] text-muted-foreground">
+            ssesweb/<span className="font-semibold text-foreground">local-mcp</span>
+          </span>
+        </div>
+
+        <div className="relative flex flex-col items-center justify-center px-3 py-7">
+          <div className="relative inline-flex items-center justify-center">
+            <span className="hg-star-demo-ripple pointer-events-none absolute inset-[-2px] rounded-[3px]" />
+            <div className="hg-star-demo-btn relative inline-flex h-9 min-w-[132px] items-center justify-center gap-2 rounded-[3px] border px-3.5 text-[13.5px] font-medium">
+              <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
+                {sparks.map((s, idx) => (
+                  <span
+                    key={idx}
+                    className="hg-star-demo-spark pointer-events-none absolute"
+                    style={{ "--sx": s.x, "--sy": s.y }}
+                  />
+                ))}
+                <Star
+                  size={15}
+                  strokeWidth={ICON_STROKE}
+                  className="hg-star-demo-icon-outline absolute size-4"
+                />
+                <Star
+                  size={15}
+                  strokeWidth={1.6}
+                  fill="currentColor"
+                  className="hg-star-demo-icon-filled absolute size-4"
+                />
+              </span>
+              <span className="grid text-left leading-none">
+                <span className="hg-star-demo-label-idle col-start-1 row-start-1">Star</span>
+                <span className="hg-star-demo-label-active col-start-1 row-start-1">Starred</span>
+              </span>
+            </div>
+
+            <svg
+              viewBox="0 0 24 24"
+              className="hg-star-demo-cursor pointer-events-none absolute right-[-4px] bottom-[-18px] z-20 size-5 drop-shadow-[0_2px_4px_rgba(0,0,0,0.5)]"
+              aria-hidden="true"
+            >
+              <path
+                d="M5 3l14 9-6.2 1.2L10.2 19.5 5 3z"
+                fill="#ffffff"
+                stroke="#16130d"
+                strokeWidth="1.6"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </div>
+        </div>
+
+        <div className="h-[2px] w-full overflow-hidden bg-muted">
+          <div className="hg-star-demo-progress h-full w-full origin-left bg-[var(--hg-accent)]" />
+        </div>
+      </div>
+
+      <span className="relative z-10 mt-3 flex h-5 items-center justify-center gap-1.5 font-mono text-[13px] text-muted-foreground transition-colors group-hover:text-foreground">
+        <span>GitHub</span>
+        <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
+      </span>
+    </button>
+  );
+}
+
 function PromptModalShell({
   tag,
   title,
@@ -11461,30 +11561,18 @@ export default function App() {
           bodyClassName="flex min-h-[282px] items-stretch gap-5 p-5"
           footer={
             <>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
+              <div className="flex shrink-0 items-center gap-2">
+                <button
                   type="button"
-                  size="sm"
-                  className="min-w-[128px] gap-1.5"
+                  className="hg-community-dismiss-btn"
                   onClick={() =>
-                    void handleStarPromptAction("star", {
-                      openRepo: true,
-                      toast: dCopy.starPrompt.starredToast,
+                    void handleStarPromptAction("dismiss", {
+                      toast: dCopy.starPrompt.dismissedToast,
                     })
                   }
                 >
-                  <Star size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
-                  <span>{dCopy.starPrompt.starBtn}</span>
-                  <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void handleStarPromptAction("snooze")}
-                >
-                  {dCopy.starPrompt.snoozeBtn}
-                </Button>
+                  {dCopy.starPrompt.dismissBtn}
+                </button>
                 <Button
                   type="button"
                   variant="outline"
@@ -11499,47 +11587,66 @@ export default function App() {
                   <Users size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                 </Button>
               </div>
-              <button
-                type="button"
-                className="hg-community-dismiss-btn"
-                onClick={() =>
-                  void handleStarPromptAction("dismiss", {
-                    toast: dCopy.starPrompt.dismissedToast,
-                  })
-                }
-              >
-                {dCopy.starPrompt.dismissBtn}
-              </button>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleStarPromptAction("snooze")}
+                >
+                  {dCopy.starPrompt.snoozeBtn}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="min-w-[136px] gap-1.5"
+                  onClick={() =>
+                    void handleStarPromptAction("star", {
+                      openRepo: true,
+                      toast: dCopy.starPrompt.starredToast,
+                    })
+                  }
+                >
+                  <Star size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
+                  <span>{dCopy.starPrompt.starBtn}</span>
+                  <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
+                </Button>
+              </div>
             </>
           }
         >
-          <div className="flex w-[196px] shrink-0 flex-col items-center justify-center gap-3 rounded-[3px] border border-border bg-muted/25 px-3 text-center">
-            <div className="flex size-12 items-center justify-center rounded-[3px] border border-[var(--hg-accent)]/50 bg-[var(--hg-accent)]/12 text-[var(--hg-accent-text)]">
-              <Star size={ICON_SIZE.hero} strokeWidth={ICON_STROKE} className="size-6 shrink-0" />
-            </div>
-            <div className="flex max-w-full flex-col items-center gap-0.5">
-              <span className="text-[13px] text-muted-foreground">GitHub</span>
-              <span className="max-w-full truncate font-mono text-[13px] font-medium text-foreground">
-                ssesweb/local-mcp
-              </span>
-            </div>
-          </div>
+          <StarActionDemo
+            label={dCopy.starPrompt.starBtn}
+            onClick={() =>
+              void handleStarPromptAction("star", {
+                openRepo: true,
+                toast: dCopy.starPrompt.starredToast,
+              })
+            }
+          />
 
-          <div className="flex min-w-0 flex-1 flex-col justify-center gap-2">
-            <div className="text-[15px] font-semibold tracking-tight text-foreground">
-              {state.starPrompt?.totalToolCalls > 0 ? (
-                <>
-                  {dCopy.starPrompt.callsPrefix}
-                  <span className="font-mono text-[var(--hg-accent-text)]">
+          <div className="flex min-w-0 flex-1 flex-col justify-center gap-3.5 py-1">
+            {state.starPrompt?.totalToolCalls > 0 ? (
+              <div className="flex flex-col gap-1">
+                <span className="text-[13px] font-medium text-muted-foreground">
+                  {dCopy.starPrompt.callsPrefix.trim()}
+                </span>
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="hg-star-hero-count text-[40px] leading-none font-bold tracking-tight text-[var(--hg-accent-text)]">
                     {state.starPrompt.totalToolCalls.toLocaleString()}
                   </span>
-                  {dCopy.starPrompt.callsSuffix}
-                </>
-              ) : (
-                dCopy.starPrompt.welcomeTitle
-              )}
-            </div>
-            <p className="text-[13.5px] leading-relaxed text-muted-foreground">
+                  <span className="text-[14px] font-medium text-foreground">
+                    {dCopy.starPrompt.callsSuffix.trim()}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="text-[20px] font-semibold tracking-tight text-foreground">
+                {dCopy.starPrompt.welcomeTitle}
+              </div>
+            )}
+            <span className="block h-[2px] w-10 bg-[var(--hg-accent)]/75" aria-hidden="true" />
+            <p className="text-[13.5px] leading-[1.65] text-muted-foreground">
               {dCopy.starPrompt.desc}
             </p>
           </div>
