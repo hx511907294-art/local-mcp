@@ -589,6 +589,7 @@ export function renderMobileConnectTabMarkup({
   const node = standaloneNode && typeof standaloneNode === "object" ? standaloneNode : null;
   const nodeEnabled = Boolean(node?.enabled);
   const nodeRunning = Boolean(node?.running);
+  const nodePaused = Boolean(node?.paused);
   const nodeUrl = String(node?.mcpUrl || "").trim();
   const nodeLanUrl = String(node?.lanUrl || "").trim();
   const nodeMode = String(node?.tunnelMode || "none").trim().toLowerCase() || "none";
@@ -614,7 +615,8 @@ export function renderMobileConnectTabMarkup({
         lanCandidates: nodeLanUrl ? [nodeLanUrl] : idx >= 0 ? base[idx]?.lanCandidates || [] : [],
         platform: "android",
         online: nodeIsOnline,
-        status: nodeIsOnline ? "online" : "offline",
+        paused: nodePaused,
+        status: nodeEnabled && nodePaused ? "paused" : nodeIsOnline ? "online" : "offline",
         isLocalNode: true,
       };
       if (idx >= 0) {
@@ -683,7 +685,9 @@ export function renderMobileConnectTabMarkup({
     const dHost = resolveDevHost(detailDev);
     const dActive = isDevActive(detailDev);
     const dOnline = isDevOnline(detailDev);
-    const dToneCls = dActive ? "tone-gold" : dOnline ? "tone-ok" : "tone-muted";
+    const detailIsLocalNode = isDevLocalNode(detailDev);
+    const dPaused = Boolean(detailIsLocalNode && nodePaused && nodeEnabled);
+    const dToneCls = dActive ? "tone-gold" : dPaused ? "tone-warn" : dOnline ? "tone-ok" : "tone-muted";
     const dClientProbe =
       deviceClientProbes instanceof Map
         ? deviceClientProbes.get(dPeerId) || deviceClientProbes.get(dRowId) || null
@@ -698,10 +702,14 @@ export function renderMobileConnectTabMarkup({
     });
     const dStatusParts = [];
     if (dActive) dStatusParts.push(c.connectActiveBadge || "Active");
-    dStatusParts.push(dOnline ? c.contactsOnlineTag || pCopy.statusOnline || "Online" : c.contactsOfflineTag || pCopy.statusReconnecting || "Offline");
-    if (!detailDev.isSelf && dOnline && dEffLatency.label) {
+    if (dPaused) {
+      dStatusParts.push(c.nodeStatePaused || "Paused");
+    } else {
+      dStatusParts.push(dOnline ? c.contactsOnlineTag || pCopy.statusOnline || "Online" : c.contactsOfflineTag || pCopy.statusReconnecting || "Offline");
+    }
+    if (!detailDev.isSelf && !dPaused && dOnline && dEffLatency.label) {
       dStatusParts.push(dEffLatency.label);
-    } else if (!detailDev.isSelf && dOnline && typeof detailDev.rttMs === "number" && Number.isFinite(detailDev.rttMs)) {
+    } else if (!detailDev.isSelf && !dPaused && dOnline && typeof detailDev.rttMs === "number" && Number.isFinite(detailDev.rttMs)) {
       dStatusParts.push(`${detailDev.rttMs} ms`);
     }
     const dIsProbing = Boolean(probingDeviceId && (probingDeviceId === dPeerId || probingDeviceId === dRowId));
@@ -717,7 +725,6 @@ export function renderMobileConnectTabMarkup({
     if (dTypeLabel && !osHasType) metaParts.push(dTypeLabel);
     if (dHost) metaParts.push(dHost);
     if (osText) metaParts.push(osText);
-    const detailIsLocalNode = isDevLocalNode(detailDev);
     const canSwitch = !dActive && !detailIsLocalNode && Boolean(dRowId || dPeerId);
     const switchAction = detailDev.savedMobile ? "connect-switch-saved-device" : "select-peer-device";
     const switchTargetId = detailDev.savedMobile ? dRowId : dPeerId;
@@ -756,6 +763,14 @@ export function renderMobileConnectTabMarkup({
               </div>
               <span class="connect-hero-status"><span>${esc(dStatusParts.join(" · "))}</span></span>
             </div>
+            ${
+              dPaused
+                ? `<div class="connect-node-paused-bar" role="status">
+                    <span class="connect-node-paused-text">${esc(c.nodePausedBanner || "Screen control is paused. Remote actions are blocked.")}</span>
+                    <button type="button" class="btn btn-sm btn-gold connect-node-copy" data-action="node-set-paused" data-paused="0">${esc(c.nodeResumeBtn || "Resume")}</button>
+                  </div>`
+                : ""
+            }
             ${
               !detailDev.isSelf || canSwitch
                 ? `<div class="connect-detail-primary-action" style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -972,26 +987,35 @@ export function renderMobileConnectTabMarkup({
         : /funnel.*not available|funnel.*node attribute|funnel acl/i.test(rawNodeErr)
           ? c.nodeFunnelAclHint || rawNodeErr
           : rawNodeErr;
-  const nodeNeedsAttention = nodeEnabled && (!nodeA11y || !nodeBatteryOk || !nodeStorageOk);
+  const nodeNeedsAttention = nodeEnabled && (nodePaused || !nodeA11y || !nodeBatteryOk || !nodeStorageOk);
   const nodeToneCls = nodeErr
     ? "tone-err"
-    : hasSafeAuthUrl
-      ? "tone-gold"
-      : nodeIsOnline
-        ? "tone-ok"
-        : nodeEnabled
-          ? "tone-gold"
-          : "tone-muted";
+    : nodeEnabled && nodePaused
+      ? "tone-warn"
+      : hasSafeAuthUrl
+        ? "tone-gold"
+        : nodeIsOnline
+          ? "tone-ok"
+          : nodeEnabled
+            ? "tone-gold"
+            : "tone-muted";
   const nodeStateText = nodeErr
     ? c.nodeStateError || "Error"
     : !nodeEnabled
       ? c.nodeStateOff || "Off"
-      : hasSafeAuthUrl
-        ? authPromptText
-        : nodeIsOnline
-          ? c.nodeStateOnline || "Online"
-          : c.nodeStateStarting || "Starting";
-  const permSummaryText = nodePerm === "readwrite" ? c.nodePermReadwrite || c.connectPermFull || "Full control" : c.nodePermReadonly || c.connectPermReadonly || "Read-only";
+      : nodePaused
+        ? c.nodeStatePaused || "Paused"
+        : hasSafeAuthUrl
+          ? authPromptText
+          : nodeIsOnline
+            ? c.nodeStateOnline || "Online"
+            : c.nodeStateStarting || "Starting";
+  const permSummaryText =
+    nodeEnabled && nodePaused
+      ? c.nodeStatePaused || "Paused"
+      : nodePerm === "readwrite"
+        ? c.nodePermReadwrite || c.connectPermFull || "Full control"
+        : c.nodePermReadonly || c.connectPermReadonly || "Read-only";
 
   if (isAndroid && nodeSubView) {
     const backIcon = icons.back || "";
@@ -1023,6 +1047,32 @@ export function renderMobileConnectTabMarkup({
             <span class="tg-settings-crumb-cur">${esc(subTitle)}</span>
           </button>
         </div>
+
+        <section class="mobile-tab-section">
+          <div class="mobile-tab-sec-head">
+            <span class="connect-sec-kicker">${esc(c.nodeControlStateLabel || "Control status")}</span>
+          </div>
+          <div class="connect-node-subcard">
+            <div class="connect-node-control-row">
+              <span class="connect-node-control-state${nodePaused ? " is-warn" : ""}">
+                <span class="status-dot ${nodePaused ? "tone-warn" : nodeIsOnline ? "tone-ok" : "tone-muted"}" aria-hidden="true"></span>
+                <span>${esc(nodePaused ? c.nodeStatePaused || "Paused" : nodeEnabled ? c.nodeControlActive || "Active" : c.nodeStateOff || "Off")}</span>
+              </span>
+              ${
+                nodePaused
+                  ? `<button type="button" class="btn btn-sm btn-gold connect-node-copy" data-action="node-set-paused" data-paused="0">${esc(c.nodeResumeBtn || "Resume")}</button>`
+                  : nodeEnabled
+                    ? `<button type="button" class="btn btn-sm connect-node-copy" data-action="node-set-paused" data-paused="1">${esc(c.nodePauseBtn || "Pause")}</button>`
+                    : ""
+              }
+            </div>
+            ${
+              nodePaused
+                ? `<div class="connect-node-paused-text">${esc(c.nodePausedBanner || "Screen control is paused. Remote actions are blocked.")}</div>`
+                : ""
+            }
+          </div>
+        </section>
 
         <section class="mobile-tab-section">
           <div class="mobile-tab-sec-head">
@@ -1150,7 +1200,7 @@ export function renderMobileConnectTabMarkup({
               <span class="connect-hero-title-row">
                 <span class="status-dot ${nodeToneCls}" aria-hidden="true"></span>
                 <span class="connect-hero-title">${esc(c.nodeCardTitle || "This Phone")}</span>
-                <span class="connect-node-state">${esc(nodeStateText)}</span>
+                <span class="connect-node-state${nodeEnabled && nodePaused && !nodeErr ? " is-warn" : ""}">${esc(nodeStateText)}</span>
               </span>
             </div>
             <button
@@ -1163,6 +1213,14 @@ export function renderMobileConnectTabMarkup({
             ><span class="connect-node-switch-knob"></span></button>
           </div>
           <div class="connect-node-controls">
+            ${
+              nodeEnabled && nodePaused
+                ? `<div class="connect-node-paused-bar" role="status">
+                    <span class="connect-node-paused-text">${esc(c.nodePausedBanner || "Screen control is paused. Remote actions are blocked.")}</span>
+                    <button type="button" class="btn btn-sm btn-gold connect-node-copy" data-action="node-set-paused" data-paused="0">${esc(c.nodeResumeBtn || "Resume")}</button>
+                  </div>`
+                : ""
+            }
             <div class="connect-node-row">
               <span class="connect-node-row-label">${esc(c.nodeTunnelLabel || "Tunnel")}</span>
               <select class="connect-node-select" data-node-tunnel-select="1" aria-label="${esc(c.nodeTunnelLabel || "Tunnel")}">

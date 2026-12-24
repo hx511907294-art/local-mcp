@@ -2393,8 +2393,10 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     }
 
     override fun setStandaloneNodeEnabled(enabled: Boolean, tunnelMode: String): Boolean {
+        if (!isTrustedLocalWebView()) return false
         return try {
             if (enabled) {
+                net.localmcp.mobile.phone.BridgeService.setStandaloneNodePaused(this, false)
                 KeepAliveService.start(this, "", startNode = true, tunnelMode = tunnelMode)
                 true
             } else {
@@ -2405,6 +2407,11 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         } catch (_: Exception) {
             false
         }
+    }
+
+    override fun setStandaloneNodePaused(paused: Boolean): Boolean {
+        if (!isTrustedLocalWebView()) return false
+        return net.localmcp.mobile.phone.BridgeService.setStandaloneNodePaused(this, paused)
     }
 
     override fun setStandaloneNodeTunnelMode(tunnelMode: String): Boolean =

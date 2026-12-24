@@ -13,6 +13,7 @@ public final class BridgeService {
     static void ensureStarted(Context ctx) {
         if (ctx != null) {
             PACKAGE = ctx.getPackageName();
+            BridgeState.get().paused = Prefs.isPaused(ctx);
         }
         BridgeState.get().serviceRunning = true;
     }
@@ -20,6 +21,7 @@ public final class BridgeService {
     public static boolean startStandaloneNode(Context ctx, String tunnelMode) {
         if (ctx != null) {
             PACKAGE = ctx.getPackageName();
+            BridgeState.get().paused = Prefs.isPaused(ctx);
         }
         return MobileNodeManager.get().start(ctx, tunnelMode);
     }
@@ -117,6 +119,16 @@ public final class BridgeService {
 
     static void refreshPowerAndDataState(Context ctx) {
         // Updated on demand by TunnelEnvHelper / MobileNodeManager when standalone node runs.
+    }
+
+    public static boolean setStandaloneNodePaused(Context ctx, boolean paused) {
+        if (ctx == null) {
+            return false;
+        }
+        Context appCtx = ctx.getApplicationContext();
+        setPaused(appCtx, paused);
+        Diagnostics.record(appCtx, paused ? Diagnostics.Event.NODE_PAUSED : Diagnostics.Event.NODE_RESUMED);
+        return true;
     }
 
     static void setPaused(Context ctx, boolean paused) {

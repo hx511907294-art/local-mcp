@@ -15,7 +15,9 @@ final class Diagnostics {
     enum Event {
         ACCESS_CONNECTED,
         ACCESS_UNBOUND,
-        ACCESS_DESTROYED
+        ACCESS_DESTROYED,
+        NODE_PAUSED,
+        NODE_RESUMED
     }
 
     private Diagnostics() {}

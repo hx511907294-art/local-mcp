@@ -26,7 +26,7 @@ import org.json.JSONObject;
 
 /** Runs the actions tsfunnel asks for over the local RPC link, one input at a time. */
 final class RpcDispatcher {
-    private static final String TAG = "DroidPod";
+    private static final String TAG = "LocalMCPPhone";
     private final Context ctx;
 
     RpcDispatcher(Context ctx) {
@@ -130,10 +130,10 @@ final class RpcDispatcher {
         // tsfunnel already refuses everything while paused; this holds even if
         // the two ever disagree. Only the consent page's code lookup passes,
         // and tsfunnel does not approve anything while paused either.
-        if (InputPauseGuard.blocked(ctx) && !"pairing_code".equals(action)) {
+        if (InputPauseGuard.blocked(ctx) && !"pairing_code".equals(action) && !"status".equals(action)) {
             PhoneAccessibilityService.clearScreenshotsNow();
             FileTransferStore.shared().clear();
-            return BridgeException.guarded("paused", "DroidPod is paused on the phone.").toJson(true);
+            return BridgeException.guarded("paused", "LocalMCP is paused on the phone.").toJson(true);
         }
         if (!serializeInput) {
             if (showOverlay) screenCaller = p.optString(PARAM_CALLER_ID, "");
@@ -158,7 +158,7 @@ final class RpcDispatcher {
         if (Updater.installing()) {
             inputLock.unlock();
             return BridgeException.notSent(UpdateRules.RUNNING,
-                    "DroidPod is installing an update and is about to restart.").toJson(true);
+                    "LocalMCP is installing an update and is about to restart.").toJson(true);
         }
         JournalEntry entry = journalBegin(action, p);
         JSONObject result = null;
@@ -443,6 +443,7 @@ final class RpcDispatcher {
             BridgeState st = BridgeState.get();
             JSONObject out = new JSONObject();
             out.put("standalone_on_phone", true);
+            out.put("paused", Prefs.isPaused(ctx));
             out.put("funnel_ready", st.funnelReady);
             out.put("tailscale_online", st.tsOnline);
             out.put("tailscale_key_expired", st.tsKeyExpired);
@@ -495,13 +496,13 @@ final class RpcDispatcher {
             return out;
         }
 
-        // While the legacy consent dialog is up, the screen is DroidPod's own
+        // While the legacy consent dialog is up, the screen is LocalMCP's own
         // permission flow: nothing remote may read or drive it, including
         // open_app/open_url which would dismiss or cover the dialog.
         if (LegacyScreenCapture.consentPending()
                 && !"status".equals(action) && !"pairing_code".equals(action)) {
             throw BridgeException.guarded("protected_ui",
-                    "DroidPod is asking for screenshot permission on the phone.");
+                    "LocalMCP is asking for screenshot permission on the phone.");
         }
 
         // Android 10 and older has no accessibility screenshot; the
@@ -561,14 +562,14 @@ final class RpcDispatcher {
             NotificationBridgeService ns = NotificationBridgeService.instance;
             if (ns == null) {
                 if (NotificationBridgeService.isGranted(ctx)) {
-                    String msg = "Notification access is granted for DroidPod, but Android has not "
+                    String msg = "Notification access is granted for LocalMCP, but Android has not "
                             + "connected the listener. Right after an update this can take a moment. "
-                            + "If it stays, turn Notification access for DroidPod off and on again "
+                            + "If it stays, turn Notification access for LocalMCP off and on again "
                             + "on the phone.";
                     throw reply ? BridgeException.notSent("notification_listener_unbound", msg)
                             : BridgeException.failed("notification_listener_unbound", msg);
                 }
-                String msg = "Notification access is not enabled for DroidPod on the phone.";
+                String msg = "Notification access is not enabled for LocalMCP on the phone.";
                 throw reply ? BridgeException.notSent("notification_listener_disabled", msg)
                         : BridgeException.failed("notification_listener_disabled", msg);
             }
@@ -679,8 +680,8 @@ final class RpcDispatcher {
         }
         PhoneAccessibilityService ax = PhoneAccessibilityService.instance;
         boolean open = ax != null ? ax.openLockScreen() : LockScreen.dismiss(ctx);
-        // That can take seconds, and the owner may have paused DroidPod meanwhile.
-        if (Prefs.isPaused(ctx)) throw BridgeException.guarded("paused", "DroidPod is paused on the phone.");
+        // That can take seconds, and the owner may have paused LocalMCP meanwhile.
+        if (Prefs.isPaused(ctx)) throw BridgeException.guarded("paused", "LocalMCP is paused on the phone.");
         if (!open) throw LockScreen.refusal(ctx);
     }
 
@@ -810,14 +811,14 @@ final class RpcDispatcher {
             throw BridgeException.notSent("deep_link_not_allowed",
                     "Only http and https open by default; " + scheme + ": needs allow_deep_link.");
         }
-        // DroidPod's own pages act for the phone's owner; an agent never opens
+        // LocalMCP's own pages act for the phone's owner; an agent never opens
         // them on the phone itself (see SafeUrls.isOwnHost). tsfunnel refuses
         // these too; this is the second layer.
         String ownUrl = BridgeState.get().mcpUrl;
         if (SafeUrls.isOwnHost(url, ownUrl)
                 || (uri.getHost() != null && SafeUrls.isOwnHost("https://" + uri.getHost(), ownUrl))) {
             throw BridgeException.guarded("protected_ui",
-                    "DroidPod's own pages cannot be opened on the phone by an agent.");
+                    "LocalMCP's own pages cannot be opened on the phone by an agent.");
         }
         Intent view = new Intent(Intent.ACTION_VIEW, uri);
         view.addCategory(Intent.CATEGORY_BROWSABLE);

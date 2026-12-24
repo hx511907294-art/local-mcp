@@ -44,6 +44,7 @@ class MobileBridge(
         fun rotateStandaloneNodeSecret(): Boolean
         fun upsertLocalNodeDevice(recordJson: String): Boolean
         fun setStandaloneNodeEnabled(enabled: Boolean, tunnelMode: String): Boolean
+        fun setStandaloneNodePaused(paused: Boolean): Boolean
         fun setStandaloneNodeTunnelMode(tunnelMode: String): Boolean
         fun setStandaloneNodePermission(permission: String): Boolean
         fun setStandaloneNodeCfConfig(hostname: String, token: String): Boolean
@@ -293,6 +294,10 @@ class MobileBridge(
     @JavascriptInterface
     fun setStandaloneNodeEnabled(enabled: Boolean, tunnelMode: String): Boolean =
         host.setStandaloneNodeEnabled(enabled, tunnelMode)
+
+    @JavascriptInterface
+    fun setStandaloneNodePaused(paused: Boolean): Boolean =
+        host.setStandaloneNodePaused(paused)
 
     @JavascriptInterface
     fun setStandaloneNodeTunnelMode(tunnelMode: String): Boolean =

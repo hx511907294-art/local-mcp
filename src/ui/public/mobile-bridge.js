@@ -524,6 +524,16 @@ export function setStandaloneNodeEnabled(enabled, tunnelMode = "none") {
   }
 }
 
+export function setStandaloneNodePaused(paused) {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.setStandaloneNodePaused !== "function") return false;
+  try {
+    return Boolean(bridge.setStandaloneNodePaused(Boolean(paused)));
+  } catch {
+    return false;
+  }
+}
+
 export function setStandaloneNodeTunnelMode(tunnelMode) {
   const bridge = getNativeBridge();
   if (!bridge || typeof bridge.setStandaloneNodeTunnelMode !== "function") return false;

@@ -5,10 +5,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -691,5 +694,432 @@ func TestNormalizePhoneToolArgsMapsAliasesAndRoundsInts(t *testing.T) {
 	}
 	if treeArgs["only_interactive"] != true {
 		t.Fatalf("only_interactive must be preserved: %+v", treeArgs)
+	}
+}
+
+func pkceS256(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func TestSecretKeyQueryAuthAndNoLeakage(t *testing.T) {
+	var evBuf bytes.Buffer
+	secret := "super-secret-query-key-2026"
+	srv := &nodeServer{
+		deviceID:   "and_23456789abcd",
+		deviceName: "Test Phone",
+		secretKey:  secret,
+		permission: "readonly",
+		tunnels:    newTunnelManager(context.Background(), newEventEmitter(&evBuf), 0, t.TempDir(), "", "and_23456789abcd"),
+	}
+	h := srv.handler()
+
+	// ?secret-key= succeeds on /mcp and /api/peer/status
+	for _, target := range []string{"/mcp?secret-key=" + secret, "/mcp?secret_key=" + secret} {
+		req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for %s, got %d body=%s", target, rec.Code, rec.Body.String())
+		}
+	}
+
+	reqStatus := httptest.NewRequest(http.MethodGet, "/api/peer/status?secret-key="+secret, nil)
+	recStatus := httptest.NewRecorder()
+	h.ServeHTTP(recStatus, reqStatus)
+	if recStatus.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /api/peer/status?secret-key=..., got %d", recStatus.Code)
+	}
+
+	// Wrong secret-key returns 401 with WWW-Authenticate and never echoes secret values
+	wrong := "wrong-secret-probe-999"
+	reqBad := httptest.NewRequest(http.MethodPost, "/mcp?secret-key="+wrong, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	reqBad.Host = "phone.example.com"
+	reqBad.Header.Set("X-Forwarded-Proto", "https")
+	reqBad.Header.Set("Content-Type", "application/json")
+	recBad := httptest.NewRecorder()
+	h.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong secret-key, got %d", recBad.Code)
+	}
+	wwwAuth := recBad.Header().Get("WWW-Authenticate")
+	wantWWW := `Bearer resource_metadata="https://phone.example.com/.well-known/oauth-protected-resource/mcp"`
+	if wwwAuth != wantWWW {
+		t.Fatalf("unexpected WWW-Authenticate header: got %q want %q", wwwAuth, wantWWW)
+	}
+	if strings.Contains(recBad.Body.String(), secret) || strings.Contains(recBad.Body.String(), wrong) {
+		t.Fatalf("401 body must not echo secret values: %s", recBad.Body.String())
+	}
+	if strings.Contains(evBuf.String(), secret) || strings.Contains(evBuf.String(), wrong) {
+		t.Fatalf("event log must not leak secret values: %s", evBuf.String())
+	}
+	// /health remains unauthenticated
+	reqHealth := httptest.NewRequest(http.MethodGet, "/health", nil)
+	recHealth := httptest.NewRecorder()
+	h.ServeHTTP(recHealth, reqHealth)
+	if recHealth.Code != http.StatusOK {
+		t.Fatalf("expected /health 200 without auth, got %d", recHealth.Code)
+	}
+}
+
+func TestOAuthDiscoveryDCRPKCEAndTokenRotation(t *testing.T) {
+	secret := "node-oauth-secret-2026"
+	srv := &nodeServer{
+		deviceID:   "and_23456789abcd",
+		deviceName: "Pocket Node",
+		secretKey:  secret,
+		permission: "readonly",
+		tunnels:    newTunnelManager(context.Background(), newEventEmitter(&bytes.Buffer{}), 0, t.TempDir(), "", "and_23456789abcd"),
+	}
+	h := srv.handler()
+
+	// 1. Discovery endpoints (including sanitized X-Forwarded-* vs injected headers)
+	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = "internal:8790"
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("X-Forwarded-Host", "node.example.com")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("discovery %s failed: %d", path, rec.Code)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc["resource"] != "https://node.example.com/mcp" {
+			t.Fatalf("unexpected resource in %s: %+v", path, doc)
+		}
+	}
+	for _, path := range []string{"/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = "fallback.local:8790"
+		req.Header.Set("X-Forwarded-Proto", "javascript")
+		req.Header.Set("X-Forwarded-Host", "evil.com/steal")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("metadata %s failed: %d", path, rec.Code)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc["issuer"] != "http://fallback.local:8790" {
+			t.Fatalf("invalid forwarded headers must fall back cleanly, got issuer=%v", doc["issuer"])
+		}
+	}
+
+	// 2. DCR rejects unsafe redirect URIs and accepts valid HTTPS / loopback URIs
+	for _, badURI := range []string{
+		"javascript:alert(1)",
+		"http://evil.example/cb",
+		"https://user:pass@example.com/cb",
+		"https://example.com/cb#frag",
+		"http://127.0.0.1.evil.com/cb",
+	} {
+		body, _ := json.Marshal(map[string]any{"client_name": "Bad", "redirect_uris": []string{badURI}})
+		req := httptest.NewRequest(http.MethodPost, "/oauth/register", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for bad redirect_uri %q, got %d body=%s", badURI, rec.Code, rec.Body.String())
+		}
+	}
+
+	redirectURI := "http://127.0.0.1:45678/callback"
+	xssName := `<script>alert("xss")</script>`
+	regBody, _ := json.Marshal(map[string]any{
+		"client_name":   xssName,
+		"redirect_uris": []string{redirectURI, "http://localhost:3000/cb", "http://[::1]:3000/cb", "https://claude.ai/api/mcp/auth_callback"},
+	})
+	regReq := httptest.NewRequest(http.MethodPost, "/oauth/register", bytes.NewReader(regBody))
+	regReq.Header.Set("Content-Type", "application/json")
+	regRec := httptest.NewRecorder()
+	h.ServeHTTP(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 from DCR, got %d body=%s", regRec.Code, regRec.Body.String())
+	}
+	var regDoc struct {
+		ClientID string `json:"client_id"`
+	}
+	if err := json.Unmarshal(regRec.Body.Bytes(), &regDoc); err != nil {
+		t.Fatal(err)
+	}
+	if regDoc.ClientID == "" {
+		t.Fatal("missing client_id from DCR")
+	}
+
+	// 3. GET /oauth/authorize escapes dynamic HTML fields
+	verifier := "abcdefghijklmnopqrstuvwxyz0123456789-._~ABCD"
+	challenge := pkceS256(verifier)
+	authQuery := url.Values{
+		"client_id":             {regDoc.ClientID},
+		"redirect_uri":          {redirectURI},
+		"response_type":         {"code"},
+		"state":                 {"st-123"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"scope":                 {"local.read local.control"},
+	}
+	getAuthReq := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authQuery.Encode(), nil)
+	getAuthRec := httptest.NewRecorder()
+	h.ServeHTTP(getAuthRec, getAuthReq)
+	if getAuthRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /oauth/authorize, got %d body=%s", getAuthRec.Code, getAuthRec.Body.String())
+	}
+	if strings.Contains(getAuthRec.Body.String(), xssName) || !strings.Contains(getAuthRec.Body.String(), "&lt;script&gt;") {
+		t.Fatalf("GET /oauth/authorize must HTML-escape client_name")
+	}
+
+	// Wrong key rejected (403) without leaking secret
+	badForm := url.Values{
+		"client_id":             {regDoc.ClientID},
+		"redirect_uri":          {redirectURI},
+		"state":                 {"st-123"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"secret_key":            {"nope-wrong"},
+		"approve":               {"1"},
+	}
+	badAuthReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(badForm.Encode()))
+	badAuthReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	badAuthReq.Header.Set("Accept", "application/json")
+	badAuthRec := httptest.NewRecorder()
+	h.ServeHTTP(badAuthRec, badAuthReq)
+	if badAuthRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for wrong authorize key, got %d", badAuthRec.Code)
+	}
+	if strings.Contains(badAuthRec.Body.String(), secret) || strings.Contains(badAuthRec.Body.String(), "nope-wrong") {
+		t.Fatalf("authorize error leaked secret: %s", badAuthRec.Body.String())
+	}
+
+	// Deny redirects with error=access_denied
+	denyForm := url.Values{
+		"client_id":             {regDoc.ClientID},
+		"redirect_uri":          {redirectURI},
+		"state":                 {"st-deny"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"approve":               {"0"},
+	}
+	denyReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(denyForm.Encode()))
+	denyReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	denyRec := httptest.NewRecorder()
+	h.ServeHTTP(denyRec, denyReq)
+	if denyRec.Code != http.StatusFound || !strings.Contains(denyRec.Header().Get("Location"), "error=access_denied") {
+		t.Fatalf("expected 302 access_denied on deny, got %d loc=%q", denyRec.Code, denyRec.Header().Get("Location"))
+	}
+
+	// Approve issues one-time code
+	okForm := url.Values{
+		"client_id":             {regDoc.ClientID},
+		"redirect_uri":          {redirectURI},
+		"state":                 {"st-123"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"secret_key":            {secret},
+		"approve":               {"1"},
+	}
+	okAuthReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(okForm.Encode()))
+	okAuthReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	okAuthRec := httptest.NewRecorder()
+	h.ServeHTTP(okAuthRec, okAuthReq)
+	if okAuthRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 on valid approve, got %d body=%s", okAuthRec.Code, okAuthRec.Body.String())
+	}
+	loc, err := url.Parse(okAuthRec.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := loc.Query().Get("code")
+	if code == "" || loc.Query().Get("state") != "st-123" {
+		t.Fatalf("unexpected authorize redirect: %s", loc.String())
+	}
+
+	// 4. Wrong PKCE verifier fails and consumes code (single-use)
+	badTokForm := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"client_id":     {regDoc.ClientID},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {"wrong-verifier-0123456789abcdefghijklmnopqrstuvwxyz"},
+	}
+	badTokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(badTokForm.Encode()))
+	badTokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	badTokRec := httptest.NewRecorder()
+	h.ServeHTTP(badTokRec, badTokReq)
+	if badTokRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for wrong PKCE verifier, got %d", badTokRec.Code)
+	}
+	replayForm := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"client_id":     {regDoc.ClientID},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {verifier},
+	}
+	replayReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(replayForm.Encode()))
+	replayReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	replayRec := httptest.NewRecorder()
+	h.ServeHTTP(replayRec, replayReq)
+	if replayRec.Code != http.StatusBadRequest {
+		t.Fatalf("consumed authorization code must not be reusable, got %d", replayRec.Code)
+	}
+
+	// Re-authorize and exchange with valid PKCE verifier
+	okAuthReq2 := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(okForm.Encode()))
+	okAuthReq2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	okAuthRec2 := httptest.NewRecorder()
+	h.ServeHTTP(okAuthRec2, okAuthReq2)
+	loc2, _ := url.Parse(okAuthRec2.Header().Get("Location"))
+	code2 := loc2.Query().Get("code")
+
+	tokForm := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code2},
+		"client_id":     {regDoc.ClientID},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {verifier},
+	}
+	tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(tokForm.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokRec := httptest.NewRecorder()
+	h.ServeHTTP(tokRec, tokReq)
+	if tokRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on token exchange, got %d body=%s", tokRec.Code, tokRec.Body.String())
+	}
+	var tokDoc struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		TokenType    string `json:"token_type"`
+	}
+	if err := json.Unmarshal(tokRec.Body.Bytes(), &tokDoc); err != nil {
+		t.Fatal(err)
+	}
+	if tokDoc.AccessToken == "" || tokDoc.RefreshToken == "" || tokDoc.TokenType != "Bearer" {
+		t.Fatalf("unexpected token response: %+v", tokDoc)
+	}
+
+	// 5. OAuth access token authorizes /mcp and /api/peer/status, NOT /api/node/tunnel
+	mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	mcpReq.Header.Set("Authorization", "Bearer "+tokDoc.AccessToken)
+	mcpReq.Header.Set("Content-Type", "application/json")
+	mcpRec := httptest.NewRecorder()
+	h.ServeHTTP(mcpRec, mcpReq)
+	if mcpRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /mcp with OAuth token, got %d", mcpRec.Code)
+	}
+
+	tunReq := httptest.NewRequest(http.MethodGet, "/api/node/tunnel", nil)
+	tunReq.RemoteAddr = "127.0.0.1:50000"
+	tunReq.Header.Set("Authorization", "Bearer "+tokDoc.AccessToken)
+	tunRec := httptest.NewRecorder()
+	h.ServeHTTP(tunRec, tunReq)
+	if tunRec.Code != http.StatusForbidden {
+		t.Fatalf("OAuth token must not control /api/node/tunnel, got %d", tunRec.Code)
+	}
+
+	// 6. refresh_token rotates tokens and revokes old pair
+	refForm := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {tokDoc.RefreshToken},
+		"client_id":     {regDoc.ClientID},
+	}
+	refReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(refForm.Encode()))
+	refReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	refRec := httptest.NewRecorder()
+	h.ServeHTTP(refRec, refReq)
+	if refRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on refresh_token rotation, got %d body=%s", refRec.Code, refRec.Body.String())
+	}
+	var refDoc struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(refRec.Body.Bytes(), &refDoc); err != nil {
+		t.Fatal(err)
+	}
+	if refDoc.AccessToken == tokDoc.AccessToken || refDoc.RefreshToken == tokDoc.RefreshToken {
+		t.Fatal("refresh_token rotation must issue new token pair")
+	}
+
+	// Old access token and old refresh token are invalidated
+	oldMcpReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	oldMcpReq.Header.Set("Authorization", "Bearer "+tokDoc.AccessToken)
+	oldMcpRec := httptest.NewRecorder()
+	h.ServeHTTP(oldMcpRec, oldMcpReq)
+	if oldMcpRec.Code != http.StatusUnauthorized {
+		t.Fatalf("rotated old access token must fail 401, got %d", oldMcpRec.Code)
+	}
+	oldRefReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(refForm.Encode()))
+	oldRefReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	oldRefRec := httptest.NewRecorder()
+	h.ServeHTTP(oldRefRec, oldRefReq)
+	if oldRefRec.Code != http.StatusBadRequest {
+		t.Fatalf("rotated old refresh token must fail 400, got %d", oldRefRec.Code)
+	}
+
+	// 7. Secret rotation invalidates all issued OAuth tokens
+	srv.secretKey = "rotated-secret-2027"
+	afterRotReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	afterRotReq.Header.Set("Authorization", "Bearer "+refDoc.AccessToken)
+	afterRotRec := httptest.NewRecorder()
+	h.ServeHTTP(afterRotRec, afterRotReq)
+	if afterRotRec.Code != http.StatusUnauthorized {
+		t.Fatalf("OAuth access token must fail 401 after secret rotation, got %d", afterRotRec.Code)
+	}
+	afterRotRefForm := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {refDoc.RefreshToken},
+		"client_id":     {regDoc.ClientID},
+	}
+	afterRotRefReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(afterRotRefForm.Encode()))
+	afterRotRefReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	afterRotRefRec := httptest.NewRecorder()
+	h.ServeHTTP(afterRotRefRec, afterRotRefReq)
+	if afterRotRefRec.Code != http.StatusBadRequest {
+		t.Fatalf("OAuth refresh token must fail 400 after secret rotation, got %d", afterRotRefRec.Code)
+	}
+}
+
+func TestOAuthFailClosedWhenSecretEmpty(t *testing.T) {
+	srv := &nodeServer{
+		deviceID:   "and_23456789abcd",
+		deviceName: "Loopback Node",
+		secretKey:  "",
+		permission: "readonly",
+		tunnels:    newTunnelManager(context.Background(), newEventEmitter(&bytes.Buffer{}), 0, t.TempDir(), "", "and_23456789abcd"),
+	}
+	h := srv.handler()
+
+	regBody := `{"client_name":"Cli","redirect_uris":["http://127.0.0.1:9999/cb"]}`
+	regReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(regBody))
+	regReq.Header.Set("Content-Type", "application/json")
+	regRec := httptest.NewRecorder()
+	h.ServeHTTP(regRec, regReq)
+	var regDoc struct {
+		ClientID string `json:"client_id"`
+	}
+	_ = json.Unmarshal(regRec.Body.Bytes(), &regDoc)
+
+	challenge := pkceS256("abcdefghijklmnopqrstuvwxyz0123456789-._~ABCD")
+	form := url.Values{
+		"client_id":             {regDoc.ClientID},
+		"redirect_uri":          {"http://127.0.0.1:9999/cb"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"approve":               {"1"},
+	}
+	authReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(form.Encode()))
+	authReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	authReq.Header.Set("Accept", "application/json")
+	authRec := httptest.NewRecorder()
+	h.ServeHTTP(authRec, authReq)
+	if authRec.Code != http.StatusForbidden {
+		t.Fatalf("expected fail-closed 403 when secretKey empty, got %d body=%s", authRec.Code, authRec.Body.String())
 	}
 }

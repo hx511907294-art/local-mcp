@@ -429,7 +429,9 @@ final class MobileNodeManager {
             out.put("notificationsEnabled", isNotificationListenerEnabled(ctx));
             out.put("storageGranted", isStoragePermissionGranted(ctx));
             out.put("shizukuInstalled", isPackageInstalled(ctx, "moe.shizuku.privileged.api"));
-            out.put("paused", st.paused);
+            boolean paused = ctx != null ? Prefs.isPaused(ctx) : st.paused;
+            st.paused = paused;
+            out.put("paused", paused);
             out.put("lastError", lastError);
         } catch (Exception ignored) {
         }

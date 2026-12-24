@@ -85,7 +85,7 @@ final class InputPauseGuard {
             if (request != null && request.attempted) {
                 throw BridgeException.unknown("paused", "Paused on the phone. Earlier input may have reached the app.");
             }
-            throw BridgeException.guarded("paused", "DroidPod was paused on the phone.");
+            throw BridgeException.guarded("paused", "LocalMCP was paused on the phone.");
         }
         if (request != null) request.attempted = true;
     }

@@ -93,7 +93,7 @@ final class Prefs {
     }
 
     static boolean hardwarePauseEnabled(Context ctx) {
-        return prefs(ctx).getBoolean(KEY_HARDWARE_PAUSE, true);
+        return prefs(ctx).getBoolean(KEY_HARDWARE_PAUSE, false);
     }
 
     static boolean showOverlayEnabled(Context ctx) {
