@@ -4351,7 +4351,8 @@ export function createUiRouter({
           applyRes,
           updateController ? typeof updateController.applyUpdate === "function" : typeof process.send === "function"
         );
-        const ok = Boolean(applyRes?.ok);
+        const inProgress = Boolean(applyRes?.inProgress || applyRes?.alreadyInProgress);
+        const ok = Boolean(applyRes?.ok || (inProgress && !applyRes?.blocked));
         const errorText = !ok
           ? String(applyRes?.error || applyRes?.message || "Failed to start update")
           : "";
@@ -4363,7 +4364,8 @@ export function createUiRouter({
             ok,
             started: Boolean(applyRes?.started ?? (ok && !applyRes?.alreadyLatest)),
             alreadyLatest: Boolean(applyRes?.alreadyLatest),
-            alreadyInProgress: Boolean(applyRes?.alreadyInProgress),
+            inProgress,
+            alreadyInProgress: Boolean(applyRes?.alreadyInProgress || applyRes?.inProgress),
             ...(applyRes?.stage ? { stage: String(applyRes.stage) } : {}),
             ...(applyRes?.previousVersion ? { previousVersion: String(applyRes.previousVersion) } : {}),
             ...(applyRes?.targetVersion ? { targetVersion: String(applyRes.targetVersion) } : {}),
