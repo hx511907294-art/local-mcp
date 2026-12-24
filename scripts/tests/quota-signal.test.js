@@ -77,6 +77,18 @@ test("preflight rejects only a fresh, explicitly matched exhausted model", () =>
   assert.equal(exhaustedQuotaForModel(quota, "codex", "model-b", now), null);
   assert.equal(exhaustedQuotaForModel({ ...quota, tiers: [{ label: "model-a", remainingPct: null }] }, "codex", "model-a", now), null);
   assert.equal(exhaustedQuotaForModel(quota, "codex", "model-a", now + 61_000), null);
+  const withModelTiers = {
+    status: "ok",
+    updatedAt: new Date(now).toISOString(),
+    tiers: [{ label: "Gemini Models · weekly", remainingPct: 47 }, { label: "Gemini Models · 5h", remainingPct: 100 }],
+    modelTiers: [
+      { label: "Gemini Models · Gemini Empty", remainingPct: 0, modelIds: ["gemini-empty"], resetAt: "2026-12-21T02:00:00Z" },
+      { label: "Gemini Models · Stale", remainingPct: 0, modelIds: ["gemini-stale"], resetAt: "2026-12-21T00:55:00Z" },
+    ],
+  };
+  assert.equal(exhaustedQuotaForModel(withModelTiers, "antigravity", "gemini-empty", now)?.remaining, 0);
+  assert.equal(exhaustedQuotaForModel(withModelTiers, "antigravity", "gemini-stale", now), null);
+  assert.equal(exhaustedQuotaForModel(withModelTiers, "antigravity", "gemini-neon", now), null);
 });
 
 test("dispatch does not call an engine when its selected model is exhausted", async () => {

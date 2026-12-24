@@ -2192,20 +2192,34 @@ function parseAntigravityModelConfigs(rawConfigs) {
     if (entries.length === 0) return [];
     const dedup = new Map();
     for (const e of entries) {
-      const key = `${e.id}|${e.remainingPercent === null ? "unknown" : Math.round(e.remainingPercent * 10)}|${e.resetAt}`;
-      if (!dedup.has(key)) dedup.set(key, { ...e, modelIds: [...e.modelIds] });
-      else {
-        const ids = dedup.get(key).modelIds;
-        for (const modelId of e.modelIds) if (!ids.includes(modelId)) ids.push(modelId);
+      const key =
+        e.remainingPercent === null
+          ? `unknown|${e.resetAt}`
+          : `known|${Math.round(e.remainingPercent * 10)}|${e.resetAt}`;
+      if (!dedup.has(key)) {
+        dedup.set(key, {
+          ...e,
+          modelIds: [...e.modelIds],
+          labels: e.baseLabel ? [e.baseLabel] : [],
+        });
+      } else {
+        const cur = dedup.get(key);
+        for (const modelId of e.modelIds) {
+          if (!cur.modelIds.includes(modelId)) cur.modelIds.push(modelId);
+        }
+        if (e.baseLabel && !cur.labels.includes(e.baseLabel)) {
+          cur.labels.push(e.baseLabel);
+        }
       }
     }
     const unique = Array.from(dedup.values());
     if (unique.length === 1) {
       const only = unique[0];
+      const isSingleUnknown = only.remainingPercent === null && only.labels.length === 1 && only.modelIds.length <= 1;
       return [
         {
-          id: only.remainingPercent === null ? `${prefix}-${sanitizeQuotaText(only.id, 32)}` : `${prefix}-quota`,
-          name: only.remainingPercent === null ? sanitizeQuotaText(only.baseLabel || "Quota", 64) : "Quota",
+          id: isSingleUnknown ? `${prefix}-${sanitizeQuotaText(only.id, 32)}` : `${prefix}-quota`,
+          name: isSingleUnknown ? sanitizeQuotaText(only.labels[0] || "Quota", 64) : "Quota",
           window: "Quota",
           remainingPercent: only.remainingPercent,
           usedPercent: only.usedPercent,
@@ -2214,15 +2228,25 @@ function parseAntigravityModelConfigs(rawConfigs) {
         },
       ];
     }
-    return unique.map((e, idx) => ({
-      id: `${prefix}-${idx}-${sanitizeQuotaText(e.id, 32)}`,
-      name: sanitizeQuotaText(e.baseLabel || "Quota", 64),
-      window: "Quota",
-      remainingPercent: e.remainingPercent,
-      usedPercent: e.usedPercent,
-      resetAt: e.resetAt,
-      ...(e.modelIds.length ? { modelIds: e.modelIds } : {}),
-    }));
+    return unique.map((e, idx) => {
+      const mergedLabel =
+        e.labels.length === 0
+          ? "Quota"
+          : e.labels.length === 1
+          ? e.labels[0]
+          : e.labels.length === 2
+          ? `${e.labels[0]} / ${e.labels[1]}`
+          : `${e.labels[0]} +${e.labels.length - 1}`;
+      return {
+        id: `${prefix}-${idx}-${sanitizeQuotaText(e.id, 32)}`,
+        name: sanitizeQuotaText(mergedLabel, 64),
+        window: "Quota",
+        remainingPercent: e.remainingPercent,
+        usedPercent: e.usedPercent,
+        resetAt: e.resetAt,
+        ...(e.modelIds.length ? { modelIds: e.modelIds } : {}),
+      };
+    });
   };
 
   const groups = [];
@@ -2345,22 +2369,32 @@ export async function collectAntigravityHubQuota({
   );
   const modelGroups = parseAntigravityModelConfigs(modelConfigs);
   const groups = summaryGroups.length > 0 ? summaryGroups : modelGroups;
+  const modelQuotas = [];
   if (summaryGroups.length > 0) {
     for (const modelGroup of modelGroups) {
-      const modelBuckets = modelGroup.buckets;
-      if (!modelBuckets.length) continue;
+      if (!modelGroup.buckets.length) continue;
       const target = groups.find((group) => group.name.toLowerCase() === modelGroup.name.toLowerCase());
       if (!target) {
-        groups.push({ name: modelGroup.name, buckets: modelBuckets });
+        groups.push({ name: modelGroup.name, buckets: modelGroup.buckets });
       } else {
-        target.buckets.push(...modelBuckets);
+        for (const bucket of modelGroup.buckets) {
+          if (bucket.remainingPercent === 0 && Array.isArray(bucket.modelIds) && bucket.modelIds.length > 0) {
+            modelQuotas.push({ ...bucket, groupName: modelGroup.name });
+          }
+        }
       }
     }
   }
   if (groups.length === 0) {
     return { quotaStatus: "unavailable", groups: [], planType, error: "" };
   }
-  return { quotaStatus: "ok", groups, planType, error: "" };
+  return {
+    quotaStatus: "ok",
+    groups,
+    ...(modelQuotas.length ? { modelQuotas } : {}),
+    planType,
+    error: "",
+  };
 }
 
 export async function collectAntigravityQuota({
@@ -3748,6 +3782,17 @@ export function formatCompactEngineQuota(item, { probe = null, generatedAt = "" 
 
   const compactBalance = formatCreditsBalance(item?.credits?.balance, item?.credits);
 
+  const modelTiers = [];
+  if (Array.isArray(item?.modelQuotas) && item.modelQuotas.length > 0) {
+    for (const b of item.modelQuotas) {
+      const grpTitle = String(b?.groupName || "").trim();
+      const bName = String(b?.name || b?.label || "").trim();
+      const lbl =
+        grpTitle && bName && bName !== grpTitle ? `${grpTitle} · ${bName}` : bName || grpTitle || String(b?.id || "quota");
+      modelTiers.push(formatTierEntry(lbl, b));
+    }
+  }
+
   return {
     status,
     updatedAt: String(generatedAt || item?.updatedAt || ""),
@@ -3764,6 +3809,7 @@ export function formatCompactEngineQuota(item, { probe = null, generatedAt = "" 
         }
       : {}),
     tiers,
+    ...(modelTiers.length ? { modelTiers } : {}),
     providers,
     observed,
   };
@@ -4206,6 +4252,7 @@ export function createQuotaService({
             ...(agRes.planType ? { planType: agRes.planType } : {}),
             ...(agRes.error ? { error: agRes.error } : {}),
             groups: Array.isArray(agRes.groups) ? agRes.groups : [],
+            ...(Array.isArray(agRes.modelQuotas) && agRes.modelQuotas.length ? { modelQuotas: agRes.modelQuotas } : {}),
             usageSummary: u,
           };
         }
