@@ -311,3 +311,109 @@ test("private queued routes fail after a source or destination membership change
     assert.throws(() => authority.reserveDelivery({ botId: "beta", roomId: "room", memberId: "beta-member", deliveryId: second.delivery_id, chainId: second.chain_id, chainStep: second.chain_step, contentHash: "a".repeat(64) }), /chain is not authorized/);
   } finally { db.close(); }
 });
+
+test("expireStaleRunningDeliveries and cancelInboxDelivery safely recover stuck deliveries without touching done or other bots", async () => {
+  const db = new DatabaseSync(":memory:");
+  let clock = 5_000_000;
+  const events = [];
+  const store = { db, verify() {}, seal: (value) => `sealed:${Buffer.from(value).toString("base64")}`, unseal: (value) => Buffer.from(value.slice(7), "base64").toString() };
+  const authority = createExternalBotAuthority(store, {
+    now: () => clock,
+    env: { LOCALMCP_BOT_CLAIM_TIMEOUT_MS: "5000", LOCALMCP_BOT_EXECUTION_TTL_MS: "12000" },
+  });
+  const unsub = authority.onInboxEvent((ev) => events.push(ev));
+  try {
+    assert.equal(authority.inboxPolicy.claimTimeoutMs, 5000);
+    assert.equal(authority.inboxPolicy.executionTtlMs, 12000);
+
+    const credA = "a".repeat(43);
+    const credB = "b".repeat(43);
+    const hashA = createHash("sha256").update(credA).digest("hex");
+    const hashB = createHash("sha256").update(credB).digest("hex");
+    authority.createIdentity({ botId: "bot-a", name: "Bot A", ownerId: "owner", homeDeviceId: "device", type: "external_bot" });
+    authority.createIdentity({ botId: "bot-b", name: "Bot B", ownerId: "owner", homeDeviceId: "device", type: "external_bot" });
+    db.prepare("INSERT INTO ext_bot_binding (bot_id,state,callback_hash,updated_at) VALUES (?,?,?,?)").run("bot-a", "active", hashA, clock);
+    db.prepare("INSERT INTO ext_bot_binding (bot_id,state,callback_hash,updated_at) VALUES (?,?,?,?)").run("bot-b", "active", hashB, clock);
+    authority.ensureDirectMember("bot-a");
+    authority.ensureDirectMember("bot-b");
+
+    // Seed bot-a: stale running, done, fresh running, queued; bot-b: stale running
+    authority.queueInbox({ botId: "bot-a", roomId: "direct_bot-a", memberId: "direct", deliveryId: "a_stale", content: "stuck" });
+    authority.claimInbox("bot-a", credA, "a_stale");
+    authority.advanceInbox("bot-a", credA, "a_stale", "claimed", "running");
+
+    authority.queueInbox({ botId: "bot-a", roomId: "direct_bot-a", memberId: "direct", deliveryId: "a_done", content: "done msg" });
+    authority.claimInbox("bot-a", credA, "a_done");
+    authority.advanceInbox("bot-a", credA, "a_done", "claimed", "running");
+    authority.advanceInbox("bot-a", credA, "a_done", "running", "done");
+
+    authority.queueInbox({ botId: "bot-b", roomId: "direct_bot-b", memberId: "direct", deliveryId: "b_stale", content: "other bot stuck" });
+    authority.claimInbox("bot-b", credB, "b_stale");
+    authority.advanceInbox("bot-b", credB, "b_stale", "claimed", "running");
+
+    clock += 4_000;
+    authority.queueInbox({ botId: "bot-a", roomId: "direct_bot-a", memberId: "direct", deliveryId: "a_fresh", content: "fresh running" });
+    authority.claimInbox("bot-a", credA, "a_fresh");
+    authority.advanceInbox("bot-a", credA, "a_fresh", "claimed", "running");
+
+    authority.queueInbox({ botId: "bot-a", roomId: "direct_bot-a", memberId: "direct", deliveryId: "a_queued", content: "queued msg" });
+
+    // Advance 2s: a_stale and b_stale are 6s old (>= 5s TTL); a_fresh is 2s old (< 5s TTL)
+    clock += 2_000;
+    const expired = authority.expireStaleRunningDeliveries({ botId: "bot-a" });
+    assert.deepEqual(expired.map((item) => item.deliveryId), ["a_stale"]);
+    assert.equal(expired[0].status, "timed_out");
+    assert.equal(expired[0].reason, "claim_timeout");
+    assert.equal(db.prepare("SELECT state,failure_reason FROM ext_bot_inbox WHERE bot_id='bot-a' AND delivery_id='a_stale'").get().failure_reason, "claim_timeout");
+    assert.equal(db.prepare("SELECT state FROM ext_bot_inbox WHERE bot_id='bot-a' AND delivery_id='a_done'").get().state, "done");
+    assert.equal(db.prepare("SELECT state FROM ext_bot_inbox WHERE bot_id='bot-a' AND delivery_id='a_fresh'").get().state, "running");
+    assert.equal(db.prepare("SELECT state FROM ext_bot_inbox WHERE bot_id='bot-a' AND delivery_id='a_queued'").get().state, "queued");
+    assert.equal(db.prepare("SELECT state FROM ext_bot_inbox WHERE bot_id='bot-b' AND delivery_id='b_stale'").get().state, "running");
+
+    // checkInboxByHash lazily expires bot-b's stale running row while preserving 4-field authority summary
+    const checkB = authority.checkInboxByHash("bot-b", hashB);
+    assert.deepEqual(Object.keys(checkB).sort(), ["count", "cursor", "hasNew", "nextPollMs"]);
+    assert.equal(db.prepare("SELECT state FROM ext_bot_inbox WHERE bot_id='bot-b' AND delivery_id='b_stale'").get().state, "timed_out");
+
+    // Cancel cross-bot mismatch fails closed (notFound)
+    assert.equal(authority.cancelInboxDelivery("bot-b", "a_fresh").notFound, true);
+    assert.equal(db.prepare("SELECT state FROM ext_bot_inbox WHERE bot_id='bot-a' AND delivery_id='a_fresh'").get().state, "running");
+
+    // Cancel specific running delivery -> cancelled + owner_cancelled; done stays untouched
+    const cancelledFresh = authority.cancelInboxDelivery("bot-a", "a_fresh");
+    assert.equal(cancelledFresh.ok, true);
+    assert.equal(cancelledFresh.status, "cancelled");
+    assert.equal(cancelledFresh.count, 1);
+    assert.equal(db.prepare("SELECT state,failure_reason FROM ext_bot_inbox WHERE bot_id='bot-a' AND delivery_id='a_fresh'").get().failure_reason, "owner_cancelled");
+    assert.ok(events.some((ev) => ev.botId === "bot-a" && ev.deliveryId === "a_fresh" && ev.status === "cancelled" && ev.reason === "owner_cancelled"));
+
+    // Cancelling done row is an idempotent no-op that never overwrites done
+    const doneNoop = authority.cancelInboxDelivery("bot-a", "a_done");
+    assert.equal(doneNoop.ok, true);
+    assert.equal(doneNoop.alreadyTerminal, true);
+    assert.equal(doneNoop.status, "done");
+    assert.equal(doneNoop.count, 0);
+    assert.equal(db.prepare("SELECT state FROM ext_bot_inbox WHERE bot_id='bot-a' AND delivery_id='a_done'").get().state, "done");
+
+    // Late reply and heartbeat on cancelled delivery fail cleanly without reopening running
+    assert.throws(
+      () => authority.prepareInboxReply("bot-a", hashA, "a_fresh", "late answer", "done"),
+      (err) => err?.code === "INBOX_DELIVERY_CANCELLED"
+    );
+    const lateHb = authority.heartbeatBot("bot-a", hashA, "a_fresh");
+    assert.equal(lateHb.ok, false);
+    assert.equal(lateHb.status, "cancelled");
+    assert.equal(lateHb.code, "INBOX_DELIVERY_CANCELLED");
+    assert.equal(db.prepare("SELECT state FROM ext_bot_inbox WHERE bot_id='bot-a' AND delivery_id='a_fresh'").get().state, "cancelled");
+
+    // Cancel 'stale' with empty options clears remaining queued delivery for bot-a only
+    const cancelledStale = authority.cancelInboxDelivery("bot-a", "stale");
+    assert.equal(cancelledStale.ok, true);
+    assert.deepEqual(cancelledStale.cancelled, ["a_queued"]);
+    assert.equal(db.prepare("SELECT state FROM ext_bot_inbox WHERE bot_id='bot-a' AND delivery_id='a_queued'").get().state, "cancelled");
+    assert.equal(db.prepare("SELECT state FROM ext_bot_inbox WHERE bot_id='bot-a' AND delivery_id='a_done'").get().state, "done");
+  } finally {
+    unsub();
+    db.close();
+  }
+});

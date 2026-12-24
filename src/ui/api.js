@@ -2336,7 +2336,7 @@ export function createUiRouter({
         unsubExternalInbox = typeof authority.onInboxEvent === "function"
           ? authority.onInboxEvent((ev) => {
               broadcastLiveEvent(ev);
-              if (["claimed", "running", "done", "failed", "timed_out"].includes(String(ev?.status || ""))) {
+              if (["claimed", "running", "done", "failed", "timed_out", "cancelled"].includes(String(ev?.status || ""))) {
                 broadcastLiveEvent({ type: "bots_updated" });
               }
             })
@@ -3846,7 +3846,7 @@ export function createUiRouter({
         }
       : config.getCapabilities();
 
-    if (pathname.startsWith("/api/ui/bots/external/") || /^\/api\/ui\/bots\/[a-zA-Z0-9_-]{1,100}\/external(?:\/(?:revoke|reset|challenge|permissions))?$/.test(pathname)) {
+    if (pathname.startsWith("/api/ui/bots/external/") || /^\/api\/ui\/bots\/[a-zA-Z0-9_-]{1,100}\/external(?:\/(?:revoke|reset|challenge|permissions|deliveries\/[a-zA-Z0-9_-]{1,128}\/cancel))?$/.test(pathname)) {
       if (!isOwner || peerContext || peerAuth) { sendJson(res, 403, { ok: false, error: "Owner authorization required" }, SECURITY_HEADERS); return true; }
       try { await getExternalBotAdapter(); if (await externalBotHandler.handleOwner(req, res, url, isOwner && !peerContext && !peerAuth)) return true; }
       catch { sendJson(res, 503, { ok: false, error: "External bot authority is unavailable" }, SECURITY_HEADERS); return true; }

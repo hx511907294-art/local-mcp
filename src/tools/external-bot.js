@@ -29,7 +29,7 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
         ...event,
         updatedAt: Date.now(),
       });
-      if (["claimed", "running", "done", "failed", "timed_out"].includes(event?.status)) {
+      if (["claimed", "running", "done", "failed", "timed_out", "cancelled"].includes(event?.status)) {
         broadcastEvent({ type: "bots_updated" });
       }
     } catch {}
@@ -72,6 +72,16 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
               status: "timed_out",
               code: "INBOX_DELIVERY_TIMED_OUT",
               error: "Inbox delivery has already timed out.",
+            });
+          }
+          if (err?.code === "INBOX_DELIVERY_CANCELLED") {
+            return result({
+              ok: false,
+              accepted: false,
+              deliveryId,
+              status: "cancelled",
+              code: "INBOX_DELIVERY_CANCELLED",
+              error: "Inbox delivery has been cancelled.",
             });
           }
           throw err;

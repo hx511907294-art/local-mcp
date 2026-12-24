@@ -481,6 +481,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           if (bot.runtimeKind === "external" && typeof getExternalBotAdapter === "function") {
             try {
               const adapter = await getExternalBotAdapter();
+              try { adapter?.expireStaleRunningDeliveries?.({ botId: id }); } catch {}
               const transports = typeof adapter?.contactTransports === "function" ? adapter.contactTransports(id) : [];
               listedBot = attachExternalContactProfile(bot, { source: bot.source, transports });
             } catch {}
