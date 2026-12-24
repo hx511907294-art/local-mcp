@@ -934,7 +934,7 @@ class AppUpdater(
         private const val UPDATES_SUBDIR = "updates"
         private const val AUTO_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
         private const val AUTO_RETRY_BACKOFF_MS = 5L * 60L * 1000L
-        private const val MAX_MANIFEST_BYTES = 32 * 1024
+        private const val MAX_MANIFEST_BYTES = 128 * 1024
         private const val MAX_APK_BYTES = 80L * 1024L * 1024L
         private const val MAX_REDIRECTS = 5
 
