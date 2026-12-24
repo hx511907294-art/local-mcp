@@ -666,12 +666,12 @@ export function renderMobileConnectTabMarkup({
             <span class="connect-sec-kicker">${esc(c.connectKeysSectionTag || "Connection & Key")}</span>
           </div>
           <div class="tg-settings-list">
-            <button type="button" class="tg-settings-row" data-action="connect-copy-device-url" data-device-id="${esc(dRowId || dPeerId)}">
+            <button type="button" class="tg-settings-row" data-action="connect-copy-device-url" data-device-id="${esc(dRowId || dPeerId)}"${dPeerId && dRowId && dPeerId !== dRowId ? ` data-expected-device-id="${esc(dPeerId)}"` : ""}>
               <span class="tg-settings-row-icon">${icons.copy || icons.link || ""}</span>
               <span class="tg-settings-row-label">${esc(c.connectCopyUrlBtn || "Copy URL")}</span>
               <span class="tg-settings-row-chev">${chev}</span>
             </button>
-            <button type="button" class="tg-settings-row" data-action="connect-copy-device-key" data-device-id="${esc(dRowId || dPeerId)}">
+            <button type="button" class="tg-settings-row" data-action="connect-copy-device-key" data-device-id="${esc(dRowId || dPeerId)}"${dPeerId && dRowId && dPeerId !== dRowId ? ` data-expected-device-id="${esc(dPeerId)}"` : ""}>
               <span class="tg-settings-row-icon">${icons.key || icons.lock || ""}</span>
               <span class="tg-settings-row-label">${esc(c.connectCopyKeyBtn || "Copy access key")}</span>
               <span class="tg-settings-row-chev">${chev}</span>

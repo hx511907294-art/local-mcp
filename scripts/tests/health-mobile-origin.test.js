@@ -106,6 +106,30 @@ test("GET /health allows Android WebView origin while preserving non-health orig
     });
     assert.equal(blockedMcpRes.status, 403);
 
+    const mobilePreflightRes = await fetch(`http://127.0.0.1:${port}/health`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://appassets.androidplatform.net",
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "cache-control,pragma",
+        "Access-Control-Request-Private-Network": "true",
+        "Sec-Fetch-Site": "cross-site",
+      },
+    });
+    assert.equal(mobilePreflightRes.status, 204);
+    assert.equal(mobilePreflightRes.headers.get("access-control-allow-origin"), "https://appassets.androidplatform.net");
+    assert.equal(mobilePreflightRes.headers.get("access-control-allow-private-network"), "true");
+    assert.match(mobilePreflightRes.headers.get("access-control-allow-headers") || "", /Cache-Control/i);
+
+    const webPreflightRes = await fetch(`http://127.0.0.1:${port}/health`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://example.com",
+        "Access-Control-Request-Method": "GET",
+      },
+    });
+    assert.equal(webPreflightRes.status, 403);
+
     const unauthInfoRes = await fetch(`http://127.0.0.1:${port}/api/ui/connection-info`, {
       method: "GET",
       headers: {

@@ -34071,37 +34071,60 @@ document.addEventListener("click", async (e) => {
 
   if (action === "connect-copy-device-url" || action === "connect-copy-device-key") {
     const id = String(actionEl.dataset.deviceId || "").trim();
+    const explicitExpectedId = String(actionEl.dataset.expectedDeviceId || "").trim();
+    const matchedDev = getDeviceSwitcherDevices().find((d) => {
+      const rid = String(d?.savedMobile ? d.savedDeviceId || d.deviceId || "" : d?.deviceId || "").trim();
+      return rid === id || String(d?.deviceId || "").trim() === id;
+    }) || null;
+    const expectedId = explicitExpectedId || String(matchedDev?.deviceId || id).trim();
     const copy = roomCopy();
     try {
       const saved = isEmbeddedAndroidShell() ? listSavedMobileDevices().find((d) => d.deviceId === id) : null;
       let data;
       if (saved) {
-        const origin = await probeMatchingMobileOrigin([...(saved.lanCandidates || []), saved.publicUrl, ...(saved.backupOrigins || [])], saved.origin, saved.deviceId);
-        if (!origin || !saved.token) throw new Error("unavailable");
-        const response = await fetch(`${origin}/api/ui/connection-info`, {
+        const origin = await probeMatchingMobileOrigin([...(saved.lanCandidates || []), saved.publicUrl, ...(saved.backupOrigins || [])], saved.origin, expectedId);
+        const activeSavedId = String(readActiveMobileDevice()?.deviceId || "").trim();
+        const isActiveSaved = Boolean(activeSavedId && (saved.deviceId === activeSavedId || expectedId === activeSavedId));
+        const liveToken = isActiveSaved ? String(getMobileAuthToken() || "").trim() : "";
+        const fallbackToken = String(saved.token || "").trim();
+        const primaryToken = liveToken || fallbackToken;
+        if (!origin || !primaryToken) throw new Error(!origin ? "health-unreachable" : "missing-token");
+        const fetchInfo = (tok) => fetch(`${origin}/api/ui/connection-info`, {
           credentials: "omit",
           cache: "no-store",
           redirect: "error",
-          headers: { Authorization: `Bearer ${saved.token}`, "X-LocalMCP-Client": "mobile-app" },
+          headers: { Authorization: `Bearer ${tok}`, "X-LocalMCP-Client": "mobile-app" },
         });
+        let response = await fetchInfo(primaryToken);
+        if (response.status === 401 && fallbackToken && fallbackToken !== primaryToken) {
+          response = await fetchInfo(fallbackToken);
+        }
         if (response.status === 404) throw new Error("upgrade");
-        if (!response.ok) throw new Error("unavailable");
+        if (!response.ok) throw new Error(`http-${response.status}`);
         data = await response.json();
+        if (isActiveSaved && data?.ok && expectedId && String(data.deviceId || "") === expectedId) {
+          handleMobileTokenHeadersFromResponse(response);
+        }
       } else {
-        const isHost = id === String(state.hostDeviceId || state.deviceId || "");
-        const target = isHost ? "/api/ui/connection-info" : `/api/peers/${encodeURIComponent(id)}/ui/connection-info`;
+        const isHost = expectedId === String(state.hostDeviceId || state.deviceId || "");
+        const target = isHost ? "/api/ui/connection-info" : `/api/peers/${encodeURIComponent(expectedId)}/ui/connection-info`;
         const response = await unifiedFetch(target, { method: "GET", cache: "no-store" });
-        if (response.status === 404 && (isHost || response.headers.get("x-localmcp-peer-device") === id)) throw new Error("upgrade");
+        if (response.status === 404 && (isHost || response.headers.get("x-localmcp-peer-device") === expectedId)) throw new Error("upgrade");
         data = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(data?.code === "OWNER_DEVICE_NOT_CONFIRMED" ? "not-confirmed" : "unavailable");
+        if (!response.ok) throw new Error(data?.code === "OWNER_DEVICE_NOT_CONFIRMED" ? "not-confirmed" : `http-${response.status}`);
       }
-      if (!data?.ok || !id || String(data.deviceId || "") !== id) throw new Error("unavailable");
+      if (!data?.ok || !expectedId || String(data.deviceId || "") !== expectedId) throw new Error("identity-mismatch");
       const value = action === "connect-copy-device-key" ? data.secretKey : data.url;
-      if (!value || !(await copyPlainText(value))) throw new Error("unavailable");
+      if (!value) throw new Error("empty-value");
+      if (!(await copyPlainText(value))) throw new Error("clipboard-failed");
       pushToast(copy.connectCopied || "Copied");
     } catch (error) {
-      const key = error?.message === "upgrade" ? "connectInfoUpgrade"
-        : error?.message === "not-confirmed" ? "connectInfoNotConfirmed" : "connectInfoUnavailable";
+      const reason = String(error?.message || error || "unknown");
+      if (reason !== "not-confirmed" && reason !== "upgrade") {
+        try { console.warn?.("[localmcp] copy connection info failed:", reason); } catch {}
+      }
+      const key = reason === "upgrade" ? "connectInfoUpgrade"
+        : reason === "not-confirmed" ? "connectInfoNotConfirmed" : "connectInfoUnavailable";
       const localized = typeof copy[key] === "string" ? copy[key].trim() : "";
       if (localized) pushToast(localized, true, { localized: true });
       else pushToast("Failed", true);
