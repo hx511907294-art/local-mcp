@@ -200,6 +200,8 @@ export function createDoubaoAdapter({
       }),
     env: effectiveEnv,
     home: effectiveHome,
+    platform: effectivePlatform,
+    preferExtraCandidates: effectivePlatform === "win32",
   });
   const findBin = () => resolveDoubaoBin().path;
   const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;

@@ -8,7 +8,7 @@ import { buildSilentCliEnv, isAntigravityOfficialAcpOnly } from "../core/config.
 import { getSqliteSync } from "../core/sqlite.js";
 import { discoverMiMoLocations, discoverOpenCodeLocations, resolveUserPath } from "./embedded-runtimes.js";
 import { isPidAlive, resolveCliInvocation } from "./process-utils.js";
-import { findExecutable } from "./providers/bin-resolve.js";
+import { findExecutable, resolvePreferredNativeDoubaoBin } from "./providers/bin-resolve.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -2166,14 +2166,25 @@ function resolveLocalAgyBin(homeDir, agyProbe, env = process.env, allowUnprobedD
   return "";
 }
 
-export function getEngineModelCatalogSync({ homeDir = os.homedir(), env = process.env, probes = [], acpManager = null, agyBin: agyBinOverride = "" } = {}) {
+export function getEngineModelCatalogSync({
+  homeDir = os.homedir(),
+  env = process.env,
+  probes = [],
+  acpManager = null,
+  agyBin: agyBinOverride = "",
+  platform = process.platform,
+} = {}) {
   const officialAcpOnly = isAntigravityOfficialAcpOnly(env);
   const probeMap = new Map((Array.isArray(probes) ? probes : []).map((p) => [p.engine, p]));
   const agyProbe = probeMap.get("antigravity");
   const doubaoProbe = probeMap.get("doubao");
   const agyBin = agyBinOverride || resolveLocalAgyBin(homeDir, agyProbe, env, officialAcpOnly);
   const cachedAgyModels = agyBin ? agyModelsCache.get(agyBin)?.models || [] : [];
-  const doubaoBin = doubaoProbe?.executable || "";
+  const doubaoBin = resolvePreferredNativeDoubaoBin(doubaoProbe?.executable || "", {
+    platform,
+    home: homeDir,
+    env,
+  });
   const cachedDoubaoData = doubaoBin
     ? doubaoModelsCache.get(doubaoBin)?.data || null
     : Array.from(doubaoModelsCache.values()).find((e) => e?.data)?.data || null;
@@ -2327,12 +2338,17 @@ export async function getEngineModelCatalog({
   if (agyBin) {
     cliModels = await fetchAgyModelsCached(agyBin, { force, env, execFileFn, platform, onWarn });
   }
-  const doubaoBin =
+  const rawDoubaoBin =
     typeof findDoubaoBin === "function"
       ? findDoubaoBin()
       : doubaoProbe?.cliReady && doubaoProbe?.executable
       ? doubaoProbe.executable
       : "";
+  const doubaoBin = resolvePreferredNativeDoubaoBin(rawDoubaoBin, {
+    platform,
+    home: homeDir,
+    env,
+  });
   if (doubaoBin) {
     await fetchDoubaoModelsCached(doubaoBin, { force, env, execFileFn, platform, onWarn });
   }
@@ -2346,5 +2362,5 @@ export async function getEngineModelCatalog({
     });
   }
 
-  return getEngineModelCatalogSync({ homeDir, env, probes, acpManager, agyBin });
+  return getEngineModelCatalogSync({ homeDir, env, probes, acpManager, agyBin, platform });
 }

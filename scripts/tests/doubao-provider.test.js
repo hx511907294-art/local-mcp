@@ -5,10 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { detectAcpAgent, resolveAcpAgentDefinition } from "../../src/agents/acp-registry.js";
-import { ISSUE_CODES, inspectDoubaoAuth } from "../../src/agents/availability.js";
+import { detectAcpAgent, enrichProbeWithAcp, resolveAcpAgentDefinition } from "../../src/agents/acp-registry.js";
+import { ISSUE_CODES, inspectDoubaoAuth, resolveExecutableWithOrigin } from "../../src/agents/availability.js";
 import { createAgentHub, normalizeEngineName } from "../../src/agents/hub.js";
-import { getEngineModelCatalog, parseDoubaoModelListJson } from "../../src/agents/model-catalog.js";
+import { getEngineModelCatalog, getEngineModelCatalogSync, parseDoubaoModelListJson } from "../../src/agents/model-catalog.js";
 import {
   ENGINE_PERMISSION_SPECS,
   getEnginePermissionSpec,
@@ -17,7 +17,7 @@ import {
 } from "../../src/agents/permission-modes.js";
 import { resolveCliInvocation } from "../../src/agents/process-utils.js";
 import { createDefaultProviders } from "../../src/agents/providers.js";
-import { findBundledDoubaoCandidates, resolveDoubaoDataDir } from "../../src/agents/providers/bin-resolve.js";
+import { findBundledDoubaoCandidates, resolveDoubaoDataDir, resolvePreferredNativeDoubaoBin } from "../../src/agents/providers/bin-resolve.js";
 import {
   DOUBAO_SESSION_LIST_TTL_MS,
   createDoubaoAdapter,
@@ -1291,4 +1291,208 @@ test("Issue #112: Doubao ACP follow-up inherits model/effort/mode across reconne
   assert.equal(followUpRes.task.sessionId, acpUuid);
   assert.equal(hub.store.getTask(followUpRes.task.taskId)?.model, "person-kimi-k3-2-flash");
   await waitForTaskDone(followUpRes.task.taskId);
+});
+
+test("Issue #114: Windows prefers native doubao.exe over doubao.cmd across ACP, doubao_cli, and model catalog with safe fallback", async (t) => {
+  const root = await makeTempDir(t);
+  const home = path.join(root, "home");
+  const localAppData = path.join(root, "LocalAppData");
+  const npmBin = path.join(root, "npm-global");
+  const workDir = path.join(root, "repo");
+  await mkdir(npmBin, { recursive: true });
+  await mkdir(workDir, { recursive: true });
+
+  const runCjs = path.join(npmBin, "node_modules", "@bytedance", "doubao-cli", "scripts", "run.cjs");
+  await mkdir(path.dirname(runCjs), { recursive: true });
+  await writeFile(
+    path.join(npmBin, "node_modules", "@bytedance", "doubao-cli", "package.json"),
+    JSON.stringify({ name: "@bytedance/doubao-cli", bin: { doubao: "scripts/run.cjs" } }),
+    "utf8"
+  );
+  await writeFile(runCjs, "// stub", "utf8");
+  const doubaoCmd = path.join(npmBin, "doubao.cmd");
+  await writeFile(doubaoCmd, "@echo off\r\n", "utf8");
+
+  const otherCmd = path.join(npmBin, "codex.cmd");
+  const otherExe = path.join(root, "other-bin", "codex.exe");
+  await mkdir(path.dirname(otherExe), { recursive: true });
+  await writeFile(otherCmd, "@echo off\r\n", "utf8");
+  await writeFile(otherExe, "MZ", "utf8");
+
+  const baseEnv = {
+    PATH: npmBin,
+    LOCALAPPDATA: localAppData,
+    ComSpec: "C:\\Windows\\System32\\cmd.exe",
+  };
+
+  // 1. Without native doubao.exe, all paths fall back cleanly to doubao.cmd
+  assert.deepEqual(
+    resolveExecutableWithOrigin(["doubao"], [path.join(localAppData, "doubao_cli", "app", "current", "doubao.exe")], {
+      env: baseEnv,
+      home,
+      platform: "win32",
+      preferExtraCandidates: true,
+    }),
+    { path: doubaoCmd, onPath: true, source: "path" }
+  );
+  const acpFallback = detectAcpAgent("doubao", { env: baseEnv, home, platform: "win32" });
+  assert.equal(acpFallback.acpSupported, true);
+  assert.equal(acpFallback.acpBin, doubaoCmd);
+  assert.equal(acpFallback.source, "path");
+  assert.equal(resolvePreferredNativeDoubaoBin(doubaoCmd, { env: baseEnv, home, platform: "win32" }), doubaoCmd);
+  const adapterFallback = createDoubaoAdapter({ homeDir: home, env: baseEnv, platform: "win32" });
+  assert.equal(adapterFallback.probe().executable, doubaoCmd);
+
+  // 2. With native doubao.exe installed, ACP, doubao_cli, and model catalog prefer doubao.exe directly
+  const nativeExe = path.join(localAppData, "doubao_cli", "app", "current", "doubao.exe");
+  await mkdir(path.dirname(nativeExe), { recursive: true });
+  await writeFile(nativeExe, "MZ", "utf8");
+  const loginDir = path.join(localAppData, "doubao_cli", "doubao-cli-pc-login");
+  await mkdir(loginDir, { recursive: true });
+  await writeFile(path.join(loginDir, "session"), "DCSW1-valid", "utf8");
+
+  // Default behavior (preferExtraCandidates=false) is unchanged for other CLIs
+  assert.deepEqual(
+    resolveExecutableWithOrigin(["codex"], [otherExe], {
+      env: baseEnv,
+      home,
+      platform: "win32",
+    }),
+    { path: otherCmd, onPath: true, source: "path" }
+  );
+
+  // Non-Windows platforms ignore Windows .cmd -> .exe preference
+  assert.equal(resolvePreferredNativeDoubaoBin(doubaoCmd, { env: baseEnv, home, platform: "linux" }), doubaoCmd);
+  assert.equal(resolvePreferredNativeDoubaoBin(doubaoCmd, { env: baseEnv, home, platform: "darwin" }), doubaoCmd);
+
+  // Opt-in preferExtraCandidates upgrades .cmd on PATH to native .exe while keeping onPath=true
+  assert.deepEqual(
+    resolveExecutableWithOrigin(["doubao"], [nativeExe], {
+      env: baseEnv,
+      home,
+      platform: "win32",
+      preferExtraCandidates: true,
+    }),
+    { path: nativeExe, onPath: true, source: "known_dir" }
+  );
+
+  // Existing native doubao.exe on PATH takes precedence over bundled exe
+  const pathExeDir = path.join(root, "path-exe-first");
+  const pathExe = path.join(pathExeDir, "doubao.exe");
+  await mkdir(pathExeDir, { recursive: true });
+  await writeFile(pathExe, "MZ", "utf8");
+  assert.deepEqual(
+    resolveExecutableWithOrigin(["doubao"], [nativeExe], {
+      env: { ...baseEnv, PATH: `${pathExeDir}${path.delimiter}${npmBin}` },
+      home,
+      platform: "win32",
+      preferExtraCandidates: true,
+    }),
+    { path: pathExe, onPath: true, source: "path" }
+  );
+
+  // Explicit DOUBAO_BIN native exe takes precedence over bundled exe when doubao.cmd is on PATH
+  const customExe = path.join(root, "custom-doubao", "doubao.exe");
+  await mkdir(path.dirname(customExe), { recursive: true });
+  await writeFile(customExe, "MZ", "utf8");
+  const customEnv = { ...baseEnv, DOUBAO_BIN: customExe };
+  assert.equal(detectAcpAgent("doubao", { env: customEnv, home, platform: "win32" }).acpBin, customExe);
+
+  // ACP registry path + enrichProbeWithAcp upgrade .cmd override to native doubao.exe
+  const acpNative = detectAcpAgent("doubao", { env: baseEnv, home, platform: "win32" });
+  assert.equal(acpNative.acpSupported, true);
+  assert.equal(acpNative.acpBin, nativeExe);
+  assert.equal(acpNative.onPath, true);
+  assert.equal(acpNative.source, "known_dir");
+  assert.match(acpNative.acpCommand, /doubao\.exe"?\s+acp\s+serve$/i);
+  const acpOverride = detectAcpAgent("doubao", {
+    env: baseEnv,
+    home,
+    platform: "win32",
+    executableOverride: doubaoCmd,
+  });
+  assert.equal(acpOverride.acpBin, nativeExe);
+  assert.equal(acpOverride.source, "known_dir");
+  const enriched = enrichProbeWithAcp(
+    { engine: "doubao", executable: doubaoCmd, available: true, transport: "doubao_cli" },
+    { env: baseEnv, home, platform: "win32" }
+  );
+  assert.match(enriched.acpCommand, /doubao\.exe"?\s+acp\s+serve$/i);
+
+  // Non-ACP doubao_cli adapter path (probe, dispatch, pushMessage, refreshProbe, exportSession)
+  const spawnCalls = [];
+  const execCalls = [];
+  const adapter = createDoubaoAdapter({
+    homeDir: home,
+    env: baseEnv,
+    platform: "win32",
+    spawnCli: (opts) => {
+      spawnCalls.push(opts);
+      return { pid: 52000 + spawnCalls.length };
+    },
+    execCli: async (bin, args, opts) => {
+      execCalls.push({ bin, args, opts });
+      if (args.includes("--list")) {
+        return { stdout: JSON.stringify({ sessions: [] }), stderr: "" };
+      }
+      return { stdout: JSON.stringify([]), stderr: "" };
+    },
+  });
+  const readyProbe = adapter.probe();
+  assert.equal(readyProbe.executable, nativeExe);
+  assert.equal(readyProbe.available, true);
+  assert.equal(readyProbe.cliReady, true);
+  assert.equal(readyProbe.issue, null);
+
+  await adapter.dispatch({ prompt: "Check windowsHide", cwd: workDir });
+  await adapter.pushMessage({ targetId: "7493829104123456789", message: "Follow up", cwd: workDir });
+  await adapter.refreshProbe({ force: true });
+  await adapter.exportSession("7493829104123456789", { cwd: workDir });
+  assert.equal(spawnCalls.length, 2);
+  assert.equal(spawnCalls[0].bin, nativeExe);
+  assert.equal(spawnCalls[1].bin, nativeExe);
+  assert.equal(execCalls.length, 2);
+  assert.equal(execCalls[0].bin, nativeExe);
+  assert.equal(execCalls[1].bin, nativeExe);
+
+  // Model catalog probe path upgrades stale .cmd probe to native doubao.exe with windowsHide=true
+  const modelJson = JSON.stringify({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    result: {
+      type: "models",
+      models: [{ id: "doubao-seed-2.0-code", name: "Doubao Seed 2.0 Code", is_default: true }],
+    },
+  });
+  const catalogCalls = [];
+  const staleProbes = [
+    { engine: "antigravity", cliReady: false },
+    { engine: "doubao", cliReady: true, executable: doubaoCmd },
+  ];
+  const catalog = await getEngineModelCatalog({
+    homeDir: home,
+    env: baseEnv,
+    platform: "win32",
+    force: true,
+    probes: staleProbes,
+    findAgyBin: () => "",
+    execFileFn: async (bin, args, opts) => {
+      catalogCalls.push({ bin, args, opts });
+      return { stdout: modelJson, stderr: "" };
+    },
+  });
+  assert.equal(catalogCalls.length, 1);
+  assert.equal(catalogCalls[0].bin, nativeExe);
+  assert.deepEqual(catalogCalls[0].args, ["model", "list", "--json"]);
+  assert.equal(catalogCalls[0].opts.windowsHide, true);
+  assert.equal(catalog.doubao?.defaultModel, "doubao-seed-2.0-code");
+
+  const syncCatalog = getEngineModelCatalogSync({
+    homeDir: home,
+    env: baseEnv,
+    platform: "win32",
+    probes: staleProbes,
+  });
+  assert.equal(syncCatalog.doubao?.defaultModel, "doubao-seed-2.0-code");
 });

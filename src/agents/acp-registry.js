@@ -10,7 +10,7 @@ import {
 } from "./availability.js";
 import { resolveEcosystemPlatformRoots, scanAgentEcosystem } from "./ecosystem-discovery.js";
 import { buildOpenCodeLocationEnv, discoverOpenCodeLocations } from "./embedded-runtimes.js";
-import { findBundledOpenCodeCandidates } from "./providers/bin-resolve.js";
+import { findBundledDoubaoCandidates, findBundledOpenCodeCandidates } from "./providers/bin-resolve.js";
 
 const PLATFORM = os.platform();
 
@@ -164,20 +164,9 @@ export const ACP_AGENT_CATALOG = Object.freeze([
       DOUBAO_CLI_NO_UPDATE_CHECK: "1",
     }),
     installLink: "https://www.npmjs.com/package/@bytedance/doubao-cli",
+    preferExtraCandidates: true,
     extraPaths({ home, env, platform }) {
-      const localAppData = env?.LOCALAPPDATA || path.join(home, "AppData", "Local");
-      const xdgData = env?.XDG_DATA_HOME || path.join(home, ".local", "share");
-      const dataDir = env?.DOUBAO_DATA_DIR?.trim()
-        ? path.resolve(env.DOUBAO_DATA_DIR.trim())
-        : platform === "win32"
-          ? path.join(localAppData, "doubao_cli")
-          : platform === "darwin"
-            ? path.join(home, "Library", "Application Support", "doubao_cli")
-            : path.join(xdgData, "doubao_cli");
-      return [
-        env?.DOUBAO_BIN?.trim() || "",
-        path.join(dataDir, "app", "current", platform === "win32" ? "doubao.exe" : "doubao"),
-      ].filter(Boolean);
+      return findBundledDoubaoCandidates({ home, env, platform });
     },
   },
   {
@@ -912,9 +901,15 @@ export function detectAcpAgent(
     const base = path.basename(override, path.extname(override)).toLowerCase();
     const matchesDef = (def.binNames || []).some((b) => b.toLowerCase() === base);
     if (matchesDef) {
-      resolvedBin = override;
+      const nativeFromExtras =
+        def.preferExtraCandidates && platform === "win32" && /\.(cmd|bat)$/i.test(override)
+          ? (typeof def.extraPaths === "function" ? def.extraPaths({ home, env, platform }) : []).find(
+              (cand) => cand && /\.exe$/i.test(cand) && existsSync(cand)
+            ) || ""
+          : "";
+      resolvedBin = nativeFromExtras || override;
       onPath = true;
-      source = "override";
+      source = nativeFromExtras ? "known_dir" : "override";
     }
   }
 
@@ -926,6 +921,7 @@ export function detectAcpAgent(
       platform,
       allowEverything,
       engine: def.engine,
+      preferExtraCandidates: Boolean(def.preferExtraCandidates),
     });
     if (hit.path) {
       resolvedBin = hit.path;

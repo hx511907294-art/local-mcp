@@ -598,6 +598,22 @@ export function findBundledDoubaoCandidates({
   ].filter(Boolean);
 }
 
+/**
+ * On Windows, prefer an installed native doubao.exe over a .cmd/.bat shim so
+ * callers bypass scripts/run.cjs (which spawns doubao.exe without windowsHide).
+ */
+export function resolvePreferredNativeDoubaoBin(
+  rawBin,
+  { platform = PLATFORM, home = os.homedir(), env = process.env } = {}
+) {
+  const bin = String(rawBin || "").trim();
+  if (!bin || platform !== "win32" || !/\.(cmd|bat)$/i.test(bin)) return bin;
+  for (const cand of findBundledDoubaoCandidates({ platform, home, env })) {
+    if (cand && /\.exe$/i.test(cand) && existsSync(cand)) return cand;
+  }
+  return bin;
+}
+
 export function findBundledAppExecutable(
   engine,
   { platform = PLATFORM, home = os.homedir(), env = process.env, cliBin = "", driveRoots = null } = {}
@@ -909,13 +925,17 @@ export function createBinResolver({
   extraCandidates = [],
   env,
   home,
+  platform,
+  preferExtraCandidates,
   allowEverything,
   engine = "",
 }) {
   return () => {
     if (typeof findBinOverride === "function") {
       const custom = findBinOverride();
-      const onPath = Boolean(custom && names.length && findExecutableOnPath(names, { env }));
+      const onPath = Boolean(
+        custom && names.length && findExecutableOnPath(names, { env, ...(platform !== undefined ? { platform } : {}) })
+      );
       return { path: custom || "", onPath };
     }
     if (!names.length) return { path: "", onPath: true };
@@ -923,6 +943,8 @@ export function createBinResolver({
     const opts = { env, home };
     const targetEngine = engine || inferEngineFromBinNames(names);
     if (targetEngine) opts.engine = targetEngine;
+    if (platform !== undefined) opts.platform = platform;
+    if (preferExtraCandidates !== undefined) opts.preferExtraCandidates = preferExtraCandidates;
     if (allowEverything !== undefined) opts.allowEverything = allowEverything;
     return resolveExecutableWithOrigin(names, extra, opts);
   };
