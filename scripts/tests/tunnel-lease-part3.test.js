@@ -179,7 +179,7 @@ test("tsfunnel-helper resolves assets, downloads with SHA-256 verification, reje
   assert.equal(existsSync(stateDir), false);
 });
 
-test("RuntimeManager tailscale_funnel routes smart auto order, guided events and non-destructive warmup recheck", async t => {
+test("RuntimeManager tailscale_funnel keeps the session alive when its warmup guide is dismissed", async t => {
   const dir = await temporary(t);
   const stateDir = path.join(dir, "tsfunnel-state");
   const fakeBin = path.join(dir, process.platform === "win32" ? "localmcp-tsfunnel.exe" : "localmcp-tsfunnel");
@@ -312,8 +312,13 @@ test("RuntimeManager tailscale_funnel routes smart auto order, guided events and
   assert.equal(existsSync(stateFile), true, "cert_pending must preserve tailscaled.state");
   assert.equal(await readFile(stateFile, "utf8"), "saved-node-state");
 
+  const dismissResult = manager.dismissTailscaleFunnelGuide();
+  assert.equal(dismissResult.ok, true);
+  assert.equal(manager.tailscaleState.guidanceActive, false);
+  assert.equal(manager.tunnelChild, mockChild, "dismissing the guide must preserve the tunnel process");
+  assert.equal(mockChild.exitCode, null, "dismissing the guide must not stop the Tailscale child");
   recheckTriggered = true;
-  manager.recheckTailscaleFunnel();
+  mockChild.stdout.write(`${JSON.stringify({ event: "cert_ready", fqdn: "custom-box.tailnet.ts.net" })}\n`);
   const origin = await originPromise;
   assert.equal(origin, "https://custom-box.tailnet.ts.net");
   assert.equal(manager.tailscaleState.step, "ready");

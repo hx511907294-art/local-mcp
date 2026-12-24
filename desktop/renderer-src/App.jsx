@@ -11464,7 +11464,7 @@ export default function App() {
                 type="button"
                 aria-label={dCopy.tsFunnelModal.closeBtn}
                 className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                onClick={() => void api.invoke("cancelTailscaleFunnelSetup")}
+                onClick={() => void api.invoke("dismissTailscaleFunnelGuide")}
               >
                 <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
               </button>

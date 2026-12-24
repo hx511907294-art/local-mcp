@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld("mcpDesktop", {
   installTailscaleFunnel: (payload) => ipcRenderer.invoke("mcp-desktop:invoke", "installTailscaleFunnel", payload),
   removeTailscaleFunnel: (payload) => ipcRenderer.invoke("mcp-desktop:invoke", "removeTailscaleFunnel", payload),
   recheckTailscaleFunnel: () => ipcRenderer.invoke("mcp-desktop:invoke", "recheckTailscaleFunnel"),
+  dismissTailscaleFunnelGuide: () => ipcRenderer.invoke("mcp-desktop:invoke", "dismissTailscaleFunnelGuide"),
   cancelTailscaleFunnelSetup: () => ipcRenderer.invoke("mcp-desktop:invoke", "cancelTailscaleFunnelSetup"),
   onState: (callback) => {
     const handler = (_event, state) => callback(state);
