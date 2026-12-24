@@ -450,12 +450,12 @@ with sync_playwright() as p:
                     })
                     page.wait_for_function("async () => (await (await fetch('/__test/calls')).json()).chunkStarts >= 1", timeout=10000)
 
-                # Open funnel filter drawer -> verify online/waiting + direct/relay badges
+                # Open funnel filter drawer -> verify online direct badge and offline row omits relay badge
                 page.click(".mobile-filter-toggle-btn", timeout=5000)
                 page.wait_for_selector("#filter-devices-region", timeout=5000)
                 pop_txt = page.locator("#filter-devices-region").inner_text()
                 assert "Studio-Mac" in pop_txt and "直连" in pop_txt and "在线" in pop_txt, f"Unexpected filter device text: {pop_txt}"
-                assert "Lab-Server" in pop_txt and "中转" in pop_txt and "等待重连" in pop_txt, f"Unexpected offline row: {pop_txt}"
+                assert "Lab-Server" in pop_txt and "等待重连" in pop_txt and "只读" in pop_txt and "中转" not in pop_txt, f"Unexpected offline row: {pop_txt}"
                 check_page_gate(page, f"{lang_code}-{label}-filter-open")
 
                 # Filter to remote Studio-Mac -> active filter count badge shows 1
