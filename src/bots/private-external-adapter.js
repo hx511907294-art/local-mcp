@@ -49,15 +49,23 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
   function referenceEnrollmentResult(bot, enrollment, signal) {
     const base = origin();
     const registrationUrl = `${base}/api/external-bots/enroll`;
+    const checkUrl = `${base}/bot/check`;
     const guide = [
       "This one-time enrollment token expires in 15 minutes and can be used once. Keep it private.",
       "No host master secret-key is included. Complete these steps to register as this external bot:",
       `1. POST ${registrationUrl} with Content-Type: application/json and body:`,
       JSON.stringify({ botId: bot.botId, enrollToken: enrollment.token }),
-      `2. Read callbackToken (your exclusive bot Bearer token) and mcpUrl (${mcpUrl()}) from the response. Do not auto-recreate this bot if the response is lost; ask the owner to reset pairing.`,
+      `2. Read callbackToken (your one-time exclusive bot Bearer key for botId ${bot.botId}) and mcpUrl (${mcpUrl()}) from the response. Save callbackToken privately in your VM and never log or echo it. Do not auto-recreate this bot if the response is lost; ask the owner to reset pairing.`,
       "3. Connect to mcpUrl with Authorization: Bearer <callbackToken>. On a wake, call bot_inbox_claim with deliveryId or without it for the next task; use a unique claimId and reuse it to retry. Call bot_heartbeat with deliveryId when starting, then call bot_reply. Send periodic heartbeats while online.",
       "Webhook wakes keep Authorization: Bearer <bearer>. When the enrollment response includes signingSecret, also verify X-LocalMCP-Signature-256 as t=<unix>,v1=<hex HMAC-SHA256 of `${t}.${rawBody}`>.",
-      ...(signal ? [`4. Poll ${base}/api/external-bots/signal/${signal} for the pending count.`] : []),
+      ...(signal ? [
+        `4. Lightweight signal_poll setup: poll GET ${checkUrl} with Authorization: Bearer <callbackToken> (read-only; returns { ok, hasNew, count, nextPollMs, cursor } with no message bodies; sleep nextPollMs between requests, 5000ms when active backing off to 30000-60000ms when idle).`,
+        `   Legacy count URL: Poll ${base}/api/external-bots/signal/${signal} for the pending count.`,
+        "   In your VM, run a lightweight detached background poller/hook script that calls GET /bot/check, sleeps nextPollMs, and wakes your agent ONLY when hasNew is true to claim the task via bot_inbox_claim.",
+        "   Optional rebuild recovery: if your VM sleeps or rebuilds, pair this poller with a startup hook or an optional email fallback (such as Muse Mail) to wake your agent and revive the poller.",
+      ] : [
+        `4. Optional check endpoint: GET ${checkUrl} with Authorization: Bearer <callbackToken> returns { ok, hasNew, count, nextPollMs, cursor } without message bodies.`,
+      ]),
     ].join("\n");
     return { ok: true, bot, guide, expiresAt: enrollment.expiresAt };
   }
@@ -234,6 +242,15 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
   function signalCount(token) {
     if (config?.state?.allowAgents === false) throw new Error("Agent capability is disabled");
     return authority.countSignal(token, currentMember);
+  }
+  function checkInbox(token) {
+    if (config?.state?.allowAgents === false) return { status: 403 };
+    const bot = typeof authority.resolveBotToken === "function" ? authority.resolveBotToken(token) : null;
+    if (!bot) return { status: 401 };
+    if (!Array.isArray(bot.scopes) || !bot.scopes.includes("bot_inbox_claim")) return { status: 403 };
+    const summary = authority.checkInboxByHash(bot.botId, bot.credentialHash, currentMember);
+    if (!summary) return { status: 401 };
+    return { status: 200, botId: bot.botId, ...summary };
   }
   async function performInboxWake({ botId, roomId, memberId, deliveryId, content, displayContent = undefined }) {
     const reservation = authority.queueInbox({ botId, roomId, memberId, deliveryId, content, displayContent });
@@ -434,5 +451,5 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
   function close() { closed = true; clearInterval(retryTimer); clearInterval(inboxRetryTimer); for (const id of inFlight.keys()) cancel(id); }
   const guard = (fn) => (...args) => { if (closed) throw new Error("Private bot adapter is closed"); return fn(...args); };
   const legacyGuard = (fn) => guard((...args) => { if (!enableLegacy) throw new Error("Legacy external delivery is disabled"); return fn(...args); });
-  return { isAuthorityReady: () => !closed, capabilities: guard(capabilities), signalCount: guard(signalCount), createEnrollment: legacyGuard(createEnrollment), createReferenceEnrollment: guard(createReferenceEnrollment), reset: legacyGuard(reset), resetReference: guard(resetReference), challenge: legacyGuard(challenge), enroll: guard(enroll), revoke: guard(revoke), getBot: guard(getBot), status: guard(status), listBots: guard(listBots), contactTransports: guard(contactTransports), latestInboxStates: guard(latestInboxStates), listBotsWithInbox: guard(listBotsWithInbox), setMember: guard(setMember), ensureDirectMember: guard(ensureDirectMember), wakeInbox: guard(wakeInbox), recoverInboxWakes: guard(recoverInboxWakes), reapExpiredInbox: guard((opts) => authority.reapExpiredInbox?.(opts) || []), inboxStatus: guard((botId, deliveryId) => authority.inboxStatus(botId, deliveryId)), findInboxDelivery: guard(findInboxDelivery), listDirectInbox: guard(listDirectInbox), authenticatesEnrollment: guard(authenticatesEnrollment), authenticatesEvent: legacyGuard(authenticatesEvent), getRatePolicy: legacyGuard(getRatePolicy), setRatePolicy: legacyGuard(setRatePolicy), deliver: legacyGuard(deliver), acceptEvent: legacyGuard(acceptEvent), reconcileEvents: legacyGuard(reconcileEvents), close };
+  return { isAuthorityReady: () => !closed, capabilities: guard(capabilities), signalCount: guard(signalCount), checkInbox: guard(checkInbox), createEnrollment: legacyGuard(createEnrollment), createReferenceEnrollment: guard(createReferenceEnrollment), reset: legacyGuard(reset), resetReference: guard(resetReference), challenge: legacyGuard(challenge), enroll: guard(enroll), revoke: guard(revoke), getBot: guard(getBot), status: guard(status), listBots: guard(listBots), contactTransports: guard(contactTransports), latestInboxStates: guard(latestInboxStates), listBotsWithInbox: guard(listBotsWithInbox), setMember: guard(setMember), ensureDirectMember: guard(ensureDirectMember), wakeInbox: guard(wakeInbox), recoverInboxWakes: guard(recoverInboxWakes), reapExpiredInbox: guard((opts) => authority.reapExpiredInbox?.(opts) || []), inboxStatus: guard((botId, deliveryId) => authority.inboxStatus(botId, deliveryId)), findInboxDelivery: guard(findInboxDelivery), listDirectInbox: guard(listDirectInbox), authenticatesEnrollment: guard(authenticatesEnrollment), authenticatesEvent: legacyGuard(authenticatesEvent), getRatePolicy: legacyGuard(getRatePolicy), setRatePolicy: legacyGuard(setRatePolicy), deliver: legacyGuard(deliver), acceptEvent: legacyGuard(acceptEvent), reconcileEvents: legacyGuard(reconcileEvents), close };
 }

@@ -805,6 +805,41 @@ export function createExternalBotAuthority(
         .filter((item) => !evaluateInboxExpiry(item, t) && inboxAuthority(item) && roomMemberExists({ botId: row.bot_id, roomId: item.room_id, memberId: item.member_id }, isCurrentMember)).length;
     });
   }
+  function checkInboxByHash(botId, credentialHash, isCurrentMember = null) {
+    if (!validBotId(botId) || typeof credentialHash !== "string" || !/^[a-f0-9]{64}$/.test(credentialHash)) {
+      verify();
+      return null;
+    }
+    return readTransaction(() => {
+      const authRow = db.prepare("SELECT i.enabled,i.profile_json,b.state,b.callback_hash FROM ext_bot_identity i JOIN ext_bot_binding b ON b.bot_id=i.bot_id WHERE i.bot_id=?").get(botId);
+      let profile;
+      try { profile = JSON.parse(authRow?.profile_json || "{}"); } catch { profile = null; }
+      if (!authRow?.enabled || profile?.type !== "external_bot" || authRow.state !== "active" || !sameDigest(authRow.callback_hash, credentialHash)) {
+        return null;
+      }
+      const t = now();
+      const rows = db.prepare(
+        "SELECT bot_id,delivery_id,room_id,member_id,state,identity_revision,member_revision,callback_hash,wake_attempts,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND state IN ('queued','waking') ORDER BY updated_at DESC, delivery_id DESC"
+      ).all(botId);
+      const pending = rows.filter((item) => !evaluateInboxExpiry(item, t) && inboxAuthority(item) && roomMemberExists({ botId, roomId: item.room_id, memberId: item.member_id }, isCurrentMember));
+      const count = pending.length;
+      const hasNew = count > 0;
+      const lastRow = db.prepare("SELECT MAX(updated_at) AS last_activity_at FROM ext_bot_inbox WHERE bot_id=?").get(botId);
+      const lastActivityAt = Number(lastRow?.last_activity_at || 0);
+      const idleMs = lastActivityAt > 0 ? Math.max(0, t - lastActivityAt) : Infinity;
+      let nextPollMs = 60_000;
+      if (hasNew || idleMs <= 2 * 60_000) {
+        nextPollMs = 5_000;
+      } else if (idleMs <= 5 * 60_000) {
+        nextPollMs = 15_000;
+      } else if (idleMs <= 15 * 60_000) {
+        nextPollMs = 30_000;
+      }
+      const cursorSource = pending.map((item) => `${item.delivery_id}@${item.updated_at}`).join(",");
+      const cursor = digest(`${botId}:${lastActivityAt}:${count}:${cursorSource}`).slice(0, 16);
+      return { hasNew, count, nextPollMs, cursor };
+    });
+  }
   function queueInbox({ botId, deliveryId, roomId, memberId, content, displayContent = undefined }) {
     if (!validBotId(botId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(String(deliveryId || "")) ||
         !/^[a-zA-Z0-9_-]{1,128}$/.test(String(roomId || "")) || !/^[a-zA-Z0-9_-]{1,128}$/.test(String(memberId || "")) ||
@@ -1144,7 +1179,7 @@ export function createExternalBotAuthority(
         visibleContent = stripContext(content);
       }
       const reply = db.prepare("SELECT content_sealed,content_hash,final_state FROM ext_bot_inbox_replies WHERE bot_id=? AND delivery_id=?").get(botId, row.delivery_id);
-      const lastAttempt = db.prepare("SELECT status FROM ext_bot_wake_attempts WHERE bot_id=? AND delivery_id=? ORDER BY id DESC LIMIT 1").get(botId, row.delivery_id);
+      const lastAttempt = db.prepare("SELECT transport,status FROM ext_bot_wake_attempts WHERE bot_id=? AND delivery_id=? ORDER BY id DESC LIMIT 1").get(botId, row.delivery_id);
       let replyContent = "";
       if (reply) {
         replyContent = privateStore.unseal(reply.content_sealed);
@@ -1158,6 +1193,7 @@ export function createExternalBotAuthority(
         updatedAt: row.updated_at,
         ...(Number(row.wake_attempts || 0) > 0 ? { wakeAttempts: Number(row.wake_attempts) } : {}),
         ...(row.failure_reason ? { failureReason: row.failure_reason } : {}),
+        ...(lastAttempt?.transport ? { wakeTransport: lastAttempt.transport } : {}),
         ...(lastAttempt?.status ? { wakeStatus: lastAttempt.status } : {}),
         ...(reply ? { reply: replyContent, replyStatus: reply.final_state } : {}),
       };
@@ -1341,5 +1377,5 @@ export function createExternalBotAuthority(
     if (!previouslyProjected) markProjected(botId, eventId);
     return { projected: true, deduplicated: previouslyProjected };
   }
-  return { verify, bindRoomDb, transaction, onInboxEvent, hasInboxListeners, reapExpiredInbox, inboxPolicy: { maxWakeAttempts: effectiveMaxWakeAttempts, wakeRetryBaseMs: effectiveWakeRetryBaseMs, wakeRetryMaxMs: effectiveWakeRetryMaxMs, unclaimedTtlMs: effectiveUnclaimedTtlMs, claimTimeoutMs: effectiveClaimTimeoutMs, executionTtlMs: effectiveExecutionTtlMs }, createIdentity, setEnabled, publicStatus, listIdentities, latestInboxStates, listIdentitiesWithInbox, setAgentGrant, reserveRequest, reserveCreationFingerprint, findRequest, findOwnerRequestByBot, issueEnrollment, bindEnrollment, bindSimpleEnrollment, canEnroll, enrollmentPhase, authenticate, resolveBotToken, setBotScopes, getBotScopes, isScopeAuthorized, heartbeatBot, startChallenge, completeChallenge, dueChallenges, privateBinding, revoke, setMember, member, ensureDirectMember, ensureSigningSecret, wakeSigningSecret, startHumanChain, reserveDelivery, transitionDelivery, getDelivery, validateWakeSettings, setWakeSettings, wakeSettings, countSignal, queueInbox, beginInboxWake, finishInboxWake, requeueInboxWake, dueInboxWakes, claimInbox, claimInboxHash, advanceInbox, advanceInboxHash, prepareInboxReply, projectInboxReply, finishInboxReply, pendingInboxCount, inboxStatus, findInboxDelivery, listDirectInbox, getRatePolicy, setRatePolicy, recordEvent, eventStatus, pendingEvents, pendingRoutes, claimRoute, routeAuthorityState, finishRoute, eventsForReconcile, projectEvent };
+  return { verify, bindRoomDb, transaction, onInboxEvent, hasInboxListeners, reapExpiredInbox, inboxPolicy: { maxWakeAttempts: effectiveMaxWakeAttempts, wakeRetryBaseMs: effectiveWakeRetryBaseMs, wakeRetryMaxMs: effectiveWakeRetryMaxMs, unclaimedTtlMs: effectiveUnclaimedTtlMs, claimTimeoutMs: effectiveClaimTimeoutMs, executionTtlMs: effectiveExecutionTtlMs }, createIdentity, setEnabled, publicStatus, listIdentities, latestInboxStates, listIdentitiesWithInbox, setAgentGrant, reserveRequest, reserveCreationFingerprint, findRequest, findOwnerRequestByBot, issueEnrollment, bindEnrollment, bindSimpleEnrollment, canEnroll, enrollmentPhase, authenticate, resolveBotToken, setBotScopes, getBotScopes, isScopeAuthorized, heartbeatBot, startChallenge, completeChallenge, dueChallenges, privateBinding, revoke, setMember, member, ensureDirectMember, ensureSigningSecret, wakeSigningSecret, startHumanChain, reserveDelivery, transitionDelivery, getDelivery, validateWakeSettings, setWakeSettings, wakeSettings, countSignal, checkInboxByHash, queueInbox, beginInboxWake, finishInboxWake, requeueInboxWake, dueInboxWakes, claimInbox, claimInboxHash, advanceInbox, advanceInboxHash, prepareInboxReply, projectInboxReply, finishInboxReply, pendingInboxCount, inboxStatus, findInboxDelivery, listDirectInbox, getRatePolicy, setRatePolicy, recordEvent, eventStatus, pendingEvents, pendingRoutes, claimRoute, routeAuthorityState, finishRoute, eventsForReconcile, projectEvent };
 }

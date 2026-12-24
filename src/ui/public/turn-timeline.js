@@ -1100,10 +1100,14 @@ export function resolveRunningPhaseInfo(detail, { UI_COPY, localizeToolMeta, now
       (pendingUserItem?.time ? Date.parse(pendingUserItem.time) : 0) ||
       0;
     const elapsedMs = startedAt > 0 ? Math.max(0, Number(now) - startedAt) : 0;
+    const isWaitingSignalPoll = pendingUserItem?._deliveryNotice === "waiting_signal_poll";
     if (elapsedMs >= EXTERNAL_BOT_LONG_WAIT_MS) {
       const elapsed = formatExternalBotWaitDuration(elapsedMs);
       const isQueuedNotWoken = pendingUserItem?._deliveryNotice === "queued_not_woken";
-      const tpl = isQueuedNotWoken
+      const tpl = isWaitingSignalPoll
+        ? roomsCopy.externalBotWaitingLongPoll ||
+          "Sent, waiting for bot to claim ({elapsed} elapsed, usually seconds to 1 min). Reply will appear automatically"
+        : isQueuedNotWoken
         ? roomsCopy.externalBotWaitingLongQueued ||
           "Message is queued while retrying wake ({elapsed} elapsed). The reply will appear automatically"
         : roomsCopy.externalBotWaitingLong ||
@@ -1118,7 +1122,9 @@ export function resolveRunningPhaseInfo(detail, { UI_COPY, localizeToolMeta, now
     }
     return {
       phase: "external_waiting",
-      label: roomsCopy.externalBotWaitingShort || sessCopy.runningWaiting || "Sent to external Bot, waiting for reply...",
+      label: isWaitingSignalPoll
+        ? roomsCopy.externalBotWaitingPollBadge || "Waiting for bot to claim (usually seconds to 1 min)"
+        : roomsCopy.externalBotWaitingShort || sessCopy.runningWaiting || "Sent to external Bot, waiting for reply...",
       toolName: "",
       toolDisplayName: "",
       toolDescription: "",

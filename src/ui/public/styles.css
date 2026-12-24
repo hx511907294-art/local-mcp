@@ -12308,6 +12308,10 @@ html.dark .toast-item.is-error {
   color: var(--gold);
 }
 
+.turn-optimistic-badge.is-queued-calm {
+  color: var(--muted);
+}
+
 .turn-user.is-optimistic-failed .turn-user-bubble {
   border-color: var(--err);
   background: var(--err-soft);

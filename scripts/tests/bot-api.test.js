@@ -192,6 +192,110 @@ test("external bot creation, wake, signal, claim and reply close through real lo
   }
 });
 
+test("GET /bot/check enforces Bearer auth, leaks no bodies, isolates two bots, and backs off nextPollMs", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "localmcp-bot-check-"));
+  const db = new DatabaseSync(":memory:");
+  let nowMs = 1_000_000;
+  const privateStore = { db, verify() {}, seal: (v) => `sealed:${Buffer.from(v).toString("base64")}`, unseal: (v) => Buffer.from(v.slice(7), "base64").toString() };
+  const authority = createExternalBotAuthority(privateStore, { now: () => nowMs, unclaimedTtlMs: 60 * 60_000, claimTimeoutMs: 60 * 60_000, executionTtlMs: 60 * 60_000 });
+  let router;
+  let api;
+  try {
+    const config = createRuntimeConfig({ cwd: root, env: { HOME: root, USERPROFILE: root, LOCALMCP_RUNTIME_DIR: root, SECRET_KEY: "check-master-secret", ALLOW_AGENTS: "1", LOCALMCP_INSTANCE_ID: "bot-check-test", LOCAL_MCP_DATA_DIR: path.join(root, "bots-data"), SENSITIVE_PATH_GUARD: "0" } });
+    config.state.publicMcpUrl = "https://localmcp.example/mcp";
+    const auth = createAuthService({ config });
+    const audit = createAuditLogger({ auditDir: config.state.auditDir });
+    router = createUiRouter({ config, auth, audit, agentHub: {}, homeDir: root, dbPath: ":memory:", botDataDir: path.join(root, "bots-data"), enableRoomScheduleTimer: false, getExternalAuthority: async () => authority });
+    api = http.createServer((req, res) => { void router.handle(req, res, new URL(req.url, "http://localhost")).catch(() => res.writeHead(500).end()); });
+    await listenIsolated(api);
+    const base = `http://127.0.0.1:${api.address().port}`;
+    const owner = { "x-secret-key": "check-master-secret", "content-type": "application/json" };
+
+    const enrollBot = async (requestId, name) => {
+      const created = await (await fetch(`${base}/api/ui/bots/external/enrollments`, { method: "POST", headers: owner, body: JSON.stringify({ requestId, name, transports: [{ type: "signal_poll" }] }) })).json();
+      const registration = JSON.parse(created.guide.split("\n").find((line) => line.startsWith("{")));
+      const paired = await (await fetch(`${base}/api/external-bots/enroll`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(registration) })).json();
+      return { botId: created.bot.botId, token: paired.callbackToken, guide: created.guide };
+    };
+    const botA = await enrollBot("check-a", "Bot A");
+    const botB = await enrollBot("check-b", "Bot B");
+    assert.match(botA.guide, /GET https:\/\/localmcp\.example\/bot\/check/);
+
+    // Missing, master-secret, and wrong Bearer keys fail closed with 401
+    assert.equal((await fetch(`${base}/bot/check`)).status, 401);
+    assert.equal((await fetch(`${base}/bot/check`, { headers: { authorization: "Bearer check-master-secret" } })).status, 401);
+    assert.equal((await fetch(`${base}/bot/check`, { headers: { authorization: `Bearer lmb_${"z".repeat(43)}` } })).status, 401);
+    assert.equal((await fetch(`${base}/bot/check`, { method: "POST", headers: { authorization: `Bearer ${botA.token}` } })).status, 405);
+    assert.equal((await fetch(`${base}/bot/check`, { headers: { authorization: `Bearer ${botA.token}`, origin: "https://evil.example" } })).status, 403);
+
+    // Initially idle -> 60000ms backoff and strictly 5 keys
+    const idleRes = await fetch(`${base}/bot/check`, { headers: { authorization: `Bearer ${botA.token}` } });
+    assert.equal(idleRes.status, 200);
+    assert.equal(idleRes.headers.get("cache-control"), "no-store");
+    const idleJson = await idleRes.json();
+    assert.deepEqual(Object.keys(idleJson).sort(), ["count", "cursor", "hasNew", "nextPollMs", "ok"]);
+    assert.equal(idleJson.ok, true);
+    assert.equal(idleJson.hasNew, false);
+    assert.equal(idleJson.count, 0);
+    assert.equal(idleJson.nextPollMs, 60000);
+    assert.equal(typeof idleJson.cursor, "string");
+    assert.ok(idleJson.cursor.length > 0);
+
+    // Send secret message to Bot A only
+    const secretBody = "TOP_SECRET_MESSAGE_BODY_A_991";
+    const sendRes = await fetch(`${base}/api/ui/bots/${botA.botId}/messages`, { method: "POST", headers: owner, body: JSON.stringify({ content: secretBody, deliveryId: "chk_1" }) });
+    assert.equal(sendRes.status, 200);
+
+    // Bot A sees hasNew:true, count:1, nextPollMs:5000, changed cursor, zero body leak
+    const activeResA = await fetch(`${base}/bot/check`, { headers: { authorization: `Bearer ${botA.token}` } });
+    assert.equal(activeResA.status, 200);
+    const activeTextA = await activeResA.text();
+    assert.equal(activeTextA.includes(secretBody), false);
+    assert.equal(activeTextA.includes("chk_1"), false);
+    assert.equal(activeTextA.includes(botB.botId), false);
+    const activeJsonA = JSON.parse(activeTextA);
+    assert.deepEqual(Object.keys(activeJsonA).sort(), ["count", "cursor", "hasNew", "nextPollMs", "ok"]);
+    assert.equal(activeJsonA.hasNew, true);
+    assert.equal(activeJsonA.count, 1);
+    assert.equal(activeJsonA.nextPollMs, 5000);
+    assert.notEqual(activeJsonA.cursor, idleJson.cursor);
+
+    // Bot B stays strictly isolated
+    const checkB = await (await fetch(`${base}/bot/check`, { headers: { authorization: `Bearer ${botB.token}` } })).json();
+    assert.equal(checkB.hasNew, false);
+    assert.equal(checkB.count, 0);
+    assert.equal(checkB.nextPollMs, 60000);
+
+    // Claiming clears unread count but keeps 5000ms while activity is within 2 min
+    const claimA = authority.claimInbox(botA.botId, botA.token, "chk_1");
+    assert.equal(claimA?.deliveryId, "chk_1");
+    const recentJson = await (await fetch(`${base}/bot/check`, { headers: { authorization: `Bearer ${botA.token}` } })).json();
+    assert.equal(recentJson.hasNew, false);
+    assert.equal(recentJson.count, 0);
+    assert.equal(recentJson.nextPollMs, 5000);
+
+    // Progressive backoff when idle: 3m -> 15000ms, 10m -> 30000ms, 20m -> 60000ms
+    nowMs += 3 * 60_000;
+    assert.equal((await (await fetch(`${base}/bot/check`, { headers: { authorization: `Bearer ${botA.token}` } })).json()).nextPollMs, 15000);
+    nowMs += 7 * 60_000;
+    assert.equal((await (await fetch(`${base}/bot/check`, { headers: { authorization: `Bearer ${botA.token}` } })).json()).nextPollMs, 30000);
+    nowMs += 10 * 60_000;
+    assert.equal((await (await fetch(`${base}/bot/check`, { headers: { authorization: `Bearer ${botA.token}` } })).json()).nextPollMs, 60000);
+
+    // Scope removal -> 403; revocation -> 401
+    authority.setBotScopes(botA.botId, ["bot_heartbeat"]);
+    assert.equal((await fetch(`${base}/bot/check`, { headers: { authorization: `Bearer ${botA.token}` } })).status, 403);
+    authority.setBotScopes(botA.botId, ["bot_inbox_claim", "bot_reply", "bot_heartbeat"]);
+    await fetch(`${base}/api/ui/bots/${botA.botId}/external/revoke`, { method: "POST", headers: owner });
+    assert.equal((await fetch(`${base}/bot/check`, { headers: { authorization: `Bearer ${botA.token}` } })).status, 401);
+  } finally {
+    if (api) await new Promise((resolve) => api.close(resolve));
+    router?.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("bot routes validate owner, inject context, forward settings, and deduplicate", async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "localmcp-bot-api-"));
   let store;

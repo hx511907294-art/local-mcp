@@ -258,6 +258,11 @@ test("copied enrollment guide enables single-use self-registration without maste
     assert.equal(created.guide.includes("callbackToken"), true);
     assert.equal(created.guide.includes("claimId"), true);
     assert.equal(created.guide.includes("reset pairing"), true);
+    assert.equal(created.guide.includes("GET https://localmcp.example/bot/check"), true);
+    assert.equal(created.guide.includes("signal_poll"), true);
+    assert.equal(created.guide.includes("nextPollMs"), true);
+    assert.equal(created.guide.includes("hasNew"), true);
+    assert.equal(created.guide.includes("Muse Mail"), true);
     const jsonLine = created.guide.split("\n").find((line) => line.startsWith("{"));
     assert.ok(jsonLine, "guide should include JSON enrollment body");
     const enrollPayload = JSON.parse(jsonLine);
