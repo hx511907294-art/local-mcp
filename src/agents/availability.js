@@ -374,10 +374,27 @@ export function findExecutableViaEverything(
 export function resolveExecutableWithOrigin(
   baseNames,
   extraCandidates = [],
-  { env = process.env, home = os.homedir(), platform = PLATFORM, allowEverything = false, execSyncFn, engine = "" } = {}
+  {
+    env = process.env,
+    home = os.homedir(),
+    platform = PLATFORM,
+    allowEverything = false,
+    execSyncFn,
+    engine = "",
+    preferExtraCandidates = false,
+  } = {}
 ) {
   const onPath = findExecutableOnPath(baseNames, { env, platform });
-  if (onPath) return { path: onPath, onPath: true, source: "path" };
+  if (onPath) {
+    if (preferExtraCandidates && platform === "win32" && /\.(cmd|bat)$/i.test(onPath)) {
+      for (const cand of extraCandidates) {
+        if (cand && /\.exe$/i.test(cand) && existsSync(cand)) {
+          return { path: cand, onPath: true, source: "known_dir" };
+        }
+      }
+    }
+    return { path: onPath, onPath: true, source: "path" };
+  }
 
   for (const cand of extraCandidates) {
     if (cand && existsSync(cand)) return { path: cand, onPath: false, source: "known_dir" };
