@@ -48,6 +48,7 @@ export function DeviceDetailModal({
   const [savingMeta, setSavingMeta] = useState(false);
   const [probing, setProbing] = useState(false);
   const [busyAction, setBusyAction] = useState("");
+  const [confirmOwnerAccess, setConfirmOwnerAccess] = useState(false);
 
   useEffect(() => {
     if (!open || !device) return;
@@ -58,6 +59,7 @@ export function DeviceDetailModal({
       )
     );
     setNoteDraft(String(device?.contactProfile?.note || device?.note || "").trim());
+    setConfirmOwnerAccess(false);
   }, [open, devId, device?.alias, device?.displayName, device?.hostname, device?.contactProfile?.note, device?.note]);
 
   useEffect(() => {
@@ -199,15 +201,14 @@ export function DeviceDetailModal({
     }
   };
 
-  const handleToggleOwnerAccess = async () => {
+  const handleToggleOwnerAccess = async (confirmed = false) => {
     if (isSelf || busyAction) return;
     const nextEnabled = !Boolean(device.ownerAccess);
-    if (nextEnabled) {
-      const ok = window.confirm(
-        copy.ownerConfirmText || "Allow this device to copy this host access key?"
-      );
-      if (!ok) return;
+    if (nextEnabled && !confirmed) {
+      setConfirmOwnerAccess(true);
+      return;
     }
+    setConfirmOwnerAccess(false);
     setBusyAction("ownerAccess");
     try {
       const res = await onUpdatePeer?.(devId, { ownerAccess: nextEnabled });
@@ -457,25 +458,58 @@ export function DeviceDetailModal({
                   </div>
                 </div>
                 {canManageTrust && (
-                  <button
-                    type="button"
-                    data-device-detail-owner-access="true"
-                    disabled={Boolean(busyAction)}
-                    onClick={() => void handleToggleOwnerAccess()}
-                    className="flex h-11 w-full cursor-pointer items-center justify-between gap-3 px-3.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-muted/50 disabled:opacity-50"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Shield size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="text-muted-foreground" />
-                      <span>
-                        {device.ownerAccess
-                          ? copy.ownerRevokeBtn || "Revoke key access"
-                          : copy.ownerAllowBtn || "Allow key access"}
+                  <>
+                    <button
+                      type="button"
+                      data-device-detail-owner-access="true"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => void handleToggleOwnerAccess(false)}
+                      className="flex h-11 w-full cursor-pointer items-center justify-between gap-3 px-3.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-muted/50 disabled:opacity-50"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Shield size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className="text-muted-foreground" />
+                        <span>
+                          {device.ownerAccess
+                            ? copy.ownerRevokeBtn || "Revoke key access"
+                            : copy.ownerAllowBtn || "Allow key access"}
+                        </span>
                       </span>
-                    </span>
-                    <span className="font-mono text-[13px] text-muted-foreground">
-                      {device.ownerAccess ? "ON" : "OFF"}
-                    </span>
-                  </button>
+                      <span className="font-mono text-[13px] text-muted-foreground">
+                        {device.ownerAccess ? "ON" : "OFF"}
+                      </span>
+                    </button>
+                    {confirmOwnerAccess && !device.ownerAccess && (
+                      <div
+                        data-device-detail-owner-confirm="true"
+                        className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border bg-muted/40 px-3.5 py-2.5"
+                      >
+                        <span className="min-w-0 flex-1 text-[13px] text-foreground">
+                          {copy.ownerConfirmText || "Allow this device to copy this host access key?"}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => setConfirmOwnerAccess(false)}
+                            className="h-8 rounded-[2px] px-2.5 text-[13px]"
+                          >
+                            {copy.cancelBtn || "Cancel"}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => void handleToggleOwnerAccess(true)}
+                            className="hg-accent-btn h-8 rounded-[2px] border border-foreground/15 px-3 text-[13px] font-semibold"
+                          >
+                            {copy.allowBtn || "Allow"}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
                 <button
                   type="button"

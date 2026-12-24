@@ -42,6 +42,8 @@ test("2. Desktop and Mobile/Web render unified Device Detail view on device clic
   assert.match(detailModal, /data-device-detail-copy-key="true"/);
   assert.match(detailModal, /data-device-detail-perm=\{val\}/);
   assert.match(detailModal, /data-device-detail-owner-access="true"/);
+  assert.match(detailModal, /data-device-detail-owner-confirm="true"/);
+  assert.doesNotMatch(detailModal, /\bwindow\.(?:confirm|alert|prompt)\b/);
   assert.match(detailModal, /data-device-detail-remove="true"/);
 
   const mobileTabs = readRepo("src/ui/public/mobile-tabs-module.js");
