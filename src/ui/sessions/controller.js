@@ -54,6 +54,7 @@ import { readDoubaoAcpChoices, readDoubaoDbStorageAcpMeta } from "./doubao.js";
 import { createSnapshotStore } from "./snapshot-store.js";
 import { createTurnIndexer } from "./turn-indexer.js";
 import { discoverOpenCodeLocations } from "../../agents/embedded-runtimes.js";
+import { getCachedAntigravityLiveModel, refreshAntigravityLiveModel } from "./antigravity.js";
 import { createAntigravityUsageObserver } from "./antigravity-usage-observer.js";
 import { createClaudeUsageObserver } from "./claude-usage-observer.js";
 import { createCodexUsageObserver } from "./codex-usage-observer.js";
@@ -570,13 +571,15 @@ export function createSessionController({
     return isDesktopOnlyAntigravityForAcp(prevSess);
   }
 
-  function buildAntigravityLiveEntry(res, fetchedAt = Date.now()) {
+  function buildAntigravityLiveEntry(res, fetchedAt = Date.now(), liveModel = null) {
     const waiting = Boolean(res?.waiting);
     const running = !waiting && Boolean(res?.running);
     const idle = !waiting && !running && (Boolean(res?.idle) || /IDLE|COMPLETED|DONE/i.test(String(res?.runStatus || "")));
     const permId = res?.pendingPermission?.requestId || "";
     const qId = res?.pendingQuestion?.requestId || res?.pendingQuestion?.stepId || "";
-    const sig = `${waiting ? 1 : 0}:${running ? 1 : 0}:${idle ? 1 : 0}:${permId}:${qId}`;
+    const model = String(liveModel?.model || "").trim();
+    const modelLabel = String(liveModel?.modelLabel || "").trim();
+    const sig = `${waiting ? 1 : 0}:${running ? 1 : 0}:${idle ? 1 : 0}:${permId}:${qId}:${model}`;
     return {
       fetchedAt,
       seq: ++antigravityLiveSeq,
@@ -588,6 +591,8 @@ export function createSessionController({
       stepIndex: Number.isInteger(res?.stepIndex) ? res.stepIndex : -1,
       pendingPermission: res?.pendingPermission || null,
       pendingQuestion: res?.pendingQuestion || null,
+      ...(model ? { model } : {}),
+      ...(modelLabel ? { modelLabel } : {}),
       sig,
     };
   }
@@ -674,10 +679,25 @@ export function createSessionController({
     }
     if (session.engine !== "antigravity") return session;
     const live = resolveAntigravityLiveRecord(session.sessionId);
-    if (!live || isAcpBackedAntigravity(session)) return session;
+    if (isAcpBackedAntigravity(session)) return session;
+    const cachedModel = getCachedAntigravityLiveModel(session.sessionId);
+    const liveModel = String(live?.model || cachedModel?.model || "").trim();
+    const liveModelLabel = String(live?.modelLabel || cachedModel?.modelLabel || "").trim();
+    const withLiveUsage = (obj) => {
+      if (!liveModel) return obj;
+      return {
+        ...obj,
+        usage: {
+          ...(obj.usage || {}),
+          model: liveModel,
+          ...(liveModelLabel ? { modelLabel: liveModelLabel } : {}),
+        },
+      };
+    };
+    if (!live) return withLiveUsage(session);
     const baseVersion = session.version ? `${session.version}|ag:${live.sig}` : undefined;
     if (live.waiting) {
-      return {
+      return withLiveUsage({
         ...session,
         status: "waiting",
         canStop: true,
@@ -685,12 +705,12 @@ export function createSessionController({
         pendingPermission: live.pendingPermission || (live.pendingQuestion ? null : session.pendingPermission || null),
         pendingQuestion: live.pendingQuestion || session.pendingQuestion || null,
         ...(baseVersion ? { version: baseVersion } : {}),
-      };
+      });
     }
     const clearedPerm = session.pendingPermission?.engine === "antigravity" ? null : session.pendingPermission ?? null;
     const clearedQuestion = session.pendingQuestion?.engine === "antigravity" ? null : session.pendingQuestion ?? null;
     if (live.running) {
-      return {
+      return withLiveUsage({
         ...session,
         status: "running",
         canStop: true,
@@ -698,12 +718,12 @@ export function createSessionController({
         pendingPermission: null,
         pendingQuestion: null,
         ...(baseVersion ? { version: baseVersion } : {}),
-      };
+      });
     }
     if (live.idle && (session.status === "running" || session.status === "waiting")) {
       const sessionFreshMs = Number(session.sourceMtimeMs || session.mtimeMs || 0);
       if (live.fetchedAt >= sessionFreshMs - 1500) {
-        return {
+        return withLiveUsage({
           ...session,
           status: "ready",
           canStop: false,
@@ -711,15 +731,15 @@ export function createSessionController({
           pendingPermission: null,
           pendingQuestion: null,
           ...(baseVersion ? { version: baseVersion } : {}),
-        };
+        });
       }
     }
-    return {
+    return withLiveUsage({
       ...session,
       pendingPermission: session.status === "waiting" ? clearedPerm : null,
       pendingQuestion: session.status === "waiting" ? clearedQuestion : null,
       ...(baseVersion ? { version: baseVersion } : {}),
-    };
+    });
   }
 
   function applyLiveStatusesToMap(byKey) {
@@ -736,7 +756,8 @@ export function createSessionController({
         Boolean(next.pendingPermission) !== Boolean(session.pendingPermission) ||
         String(next.pendingQuestion?.requestId || next.pendingQuestion?.stepId || "") !==
           String(session.pendingQuestion?.requestId || session.pendingQuestion?.stepId || "") ||
-        String(next.pendingPermission?.requestId || "") !== String(session.pendingPermission?.requestId || "");
+        String(next.pendingPermission?.requestId || "") !== String(session.pendingPermission?.requestId || "") ||
+        String(next.usage?.model || "") !== String(session.usage?.model || "");
       if (changed) {
         byKey.set(id, next);
         touched.push(next);
@@ -820,10 +841,12 @@ export function createSessionController({
       return antigravityLiveInflight.get(sid);
     }
 
-    const promise = Promise.resolve()
-      .then(() => provider.getLiveInteraction(sid))
-      .then((res) => {
-        const next = buildAntigravityLiveEntry(res, Date.now());
+    const promise = Promise.all([
+      Promise.resolve().then(() => provider.getLiveInteraction(sid)),
+      refreshAntigravityLiveModel(homeDir, sid, { force }).catch(() => null),
+    ])
+      .then(([res, liveModel]) => {
+        const next = buildAntigravityLiveEntry(res, Date.now(), liveModel);
         const prevSig = existing?.sig || "";
         antigravityLiveCache.set(sid, next);
         if (antigravityLiveCache.size > 64) {

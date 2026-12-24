@@ -1,6 +1,12 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
+import {
+  ANTIGRAVITY_PLACEHOLDER_MODEL_MAP,
+  fetchAgyHubModelConfigsCached,
+  getCachedAgyModelsForHome,
+  resolveAntigravityModelAndEffort,
+} from "../../agents/model-catalog.js";
 import { readAntigravityNativeMetaMap, readAntigravityWorkspaceMap } from "../../agents/projects.js";
 import {
   BACKGROUND_TASK_STALE_TIMEOUT_MS,
@@ -261,6 +267,298 @@ function collectAntigravityOutboundHints(entryTools, target) {
   }
 }
 
+const LIVE_HUB_MODEL_CACHE_TTL_MS = 15_000;
+const LIVE_HUB_MODEL_CACHE_MAX_SIZE = 128;
+const LIVE_HUB_SUMMARIES_TTL_MS = 5_000;
+const LIVE_HUB_MODEL_CACHE = new Map();
+const LIVE_HUB_MODEL_INFLIGHT = new Map();
+let liveHubSummariesCache = { hubKey: "", fetchedAt: 0, summaries: null };
+
+function normalizeLiveModelInfo(info) {
+  if (!info || typeof info !== "object") return null;
+  const model = String(info.model || "").trim();
+  if (!model) return null;
+  return {
+    model,
+    modelLabel: String(info.modelLabel || model).trim(),
+    modelEnum: String(info.modelEnum || "").trim(),
+    rawPlanModel: String(info.rawPlanModel || "").trim(),
+    planExecute: Boolean(info.planExecute),
+  };
+}
+
+export function resolveAntigravityLiveModelInfo(
+  rawPlanModel,
+  { planExecute = false, executionModel = "", hubConfigs = null, agyModels = [] } = {}
+) {
+  const raw = String(rawPlanModel || "").trim();
+  if (!raw) return null;
+  const isPlanExecute = Boolean(planExecute || String(executionModel || "").trim());
+  let resolved = resolveAntigravityModelAndEffort({
+    model: raw,
+    hubConfigs,
+    agyModels,
+    allowDefaultFallback: false,
+  });
+  let effectiveEnum = String(resolved?.enumModel || "").trim().toUpperCase();
+  const slugLow = String(resolved?.slugModel || "").trim().toLowerCase();
+  const alreadyOrchestrator =
+    /orchestrator/i.test(slugLow) ||
+    effectiveEnum === "MODEL_PLACEHOLDER_M537" ||
+    effectiveEnum === "MODEL_PLACEHOLDER_M667" ||
+    effectiveEnum === "MODEL_PLACEHOLDER_M681";
+  if (isPlanExecute && !alreadyOrchestrator) {
+    let promotedEnum = "";
+    if (
+      /^gemini-(?:4-)?carbon\b/i.test(slugLow) ||
+      effectiveEnum === "MODEL_PLACEHOLDER_M427" ||
+      effectiveEnum === "MODEL_PLACEHOLDER_M437" ||
+      effectiveEnum === "MODEL_PLACEHOLDER_M438"
+    ) {
+      promotedEnum = "MODEL_PLACEHOLDER_M667";
+    } else if (
+      /^gemini-(?:4-)?neon\b/i.test(slugLow) ||
+      effectiveEnum === "MODEL_PLACEHOLDER_M532" ||
+      effectiveEnum === "MODEL_PLACEHOLDER_M533" ||
+      effectiveEnum === "MODEL_PLACEHOLDER_M534" ||
+      effectiveEnum === "MODEL_PLACEHOLDER_M535"
+    ) {
+      promotedEnum = "MODEL_PLACEHOLDER_M537";
+    } else if (/\bargon\b/i.test(slugLow)) {
+      promotedEnum = "MODEL_PLACEHOLDER_M681";
+    }
+    if (promotedEnum) {
+      resolved = resolveAntigravityModelAndEffort({
+        model: promotedEnum,
+        hubConfigs,
+        agyModels,
+        allowDefaultFallback: false,
+      });
+      effectiveEnum = promotedEnum;
+    }
+  }
+  const staticEntry = effectiveEnum ? ANTIGRAVITY_PLACEHOLDER_MODEL_MAP[effectiveEnum] : null;
+  const slugModel = String(resolved?.slugModel || staticEntry?.id || "").trim();
+  const label = String(resolved?.label || staticEntry?.label || slugModel || effectiveEnum || raw).trim();
+  const model = slugModel || label || effectiveEnum || raw;
+  return {
+    model,
+    modelLabel: label || model,
+    modelEnum: effectiveEnum,
+    rawPlanModel: raw,
+    planExecute: isPlanExecute,
+  };
+}
+
+function extractModelFromUserInputStep(step, opts) {
+  const ui = step?.userInput;
+  if (!ui || typeof ui !== "object") return null;
+  const plannerCfg =
+    ui?.userConfig?.plannerConfig ||
+    ui?.cascadeConfig?.plannerConfig ||
+    step?.metadata?.cascadeConfig?.plannerConfig ||
+    null;
+  const planModel = String(
+    plannerCfg?.planModel ||
+      ui?.requestedModel ||
+      ui?.lastUserConfig?.plannerConfig?.planModel ||
+      ""
+  ).trim();
+  if (!planModel) return null;
+  const executionModel = String(plannerCfg?.planExecuteConfig?.executionModel || "").trim();
+  const planExecute = Boolean(
+    ui?.userAgentSpec?.builtinAgent?.defaultAgent?.planExecute || executionModel
+  );
+  return resolveAntigravityLiveModelInfo(planModel, {
+    ...opts,
+    planExecute,
+    executionModel,
+  });
+}
+
+export function extractAntigravityLiveModel(payload, { hubConfigs = null, agyModels = [] } = {}) {
+  if (!payload || typeof payload !== "object") return null;
+  const opts = { hubConfigs, agyModels };
+  if (payload.userInput && typeof payload.userInput === "object") {
+    return extractModelFromUserInputStep(payload, opts);
+  }
+  const steps = Array.isArray(payload.steps)
+    ? payload.steps
+    : Array.isArray(payload?.trajectory?.steps)
+    ? payload.trajectory.steps
+    : null;
+  if (steps && steps.length > 0) {
+    for (let i = steps.length - 1; i >= 0; i--) {
+      const st = steps[i];
+      if (!st || typeof st !== "object") continue;
+      if (st.userInput || st.type === "CORTEX_STEP_TYPE_USER_INPUT") {
+        const hit = extractModelFromUserInputStep(st, opts);
+        if (hit) return hit;
+      }
+    }
+  }
+  const convMeta = payload?.response?.conversationMetadata || payload?.conversationMetadata || payload;
+  const staticCfg = convMeta?.metadata?.staticConfig || convMeta?.staticConfig || {};
+  const metaPlannerCfg =
+    staticCfg?.cascadeConfig?.plannerConfig ||
+    convMeta?.metadata?.cascadeConfig?.plannerConfig ||
+    convMeta?.cascadeConfig?.plannerConfig ||
+    null;
+  const candidates = [
+    metaPlannerCfg?.planModel,
+    staticCfg?.builtinAgent?.model,
+  ];
+  for (const val of candidates) {
+    const clean = String(val || "").trim();
+    if (!clean) continue;
+    const executionModel = String(metaPlannerCfg?.planExecuteConfig?.executionModel || "").trim();
+    const planExecute = Boolean(
+      staticCfg?.builtinAgent?.defaultAgent?.planExecute || executionModel
+    );
+    return resolveAntigravityLiveModelInfo(clean, {
+      ...opts,
+      planExecute,
+      executionModel,
+    });
+  }
+  return null;
+}
+
+export function getCachedAntigravityLiveModel(sessionId, { maxAgeMs = 60_000 } = {}) {
+  const sid = String(sessionId || "").trim();
+  if (!sid) return null;
+  const hit = LIVE_HUB_MODEL_CACHE.get(sid);
+  if (!hit) return null;
+  if (maxAgeMs >= 0 && Date.now() - hit.fetchedAt > maxAgeMs) return null;
+  return hit;
+}
+
+export function setCachedAntigravityLiveModel(sessionId, info, fetchedAt = Date.now()) {
+  const sid = String(sessionId || "").trim();
+  if (!sid) return;
+  const normalized = normalizeLiveModelInfo(info);
+  if (!normalized) {
+    LIVE_HUB_MODEL_CACHE.delete(sid);
+    return;
+  }
+  LIVE_HUB_MODEL_CACHE.set(sid, { ...normalized, fetchedAt });
+  if (LIVE_HUB_MODEL_CACHE.size > LIVE_HUB_MODEL_CACHE_MAX_SIZE) {
+    const oldestKey = LIVE_HUB_MODEL_CACHE.keys().next().value;
+    if (oldestKey) LIVE_HUB_MODEL_CACHE.delete(oldestKey);
+  }
+}
+
+export function clearAntigravityLiveModelCache() {
+  LIVE_HUB_MODEL_CACHE.clear();
+  LIVE_HUB_MODEL_INFLIGHT.clear();
+  liveHubSummariesCache = { hubKey: "", fetchedAt: 0, summaries: null };
+}
+
+function applyAntigravityLiveModelToSession(session, liveModel) {
+  if (!session) return session;
+  const normalized = normalizeLiveModelInfo(liveModel);
+  if (!normalized) return session;
+  return {
+    ...session,
+    usage: {
+      ...(session.usage || {}),
+      model: normalized.model,
+      ...(normalized.modelLabel ? { modelLabel: normalized.modelLabel } : {}),
+    },
+  };
+}
+
+export async function refreshAntigravityLiveModel(
+  homeDir,
+  sessionId,
+  { hub = null, fetchImpl = null, hubConfigs = null, force = false, timeoutMs = 1500 } = {}
+) {
+  const sid = String(sessionId || "").trim();
+  if (!sid || !isUuid(sid)) return null;
+  const activeHub = hub || findActiveAntigravityHub(path.join(homeDir, ".gemini", "antigravity", "daemon"));
+  if (!activeHub || !activeHub.httpPort || !activeHub.csrfToken) return null;
+  if (!force) {
+    const cached = getCachedAntigravityLiveModel(sid, { maxAgeMs: LIVE_HUB_MODEL_CACHE_TTL_MS });
+    if (cached) return cached;
+  }
+  if (LIVE_HUB_MODEL_INFLIGHT.has(sid)) {
+    return LIVE_HUB_MODEL_INFLIGHT.get(sid);
+  }
+  const runFetch = typeof fetchImpl === "function" ? fetchImpl : fetch;
+  const postHub = async (method, body) => {
+    const res = await runFetch(
+      `http://127.0.0.1:${activeHub.httpPort}/exa.language_server_pb.LanguageServerService/${method}`,
+      {
+        method: "POST",
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          "x-codeium-csrf-token": activeHub.csrfToken,
+          "connect-protocol-version": "1",
+        },
+        body: JSON.stringify(body || {}),
+      }
+    );
+    if (!res.ok) return null;
+    return res.json().catch(() => null);
+  };
+  const promise = (async () => {
+    try {
+      const effectiveHubConfigs =
+        hubConfigs ||
+        (await fetchAgyHubModelConfigsCached(homeDir, {
+          hub: activeHub,
+          fetchImpl: runFetch,
+          timeoutMs,
+        }).catch(() => null));
+      const agyModels = getCachedAgyModelsForHome(homeDir);
+      const hubKey = `${activeHub.httpPort}:${activeHub.pid || ""}`;
+      let summaries = null;
+      if (
+        !force &&
+        liveHubSummariesCache.hubKey === hubKey &&
+        liveHubSummariesCache.summaries &&
+        Date.now() - liveHubSummariesCache.fetchedAt < LIVE_HUB_SUMMARIES_TTL_MS
+      ) {
+        summaries = liveHubSummariesCache.summaries;
+      } else {
+        const allRes = await postHub("GetAllCascadeTrajectories", {}).catch(() => null);
+        if (allRes?.trajectorySummaries && typeof allRes.trajectorySummaries === "object") {
+          summaries = allRes.trajectorySummaries;
+          liveHubSummariesCache = { hubKey, fetchedAt: Date.now(), summaries };
+        }
+      }
+      const summary = summaries?.[sid] || null;
+      const lastUserIdx = Number(summary?.lastUserInputStepIndex);
+      let resolved = null;
+      if (Number.isInteger(lastUserIdx) && lastUserIdx >= 0) {
+        const stepsRes = await postHub("GetCascadeTrajectorySteps", {
+          cascadeId: sid,
+          stepOffset: lastUserIdx,
+          limit: 1,
+        }).catch(() => null);
+        resolved = extractAntigravityLiveModel(stepsRes, { hubConfigs: effectiveHubConfigs, agyModels });
+      }
+      if (!resolved) {
+        const metaRes = await postHub("GetConversationMetadata", { conversationId: sid }).catch(() => null);
+        resolved = extractAntigravityLiveModel(metaRes, { hubConfigs: effectiveHubConfigs, agyModels });
+      }
+      if (resolved) {
+        setCachedAntigravityLiveModel(sid, resolved, Date.now());
+        return getCachedAntigravityLiveModel(sid, { maxAgeMs: -1 });
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  })().finally(() => {
+    LIVE_HUB_MODEL_INFLIGHT.delete(sid);
+  });
+  LIVE_HUB_MODEL_INFLIGHT.set(sid, promise);
+  return promise;
+}
+
 function createAntigravityState({
   wsInfo,
   id,
@@ -270,6 +568,7 @@ function createAntigravityState({
   headMeta = null,
   existingMeta = null,
   nativeMeta = null,
+  liveModel = null,
 } = {}) {
   const initialOutHints = Array.isArray(headMeta?.outboundCollabHints) ? [...headMeta.outboundCollabHints] : [];
   return {
@@ -279,6 +578,7 @@ function createAntigravityState({
     needFull,
     collabCtx,
     nativeMeta,
+    liveModel: normalizeLiveModelInfo(liveModel),
     title: headMeta?.title || "",
     inboundCollabHint: headMeta?.inboundCollabHint || null,
     sawDirectUserTurn: Boolean(headMeta?.sawDirectUserTurn),
@@ -741,7 +1041,9 @@ function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline, ha
       ? summarizeTitle(nativeMeta.title)
       : "";
   const title = nativeTitle || state.title || state.existingMeta?.title || summarizeTitle(state.preview, `会话 ${state.id.slice(0, 8)}`);
-  const effModel = state.model || state.existingMeta?.usage?.model || "";
+  const liveModelId = String(state.liveModel?.model || "").trim();
+  const liveModelLabel = String(state.liveModel?.modelLabel || "").trim();
+  const effModel = liveModelId || state.model || state.existingMeta?.usage?.model || "";
   const effContext = state.contextTokens || state.existingMeta?.usage?.contextTokens || 0;
   const totals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 0 };
   const hasCompleteUsage = state.needFull && !hasTruncatedHead && !state.truncatedAfterHead &&
@@ -764,6 +1066,7 @@ function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline, ha
     effModel || effContext > 0 || hasCompleteUsage || preservePrevious
       ? {
           ...(effModel ? { model: effModel } : {}),
+          ...(liveModelId && liveModelLabel ? { modelLabel: liveModelLabel } : {}),
           ...(effContext > 0 ? { contextTokens: effContext } : {}),
           ...(hasCompleteUsage && !preservePrevious ? { ...totals, cacheHitRate: totalInput ? totals.cacheReadTokens / totalInput : null, inputTokenSemantics: 2, usageVersion: 2, usageSource: "agy-transcript" } : {}),
           ...(preservePrevious ? {
@@ -875,8 +1178,8 @@ function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline, ha
   });
 }
 
-export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mtimeMs, size = 0, needFull = false, collabCtx = null, nativeMeta = null } = {}) {
-  const state = createAntigravityState({ wsInfo, id, logFile, needFull, collabCtx, nativeMeta });
+export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mtimeMs, size = 0, needFull = false, collabCtx = null, nativeMeta = null, liveModel = null } = {}) {
+  const state = createAntigravityState({ wsInfo, id, logFile, needFull, collabCtx, nativeMeta, liveModel });
 
   let resolvedMtime = mtimeMs;
   let resolvedSize = size;
@@ -988,7 +1291,11 @@ function parseSingleAntigravityDir(d, wsInfo, needFull = false, { collabCtx = nu
     parsed && parsed.antigravityStorage !== storage
       ? { ...parsed, antigravityStorage: storage }
       : parsed;
-  return isDesktop ? applyAntigravityNativeStatus(withStorage, nativeMeta, daemonAlive) : withStorage;
+  const withLiveModel =
+    isDesktop && daemonAlive
+      ? applyAntigravityLiveModelToSession(withStorage, getCachedAntigravityLiveModel(d.id))
+      : withStorage;
+  return isDesktop ? applyAntigravityNativeStatus(withLiveModel, nativeMeta, daemonAlive) : withLiveModel;
 }
 
 export function loadAntigravitySessionDetail(
@@ -1013,6 +1320,10 @@ export function loadAntigravitySessionDetail(
     const daemonAlive = isDesktop
       ? Boolean(findActiveAntigravityHub(path.join(homeDir, ".gemini", "antigravity", "daemon")))
       : false;
+    const liveModel = isDesktop && daemonAlive ? getCachedAntigravityLiveModel(sessionId) : null;
+    if (isDesktop && daemonAlive && !getCachedAntigravityLiveModel(sessionId, { maxAgeMs: LIVE_HUB_MODEL_CACHE_TTL_MS })) {
+      void refreshAntigravityLiveModel(homeDir, sessionId).catch(() => {});
+    }
     const wsInfo = existingMeta?.cwd
       ? { cwd: existingMeta.cwd, projectName: existingMeta.projectName || path.basename(existingMeta.cwd) }
       : nativeMeta?.cwd
@@ -1062,7 +1373,7 @@ export function loadAntigravitySessionDetail(
         } catch {}
       },
       createParserState: (headMeta) =>
-        createAntigravityState({ wsInfo, id: sessionId, logFile, needFull: true, collabCtx, headMeta, existingMeta, nativeMeta }),
+        createAntigravityState({ wsInfo, id: sessionId, logFile, needFull: true, collabCtx, headMeta, existingMeta, nativeMeta, liveModel }),
       processLine: processAntigravityLine,
       resolveStatus: (state, st) => resolveAntigravityStatus(state, st.mtimeMs).status,
       getFoldOptions: (state, status) => ({
@@ -1077,7 +1388,11 @@ export function loadAntigravitySessionDetail(
     const withStorage = loaded && loaded.antigravityStorage !== storage
       ? { ...loaded, antigravityStorage: storage }
       : loaded;
-    return isDesktop ? applyAntigravityNativeStatus(withStorage, nativeMeta, daemonAlive) : withStorage;
+    const withLiveModel =
+      isDesktop && daemonAlive
+        ? applyAntigravityLiveModelToSession(withStorage, liveModel)
+        : withStorage;
+    return isDesktop ? applyAntigravityNativeStatus(withLiveModel, nativeMeta, daemonAlive) : withLiveModel;
   } catch {
     return null;
   }
