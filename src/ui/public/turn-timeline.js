@@ -965,7 +965,7 @@ export function renderInboundCollabMarkup(
 export function renderSessionCollabBadge(session, { UI_COPY }) {
   const sum = session?.collabSummary;
   if (!sum) return "";
-  const running = Number(sum.runningSubagentCount ?? sum.runningCount ?? 0);
+  const running = Number(sum.runningSubagentCount ?? 0);
   if (running <= 0) return "";
   const cCopy = UI_COPY?.session?.collab || {};
   const sourcePeers = Array.isArray(sum.subagents) && sum.subagents.length > 0 ? sum.subagents : sum.peers || [];

@@ -410,6 +410,69 @@ test("invoke_subagent mixed-JSON conversationId extraction, live status binding,
   );
 });
 
+test("non-subagent cross-session peer hints do not trigger false sidebar running badge", async () => {
+  const { renderSessionCollabBadge } = await loadTurnTimelineModuleForNodeTest();
+  const uiCopyZh = getUiCopy("zh");
+  const senderId = "antigravity:5cf2a585-dfec-4daf-ae0b-84df375ac946";
+  const arbiterId = "antigravity:02b37308-686e-4840-ae45-5a6c991bf899";
+
+  const ctx = buildSessionCollaborationContext({
+    sessions: [
+      {
+        id: senderId,
+        sessionId: "5cf2a585-dfec-4daf-ae0b-84df375ac946",
+        engine: "antigravity",
+        title: "Normal Session",
+        status: "ready",
+        outboundCollabHints: [
+          { targetRef: arbiterId, peerEngine: "antigravity", title: "Arbiter Session" },
+          { targetRef: "codex:01a29cc0-8698-7251-bf43-da656219adf0", peerEngine: "codex", title: "Offline Peer" },
+        ],
+      },
+      {
+        id: arbiterId,
+        sessionId: "02b37308-686e-4840-ae45-5a6c991bf899",
+        engine: "antigravity",
+        title: "Arbiter Session",
+        status: "running",
+        _nativeTopLevel: true,
+        inboundCollabHint: { fromRef: senderId, fromEngine: "antigravity", isSubagent: false },
+      },
+    ],
+  });
+
+  const senderSum = ctx.collabSummaryBySession.get(senderId);
+  assert.ok(senderSum, "peer summary should still be built for historical reference");
+  assert.equal(senderSum.runningCount, 0, "busy independent peer must not inflate sender runningCount");
+  assert.equal(senderSum.runningSubagentCount, undefined, "no subagents linked to sender");
+  assert.equal(
+    senderSum.peers.find((p) => p.id === arbiterId)?.status,
+    "ok",
+    "non-subagent outbound hint status must stay ok even when peer is busy"
+  );
+  assert.equal(
+    renderSessionCollabBadge({ id: senderId, collabSummary: senderSum }, { UI_COPY: uiCopyZh }),
+    "",
+    "sender without running subagents must not show sidebar running badge"
+  );
+  assert.equal(
+    renderSessionCollabBadge(
+      {
+        id: senderId,
+        collabSummary: {
+          dispatchedCount: 1,
+          runningCount: 1,
+          receivedCount: 0,
+          peers: [{ id: arbiterId, title: "Arbiter Session", engine: "antigravity", direction: "outbound", status: "running" }],
+        },
+      },
+      { UI_COPY: uiCopyZh }
+    ),
+    "",
+    "stale cached runningCount without runningSubagentCount must not show sidebar running badge"
+  );
+});
+
 test("trilingual copy and frontend attachment + subagent drawer UI contracts hold", () => {
   for (const lang of ["zh", "en", "ja"]) {
     const wb = getUiCopy(lang).workbench;

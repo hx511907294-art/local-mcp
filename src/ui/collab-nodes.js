@@ -501,6 +501,7 @@ export function buildSessionCollaborationContext({ sessions = [], tasks = [], re
     const inHint = s.inboundCollabHint?.fromRef ? s.inboundCollabHint : null;
     if (inHint?.fromRef) {
       const fromResolved = resolveSessionRef(inHint.fromRef, inHint.fromEngine);
+      const isLinkedSubagentIn = Boolean(inHint.isSubagent && !s._nativeTopLevel);
       recordEdge({
         fromResolved,
         fromRaw: inHint.fromRef,
@@ -509,13 +510,19 @@ export function buildSessionCollaborationContext({ sessions = [], tasks = [], re
         toRaw: s.id,
         toEngine: s.engine || "",
         toFallbackTitle: s.title || s.id,
-        status: s.status,
+        status: isLinkedSubagentIn ? s.status : "ok",
       });
     }
     for (const outHint of Array.isArray(s.outboundCollabHints) ? s.outboundCollabHints : []) {
       if (!outHint?.targetRef) continue;
       const peerResolved = resolveSessionRef(outHint.targetRef, outHint.peerEngine);
       if (peerResolved?.id === s.id) continue;
+      const isLinkedSubagentOut = Boolean(
+        outHint.isSubagent &&
+          peerResolved?.canNavigate &&
+          !peerResolved.nativeTopLevel &&
+          !(peerResolved.subagentAuthoritative && !peerResolved.hasSubagentInbound)
+      );
       recordEdge({
         fromResolved: toResolved,
         fromRaw: s.id,
@@ -524,7 +531,7 @@ export function buildSessionCollaborationContext({ sessions = [], tasks = [], re
         toRaw: outHint.targetRef,
         toEngine: outHint.peerEngine || "",
         toFallbackTitle: outHint.targetRef,
-        status: peerResolved?.status || s.status,
+        status: isLinkedSubagentOut ? peerResolved.status : "ok",
       });
     }
   }
