@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { createReadStream, readFileSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -88,6 +88,7 @@ import { resolveTerminalDeliveryStatusFromTask } from "../bots/store.js";
 // Preview hides group rooms; keep src/rooms intact and disconnect route exposure here.
 const ROOMS_FEATURE_ENABLED = false;
 import { createCodexMemorySummarizer } from "../bots/distill.js";
+import { createBotMemoryConsolidator } from "../bots/memory-consolidator.js";
 import { resolveBotDataDir } from "../bots/catalog.js";
 import { renderShareShellHtml, renderShareUnavailableHtml, SHARE_PAGE_CSP } from "./share-page.js";
 import {
@@ -681,6 +682,9 @@ export function createUiRouter({
   sharesDir = "",
   botDataDir = "",
   botMemorySummarize = null,
+  botMemoryConsolidateExecutor = null,
+  enableMemoryConsolidator = true,
+  memoryConsolidatorIntervalMs = 60_000,
   getExternalAuthority = null,
   externalBotSendMail = null,
   externalBotPost = undefined,
@@ -2450,6 +2454,24 @@ export function createUiRouter({
     broadcastBotUpdate: () => broadcastLiveEvent({ type: "bots_updated" }),
     readJsonBody,
     sendJson: (res, status, payload) => sendJson(res, status, payload, SECURITY_HEADERS),
+  });
+  const botMemoryConsolidator = createBotMemoryConsolidator({
+    getBotStore: async () => {
+      if (botStore) return botStore;
+      const dataDir = resolveBotDataDir({ botDataDir, config, homeDir });
+      if (!existsSync(path.join(dataDir, "bots.sqlite"))) return null;
+      return getBotStore();
+    },
+    isEnabled: () => sessionCtl.getBotMemoryEnabled?.() ?? config?.state?.botMemoryEnabled !== false,
+    agentHub,
+    sessionCtl,
+    executor: botMemoryConsolidateExecutor,
+    now,
+    intervalMs: memoryConsolidatorIntervalMs,
+    autoStart: Boolean(enableMemoryConsolidator),
+    onStatusChange: () => {
+      try { broadcastLiveEvent({ type: "bots_updated" }); } catch {}
+    },
   });
   const unsubBotTask = agentHub?.store?.onTaskUpdate?.(({ task }) => {
     if (botStore && task?.taskId) {
@@ -4245,6 +4267,7 @@ export function createUiRouter({
           language: config.state.uiLanguage || "auto",
           runningSendMode: sessionCtl.getRunningSendMode?.() || config.state.runningSendMode || "steer",
           agentIdleStopMinutes: Number(sessionCtl.getAgentIdleStopMinutes?.() ?? config.state.agentIdleStopMinutes ?? 0) || 0,
+          botMemoryEnabled: sessionCtl.getBotMemoryEnabled?.() ?? config.state.botMemoryEnabled !== false,
           isLoopback: isDirectLoopbackReq,
           allowedRoots: config.state.allowedRoots,
           tempSessionsRoot: resolveTempSessionsRoot({ botDataDir, config, homeDir }),
@@ -5831,6 +5854,7 @@ export function createUiRouter({
           ok: true,
           runningSendMode: sessionCtl.getRunningSendMode?.() || config.state.runningSendMode || "steer",
           agentIdleStopMinutes: Number(sessionCtl.getAgentIdleStopMinutes?.() ?? config.state.agentIdleStopMinutes ?? 0) || 0,
+          botMemoryEnabled: sessionCtl.getBotMemoryEnabled?.() ?? config.state.botMemoryEnabled !== false,
         },
         SECURITY_HEADERS
       );
@@ -5840,10 +5864,12 @@ export function createUiRouter({
     if ((req.method === "POST" || req.method === "PUT") && pathname === "/api/ui/preferences") {
       try {
         const body = await readJsonBody(req);
+        const prevBotMemoryEnabled = sessionCtl.getBotMemoryEnabled?.() ?? config.state.botMemoryEnabled !== false;
         let result = {
           ok: true,
           runningSendMode: sessionCtl.getRunningSendMode?.() || config.state.runningSendMode || "steer",
           agentIdleStopMinutes: Number(sessionCtl.getAgentIdleStopMinutes?.() ?? config.state.agentIdleStopMinutes ?? 0) || 0,
+          botMemoryEnabled: prevBotMemoryEnabled,
         };
         if (body.runningSendMode !== undefined) {
           sessionCtl.setRunningSendMode(body.runningSendMode);
@@ -5851,15 +5877,23 @@ export function createUiRouter({
         if (body.agentIdleStopMinutes !== undefined && typeof sessionCtl.setAgentIdleStopMinutes === "function") {
           sessionCtl.setAgentIdleStopMinutes(body.agentIdleStopMinutes);
         }
+        if (body.botMemoryEnabled !== undefined && typeof sessionCtl.setBotMemoryEnabled === "function") {
+          sessionCtl.setBotMemoryEnabled(body.botMemoryEnabled);
+          if (botStore && body.botMemoryEnabled !== prevBotMemoryEnabled) {
+            try { botStore.bumpAllContextGenerations?.(); } catch {}
+          }
+        }
         result = {
           ok: true,
           runningSendMode: sessionCtl.getRunningSendMode?.() || config.state.runningSendMode || "steer",
           agentIdleStopMinutes: Number(sessionCtl.getAgentIdleStopMinutes?.() ?? config.state.agentIdleStopMinutes ?? 0) || 0,
+          botMemoryEnabled: sessionCtl.getBotMemoryEnabled?.() ?? config.state.botMemoryEnabled !== false,
         };
         await audit.record({
           tool: "ui_preferences_update",
           runningSendMode: result.runningSendMode,
           agentIdleStopMinutes: result.agentIdleStopMinutes,
+          botMemoryEnabled: result.botMemoryEnabled,
           ok: true,
           authKind: "ui-session",
         });
@@ -8492,6 +8526,7 @@ export function createUiRouter({
     unsubBotTask?.();
     unsubExternalInbox?.();
     unsubExternalInbox = null;
+    botMemoryConsolidator?.stop?.();
     externalBotAdapter?.close();
     botStore?.close?.();
     if (pulseTimer) {
@@ -8539,6 +8574,7 @@ export function createUiRouter({
     peersRouter,
     roomService,
     getBotStore,
+    botMemoryConsolidator,
     getExternalBotAdapter,
     sessionCtl,
     shellMgr,

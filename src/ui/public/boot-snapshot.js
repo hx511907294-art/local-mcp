@@ -358,6 +358,7 @@ export function writeBootSnapshotSync(storage, hints = {}, snapshotInput = {}) {
     serverLanguage: String(snapshotInput.serverLanguage || "auto"),
     runningSendMode: snapshotInput.runningSendMode === "queue" ? "queue" : "steer",
     agentIdleStopMinutes: Number(snapshotInput.agentIdleStopMinutes || 0) || 0,
+    botMemoryEnabled: snapshotInput.botMemoryEnabled !== false,
     allowedRoots: Array.isArray(snapshotInput.allowedRoots) ? snapshotInput.allowedRoots.slice(0, 32) : [],
     capabilities:
       snapshotInput.capabilities && typeof snapshotInput.capabilities === "object"

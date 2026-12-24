@@ -536,7 +536,8 @@ test("minimal bot UI, engine config copy, top pinning, agent bot_create/dispatch
   const claimed = await mcpBotCall("bot_inbox_claim", { deliveryId: deliveryRef, claimId: "mail-claim-1" });
   assert.equal(claimed.structuredContent.ok, true);
   assert.match(claimed.structuredContent.delivery.content, /\[Bot SOUL\]\nGrok Web Bot SOUL/);
-  assert.match(claimed.structuredContent.delivery.content, /\[Bot MEMORY\]\nGrok Web Bot MEMORY/);
+  assert.match(claimed.structuredContent.delivery.content, /\[Bot MEMORY\]\n\[来自 LocalMCP 的记忆 \| 作用域：项目级/);
+  assert.match(claimed.structuredContent.delivery.content, /Grok Web Bot MEMORY/);
   assert.match(claimed.structuredContent.delivery.content, /@grok summarize status/);
 
   const replied = await mcpBotCall("bot_reply", {
