@@ -28695,7 +28695,8 @@ function syncTimelineRunningBar(inner, detail) {
   if (!inner) return false;
   const curBar = inner.querySelector(":scope > .timeline-running-bar");
   const info = resolveRunningPhaseInfo(detail, { UI_COPY, localizeToolMeta });
-  if (!info) {
+  const nextBarHtml = info ? renderTimelineRunningBarMarkup(detail, { UI_COPY, localizeToolMeta }) : "";
+  if (!info || !nextBarHtml) {
     if (curBar) {
       curBar.remove();
       return true;
@@ -28703,7 +28704,7 @@ function syncTimelineRunningBar(inner, detail) {
     return false;
   }
   if (!curBar) {
-    inner.insertAdjacentHTML("beforeend", renderTimelineRunningBarMarkup(detail, { UI_COPY, localizeToolMeta }));
+    inner.insertAdjacentHTML("beforeend", nextBarHtml);
     return true;
   }
   const toolDisplay = info.toolDisplayName || info.toolName;

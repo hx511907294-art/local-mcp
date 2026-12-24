@@ -1497,6 +1497,18 @@ export function renderPendingAskCardMarkup(
 export function renderTimelineRunningBarMarkup(detail, { UI_COPY, localizeToolMeta, now } = {}) {
   const info = resolveRunningPhaseInfo(detail, { UI_COPY, localizeToolMeta, ...(now !== undefined ? { now } : {}) });
   if (!info) return "";
+  if (info.phase === "generating") {
+    const items = Array.isArray(detail?.timeline) ? detail.timeline : [];
+    const tailItem = items.length > 0 ? items[items.length - 1] : null;
+    if (
+      tailItem &&
+      tailItem.kind === "assistant" &&
+      !tailItem.isStageReply &&
+      String(tailItem.text || "").trim().length > 0
+    ) {
+      return "";
+    }
+  }
   const toolDisplay = info.toolDisplayName || info.toolName;
   const toolTitle = info.toolDescription || info.toolName;
   const toolHtml = toolDisplay
