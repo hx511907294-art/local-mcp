@@ -17,6 +17,41 @@ export function createExternalBotHttpHandler({ adapter, readJsonBody, sendJson, 
   }
   async function handleExternal(req, res, url) {
     const pathname = url.pathname;
+    if (pathname === "/bot/check") {
+      res.setHeader("cache-control", "no-store");
+      if (!adapter.isAuthorityReady()) { sendJson(res, 503, { ok: false, code: "EXTERNAL_BOT_AUTHORITY_UNAVAILABLE", error: "External bot private authority is unavailable" }); return true; }
+      if (req.headers.origin || !isSecureBotTransport(req)) { sendJson(res, 403, { ok: false, error: "External bot request rejected" }); return true; }
+      if (req.method !== "GET") { sendJson(res, 405, { ok: false, error: "Method not allowed" }); return true; }
+      const header = String(req.headers.authorization || "");
+      const matchToken = header.match(/^Bearer (lmb_[A-Za-z0-9_-]{43})$/);
+      if (!matchToken) {
+        if (!rateAllowed(req, "invalid-check")) { sendJson(res, 429, { ok: false, error: "Rate limit exceeded" }); return true; }
+        sendJson(res, 401, { ok: false, error: "Bot authorization required" });
+        return true;
+      }
+      const result = adapter.checkInbox(matchToken[1]);
+      if (result.status === 401) {
+        if (!rateAllowed(req, "invalid-check")) { sendJson(res, 429, { ok: false, error: "Rate limit exceeded" }); return true; }
+        sendJson(res, 401, { ok: false, error: "Bot authorization required" });
+        return true;
+      }
+      if (result.status === 403) {
+        sendJson(res, 403, { ok: false, error: "Bot check is not authorized" });
+        return true;
+      }
+      if (!rateAllowed(req, `check:${result.botId}`, true)) {
+        sendJson(res, 429, { ok: false, error: "Rate limit exceeded" });
+        return true;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        hasNew: result.hasNew,
+        count: result.count,
+        nextPollMs: result.nextPollMs,
+        cursor: result.cursor,
+      });
+      return true;
+    }
     if (!pathname.startsWith("/api/external-bots/")) return false;
     res.setHeader("cache-control", "no-store");
     if (!adapter.isAuthorityReady()) { sendJson(res, 503, { ok: false, code: "EXTERNAL_BOT_AUTHORITY_UNAVAILABLE", error: "External bot private authority is unavailable" }); return true; }

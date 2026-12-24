@@ -99,6 +99,7 @@ test("sendExternalDirectMessage marks failed webhook wake as persisted queued an
     assert.equal(polled.transport, "signal_poll");
     const polledItem = adapter.listDirectInbox("ext-fail").find((m) => m.deliveryId === "dm_wake_poll_1");
     assert.equal(polledItem?.wakeStatus, "available");
+    assert.equal(polledItem?.wakeTransport, "signal_poll");
 
     const failedSnap = formatDirectDispatchResult({
       botId: "ext-fail",
@@ -274,15 +275,23 @@ test("submitBotDraftChat keeps bubble and clears draft when external message is 
         { deliveryId: "d2", status: "queued", content: "m2", createdAt: 2000 },
         { deliveryId: "d3", status: "queued", wakeStatus: "available", content: "m3", createdAt: 3000 },
         { deliveryId: "d4", status: "done", wakeStatus: "failed", content: "m4", reply: "r4", createdAt: 4000, updatedAt: 5000 },
+        { deliveryId: "d5", status: "queued", wakeTransport: "signal_poll", content: "m5", createdAt: 6000 },
       ],
       "AtaGrok"
     );
     assert.equal(timeline[0]._deliveryNotice, "queued_not_woken");
     assert.equal(timeline[1]._deliveryNotice, "queued_not_woken");
-    assert.equal(timeline[2]._deliveryNotice, undefined);
+    assert.equal(timeline[2]._deliveryNotice, "waiting_signal_poll");
     assert.equal(timeline[3]._deliveryNotice, undefined);
     assert.equal(timeline[4].kind, "assistant");
     assert.equal(timeline[4].text, "r4");
+    assert.equal(timeline[5]._deliveryNotice, "waiting_signal_poll");
+    const fallbackTl = h.externalBotTimelineFromMessages(
+      [{ deliveryId: "d6", status: "queued", content: "m6", createdAt: 7000 }],
+      "Muse",
+      { contactTransports: [{ type: "signal_poll", address: "/api/external-bots/signal" }] }
+    );
+    assert.equal(fallbackTl[0]._deliveryNotice, "waiting_signal_poll");
   }
 });
 
@@ -438,6 +447,8 @@ test("external bot live waiting, timeout, and queued copy has 9-locale parity wi
     "externalBotWaitingShort",
     "externalBotWaitingLong",
     "externalBotWaitingLongQueued",
+    "externalBotWaitingPollBadge",
+    "externalBotWaitingLongPoll",
     "externalBotTimedOutBadge",
     "externalBotFailedBadge",
     "externalBotReasonWakeExhausted",
@@ -456,7 +467,7 @@ test("external bot live waiting, timeout, and queued copy has 9-locale parity wi
       assert.ok(val.trim().length > 0, `empty ${key} in ${loc}`);
       assert.equal(fullWidthRe.test(val), false, `full-width punctuation found in ${loc}.${key}: ${val}`);
       assert.equal(emojiRe.test(val), false, `emoji found in ${loc}.${key}: ${val}`);
-      if (key === "externalBotWaitingLong" || key === "externalBotWaitingLongQueued") {
+      if (key === "externalBotWaitingLong" || key === "externalBotWaitingLongQueued" || key === "externalBotWaitingLongPoll") {
         assert.equal(val.includes("{elapsed}"), true, `missing {elapsed} placeholder in ${loc}.${key}`);
       }
     }

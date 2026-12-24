@@ -517,6 +517,7 @@ function isExcludedProtocolOrApiPath(pathname, mcpPath) {
     pathname.startsWith("/s/") ||
     pathname === "/f" ||
     pathname.startsWith("/f/") ||
+    pathname === "/bot/check" ||
     pathname === "/mcp" ||
     pathname.startsWith("/mcp/") ||
     (mcpPath && (pathname === mcpPath || pathname.startsWith(`${mcpPath}/`)))
@@ -712,7 +713,7 @@ async function route(req, res) {
     config.reload();
   }
   const { mcpPath, port, quickTunnel } = config.state;
-  if (String(auth.extractBearerToken?.(req) || "").startsWith("lmb_") && url.pathname !== mcpPath) {
+  if (String(auth.extractBearerToken?.(req) || "").startsWith("lmb_") && url.pathname !== mcpPath && url.pathname !== "/bot/check") {
     return sendJson(res, 403, { error: "Bot credentials are only accepted by MCP." });
   }
   if (config.state.connectionMode === "local") {
@@ -836,6 +837,7 @@ async function route(req, res) {
     url.pathname.startsWith("/f/") ||
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/api/ui/") ||
+    url.pathname === "/bot/check" ||
     url.pathname.startsWith("/api/external-bots/") ||
     url.pathname.startsWith("/api/mobile/") ||
     url.pathname === "/api/peers" ||

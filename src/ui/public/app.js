@@ -4194,20 +4194,30 @@ function scheduleBotDraftSessionBindPoll(botId, deliveryId, draftSid, attempts =
   }, 1000);
 }
 
-function externalBotTimelineFromMessages(messages, botName) {
+function externalBotTimelineFromMessages(messages, botName, bot = null) {
   const timeline = [];
+  const botUsesSignalPoll = Array.isArray(bot?.contactTransports) && bot.contactTransports.some((t) => t?.type === "signal_poll");
   for (const item of Array.isArray(messages) ? messages : []) {
     if (!item || typeof item.content !== "string") continue;
     const isTimedOut = item.status === "timed_out";
     const isDeliveryFailed = item.status === "failed";
+    const isQueued = item.status === "queued" || item.status === "waking";
+    const isSignalPoll =
+      item.wakeTransport === "signal_poll" ||
+      (!item.wakeTransport && item.wakeStatus === "available") ||
+      (!item.wakeTransport && botUsesSignalPoll);
+    const isWaitingSignalPoll = Boolean(isQueued && isSignalPoll && item.wakeStatus !== "failed");
     const isQueuedNotWoken = Boolean(
-      (item.status === "queued" && (!item.wakeStatus || item.wakeStatus === "failed")) ||
-        (item.status === "waking" && item.wakeStatus === "failed")
+      !isWaitingSignalPoll &&
+        ((item.status === "queued" && (!item.wakeStatus || item.wakeStatus === "failed")) ||
+          (item.status === "waking" && item.wakeStatus === "failed"))
     );
     const deliveryNotice = isTimedOut
       ? "timed_out"
       : isDeliveryFailed
       ? "delivery_failed"
+      : isWaitingSignalPoll
+      ? "waiting_signal_poll"
       : isQueuedNotWoken
       ? "queued_not_woken"
       : "";
@@ -4220,6 +4230,7 @@ function externalBotTimelineFromMessages(messages, botName) {
       ...(item.createdAt ? { createdAt: Number(item.createdAt) } : {}),
       ...(item.updatedAt ? { updatedAt: Number(item.updatedAt) } : {}),
       ...(item.status ? { deliveryStatus: item.status } : {}),
+      ...(item.wakeTransport ? { wakeTransport: item.wakeTransport } : {}),
       ...(item.wakeStatus ? { wakeStatus: item.wakeStatus } : {}),
       ...(item.failureReason ? { failureReason: String(item.failureReason) } : {}),
       ...(Number(item.wakeAttempts || 0) > 0 ? { wakeAttempts: Number(item.wakeAttempts) } : {}),
@@ -4250,7 +4261,7 @@ async function refreshExternalBotChatTimeline(botId, { reason = "poll", minInter
       if (state.selectedId !== draftSid || !res.ok) return false;
       const messages = Array.isArray(res.data?.messages) ? res.data.messages : [];
       const bot = findBotById(botId);
-      const timeline = externalBotTimelineFromMessages(messages, bot?.name || botId);
+      const timeline = externalBotTimelineFromMessages(messages, bot?.name || botId, bot);
       if (state.activeDetail?.id !== draftSid) return false;
       const pendingStatuses = new Set(["queued", "waking", "claimed", "running"]);
       const pending = messages.some((m) => pendingStatuses.has(String(m?.status || "").toLowerCase()));
@@ -22085,6 +22096,7 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     const isOptFailed = Boolean(isOpt && item._optimisticStatus === "failed");
     const isOptAnswered = Boolean(isOpt && item._optimisticAnswered);
     const deliveryNotice = String(item._deliveryNotice || "");
+    const isWaitingSignalPoll = !isOptFailed && deliveryNotice === "waiting_signal_poll";
     const isQueuedNotWoken = !isOptFailed && deliveryNotice === "queued_not_woken";
     const isExtTimedOut = !isOptFailed && deliveryNotice === "timed_out";
     const isExtFailed = !isOptFailed && deliveryNotice === "delivery_failed";
@@ -22102,6 +22114,8 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       ? `<span class="turn-optimistic-badge is-failed">${esc(roomCopy().externalBotTimedOutBadge || "Timed out")}</span>`
       : isExtFailed
       ? `<span class="turn-optimistic-badge is-failed">${esc(roomCopy().externalBotFailedBadge || "Delivery failed")}</span>`
+      : isWaitingSignalPoll
+      ? `<span class="turn-optimistic-badge is-queued-calm">${esc(roomCopy().externalBotWaitingPollBadge || "Waiting for bot to claim (usually seconds to 1 min)")}</span>`
       : isQueuedNotWoken
       ? `<span class="turn-optimistic-badge is-queued-warn">${esc(roomCopy().externalBotQueuedNotWoken || "Sent, queued (not woken yet)")}</span>`
       : isOpt && !isOptAnswered
@@ -22176,7 +22190,7 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       ? `<div class="turn-user-bubble has-skills${userBodyText ? "" : " is-skills-only"}" data-user-sig="${esc(userSig)}">${userBodyText ? `<div class="turn-user-body">${userBodyHtml}</div>` : ""}${skillsBlockHtml}</div>`
       : `<div class="turn-user-bubble" data-user-sig="${esc(userSig)}">${userBodyHtml}</div>`;
     return `
-      <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${replyEnv.matched ? " has-reply-ticket" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}${isOptAnswered ? " is-optimistic-answered" : ""}${isQueuedNotWoken ? " is-queued-not-woken" : ""}${isExtTimedOut ? " is-external-timed-out" : ""}${isExtFailed ? " is-external-failed" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}" data-delivery-notice="${esc(deliveryNotice)}" data-failure-reason="${esc(item.failureReason || "")}">
+      <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${replyEnv.matched ? " has-reply-ticket" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}${isOptAnswered ? " is-optimistic-answered" : ""}${isWaitingSignalPoll ? " is-waiting-signal-poll" : ""}${isQueuedNotWoken ? " is-queued-not-woken" : ""}${isExtTimedOut ? " is-external-timed-out" : ""}${isExtFailed ? " is-external-failed" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}" data-delivery-notice="${esc(deliveryNotice)}" data-failure-reason="${esc(item.failureReason || "")}">
         ${inboundHtml}
         ${replyBadgeHtml}
         ${handoffTagHtml}

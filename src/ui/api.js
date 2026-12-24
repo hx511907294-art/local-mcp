@@ -2349,7 +2349,7 @@ export function createUiRouter({
           }, post: externalBotPost, sendMail: externalBotSendMail,
           projectMessage: async () => { throw new Error("Legacy external projection is unavailable"); } });
         externalBotHandler = routerModule.createExternalBotHttpHandler({ adapter, readJsonBody,
-          sendJson: (res, status, payload) => sendJson(res, status, payload, SECURITY_HEADERS), allowLegacyEvents: false });
+          sendJson: (res, status, payload) => sendJson(res, status, payload, { ...SECURITY_HEADERS, "Cache-Control": "no-store" }), allowLegacyEvents: false });
         externalBotAdapter = adapter;
         return adapter;
       }).catch((error) => { externalBotPromise = null; throw error; });
@@ -2739,7 +2739,7 @@ export function createUiRouter({
     }
     syncSecretRotationState();
     const pathname = url.pathname;
-    if (pathname.startsWith("/api/external-bots/")) {
+    if (pathname === "/bot/check" || pathname.startsWith("/api/external-bots/")) {
       try { await getExternalBotAdapter(); return await externalBotHandler.handleExternal(req, res, url); }
       catch { sendJson(res, 503, { ok: false, error: "External bot authority is unavailable" }, SECURITY_HEADERS); return true; }
     }
