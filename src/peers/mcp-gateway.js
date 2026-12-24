@@ -14,6 +14,7 @@ import { corsHeaders, errorResult, okResult, sendJson } from "../core/protocol.j
 import { safeEqualStr } from "../core/safe-equal.js";
 import { acceptWebSocketUpgrade, computeWebSocketAccept, encodeWsFrame } from "../core/ws-server.js";
 import { isReadOnlyComputerCall } from "../tools/computer.js";
+import { executeCrossDevicePhoneTransfer } from "./phone-file-bridge.js";
 
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 const MAX_RPC_TIMEOUT_MS = 130_000;
@@ -1793,6 +1794,7 @@ export function createPeerMcpGateway({
       type: "string",
       description: SHORT_DEVICE_DESC,
     };
+    const hasMobileNode = peers.some((p) => isMobileNodePeer(p));
     const injectedBase = baseDescriptors.map((descriptor) => {
       const schema = descriptor?.inputSchema;
       if (!schema || schema.type !== "object" || !schema.properties) {
@@ -1800,6 +1802,17 @@ export function createPeerMcpGateway({
       }
       // Keep the full live peer list once on localmcp_info; other tools use a short pointer to avoid repeating it 29x.
       const deviceProp = descriptor.name === "localmcp_info" ? fullDeviceProp : shortDeviceProp;
+      const extraProps = hasMobileNode && descriptor.name === "transfer_file"
+        ? {
+            source_device: { type: "string", description: "Cross-device copy source device (omit=local)." },
+            target_device: { type: "string", description: "Cross-device copy target device (omit=local)." },
+            phone_location: {
+              type: "string",
+              enum: ["storage", "inbox"],
+              description: "Phone root for cross-device copy (default storage).",
+            },
+          }
+        : null;
       return {
         ...descriptor,
         inputSchema: {
@@ -1807,11 +1820,12 @@ export function createPeerMcpGateway({
           properties: {
             ...schema.properties,
             device: deviceProp,
+            ...(extraProps || {}),
           },
         },
       };
     });
-    if (!peers.some((p) => isMobileNodePeer(p))) {
+    if (!hasMobileNode) {
       return injectedBase;
     }
     const existingNames = new Set(injectedBase.map((d) => d?.name));
@@ -1894,6 +1908,175 @@ export function createPeerMcpGateway({
     const cleanArgs = { ...argsObj };
     if (hasExplicitDevice) {
       delete cleanArgs.device;
+    }
+
+    if (toolName === "transfer_file") {
+      const hasSrcDev = Object.prototype.hasOwnProperty.call(argsObj, "source_device") && argsObj.source_device !== undefined;
+      const hasDstDev = Object.prototype.hasOwnProperty.call(argsObj, "target_device") && argsObj.target_device !== undefined;
+      const hasPhoneLoc = Object.prototype.hasOwnProperty.call(argsObj, "phone_location") && argsObj.phone_location !== undefined;
+      if (hasSrcDev || hasDstDev || hasPhoneLoc) {
+        if (hasSrcDev && typeof argsObj.source_device !== "string") {
+          return {
+            mode: "error",
+            errorResult: buildStructuredErrorResult("INVALID_DEVICE_PARAM", "Invalid arguments for transfer_file: args.source_device must be string."),
+          };
+        }
+        if (hasDstDev && typeof argsObj.target_device !== "string") {
+          return {
+            mode: "error",
+            errorResult: buildStructuredErrorResult("INVALID_DEVICE_PARAM", "Invalid arguments for transfer_file: args.target_device must be string."),
+          };
+        }
+        if (hasPhoneLoc && typeof argsObj.phone_location !== "string") {
+          return {
+            mode: "error",
+            errorResult: buildStructuredErrorResult("INVALID_ARGUMENTS", "Invalid arguments for transfer_file: args.phone_location must be string."),
+          };
+        }
+        if (cleanExplicitDevice) {
+          return {
+            mode: "error",
+            errorResult: buildStructuredErrorResult(
+              "CONFLICTING_DEVICE",
+              "Do not combine 'device' with 'source_device', 'target_device', or 'phone_location'."
+            ),
+          };
+        }
+        const cleanSrcDev = hasSrcDev ? argsObj.source_device.trim() : "";
+        const cleanDstDev = hasDstDev ? argsObj.target_device.trim() : "";
+        const cleanLoc = hasPhoneLoc ? argsObj.phone_location.trim().toLowerCase() : "";
+        delete cleanArgs.source_device;
+        delete cleanArgs.target_device;
+        delete cleanArgs.phone_location;
+
+        const sourceRes = resolveTarget(cleanSrcDev);
+        if (sourceRes.kind === "ambiguous") {
+          const list = sourceRes.candidates.map((c) => `${c.alias || c.hostname}(${c.deviceId})`).join(", ");
+          return {
+            mode: "error",
+            errorResult: buildStructuredErrorResult(
+              "AMBIGUOUS_DEVICE",
+              `Ambiguous source_device '${cleanSrcDev}'. Matches: ${list}.`,
+              { candidates: sourceRes.candidates }
+            ),
+          };
+        }
+        if (sourceRes.kind === "not_found") {
+          return {
+            mode: "error",
+            errorResult: buildStructuredErrorResult(
+              "PEER_NOT_FOUND",
+              `Unknown source_device '${cleanSrcDev}'.`,
+              { query: cleanSrcDev, availableDevices: sourceRes.available }
+            ),
+          };
+        }
+        const targetRes = resolveTarget(cleanDstDev);
+        if (targetRes.kind === "ambiguous") {
+          const list = targetRes.candidates.map((c) => `${c.alias || c.hostname}(${c.deviceId})`).join(", ");
+          return {
+            mode: "error",
+            errorResult: buildStructuredErrorResult(
+              "AMBIGUOUS_DEVICE",
+              `Ambiguous target_device '${cleanDstDev}'. Matches: ${list}.`,
+              { candidates: targetRes.candidates }
+            ),
+          };
+        }
+        if (targetRes.kind === "not_found") {
+          return {
+            mode: "error",
+            errorResult: buildStructuredErrorResult(
+              "PEER_NOT_FOUND",
+              `Unknown target_device '${cleanDstDev}'.`,
+              { query: cleanDstDev, availableDevices: targetRes.available }
+            ),
+          };
+        }
+        if (sourceRes.kind === "local" && targetRes.kind === "local") {
+          if (cleanLoc) {
+            return {
+              mode: "error",
+              errorResult: buildStructuredErrorResult(
+                "INVALID_ARGUMENTS",
+                "phone_location is only supported for cross-device transfers involving a mobile-node."
+              ),
+            };
+          }
+          return { mode: "local", cleanArgs };
+        }
+        const action = String(cleanArgs.action || "").trim().toLowerCase();
+        if (action !== "copy") {
+          return {
+            mode: "error",
+            errorResult: buildStructuredErrorResult(
+              "INVALID_ARGUMENTS",
+              `Cross-device transfer_file only supports action='copy' (got '${action || "missing"}').`
+            ),
+          };
+        }
+        const phoneLocation = cleanLoc || "storage";
+        if (phoneLocation !== "storage" && phoneLocation !== "inbox") {
+          return {
+            mode: "error",
+            errorResult: buildStructuredErrorResult(
+              "INVALID_ARGUMENTS",
+              `Invalid phone_location '${cleanLoc}'. Use 'storage' or 'inbox'.`
+            ),
+          };
+        }
+        if (typeof cleanArgs.path !== "string" || !cleanArgs.path.trim() || typeof cleanArgs.destination !== "string" || !cleanArgs.destination.trim()) {
+          return {
+            mode: "error",
+            errorResult: buildStructuredErrorResult(
+              "INVALID_ARGUMENTS",
+              "Cross-device transfer_file copy requires non-empty path and destination."
+            ),
+          };
+        }
+        for (const forbiddenKey of ["dataBase64", "url", "offset", "length", "truncate", "eof"]) {
+          if (cleanArgs[forbiddenKey] !== undefined) {
+            return {
+              mode: "error",
+              errorResult: buildStructuredErrorResult(
+                "INVALID_ARGUMENTS",
+                `Parameter '${forbiddenKey}' is not allowed for cross-device transfer_file copy.`
+              ),
+            };
+          }
+        }
+        if (cleanArgs.recursive === true) {
+          return {
+            mode: "error",
+            errorResult: buildStructuredErrorResult(
+              "INVALID_ARGUMENTS",
+              "Cross-device phone file bridge currently supports single files only (recursive=true is not allowed)."
+            ),
+          };
+        }
+        const srcIsRemoteDesktop = sourceRes.kind === "remote" && !isMobileNodePeer(sourceRes.peer);
+        const dstIsRemoteDesktop = targetRes.kind === "remote" && !isMobileNodePeer(targetRes.peer);
+        if (srcIsRemoteDesktop || dstIsRemoteDesktop) {
+          return {
+            mode: "error",
+            errorResult: buildStructuredErrorResult(
+              "UNSUPPORTED_CROSS_DEVICE_PAIR",
+              "Cross-device phone file bridge only supports local <-> mobile-node and mobile-node <-> mobile-node pairs.",
+              {
+                sourceRole: sourceRes.kind === "local" ? "local" : sourceRes.peer.role,
+                targetRole: targetRes.kind === "local" ? "local" : targetRes.peer.role,
+              }
+            ),
+          };
+        }
+        return {
+          mode: "cross_device_transfer",
+          source: sourceRes,
+          target: targetRes,
+          phoneLocation,
+          cleanArgs,
+        };
+      }
     }
 
     if ((toolName === "agent_dispatch" || toolName === "agent_notify") && (hasPeers() || String(cleanArgs.target || cleanArgs.to_agent || "").startsWith("@"))) {
@@ -3414,6 +3597,23 @@ export function createPeerMcpGateway({
     httpFallbackTransport.close();
   }
 
+  function executeCrossDeviceFileTransfer(route, authContext, { config: runtimeConfig, auth: runtimeAuth, assertNotProtectedRootOrHome, chunkBytes } = {}) {
+    return executeCrossDevicePhoneTransfer({
+      route,
+      authContext,
+      config: runtimeConfig || config,
+      auth: runtimeAuth || auth,
+      audit,
+      forwardPhoneTool: (peer, callParams) => forwardToolViaTransport(peer, callParams),
+      selfDevice: getSelfDeviceInfo(),
+      normalizePeerPermission,
+      buildPeerOfflineResult,
+      buildStructuredErrorResult,
+      assertNotProtectedRootOrHome,
+      ...(chunkBytes !== undefined ? { chunkBytes } : {}),
+    });
+  }
+
   return {
     attach,
     bindTransportManager,
@@ -3429,6 +3629,7 @@ export function createPeerMcpGateway({
     resolveCallRoute,
     getInjectedDescriptors,
     callTool,
+    executeCrossDeviceFileTransfer,
     executeInboundToolCall,
     handleInboundRpc,
     handleUiProxyRequest,

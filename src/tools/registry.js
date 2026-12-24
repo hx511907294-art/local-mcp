@@ -12,7 +12,7 @@ import { isSessionDeepLinkRef } from "../agents/session-read.js";
 import { createComputerTool } from "./computer.js";
 import { createDesktopCuaTools } from "./desktop-cua.js";
 import { createDiagnosticsTools } from "./diagnostics.js";
-import { createFilesystemTools } from "./filesystem.js";
+import { assertNotProtectedRootOrHome, createFilesystemTools } from "./filesystem.js";
 import { createWindowsGuiTools } from "./gui-windows.js";
 import { createPortProxyTools } from "./port-proxy.js";
 import { createSystemTools } from "./system.js";
@@ -541,9 +541,19 @@ export function createToolRegistry({
       argsToValidate &&
       typeof argsToValidate === "object" &&
       (isSessionDeepLinkRef(argsToValidate.to_agent) || isSessionDeepLinkRef(argsToValidate.anchor));
+    const hasCrossDeviceTransfer =
+      authContext?.kind !== "external-bot" &&
+      Boolean(peerGateway) &&
+      toolName === "transfer_file" &&
+      argsToValidate &&
+      typeof argsToValidate === "object" &&
+      !Array.isArray(argsToValidate) &&
+      (argsToValidate.source_device !== undefined ||
+        argsToValidate.target_device !== undefined ||
+        argsToValidate.phone_location !== undefined);
 
     const reqBytes = safeJsonByteLength(argsToValidate);
-    if (peerGateway && (peersActive || isListDevicesCall || hasAtPrefixDispatch || hasDeepLinkTarget)) {
+    if (peerGateway && (peersActive || isListDevicesCall || hasAtPrefixDispatch || hasDeepLinkTarget || hasCrossDeviceTransfer)) {
       const route = peerGateway.resolveCallRoute(toolName, args);
       if (route.mode === "error") {
         await audit?.record?.({
@@ -560,6 +570,36 @@ export function createToolRegistry({
           ...peerAuditMeta,
         });
         return route.errorResult;
+      }
+      if (route.mode === "cross_device_transfer") {
+        if (isPeerContext) {
+          const denied = {
+            ...errorResult(new Error("Cross-device transfer cannot be relayed through an inbound peer hop.")),
+            structuredContent: {
+              ok: false,
+              code: "CROSS_DEVICE_HOP_DENIED",
+              error: "Cross-device transfer cannot be relayed through an inbound peer hop.",
+            },
+          };
+          await audit?.record?.({
+            tool: toolName,
+            ok: false,
+            denied: true,
+            errorCode: "CROSS_DEVICE_HOP_DENIED",
+            authKind: authContext?.kind || "anonymous",
+            durationMs: Date.now() - started,
+            ...(reqBytes !== undefined ? { reqBytes } : {}),
+            resBytes: safeJsonByteLength(denied),
+            ...(callerId ? { caller: callerId } : {}),
+            ...peerAuditMeta,
+          });
+          return denied;
+        }
+        return peerGateway.executeCrossDeviceFileTransfer(route, authContext, {
+          config,
+          auth,
+          assertNotProtectedRootOrHome,
+        });
       }
       if (route.mode === "devices_list") {
         auth.requireReadAuth(authContext);

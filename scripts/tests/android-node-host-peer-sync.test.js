@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { registerHooks } from "node:module";
 import os from "node:os";
@@ -1217,6 +1218,520 @@ test("gateway aggregates 6 phone_* descriptors only when mobile-node paired, rou
     assert.equal(isIdempotentPeerRpc({ method: "tools/call", params: { name: "phone_act", arguments: { steps: [{ action: "click", x: 1, y: 2 }] } } }), false);
   } finally {
     await new Promise((resolve) => phoneServer.close(resolve));
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Stage 2: transfer_file <-> phone_files 512KB chunked bridge covers all topologies, sha256 verification, cleanup, and guards", async () => {
+  const sha = (buf) => createHash("sha256").update(buf).digest("hex");
+  const createMockPhoneFilesServer = async (label) => {
+    const store = new Map();
+    const calls = [];
+    const faults = { corruptChunkOnWrite: -1, corruptReadSha: false, stallReadOnOffset: -1 };
+    const server = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+      const name = body?.params?.name;
+      const a = body?.params?.arguments || {};
+      calls.push({ label, name, action: a.action, path: a.path, location: a.location, offset: a.offset, max_bytes: a.max_bytes, append: a.append, overwrite: a.overwrite });
+      const sendResult = (payload, isError = false) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              content: [{ type: "text", text: JSON.stringify(payload) }],
+              structuredContent: payload,
+              ...(isError ? { isError: true } : {}),
+            },
+          })
+        );
+      };
+      if (name !== "phone_files") {
+        sendResult({ ok: false, error_code: "unknown_tool", error: `unexpected tool ${name}` }, true);
+        return;
+      }
+      const loc = a.location || "inbox";
+      const key = `${loc}:${a.path}`;
+      if (a.action === "stat") {
+        const buf = store.get(key);
+        if (!buf) {
+          sendResult({ ok: true, location: loc, path: a.path, exists: false, is_dir: false, is_file: false, size: 0 });
+          return;
+        }
+        sendResult({
+          ok: true,
+          location: loc,
+          path: a.path,
+          exists: true,
+          is_dir: false,
+          is_file: true,
+          size: buf.length,
+          ...(buf.length <= 4 * 1024 * 1024 ? { sha256: faults.corruptReadSha ? "0".repeat(64) : sha(buf) } : {}),
+        });
+        return;
+      }
+      if (a.action === "read") {
+        const buf = store.get(key);
+        if (!buf) {
+          sendResult({ ok: false, error_code: "not_found", error: "not found" }, true);
+          return;
+        }
+        const offset = Math.max(0, Number(a.offset || 0));
+        if (faults.stallReadOnOffset === offset) {
+          sendResult({ ok: true, location: loc, path: a.path, size: buf.length, offset, bytes_read: 0, truncated: true, next_offset: offset, encoding: "base64", content: "" });
+          return;
+        }
+        const maxBytes = Math.max(1, Number(a.max_bytes || 524288));
+        const slice = buf.subarray(offset, Math.min(buf.length, offset + maxBytes));
+        const nextOffset = offset + slice.length;
+        sendResult({
+          ok: true,
+          location: loc,
+          path: a.path,
+          size: buf.length,
+          offset,
+          bytes_read: slice.length,
+          truncated: nextOffset < buf.length,
+          ...(nextOffset < buf.length ? { next_offset: nextOffset } : {}),
+          encoding: "base64",
+          content: slice.toString("base64"),
+        });
+        return;
+      }
+      if (a.action === "write") {
+        const append = Boolean(a.append);
+        const overwrite = a.overwrite !== false;
+        if (!append && !overwrite && store.has(key)) {
+          sendResult({ ok: false, error_code: "already_exists", error: "Target already exists." }, true);
+          return;
+        }
+        const chunk = Buffer.from(String(a.content || ""), "base64");
+        const prev = append ? store.get(key) || Buffer.alloc(0) : Buffer.alloc(0);
+        const next = Buffer.concat([prev, chunk]);
+        store.set(key, next);
+        const writeCount = calls.filter((c) => c.action === "write" && c.path === a.path).length - 1;
+        const reportedChunkSha = faults.corruptChunkOnWrite === writeCount ? "f".repeat(64) : sha(chunk);
+        sendResult({
+          ok: true,
+          outcome: "sent",
+          location: loc,
+          path: a.path,
+          bytes_written: chunk.length,
+          size: next.length,
+          chunk_sha256: reportedChunkSha,
+          ...(next.length <= 4 * 1024 * 1024 ? { sha256: sha(next) } : {}),
+        });
+        return;
+      }
+      if (a.action === "copy") {
+        const buf = store.get(key);
+        if (!buf) {
+          sendResult({ ok: false, error_code: "not_found", error: "source not found" }, true);
+          return;
+        }
+        const dstKey = `${loc}:${a.destination}`;
+        if (!a.overwrite && store.has(dstKey)) {
+          sendResult({ ok: false, error_code: "already_exists", error: "dest exists" }, true);
+          return;
+        }
+        store.set(dstKey, Buffer.from(buf));
+        sendResult({ ok: true, outcome: "sent", location: loc, path: a.destination, bytes_copied: buf.length, size: buf.length });
+        return;
+      }
+      sendResult({ ok: false, error_code: "invalid_args", error: `unsupported ${a.action}` }, true);
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return { server, port: server.address().port, store, calls, faults };
+  };
+
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "lmcp-stage2-bridge-"));
+  const phoneA = await createMockPhoneFilesServer("A");
+  const phoneB = await createMockPhoneFilesServer("B");
+
+  try {
+    const config = createRuntimeConfig({
+      cwd: tmpDir,
+      env: {
+        LOCALMCP_RUNTIME_DIR: tmpDir,
+        LOCALMCP_SECRET_KEY: "bridge-secret",
+        SECRET_KEY: "bridge-secret",
+        CONNECTION_MODE: "tunnel",
+        ALLOW_WRITES: "1",
+        LOCAL_CONTROL_ROOTS: tmpDir,
+      },
+    });
+    config.state.platform = "win32";
+    const peerStore = createPeerStore({ config, artifactDir: config.state.artifactDir, allowMemoryFallback: true });
+    const auth = createAuthService({ config, peerStore });
+    const audit = createAuditLogger({ auditDir: config.state.auditDir });
+    const gateway = createPeerMcpGateway({ config, auth, audit, peerStore });
+    const registry = createToolRegistry({ config, auth, audit, agentHub: {}, peerGateway: gateway });
+
+    // 1. No mobile-node -> transfer_file has zero extra cross-device props (0-byte overhead)
+    const tfBase = registry.descriptorsFor({ kind: "secret-key" }).find((d) => d.name === "transfer_file");
+    assert.equal(tfBase.inputSchema.properties.source_device, undefined);
+    assert.equal(tfBase.inputSchema.properties.target_device, undefined);
+    assert.equal(tfBase.inputSchema.properties.phone_location, undefined);
+
+    peerStore.upsertPeer({
+      deviceId: "mac_desk01",
+      alias: "MacDesk",
+      platform: "darwin",
+      role: "peer",
+      permission: "full",
+      outboundToken: "mac-tok",
+      endpoints: { lanAddresses: ["127.0.0.1:65531"] },
+    });
+    const tfDeskOnly = registry.descriptorsFor({ kind: "secret-key" }).find((d) => d.name === "transfer_file");
+    assert.equal(tfDeskOnly.inputSchema.properties.source_device, undefined);
+
+    // Add Phone A (full) and Phone B (readonly initially)
+    peerStore.upsertPeer({
+      deviceId: "and_phonea1",
+      alias: "PhoneA",
+      platform: "android",
+      role: "mobile-node",
+      permission: "full",
+      outboundToken: "tok-a",
+      endpoints: { lanAddresses: [`127.0.0.1:${phoneA.port}`] },
+    });
+    peerStore.upsertPeer({
+      deviceId: "and_phoneb1",
+      alias: "PhoneB",
+      platform: "android",
+      role: "mobile-node",
+      permission: "readonly",
+      outboundToken: "tok-b",
+      endpoints: { lanAddresses: [`127.0.0.1:${phoneB.port}`] },
+    });
+
+    const tfWithPhone = registry.descriptorsFor({ kind: "secret-key" }).find((d) => d.name === "transfer_file");
+    for (const k of ["source_device", "target_device", "phone_location"]) {
+      const prop = tfWithPhone.inputSchema.properties[k];
+      assert.ok(prop, `expected injected prop ${k}`);
+      assert.ok(prop.description.endsWith("."));
+      assert.equal(prop.description.slice(0, -1).includes("."), false);
+    }
+
+    // external-bot cannot see or invoke cross-device transfer_file props
+    const botList = registry.descriptorsFor({ kind: "external-bot", botId: "b1", scopes: ["full_access"] });
+    const botTf = botList.find((d) => d.name === "transfer_file");
+    if (botTf) {
+      assert.equal(botTf.inputSchema.properties.source_device, undefined);
+      assert.equal(botTf.inputSchema.properties.target_device, undefined);
+    }
+    const botDenied = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: { action: "copy", path: "a.bin", destination: "b.bin", target_device: "and_phonea1" },
+        },
+      },
+      { kind: "external-bot", botId: "b1", credentialHash: "h1", scopes: ["full_access"] }
+    );
+    assert.equal(botDenied.isError, true);
+
+    // 2. Desktop -> Phone: 1.2 MB (3 chunks of 512KB), 0-byte file, overwrite guard, readonly guard, expectedFileSha256 precheck
+    const bigBuf = randomBytes(1200 * 1024);
+    const bigSha = sha(bigBuf);
+    const srcBig = path.join(tmpDir, "big.bin");
+    const srcEmpty = path.join(tmpDir, "empty.bin");
+    writeFileSync(srcBig, bigBuf);
+    writeFileSync(srcEmpty, Buffer.alloc(0));
+
+    const pushOk = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: { action: "copy", path: srcBig, destination: "Downloads/big.bin", target_device: "and_phonea1" },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    assert.equal(pushOk.isError, undefined);
+    assert.equal(pushOk.structuredContent.bridge, "desktop_to_phone");
+    assert.equal(pushOk.structuredContent.chunks, 3);
+    assert.equal(pushOk.structuredContent.sha256, bigSha);
+    assert.equal(pushOk.structuredContent.sha256Verified, true);
+    assert.equal(pushOk.structuredContent.phoneLocation, "storage");
+    assert.equal(JSON.stringify(pushOk).includes(bigBuf.subarray(0, 64).toString("base64")), false);
+    assert.deepEqual(phoneA.store.get("storage:Downloads/big.bin"), bigBuf);
+
+    // overwrite=false rejects existing file on phone
+    const pushNoOverwrite = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: { action: "copy", path: srcBig, destination: "Downloads/big.bin", target_device: "and_phonea1", overwrite: false },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    assert.equal(pushNoOverwrite.isError, true);
+    assert.equal(pushNoOverwrite.structuredContent.code, "already_exists");
+
+    // overwrite=true replaces file; 0-byte file works cleanly in 1 chunk
+    const pushEmpty = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: { action: "copy", path: srcEmpty, destination: "Downloads/empty.bin", target_device: "and_phonea1", phone_location: "inbox" },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    assert.equal(pushEmpty.isError, undefined);
+    assert.equal(pushEmpty.structuredContent.size, 0);
+    assert.equal(pushEmpty.structuredContent.chunks, 1);
+    assert.equal(phoneA.store.get("inbox:Downloads/empty.bin").length, 0);
+
+    // Readonly phone target blocked before hitting /mcp
+    const callsBeforeRo = phoneB.calls.length;
+    const pushToRo = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: { action: "copy", path: srcEmpty, destination: "ro.bin", target_device: "and_phoneb1" },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    assert.equal(pushToRo.isError, true);
+    assert.equal(pushToRo.structuredContent.code, "PEER_PERMISSION_DENIED");
+    assert.equal(phoneB.calls.length, callsBeforeRo);
+
+    // expectedFileSha256 mismatch aborts before writing phone
+    const callsBeforeBadSha = phoneA.calls.length;
+    const pushBadSha = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: {
+            action: "copy",
+            path: srcBig,
+            destination: "Downloads/never.bin",
+            target_device: "and_phonea1",
+            expectedFileSha256: "a".repeat(64),
+          },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    assert.equal(pushBadSha.isError, true);
+    assert.equal(pushBadSha.structuredContent.code, "SHA256_MISMATCH");
+    assert.equal(phoneA.calls.length, callsBeforeBadSha);
+
+    // 3. Phone -> Desktop (including pulling from readonly phone B), tmp cleanup on mismatch/stall, overwrite & ALLOW_WRITES guards
+    phoneB.store.set("storage:from-ro.bin", bigBuf);
+    const destPulled = path.join(tmpDir, "pulled-from-ro.bin");
+    const pullOk = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: { action: "copy", source_device: "and_phoneb1", path: "from-ro.bin", destination: destPulled },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    assert.equal(pullOk.isError, undefined);
+    assert.equal(pullOk.structuredContent.bridge, "phone_to_desktop");
+    assert.equal(pullOk.structuredContent.chunks, 3);
+    assert.equal(pullOk.structuredContent.sha256, bigSha);
+    assert.equal(pullOk.structuredContent.sha256Verified, true);
+    assert.deepEqual(readFileSync(destPulled), bigBuf);
+
+    // overwrite=false rejects existing desktop destination
+    const pullNoOverwrite = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: { action: "copy", source_device: "and_phoneb1", path: "from-ro.bin", destination: destPulled, overwrite: false },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    assert.equal(pullNoOverwrite.isError, true);
+    assert.equal(pullNoOverwrite.structuredContent.code, "DESTINATION_EXISTS");
+
+    // Stalled read cleans up .lmcp.tmp and leaves no leftover temp files
+    const destStall = path.join(tmpDir, "stalled.bin");
+    phoneB.faults.stallReadOnOffset = 512 * 1024;
+    const pullStall = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: { action: "copy", source_device: "and_phoneb1", path: "from-ro.bin", destination: destStall },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    phoneB.faults.stallReadOnOffset = -1;
+    assert.equal(pullStall.isError, true);
+    assert.equal(pullStall.structuredContent.code, "REMOTE_READ_STALLED");
+    assert.equal(existsSync(destStall), false);
+    assert.equal(readdirSync(tmpDir).some((f) => f.endsWith(".lmcp.tmp")), false);
+
+    // Hash mismatch cleans up .lmcp.tmp
+    const destCorrupt = path.join(tmpDir, "corrupt.bin");
+    phoneB.faults.corruptReadSha = true;
+    const pullCorrupt = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: { action: "copy", source_device: "and_phoneb1", path: "from-ro.bin", destination: destCorrupt },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    phoneB.faults.corruptReadSha = false;
+    assert.equal(pullCorrupt.isError, true);
+    assert.equal(pullCorrupt.structuredContent.code, "SHA256_MISMATCH");
+    assert.equal(existsSync(destCorrupt), false);
+    assert.equal(readdirSync(tmpDir).some((f) => f.endsWith(".lmcp.tmp")), false);
+
+    // ALLOW_WRITES=false rejects Phone -> Desktop
+    config.state.allowWrites = false;
+    const pullReadOnlyHost = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: { action: "copy", source_device: "and_phoneb1", path: "from-ro.bin", destination: path.join(tmpDir, "blocked.bin") },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    config.state.allowWrites = true;
+    assert.equal(pullReadOnlyHost.isError, true);
+
+    // 4. Phone -> Phone: same device uses single copy RPC; different phones stream in-memory 512KB chunks
+    const sameCopy = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: {
+            action: "copy",
+            source_device: "and_phonea1",
+            target_device: "and_phonea1",
+            path: "Downloads/big.bin",
+            destination: "Downloads/big-dup.bin",
+          },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    assert.equal(sameCopy.isError, undefined);
+    assert.equal(sameCopy.structuredContent.sameDevice, true);
+    assert.deepEqual(phoneA.store.get("storage:Downloads/big-dup.bin"), bigBuf);
+
+    peerStore.upsertPeer({
+      deviceId: "and_phoneb1",
+      alias: "PhoneB",
+      platform: "android",
+      role: "mobile-node",
+      permission: "full",
+      outboundToken: "tok-b",
+      endpoints: { lanAddresses: [`127.0.0.1:${phoneB.port}`] },
+    });
+    const p2pCopy = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: {
+            action: "copy",
+            source_device: "and_phonea1",
+            target_device: "and_phoneb1",
+            path: "Downloads/big.bin",
+            destination: "Mirror/big.bin",
+          },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    assert.equal(p2pCopy.isError, undefined);
+    assert.equal(p2pCopy.structuredContent.bridge, "phone_to_phone");
+    assert.equal(p2pCopy.structuredContent.chunks, 3);
+    assert.equal(p2pCopy.structuredContent.sha256, bigSha);
+    assert.equal(p2pCopy.structuredContent.sha256Verified, true);
+    assert.deepEqual(phoneB.store.get("storage:Mirror/big.bin"), bigBuf);
+
+    // 5. Validation & security guards
+    const conflictDev = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: { action: "copy", device: "and_phonea1", target_device: "and_phonea1", path: srcEmpty, destination: "x.bin" },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    assert.equal(conflictDev.structuredContent.code, "CONFLICTING_DEVICE");
+
+    const nonCopy = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: { action: "move", target_device: "and_phonea1", path: srcEmpty, destination: "x.bin" },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    assert.equal(nonCopy.structuredContent.code, "INVALID_ARGUMENTS");
+
+    const deskPair = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: { action: "copy", source_device: "mac_desk01", path: "a.txt", destination: path.join(tmpDir, "out.txt") },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    assert.equal(deskPair.structuredContent.code, "UNSUPPORTED_CROSS_DEVICE_PAIR");
+
+    const peerHop = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: { action: "copy", target_device: "and_phonea1", path: srcEmpty, destination: "hop.bin" },
+        },
+      },
+      { kind: "peer", peerId: "mac_desk01", permission: "readwrite", forwarded: true }
+    );
+    assert.equal(peerHop.isError, true);
+    assert.equal(peerHop.structuredContent.code, "CROSS_DEVICE_HOP_DENIED");
+
+    for (const badPath of ["../escape.bin", "C:\\win.bin", "/abs.bin"]) {
+      const badRes = await registry.callTool(
+        {
+          params: {
+            name: "transfer_file",
+            arguments: { action: "copy", path: srcEmpty, destination: badPath, target_device: "and_phonea1" },
+          },
+        },
+        { kind: "secret-key" }
+      );
+      assert.equal(badRes.structuredContent.code, "INVALID_PHONE_PATH", `expected rejection for ${badPath}`);
+    }
+
+    // Both local falls back cleanly to normal local copy
+    const localDst = path.join(tmpDir, "local-copy.bin");
+    const localOk = await registry.callTool(
+      {
+        params: {
+          name: "transfer_file",
+          arguments: { action: "copy", source_device: "local", target_device: "local", path: srcEmpty, destination: localDst },
+        },
+      },
+      { kind: "secret-key" }
+    );
+    assert.equal(localOk.isError, undefined);
+    assert.equal(existsSync(localDst), true);
+  } finally {
+    await new Promise((resolve) => phoneA.server.close(resolve));
+    await new Promise((resolve) => phoneB.server.close(resolve));
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
