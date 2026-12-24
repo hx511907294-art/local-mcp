@@ -181,10 +181,12 @@ type tunnelManager struct {
 	tsHostname   string
 	tsAuthKey    string
 
-	parentCtx context.Context
-	cancelRun context.CancelFunc
-	cmd       *exec.Cmd
-	st        tunnelStatus
+	parentCtx       context.Context
+	cancelRun       context.CancelFunc
+	cmd             *exec.Cmd
+	st              tunnelStatus
+	pendingQuickURL string
+	lastGoodAuto    string
 }
 
 func newTunnelManager(ctx context.Context, emitter *eventEmitter, localPort int, artifactDir, nativeLibDir, deviceID string) *tunnelManager {
@@ -247,6 +249,7 @@ func (m *tunnelManager) stop() {
 	m.cancelRun = nil
 	m.cmd = nil
 	prevMode := m.st.Mode
+	m.pendingQuickURL = ""
 	m.st = tunnelStatus{Mode: tunnelModeNone, State: "stopped"}
 	m.mu.Unlock()
 
@@ -384,20 +387,80 @@ func (m *tunnelManager) buildCommand(ctx context.Context, mode string) (*exec.Cm
 	}
 }
 
+func autoTunnelCandidates(lastGood string) []string {
+	base := []string{tunnelModeTunnlGG, tunnelModeLocalhostRun, tunnelModeCFQuick}
+	if lastGood == "" {
+		return base
+	}
+	out := make([]string, 0, len(base))
+	out = append(out, lastGood)
+	for _, c := range base {
+		if c != lastGood {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 func (m *tunnelManager) runLoop(ctx context.Context, mode string) {
 	if mode == tunnelModeAuto {
-		candidates := []string{tunnelModeCFQuick, tunnelModeTunnlGG, tunnelModeLocalhostRun}
-		idx := 0
+		round := 0
 		for ctx.Err() == nil {
-			cand := candidates[idx%len(candidates)]
-			idx++
-			if err := m.runSingleAttempt(ctx, mode, cand); err != nil && ctx.Err() == nil {
-				m.setError(mode, fmt.Sprintf("%s: %s", cand, err.Error()))
+			round++
+			m.mu.Lock()
+			preferred := m.lastGoodAuto
+			m.mu.Unlock()
+			candidates := autoTunnelCandidates(preferred)
+			var errs []string
+			anySucceeded := false
+			for i, cand := range candidates {
+				if ctx.Err() != nil {
+					return
+				}
+				attemptStart := time.Now()
+				gotReady := false
+				err := m.runSingleAttempt(ctx, mode, cand, func() {
+					gotReady = true
+					m.mu.Lock()
+					m.lastGoodAuto = cand
+					m.mu.Unlock()
+				})
+				if ctx.Err() != nil {
+					return
+				}
+				if gotReady {
+					anySucceeded = true
+					if time.Since(attemptStart) > 10*time.Second {
+						m.mu.Lock()
+						m.lastGoodAuto = cand
+						m.mu.Unlock()
+					}
+				}
+				if err != nil {
+					m.appendStderrLine(mode, fmt.Sprintf("candidate %s failed: %s", cand, err.Error()))
+					errs = append(errs, fmt.Sprintf("%s: %s", cand, err.Error()))
+				} else if gotReady {
+					break
+				}
+				if i < len(candidates)-1 {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(500 * time.Millisecond):
+					}
+				}
+			}
+			if !anySucceeded && len(errs) > 0 && ctx.Err() == nil {
+				m.setError(mode, strings.Join(errs, " | "))
+			}
+			wait := 3 * time.Second
+			if anySucceeded {
+				wait = 2 * time.Second
 			}
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(3 * time.Second):
+			case <-time.After(wait):
 			}
 		}
 		return
@@ -405,7 +468,7 @@ func (m *tunnelManager) runLoop(ctx context.Context, mode string) {
 
 	backoff := 2 * time.Second
 	for ctx.Err() == nil {
-		err := m.runSingleAttempt(ctx, mode, mode)
+		err := m.runSingleAttempt(ctx, mode, mode, nil)
 		if ctx.Err() != nil {
 			return
 		}
@@ -426,7 +489,7 @@ func (m *tunnelManager) runLoop(ctx context.Context, mode string) {
 	}
 }
 
-func (m *tunnelManager) runSingleAttempt(ctx context.Context, stateMode, provider string) error {
+func (m *tunnelManager) runSingleAttempt(ctx context.Context, stateMode, provider string, onConnected func()) error {
 	if provider == tunnelModeCFAuth {
 		return runCloudflareAuthAttempt(ctx, m)
 	}
@@ -439,8 +502,13 @@ func (m *tunnelManager) runSingleAttempt(ctx context.Context, stateMode, provide
 			m.st.LastError = ""
 			m.mu.Unlock()
 			if !already {
+				if onConnected != nil {
+					onConnected()
+				}
 				m.emitter.emit(nodeEvent{Event: "tunnel_ready", Mode: provider, URL: u})
 			}
+		}, func(line string) {
+			m.appendStderrLine(provider, line)
 		})
 	}
 	cmd, presetURL, err := m.buildCommand(ctx, provider)
@@ -452,31 +520,71 @@ func (m *tunnelManager) runSingleAttempt(ctx context.Context, stateMode, provide
 	if startErr := cmd.Start(); startErr != nil {
 		return startErr
 	}
+	registeredCh := make(chan struct{})
+	var regOnce sync.Once
+	markRegistered := func() {
+		regOnce.Do(func() {
+			close(registeredCh)
+			if onConnected != nil {
+				onConnected()
+			}
+		})
+	}
 	m.mu.Lock()
 	m.cmd = cmd
-	if presetURL != "" {
+	if provider == tunnelModeCFQuick && presetURL != "" {
+		m.pendingQuickURL = presetURL
+	} else if presetURL != "" {
 		m.st.PublicURL = presetURL
 		m.st.State = "connected"
 		m.st.LastError = ""
+		m.emitter.emit(nodeEvent{Event: "tunnel_ready", Mode: provider, URL: presetURL})
+		markRegistered()
 	}
 	m.mu.Unlock()
-	if presetURL != "" {
-		m.emitter.emit(nodeEvent{Event: "tunnel_ready", Mode: provider, URL: presetURL})
+
+	var watchdogStop chan struct{}
+	if provider == tunnelModeCFQuick {
+		watchdogStop = make(chan struct{})
+		go func() {
+			t := time.NewTimer(25 * time.Second)
+			defer t.Stop()
+			select {
+			case <-registeredCh:
+				return
+			case <-watchdogStop:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				m.appendStderrLine(provider, "cloudflared registration timed out after 25s")
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
+			}
+		}()
 	}
+
 	var wg sync.WaitGroup
 	if stdout != nil {
 		wg.Add(1)
-		go func() { defer wg.Done(); m.scanOutput(provider, stdout, false) }()
+		go func() { defer wg.Done(); m.scanOutputWithHook(provider, stdout, false, markRegistered) }()
 	}
 	if stderr != nil {
 		wg.Add(1)
-		go func() { defer wg.Done(); m.scanOutput(provider, stderr, true) }()
+		go func() { defer wg.Done(); m.scanOutputWithHook(provider, stderr, true, markRegistered) }()
 	}
 	waitErr := cmd.Wait()
+	if watchdogStop != nil {
+		close(watchdogStop)
+	}
 	wg.Wait()
 	m.mu.Lock()
 	if m.cmd == cmd {
 		m.cmd = nil
+	}
+	if provider == tunnelModeCFQuick {
+		m.pendingQuickURL = ""
 	}
 	m.mu.Unlock()
 	_ = stateMode
@@ -496,6 +604,10 @@ func (m *tunnelManager) setError(mode, msg string) {
 }
 
 func (m *tunnelManager) scanOutput(mode string, r io.Reader, isStderr bool) {
+	m.scanOutputWithHook(mode, r, isStderr, nil)
+}
+
+func (m *tunnelManager) scanOutputWithHook(mode string, r io.Reader, isStderr bool, onConnected func()) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 256*1024)
 	for sc.Scan() {
@@ -614,13 +726,27 @@ func (m *tunnelManager) scanOutput(mode string, r io.Reader, isStderr bool) {
 		if mode == tunnelModeCFQuick {
 			if match := tryCloudflareURLRe.FindString(line); match != "" {
 				m.mu.Lock()
-				already := m.st.PublicURL == match && m.st.State == "connected"
-				m.st.PublicURL = match
-				m.st.State = "connected"
-				m.st.LastError = ""
+				m.pendingQuickURL = match
 				m.mu.Unlock()
-				if !already {
-					m.emitter.emit(nodeEvent{Event: "tunnel_ready", Mode: mode, URL: match})
+			}
+			if cfRegisteredLogRe.MatchString(line) {
+				m.mu.Lock()
+				readyURL := m.pendingQuickURL
+				if readyURL == "" {
+					readyURL = m.st.PublicURL
+				}
+				already := readyURL != "" && m.st.PublicURL == readyURL && m.st.State == "connected"
+				if readyURL != "" {
+					m.st.PublicURL = readyURL
+					m.st.State = "connected"
+					m.st.LastError = ""
+				}
+				m.mu.Unlock()
+				if readyURL != "" && !already {
+					if onConnected != nil {
+						onConnected()
+					}
+					m.emitter.emit(nodeEvent{Event: "tunnel_ready", Mode: mode, URL: readyURL})
 				}
 			}
 		}

@@ -390,7 +390,8 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     }
 
     private fun isKeepAliveDesired(): Boolean {
-        return !userRequestedExit && !isFinishing && deviceStore.getActiveDevice() != null
+        return !userRequestedExit && !isFinishing &&
+            (deviceStore.getActiveDevice() != null || net.localmcp.mobile.phone.BridgeService.isStandaloneNodeEnabled(this))
     }
 
     private fun syncKeepAliveServiceState() {
@@ -401,7 +402,8 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             } else {
                 getString(R.string.notif_keepalive_running)
             }
-            KeepAliveService.start(this, statusText)
+            val nodeEnabled = net.localmcp.mobile.phone.BridgeService.isStandaloneNodeEnabled(this)
+            KeepAliveService.start(this, statusText, startNode = nodeEnabled)
         } else {
             KeepAliveService.stop(this)
         }

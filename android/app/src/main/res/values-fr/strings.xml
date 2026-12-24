@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LocalMCP</string>
-    <string name="notif_channel_tasks_name">Tâches des agents</string>
+    <string name="notif_channel_tasks_name">Approbations et alertes</string>
     <string name="notif_channel_tasks_desc">Notifications de fin de tâche et d\'approbation depuis LocalMCP.</string>
     <string name="scanner_title">Scanner le QR LocalMCP</string>
     <string name="scanner_close">Fermer</string>
@@ -15,7 +15,7 @@
     <string name="notif_channel_keepalive_desc">Maintient la connexion LocalMCP en arrière-plan.</string>
     <string name="notif_keepalive_running">Connecté en arrière-plan</string>
     <string name="notif_keepalive_exit">Quitter</string>
-    <string name="notif_channel_updates_name">Fins de tâche</string>
+    <string name="notif_channel_updates_name">Fins de tâche silencieuses</string>
     <string name="notif_channel_updates_desc">Notifications silencieuses à la fin d\'une tâche d\'agent.</string>
     <string name="service_accessibility_label">Contrôle d\'écran LocalMCP</string>
     <string name="service_notifications_label">Passerelle de notifications LocalMCP</string>

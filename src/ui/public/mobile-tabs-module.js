@@ -707,9 +707,16 @@ export function renderMobileConnectTabMarkup({
     const dIsProbing = Boolean(probingDeviceId && (probingDeviceId === dPeerId || probingDeviceId === dRowId));
     const metaParts = [];
     const dTypeLabel = getDeviceTypeLabel(detailDev, pCopy);
-    if (dTypeLabel) metaParts.push(dTypeLabel);
+    const osText = detailDev.osLabel ? String(detailDev.osLabel).trim() : "";
+    const osHasType = Boolean(
+      osText &&
+        dTypeLabel &&
+        (osText.toLowerCase().includes(dTypeLabel.toLowerCase()) ||
+          dTypeLabel.toLowerCase().includes(osText.toLowerCase()))
+    );
+    if (dTypeLabel && !osHasType) metaParts.push(dTypeLabel);
     if (dHost) metaParts.push(dHost);
-    if (detailDev.osLabel) metaParts.push(String(detailDev.osLabel));
+    if (osText) metaParts.push(osText);
     const detailIsLocalNode = isDevLocalNode(detailDev);
     const canSwitch = !dActive && !detailIsLocalNode && Boolean(dRowId || dPeerId);
     const switchAction = detailDev.savedMobile ? "connect-switch-saved-device" : "select-peer-device";
@@ -770,11 +777,9 @@ export function renderMobileConnectTabMarkup({
                 : ""
             }
             ${
-              !detailDev.isSelf && (dClientProbe?.ok || typeof detailDev.rttMs === "number")
+              !detailDev.isSelf && dClientProbe?.ok && typeof detailDev.rttMs === "number"
                 ? `<div class="connect-detail-origin" style="margin-top:6px;">
-                    ${dClientProbe?.ok ? `${esc(c.latencyClientDirect || "Direct from here")}: ${dClientProbe.rttMs} ms` : ""}
-                    ${dClientProbe?.ok && typeof detailDev.rttMs === "number" ? " · " : ""}
-                    ${typeof detailDev.rttMs === "number" ? `${esc(c.latencyHostLink || "Host link")}: ${detailDev.rttMs} ms` : ""}
+                    ${esc(c.latencyClientDirect || "Direct from here")}: ${dClientProbe.rttMs} ms · ${esc(c.latencyHostLink || "Host link")}: ${detailDev.rttMs} ms
                   </div>`
                 : ""
             }
@@ -835,6 +840,18 @@ export function renderMobileConnectTabMarkup({
               <span class="tg-settings-row-label">${esc(c.connectCopyKeyBtn || "Copy access key")}</span>
               <span class="tg-settings-row-chev">${chev}</span>
             </button>
+            ${
+              detailIsLocalNode && nodeDeviceId
+                ? `<button type="button" class="tg-settings-row" data-action="node-copy-id" data-url="${esc(nodeDeviceId)}">
+                    <span class="tg-settings-row-icon">${icons.copy || icons.smartphone || ""}</span>
+                    <span class="tg-settings-row-text">
+                      <span class="tg-settings-row-label">${esc(c.nodeIdentityTag || "Node ID")}</span>
+                      <span class="tg-settings-row-sub">${esc(nodeDeviceId)}</span>
+                    </span>
+                    <span class="tg-settings-row-chev">${chev}</span>
+                  </button>`
+                : ""
+            }
             ${
               detailIsLocalNode
                 ? `<button type="button" class="tg-settings-row" data-action="node-rotate-secret">
@@ -974,7 +991,7 @@ export function renderMobileConnectTabMarkup({
         : nodeIsOnline
           ? c.nodeStateOnline || "Online"
           : c.nodeStateStarting || "Starting";
-  const permSummaryText = nodePerm === "readwrite" ? c.nodePermReadwrite || "Control" : c.nodePermReadonly || "Read-only";
+  const permSummaryText = nodePerm === "readwrite" ? c.nodePermReadwrite || c.connectPermFull || "Full control" : c.nodePermReadonly || c.connectPermReadonly || "Read-only";
 
   if (isAndroid && nodeSubView) {
     const backIcon = icons.back || "";
@@ -996,8 +1013,6 @@ export function renderMobileConnectTabMarkup({
     const a11yOffText = nodeA11yConfigured
       ? c.nodeStatusUnbound || "Enabled (unbound)"
       : c.nodeStatusNeedSetup || "Enable";
-    const maskedSecret = "••••••••••••";
-    const displaySecret = nodeSecretVisible && nodeSecretText ? nodeSecretText : maskedSecret;
     return `
       <div class="mobile-tab-panel connect-tab-panel tg-settings-panel" data-tab-panel="connect" data-connect-subview="node">
         <div class="tg-settings-header">
@@ -1014,12 +1029,9 @@ export function renderMobileConnectTabMarkup({
             <span class="connect-sec-kicker">${esc(c.nodePermLabel || "Access")}</span>
           </div>
           <div class="connect-node-subcard">
-            <div class="connect-node-row">
-              <span class="connect-node-row-label">${esc(c.nodeCardTitle || "This Phone")}</span>
-              <div class="connect-node-seg" role="group">
-                <button type="button" class="connect-node-seg-btn${nodePerm === "readonly" ? " is-active" : ""}" data-action="node-toggle-permission" data-permission="readonly">${esc(c.nodePermReadonly || "Read-only")}</button>
-                <button type="button" class="connect-node-seg-btn${nodePerm === "readwrite" ? " is-active" : ""}" data-action="node-toggle-permission" data-permission="readwrite">${esc(c.nodePermReadwrite || "Control")}</button>
-              </div>
+            <div class="connect-node-seg" role="group" style="width:100%;">
+              <button type="button" class="connect-node-seg-btn${nodePerm === "readonly" ? " is-active" : ""}" data-action="node-toggle-permission" data-permission="readonly">${esc(c.nodePermReadonly || c.connectPermReadonly || "Read-only")}</button>
+              <button type="button" class="connect-node-seg-btn${nodePerm === "readwrite" ? " is-active" : ""}" data-action="node-toggle-permission" data-permission="readwrite">${esc(c.nodePermReadwrite || c.connectPermFull || "Full control")}</button>
             </div>
           </div>
         </section>
@@ -1030,9 +1042,9 @@ export function renderMobileConnectTabMarkup({
           </div>
           <div class="tg-settings-list">
             ${renderSysRow("accessibility", c.nodeA11yLabel || "Accessibility", nodeA11y, c.nodeStatusOn || "On", a11yOffText)}
-            ${renderSysRow("battery", c.nodeBatteryLabel || "Battery Keep-Alive", nodeBatteryOk, c.nodeStatusExempt || "Unrestricted", c.nodeStatusNeedSetup || "Setup")}
-            ${renderSysRow("notifications", c.nodeNotifLabel || "Notification Access", nodeNotifOk, c.nodeStatusOn || "On", c.nodeStatusOff || "Off")}
-            ${renderSysRow("storage", c.nodeStorageLabel || "All Files Access", nodeStorageOk, c.nodeStatusOn || "On", c.nodeStatusNeedSetup || "Setup")}
+            ${renderSysRow("battery", c.nodeBatteryLabel || "Battery Keep-Alive", nodeBatteryOk, c.nodeStatusOn || "On", c.nodeStatusNeedSetup || "Enable")}
+            ${renderSysRow("notifications", c.nodeNotifLabel || "Notification Access", nodeNotifOk, c.nodeStatusOn || "On", c.nodeStatusNeedSetup || "Enable")}
+            ${renderSysRow("storage", c.nodeStorageLabel || "All Files Access", nodeStorageOk, c.nodeStatusOn || "On", c.nodeStatusNeedSetup || "Enable")}
           </div>
         </section>
 
@@ -1051,54 +1063,6 @@ export function renderMobileConnectTabMarkup({
             </button>
           </div>
         </section>
-
-        ${
-          nodeDisplayUrl
-            ? `<section class="mobile-tab-section">
-                <div class="mobile-tab-sec-head">
-                  <span class="connect-sec-kicker">${esc(c.nodeLinkTag || "Node URL")}</span>
-                </div>
-                <div class="connect-node-subcard">
-                  <div class="connect-node-meta">
-                    <span class="connect-node-meta-text">${esc(nodeDisplayUrl.replace(/^https?:\/\//i, ""))}</span>
-                    <button type="button" class="btn btn-sm connect-node-copy" data-action="node-copy-url" data-url="${esc(nodeDisplayUrl)}">${esc(nodeUrlCopied ? c.nodeCopiedTip || "Copied" : c.nodeCopyUrlBtn || "Copy")}</button>
-                  </div>
-                </div>
-              </section>`
-            : ""
-        }
-
-        <section class="mobile-tab-section">
-          <div class="mobile-tab-sec-head">
-            <span class="connect-sec-kicker">${esc(c.nodeSecretTag || "Access Key")}</span>
-          </div>
-          <div class="connect-node-subcard">
-            <div class="connect-node-meta">
-              <span class="connect-node-meta-text" data-node-secret-value="1">${esc(displaySecret)}</span>
-              <button type="button" class="btn btn-sm connect-node-copy" data-action="node-copy-secret">${esc(nodeSecretCopied ? c.nodeCopiedTip || "Copied" : c.nodeCopyUrlBtn || "Copy")}</button>
-            </div>
-            <div class="connect-node-secret-actions">
-              <button type="button" class="btn btn-sm connect-node-copy" data-action="node-toggle-secret">${esc(nodeSecretVisible ? c.nodeSecretHideBtn || "Hide" : c.nodeSecretShowBtn || "Show")}</button>
-              <button type="button" class="btn btn-sm connect-node-copy" data-action="node-rotate-secret">${esc(c.nodeSecretRotateBtn || "Reset")}</button>
-            </div>
-          </div>
-        </section>
-
-        ${
-          nodeDeviceId
-            ? `<section class="mobile-tab-section">
-                <div class="mobile-tab-sec-head">
-                  <span class="connect-sec-kicker">${esc(c.nodeIdentityTag || "Node ID")}</span>
-                </div>
-                <div class="connect-node-subcard">
-                  <div class="connect-node-meta">
-                    <span class="connect-node-meta-text">${esc(nodeDeviceId)}</span>
-                    <button type="button" class="btn btn-sm connect-node-copy" data-action="node-copy-id" data-url="${esc(nodeDeviceId)}">${esc(nodeIdCopied ? c.nodeCopiedTip || "Copied" : c.nodeCopyUrlBtn || "Copy")}</button>
-                  </div>
-                </div>
-              </section>`
-            : ""
-        }
       </div>
     `;
   }
@@ -1222,11 +1186,6 @@ export function renderMobileConnectTabMarkup({
                 : nodeEnabled && (nodeDisplayUrl || nodeDeviceId)
                   ? `<div class="connect-node-meta">
                       <span class="connect-node-meta-text">${esc(nodeDisplayUrl ? nodeDisplayUrl.replace(/^https?:\/\//i, "") : nodeDeviceId)}</span>
-                      ${
-                        nodeDisplayUrl
-                          ? `<button type="button" class="btn btn-sm connect-node-copy" data-action="node-copy-url" data-url="${esc(nodeDisplayUrl)}">${esc(nodeUrlCopied ? c.nodeCopiedTip || "Copied" : c.nodeCopyUrlBtn || "Copy")}</button>`
-                          : ""
-                      }
                     </div>
                     ${
                       nodeDisplayUrl
@@ -1340,14 +1299,19 @@ export function renderMobileConnectTabMarkup({
                 isOnlineOverride: online,
                 copy: c,
               });
-              const statusText = online
-                ? effLat.label || c.contactsOnlineTag || pCopy.statusOnline || "Online"
-                : c.contactsOfflineTag || pCopy.statusReconnecting || "Offline";
-              const typeText = !showTypeHeaders ? getDeviceOsLabel(dev) : "";
-              const subParts = note ? [note, ...(online && effLat.label ? [effLat.label] : [])] : [statusText];
-              if (!note && typeText) subParts.push(typeText);
-              if (!note && host) subParts.push(host);
-              const subText = subParts.join(" · ");
+              const isLocalSelfRow = isAndroid && isDevLocalNode(dev);
+              const subText = isLocalSelfRow
+                ? note || (online ? effLat.label || c.latencyLocalLan || c.contactsOnlineTag || "Online" : c.contactsOfflineTag || pCopy.statusReconnecting || "Offline")
+                : (() => {
+                    const statusText = online
+                      ? effLat.label || c.contactsOnlineTag || pCopy.statusOnline || "Online"
+                      : c.contactsOfflineTag || pCopy.statusReconnecting || "Offline";
+                    const typeText = !showTypeHeaders ? getDeviceOsLabel(dev) : "";
+                    const subParts = note ? [note, ...(online && effLat.label ? [effLat.label] : [])] : [statusText];
+                    if (!note && typeText) subParts.push(typeText);
+                    if (!note && host) subParts.push(host);
+                    return subParts.join(" · ");
+                  })();
               return `
                 <button
                   type="button"
@@ -2732,15 +2696,6 @@ export function renderMobileMeTabMarkup({
   }
 
   if (sub === "about") {
-    const caps = nodeCaps || {};
-    const nodeItems = isAndroid
-      ? [
-          { label: c.connectCapKeystore || "Keystore Vault", ready: Boolean(caps.keystore) },
-          { label: c.connectCapLan || "LAN Discovery", ready: Boolean(caps.lanDiscovery) },
-          { label: c.connectCapNotify || "Notifications", ready: Boolean(caps.notifications) },
-          { label: c.connectCapA11y || "Accessibility", ready: Boolean(caps.accessibility) },
-        ]
-      : [];
     const activeLocale = String(resolvedLang || (langPref && langPref !== "auto" ? langPref : "zh") || "zh").trim();
     const pickAboutI18n = (map, fb) => {
       if (map && typeof map === "object") {
@@ -2873,30 +2828,6 @@ export function renderMobileMeTabMarkup({
                 ${webReleaseBoxHtml}`
           }
         </div>
-        ${
-          nodeItems.length > 0
-            ? `<div class="me-group-block">
-                <div class="me-net-section-title">${esc(c.meDiagnosticsTag || c.connectNodeTag || "Device Status")}</div>
-                <div class="connect-node-card">
-                  <div class="connect-node-list">
-                    ${nodeItems
-                      .map(
-                        (cap) => `
-                          <div class="connect-node-cap">
-                            <span class="connect-node-cap-label">${esc(cap.label)}</span>
-                            <span class="connect-node-cap-state${cap.ready ? " is-ready" : ""}">
-                              <span class="status-dot ${cap.ready ? "tone-ok" : "tone-muted"}" aria-hidden="true"></span>
-                              <span>${esc(cap.ready ? c.connectCapReady || "Ready" : c.connectCapPlanned || "Planned")}</span>
-                            </span>
-                          </div>
-                        `
-                      )
-                      .join("")}
-                  </div>
-                </div>
-              </div>`
-            : ""
-        }
       </div>
     `;
   }

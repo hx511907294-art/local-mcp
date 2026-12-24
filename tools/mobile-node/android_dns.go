@@ -274,47 +274,70 @@ func isPublicIPv4(raw string) bool {
 
 func resolvePublicIPv4ViaDoH(ctx context.Context, host string) ([]string, error) {
 	endpoints := []string{
-		"https://1.1.1.1/dns-query?name=" + url.QueryEscape(host) + "&type=A",
 		"https://223.5.5.5/resolve?name=" + url.QueryEscape(host) + "&type=A",
+		"https://1.1.1.1/dns-query?name=" + url.QueryEscape(host) + "&type=A",
 	}
+	raceCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	type dohResult struct {
+		ips []string
+		err error
+	}
+	ch := make(chan dohResult, len(endpoints))
 	client := &http.Client{Timeout: 5 * time.Second}
-	var lastErr error
 	for _, ep := range endpoints {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep, nil)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		req.Header.Set("Accept", "application/dns-json")
-		resp, err := client.Do(req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-		resp.Body.Close()
-		if readErr != nil || resp.StatusCode != http.StatusOK {
-			lastErr = fmt.Errorf("DoH %s status %d", ep, resp.StatusCode)
-			continue
-		}
-		var parsed struct {
-			Answer []struct {
-				Type int    `json:"type"`
-				Data string `json:"data"`
-			} `json:"Answer"`
-		}
-		if err := json.Unmarshal(body, &parsed); err != nil {
-			lastErr = err
-			continue
-		}
-		var ips []string
-		for _, ans := range parsed.Answer {
-			if ans.Type == 1 && isPublicIPv4(ans.Data) {
-				ips = append(ips, strings.TrimSpace(ans.Data))
+		go func(endpoint string) {
+			req, err := http.NewRequestWithContext(raceCtx, http.MethodGet, endpoint, nil)
+			if err != nil {
+				ch <- dohResult{err: err}
+				return
 			}
+			req.Header.Set("Accept", "application/dns-json")
+			resp, err := client.Do(req)
+			if err != nil {
+				ch <- dohResult{err: err}
+				return
+			}
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+			resp.Body.Close()
+			if readErr != nil || resp.StatusCode != http.StatusOK {
+				ch <- dohResult{err: fmt.Errorf("DoH %s status %d", endpoint, resp.StatusCode)}
+				return
+			}
+			var parsed struct {
+				Answer []struct {
+					Type int    `json:"type"`
+					Data string `json:"data"`
+				} `json:"Answer"`
+			}
+			if err := json.Unmarshal(body, &parsed); err != nil {
+				ch <- dohResult{err: err}
+				return
+			}
+			var ips []string
+			for _, ans := range parsed.Answer {
+				if ans.Type == 1 && isPublicIPv4(ans.Data) {
+					ips = append(ips, strings.TrimSpace(ans.Data))
+				}
+			}
+			if len(ips) > 0 {
+				ch <- dohResult{ips: ips}
+				return
+			}
+			ch <- dohResult{err: fmt.Errorf("no public IPv4 found via DoH %s for %s", endpoint, host)}
+		}(ep)
+	}
+
+	var lastErr error
+	for i := 0; i < len(endpoints); i++ {
+		res := <-ch
+		if len(res.ips) > 0 {
+			cancel()
+			return res.ips, nil
 		}
-		if len(ips) > 0 {
-			return ips, nil
+		if res.err != nil {
+			lastErr = res.err
 		}
 	}
 	if lastErr == nil {

@@ -593,3 +593,103 @@ func TestScanOutputHandlesCFAuthLoginAndRegistration(t *testing.T) {
 		t.Fatalf("unexpected ready event: %+v", ev1)
 	}
 }
+
+func TestExtractSSHTunnelURLSkipsBanners(t *testing.T) {
+	cases := []struct {
+		mode string
+		line string
+		want string
+	}{
+		{tunnelModeLocalhostRun, "Please visit https://admin.localhost.run/docs for info", ""},
+		{tunnelModeLocalhostRun, "See https://www.localhost.run and https://docs.localhost.run", ""},
+		{tunnelModeLocalhostRun, "tunneled with tls termination, https://abc123def.lhr.life", "https://abc123def.lhr.life"},
+		{tunnelModeLocalhostRun, "banner https://admin.localhost.run actual https://my-node.localhost.run", "https://my-node.localhost.run"},
+		{tunnelModeTunnlGG, "Visit https://tunnl.gg or https://proxy.tunnl.gg", ""},
+		{tunnelModeTunnlGG, "Your tunnel is ready at https://free-pine-df1fcd35.tunnl.gg", "https://free-pine-df1fcd35.tunnl.gg"},
+	}
+	for _, tc := range cases {
+		if got := extractSSHTunnelURL(tc.mode, tc.line); got != tc.want {
+			t.Fatalf("extractSSHTunnelURL(%q, %q) = %q, want %q", tc.mode, tc.line, got, tc.want)
+		}
+	}
+}
+
+func TestAutoTunnelCandidatesPreferReliableSSHFirst(t *testing.T) {
+	got := autoTunnelCandidates("")
+	want := []string{tunnelModeTunnlGG, tunnelModeLocalhostRun, tunnelModeCFQuick}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("autoTunnelCandidates() = %v, want %v", got, want)
+	}
+	gotPref := autoTunnelCandidates(tunnelModeLocalhostRun)
+	wantPref := []string{tunnelModeLocalhostRun, tunnelModeTunnlGG, tunnelModeCFQuick}
+	if strings.Join(gotPref, ",") != strings.Join(wantPref, ",") {
+		t.Fatalf("autoTunnelCandidates(localhost_run) = %v, want %v", gotPref, wantPref)
+	}
+}
+
+func TestCFQuickWaitsForRegisteredLogBeforeReady(t *testing.T) {
+	var out bytes.Buffer
+	m := newTunnelManager(context.Background(), newEventEmitter(&out), 8790, t.TempDir(), "", "and_23456789abcd")
+	m.mu.Lock()
+	m.st = tunnelStatus{Mode: tunnelModeCFQuick, State: "starting"}
+	m.mu.Unlock()
+
+	m.scanOutput(tunnelModeCFQuick, strings.NewReader("Your quick Tunnel has been created! https://demo-test.trycloudflare.com\n"), true)
+	if st := m.status(); st.State == "connected" || st.PublicURL != "" {
+		t.Fatalf("cloudflare_quick must not mark connected before registration log: %+v", st)
+	}
+
+	hookCalled := false
+	m.scanOutputWithHook(tunnelModeCFQuick, strings.NewReader("INF Registered tunnel connection connIndex=0\n"), true, func() {
+		hookCalled = true
+	})
+	st := m.status()
+	if st.State != "connected" || st.PublicURL != "https://demo-test.trycloudflare.com" || !hookCalled {
+		t.Fatalf("expected connected with URL and hook after registration log, got st=%+v hook=%v", st, hookCalled)
+	}
+}
+
+func TestNormalizePhoneToolArgsMapsAliasesAndRoundsInts(t *testing.T) {
+	clickArgs := normalizePhoneToolArgs("phone_click", map[string]any{
+		"id":           "com.android.settings:id/title",
+		"content_desc": "Settings",
+		"x":            float64(120.6),
+		"y":            float64(340.2),
+	})
+	if clickArgs["res_id"] != "com.android.settings:id/title" || clickArgs["desc"] != "Settings" {
+		t.Fatalf("alias mapping failed: %+v", clickArgs)
+	}
+	if _, hasOld := clickArgs["id"]; hasOld {
+		t.Fatalf("legacy key id must be removed: %+v", clickArgs)
+	}
+	if clickArgs["x"] != int64(121) || clickArgs["y"] != int64(340) {
+		t.Fatalf("float coordinates must round to int64: %+v", clickArgs)
+	}
+
+	scrollArgs := normalizePhoneToolArgs("phone_scroll", map[string]any{
+		"x1": float64(500), "y1": float64(1200.4), "x2": float64(500), "y2": float64(400.7),
+		"duration_ms": float64(320.1), "amount": float64(0.5),
+	})
+	if _, hasAmt := scrollArgs["amount"]; hasAmt {
+		t.Fatalf("legacy amount key must be dropped for phone_scroll: %+v", scrollArgs)
+	}
+	if scrollArgs["y1"] != int64(1200) || scrollArgs["y2"] != int64(401) || scrollArgs["duration_ms"] != int64(320) {
+		t.Fatalf("unexpected scroll int coercion: %+v", scrollArgs)
+	}
+
+	clipArgs := normalizePhoneToolArgs("phone_clipboard", map[string]any{"action": "get"})
+	if clipArgs["action"] != "read" {
+		t.Fatalf("expected clipboard get->read, got %+v", clipArgs)
+	}
+	replyArgs := normalizePhoneToolArgs("phone_reply_notification", map[string]any{"key": "rk1", "text": "hello"})
+	if replyArgs["reply_key"] != "rk1" || replyArgs["message"] != "hello" {
+		t.Fatalf("expected reply alias mapping, got %+v", replyArgs)
+	}
+	treeArgs := normalizePhoneToolArgs("phone_get_tree", map[string]any{"max_depth": 5, "only_visible": true, "only_interactive": true})
+	if _, has := treeArgs["max_depth"]; has {
+		t.Fatalf("legacy max_depth must be dropped: %+v", treeArgs)
+	}
+	if treeArgs["only_interactive"] != true {
+		t.Fatalf("only_interactive must be preserved: %+v", treeArgs)
+	}
+}

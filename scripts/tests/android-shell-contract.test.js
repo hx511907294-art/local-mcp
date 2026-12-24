@@ -679,14 +679,15 @@ with sync_playwright() as p:
     assert page.evaluate("() => window.__spaAliveToken") == "intact", "In-SPA QR connect must NOT reload WebView"
     assert ["stopLanDiscovery"] in page.evaluate("() => window.__bridgeCalls")
 
-    # 3. Settings clean WeChat-style groups (zero duplicate Connect row) + About node diagnostics
+    # 3. Settings clean WeChat-style groups (zero duplicate Connect row) + About feedback card (no fake legacy node card)
     page.click('#mobile-bottom-nav [data-mobile-tab="me"]')
     page.wait_for_selector('[data-tab-panel="me"] .tg-settings-list', timeout=4000)
     groups = page.evaluate("""() => document.querySelectorAll('[data-tab-panel="me"] .tg-settings-list').length""")
     assert 2 <= groups <= 3, f"Expected 2-3 WeChat-style settings groups, got {groups}"
     assert page.locator('[data-tab-panel="me"] [data-action="me-open-connect"]').count() == 0
     page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="about"]')
-    page.wait_for_selector('[data-tab-panel="me"] .connect-node-card', timeout=3000)
+    page.wait_for_selector('[data-tab-panel="me"] [data-about-feedback-card="1"]', timeout=3000)
+    assert page.locator('[data-tab-panel="me"] .connect-node-card').count() == 0, "Legacy fake Device Status card must be removed"
     assert page.evaluate("() => window.__lmcpHandleNativeBack()") is True
     page.wait_for_selector('[data-tab-panel="me"]:not([data-me-subview])', timeout=3000)
     page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
@@ -913,7 +914,8 @@ test("Android standalone node enforces LAN fail-closed auth, a11y unbound status
     },
   });
   // LAN mode exposes copy button for real LAN URL
-  assert.match(cardHtml, /data-action="node-copy-url" data-url="http:\/\/192\.168\.18\.55:8790"/);
+  assert.match(cardHtml, /data-action="node-copy-mcp-url" data-url="http:\/\/192\.168\.18\.55:8790"/);
+  assert.doesNotMatch(cardHtml, /data-action="node-copy-url"/);
   assert.match(cardHtml, /已上线/);
   // Idempotent device list contains exactly one and_yu79rzshytqn entry
   const idMatches = cardHtml.match(/data-device-id="and_yu79rzshytqn"/g) || [];
@@ -934,9 +936,10 @@ test("Android standalone node enforces LAN fail-closed auth, a11y unbound status
   });
   assert.match(subViewHtml, /已开未绑定/);
   assert.doesNotMatch(subViewHtml, /should-not-leak-when-hidden/);
-  assert.match(subViewHtml, /data-action="node-toggle-secret"/);
-  assert.match(subViewHtml, /data-action="node-copy-secret"/);
-  assert.match(subViewHtml, /data-action="node-rotate-secret"/);
+  // Secrets/URLs/Node ID are consolidated into Device Detail rather than duplicated in Permissions & Status
+  assert.doesNotMatch(subViewHtml, /data-action="node-toggle-secret"/);
+  assert.doesNotMatch(subViewHtml, /data-action="node-copy-secret"/);
+  assert.doesNotMatch(subViewHtml, /data-action="node-rotate-secret"/);
 
   const localDetailHtml = renderMobileConnectTabMarkup({
     isAndroid: true,
@@ -949,6 +952,7 @@ test("Android standalone node enforces LAN fail-closed auth, a11y unbound status
   assert.doesNotMatch(localDetailHtml, /data-action="connect-switch-saved-device"/);
   assert.doesNotMatch(localDetailHtml, /data-action="connect-remove-saved-device"/);
   assert.match(localDetailHtml, /data-action="node-rotate-secret"/);
+  assert.match(localDetailHtml, /data-action="node-copy-id"/);
 
   // Android 11+ netlink fix contract: tsfunnel registers netmon interface getter + androidbin fallback,
   // TunnelEnvHelper/MobileNodeManager pass live interfaces JSON, and UI renders localized login/error hints.
@@ -1100,7 +1104,7 @@ test("Android storage permission, phone_files jail, and mobile one-click copy UR
     },
   });
   assert.match(missingStorageHtml, /data-action="node-copy-mcp-url" data-url="http:\/\/192\.168\.18\.55:8790"/);
-  assert.match(missingStorageHtml, /data-action="node-copy-url" data-url="http:\/\/192\.168\.18\.55:8790"/);
+  assert.doesNotMatch(missingStorageHtml, /data-action="node-copy-url"/);
   assert.match(missingStorageHtml, /class="connect-node-link-meta">\s*<span class="status-dot tone-gold"/);
 
   const allOkHtml = renderMobileConnectTabMarkup({

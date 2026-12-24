@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LocalMCP</string>
-    <string name="notif_channel_tasks_name">Agent Tasks</string>
+    <string name="notif_channel_tasks_name">Approvals &amp; Alerts</string>
     <string name="notif_channel_tasks_desc">Task completion and approval notifications from LocalMCP.</string>
     <string name="scanner_title">Scan LocalMCP QR</string>
     <string name="scanner_close">Close</string>
@@ -15,7 +15,7 @@
     <string name="notif_channel_keepalive_desc">Keeps LocalMCP connected in the background for instant resume.</string>
     <string name="notif_keepalive_running">Connected in background</string>
     <string name="notif_keepalive_exit">Exit</string>
-    <string name="notif_channel_updates_name">Task Completions</string>
+    <string name="notif_channel_updates_name">Silent Task Completions</string>
     <string name="notif_channel_updates_desc">Silent background notices when an agent task finishes.</string>
     <string name="service_accessibility_label">LocalMCP Screen Control</string>
     <string name="service_notifications_label">LocalMCP Notification Bridge</string>

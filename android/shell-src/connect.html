@@ -589,7 +589,7 @@
 
       <section class="panel" id="panel-saved" style="display:none">
         <div class="panel-head hg-hatch">
-          <span class="kicker" id="txt-saved-head">我的电脑</span>
+          <span class="kicker" id="txt-saved-head">我的设备</span>
           <span class="badge" id="saved-count">0</span>
         </div>
         <div class="panel-body">
@@ -603,19 +603,19 @@
             <span class="connect-hero-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
             </span>
-            <h1 class="connect-hero-title" id="txt-connect-hero">连接你的电脑</h1>
+            <h1 class="connect-hero-title" id="txt-connect-hero">连接你的设备</h1>
           </div>
 
           <button type="button" class="btn btn-gold btn-scan-hero" id="btn-scan">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect width="6" height="6" x="9" y="9" rx="1"/></svg>
-            <span id="txt-scan">扫码连接电脑</span>
+            <span id="txt-scan">扫码连接设备</span>
           </button>
 
           <div class="connect-divider"><span id="txt-or-paste">或手动输入</span></div>
 
           <form id="connect-form" class="field" autocomplete="off">
-            <label class="field-label" for="input-endpoint" id="txt-endpoint-label">粘贴配对码 / 访问链接</label>
-            <input class="input" id="input-endpoint" type="text" placeholder="粘贴配对链接、配对码或局域网地址" spellcheck="false" />
+            <label class="field-label" for="input-endpoint" id="txt-endpoint-label">配对码 / 地址</label>
+            <input class="input" id="input-endpoint" type="text" placeholder="localmcp://... 或 https://..." spellcheck="false" />
 
             <label class="field-label" for="input-key" id="txt-key-label">访问密钥（链接已含时可留空）</label>
             <div class="row-actions">
@@ -643,7 +643,7 @@
       <section class="panel" id="panel-app-update">
         <div class="panel-head hg-hatch">
           <span class="kicker" id="txt-upd-head">应用更新</span>
-          <span class="badge" id="app-ver-badge">v0.3.0-preview</span>
+          <span class="badge" id="app-ver-badge"></span>
         </div>
         <div class="panel-body">
           <div class="seg-row">
@@ -698,13 +698,13 @@
         zh: {
           brand: "LocalMCP",
           backChat: "返回消息",
-          savedHead: "我的电脑",
-          connectHero: "连接你的电脑",
+          savedHead: "我的设备",
+          connectHero: "连接你的设备",
           orPaste: "或粘贴配对码 / 访问密钥",
           lanHead: "附近电脑",
           updHead: "应用更新",
-          scan: "扫码连接电脑",
-          endpointLabel: "粘贴配对码 / 访问链接",
+          scan: "扫码连接设备",
+          endpointLabel: "配对码 / 地址",
           keyLabel: "访问密钥（链接已含时可留空）",
           connect: "连接",
           connecting: "连接中...",
@@ -738,13 +738,13 @@
         "zh-Hant": {
           brand: "LocalMCP",
           backChat: "返回訊息",
-          savedHead: "我的電腦",
-          connectHero: "連線你的電腦",
+          savedHead: "我的裝置",
+          connectHero: "連線你的裝置",
           orPaste: "或貼上配對碼 / 存取金鑰",
           lanHead: "附近電腦",
           updHead: "應用更新",
-          scan: "掃碼連線電腦",
-          endpointLabel: "貼上配對碼 / 存取連結",
+          scan: "掃碼連線裝置",
+          endpointLabel: "配對碼 / 位址",
           keyLabel: "存取金鑰（連結已含時可留空）",
           connect: "連線",
           connecting: "連線中...",
@@ -778,13 +778,13 @@
         ja: {
           brand: "LocalMCP",
           backChat: "トークへ",
-          savedHead: "接続済みの PC",
-          connectHero: "PC に接続",
+          savedHead: "マイデバイス",
+          connectHero: "デバイスに接続",
           orPaste: "またはペアリングコード / キーを貼り付け",
           lanHead: "近くの PC",
           updHead: "アプリ更新",
-          scan: "QRコードで PC に接続",
-          endpointLabel: "ペアリングコード / 接続リンク",
+          scan: "QRコードで接続",
+          endpointLabel: "コード / アドレス",
           keyLabel: "アクセスキー（リンクに含まれる場合は空欄可）",
           connect: "接続",
           connecting: "接続中...",
@@ -858,13 +858,13 @@
         ko: {
           brand: "LocalMCP",
           backChat: "채팅으로",
-          savedHead: "내 컴퓨터",
-          connectHero: "컴퓨터에 연결",
+          savedHead: "내 기기",
+          connectHero: "기기에 연결",
           orPaste: "또는 페어링 코드 / 액세스 키 붙여넣기",
           lanHead: "주변 컴퓨터",
           updHead: "앱 업데이트",
-          scan: "QR 스캔으로 PC 연결",
-          endpointLabel: "페어링 코드 / 링크",
+          scan: "QR 스캔으로 연결",
+          endpointLabel: "코드 / 주소",
           keyLabel: "액세스 키(포함된 경우 생략 가능)",
           connect: "연결",
           connecting: "연결 중...",
@@ -899,12 +899,12 @@
           brand: "LocalMCP",
           backChat: "Retour",
           savedHead: "Mes appareils",
-          connectHero: "Connecter votre PC",
+          connectHero: "Connecter un appareil",
           orPaste: "Ou collez le code / la clé",
           lanHead: "Appareils locaux",
           updHead: "Mises à jour",
           scan: "Scanner le QR pour connecter",
-          endpointLabel: "Code ou lien d'appairage",
+          endpointLabel: "Code / adresse",
           keyLabel: "Clé secrète (optionnelle si incluse)",
           connect: "Connecter",
           connecting: "Connexion...",
@@ -938,13 +938,13 @@
         de: {
           brand: "LocalMCP",
           backChat: "Zurück",
-          savedHead: "Meine Computer",
-          connectHero: "Computer verbinden",
+          savedHead: "Meine Geräte",
+          connectHero: "Gerät verbinden",
           orPaste: "Oder Kopplungscode / Schlüssel einfügen",
           lanHead: "Computer im LAN",
           updHead: "App-Updates",
           scan: "QR scannen & verbinden",
-          endpointLabel: "Kopplungscode / Link",
+          endpointLabel: "Code / Adresse",
           keyLabel: "Schlüssel (optional falls enthalten)",
           connect: "Verbinden",
           connecting: "Verbinden...",
@@ -978,13 +978,13 @@
         pt: {
           brand: "LocalMCP",
           backChat: "Voltar",
-          savedHead: "Meus computadores",
-          connectHero: "Conectar seu PC",
+          savedHead: "Meus dispositivos",
+          connectHero: "Conectar dispositivo",
           orPaste: "Ou cole o código / chave",
           lanHead: "Computadores locais",
           updHead: "Atualizações",
           scan: "Ler QR para conectar",
-          endpointLabel: "Código ou link de pareamento",
+          endpointLabel: "Código / endereço",
           keyLabel: "Chave secreta (opcional se incluída)",
           connect: "Conectar",
           connecting: "Conectando...",
@@ -1018,13 +1018,13 @@
         en: {
           brand: "LocalMCP",
           backChat: "Back to Chats",
-          savedHead: "My Computers",
-          connectHero: "Connect Your Computer",
+          savedHead: "My Devices",
+          connectHero: "Connect Your Device",
           orPaste: "Or paste pairing code / access key",
           lanHead: "Nearby Computers",
           updHead: "App Updates",
-          scan: "Scan QR to Connect PC",
-          endpointLabel: "Pairing Code / Link",
+          scan: "Scan QR to Connect",
+          endpointLabel: "Code / URL",
           keyLabel: "Access Key (optional if included)",
           connect: "Connect",
           connecting: "Connecting...",

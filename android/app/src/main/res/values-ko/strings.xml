@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LocalMCP</string>
-    <string name="notif_channel_tasks_name">에이전트 작업</string>
+    <string name="notif_channel_tasks_name">승인 및 중요 알림</string>
     <string name="notif_channel_tasks_desc">LocalMCP의 작업 완료 및 승인 요청 알림입니다.</string>
     <string name="scanner_title">LocalMCP QR 스캔</string>
     <string name="scanner_close">닫기</string>
@@ -15,7 +15,7 @@
     <string name="notif_channel_keepalive_desc">백그라운드에서 LocalMCP 연결을 유지합니다.</string>
     <string name="notif_keepalive_running">백그라운드 연결 유지 중</string>
     <string name="notif_keepalive_exit">종료</string>
-    <string name="notif_channel_updates_name">작업 완료 알림</string>
+    <string name="notif_channel_updates_name">작업 완료 무음 알림</string>
     <string name="notif_channel_updates_desc">에이전트 작업이 끝날 때 무음으로 표시되는 알림입니다.</string>
     <string name="service_accessibility_label">LocalMCP 화면 제어</string>
     <string name="service_notifications_label">LocalMCP 알림 브리지</string>

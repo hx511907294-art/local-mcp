@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LocalMCP</string>
-    <string name="notif_channel_tasks_name">エージェント通知</string>
+    <string name="notif_channel_tasks_name">承認・重要通知</string>
     <string name="notif_channel_tasks_desc">LocalMCP タスク完了・承認待ち通知。</string>
     <string name="scanner_title">QRコードをスキャン</string>
     <string name="scanner_close">閉じる</string>
@@ -15,7 +15,7 @@
     <string name="notif_channel_keepalive_desc">バックグラウンドで LocalMCP の接続を維持します。</string>
     <string name="notif_keepalive_running">バックグラウンドで接続中</string>
     <string name="notif_keepalive_exit">終了</string>
-    <string name="notif_channel_updates_name">タスク完了通知</string>
+    <string name="notif_channel_updates_name">完了の静音通知</string>
     <string name="notif_channel_updates_desc">エージェントのタスク完了時のサイレント通知。</string>
     <string name="service_accessibility_label">LocalMCP 画面制御</string>
     <string name="service_notifications_label">LocalMCP 通知ブリッジ</string>

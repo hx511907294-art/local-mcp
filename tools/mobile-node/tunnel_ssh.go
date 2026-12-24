@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,10 +19,60 @@ import (
 )
 
 var (
-	tunnlGgURLRe      = regexp.MustCompile(`https://[a-z0-9.-]+\.tunnl\.gg`)
-	localhostRunURLRe = regexp.MustCompile(`https://[a-z0-9.-]+\.(?:lhr\.life|localhost\.run)`)
+	tunnlGgURLRe      = regexp.MustCompile(`https://[a-zA-Z0-9.-]+\.tunnl\.gg\b`)
+	localhostRunURLRe = regexp.MustCompile(`https://[a-zA-Z0-9.-]+\.(?:lhr\.life|localhost\.run)\b`)
 	sshKnownHostsMu   sync.Mutex
+	sshReservedHosts  = map[string]struct{}{
+		"tunnl.gg":            {},
+		"www.tunnl.gg":        {},
+		"docs.tunnl.gg":       {},
+		"status.tunnl.gg":     {},
+		"admin.tunnl.gg":      {},
+		"proxy.tunnl.gg":      {},
+		"api.tunnl.gg":        {},
+		"localhost.run":       {},
+		"admin.localhost.run": {},
+		"www.localhost.run":   {},
+		"docs.localhost.run":  {},
+		"status.localhost.run": {},
+		"twitter.localhost.run": {},
+		"api.localhost.run":   {},
+		"app.localhost.run":   {},
+		"blog.localhost.run":  {},
+	}
 )
+
+func extractSSHTunnelURL(mode, line string) string {
+	spec, ok := getSSHTunnelSpec(mode)
+	if !ok || line == "" {
+		return ""
+	}
+	matches := spec.urlRe.FindAllString(line, -1)
+	for _, m := range matches {
+		lower := strings.ToLower(strings.TrimRight(m, "."))
+		host := strings.TrimPrefix(lower, "https://")
+		if host == "" || strings.Contains(host, "/") {
+			continue
+		}
+		if _, reserved := sshReservedHosts[host]; reserved {
+			continue
+		}
+		if mode == tunnelModeTunnlGG {
+			if !strings.HasSuffix(host, ".tunnl.gg") || host == ".tunnl.gg" {
+				continue
+			}
+		} else if mode == tunnelModeLocalhostRun {
+			if !strings.HasSuffix(host, ".lhr.life") && !strings.HasSuffix(host, ".localhost.run") {
+				continue
+			}
+			if host == ".lhr.life" || host == ".localhost.run" {
+				continue
+			}
+		}
+		return lower
+	}
+	return ""
+}
 
 type sshTunnelSpec struct {
 	mode  string
@@ -96,7 +147,7 @@ func buildTOFUHostKeyCallback(artifactDir string) ssh.HostKeyCallback {
 	}
 }
 
-func runSSHTunnelOnce(ctx context.Context, artifactDir string, spec sshTunnelSpec, localPort int, onURL func(string)) error {
+func runSSHTunnelOnce(ctx context.Context, artifactDir string, spec sshTunnelSpec, localPort int, onURL func(string), onLog func(string)) error {
 	dialer := &net.Dialer{Timeout: 12 * time.Second, KeepAlive: 20 * time.Second}
 	rawConn, err := dialer.DialContext(ctx, "tcp", spec.addr)
 	if err != nil {
@@ -117,9 +168,35 @@ func runSSHTunnelOnce(ctx context.Context, artifactDir string, spec sshTunnelSpe
 	client := ssh.NewClient(c, chans, reqs)
 	defer client.Close()
 
+	tunnelCtx, cancelTunnel := context.WithCancel(ctx)
+	defer cancelTunnel()
+
 	go func() {
-		<-ctx.Done()
+		<-tunnelCtx.Done()
 		_ = client.Close()
+	}()
+
+	// Periodic SSH keepalive so mobile NAT / Wi-Fi power-save does not leave dead tunnels.
+	go func() {
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		misses := 0
+		for {
+			select {
+			case <-tunnelCtx.Done():
+				return
+			case <-ticker.C:
+				if _, _, kaErr := client.SendRequest("keepalive@openssh.com", true, nil); kaErr != nil {
+					misses++
+					if misses >= 2 {
+						_ = client.Close()
+						return
+					}
+				} else {
+					misses = 0
+				}
+			}
+		}
 	}()
 
 	remoteLn, err := client.Listen("tcp", "0.0.0.0:80")
@@ -139,6 +216,18 @@ func runSSHTunnelOnce(ctx context.Context, artifactDir string, spec sshTunnelSpe
 
 	stdout, _ := session.StdoutPipe()
 	stderr, _ := session.StderrPipe()
+	urlReady := make(chan struct{})
+	var urlOnce sync.Once
+	var urlMu sync.Mutex
+	gotURL := false
+	emitURL := func(u string) {
+		urlMu.Lock()
+		gotURL = true
+		urlMu.Unlock()
+		urlOnce.Do(func() { close(urlReady) })
+		onURL(u)
+	}
+
 	var scanWG sync.WaitGroup
 	scan := func(r io.Reader) {
 		if r == nil {
@@ -150,8 +239,11 @@ func runSSHTunnelOnce(ctx context.Context, artifactDir string, spec sshTunnelSpe
 			sc := bufio.NewScanner(r)
 			sc.Buffer(make([]byte, 0, 16*1024), 128*1024)
 			for sc.Scan() {
-				if match := spec.urlRe.FindString(sc.Text()); match != "" {
-					onURL(match)
+				line := sc.Text()
+				if match := extractSSHTunnelURL(spec.mode, line); match != "" {
+					emitURL(match)
+				} else if onLog != nil && line != "" {
+					onLog(line)
 				}
 			}
 		}()
@@ -161,12 +253,42 @@ func runSSHTunnelOnce(ctx context.Context, artifactDir string, spec sshTunnelSpe
 
 	_ = session.Shell()
 
+	timedOut := make(chan struct{}, 1)
+	go func() {
+		t := time.NewTimer(20 * time.Second)
+		defer t.Stop()
+		select {
+		case <-urlReady:
+			return
+		case <-tunnelCtx.Done():
+			return
+		case <-t.C:
+			select {
+			case timedOut <- struct{}{}:
+			default:
+			}
+			_ = client.Close()
+		}
+	}()
+
 	for {
 		remoteConn, err := remoteLn.Accept()
 		if err != nil {
+			cancelTunnel()
 			scanWG.Wait()
 			if ctx.Err() != nil {
 				return nil
+			}
+			select {
+			case <-timedOut:
+				return fmt.Errorf("ssh tunnel %s timed out waiting for public URL", spec.mode)
+			default:
+			}
+			urlMu.Lock()
+			hasURL := gotURL
+			urlMu.Unlock()
+			if !hasURL {
+				return fmt.Errorf("ssh tunnel %s closed before emitting public URL: %w", spec.mode, err)
 			}
 			return err
 		}
@@ -184,7 +306,19 @@ func proxyLoopback(remote net.Conn, localPort int) {
 
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); _, _ = io.Copy(local, remote) }()
-	go func() { defer wg.Done(); _, _ = io.Copy(remote, local) }()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(local, remote)
+		if tc, ok := local.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(remote, local)
+		if cw, ok := remote.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+	}()
 	wg.Wait()
 }
