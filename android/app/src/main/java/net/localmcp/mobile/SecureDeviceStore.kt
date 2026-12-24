@@ -150,24 +150,46 @@ class SecureDeviceStore(context: Context) {
     fun upsertDevice(
         record: DeviceRecord,
         setActive: Boolean = true,
-        allowAutoActivate: Boolean = true
+        allowAutoActivate: Boolean = true,
+        preserveExistingMeta: Boolean = false
     ): DeviceRecord = synchronized(lock) {
         val existing = devices[record.deviceId]
         val mergedLan = LinkedHashSet<String>().apply {
             existing?.lanCandidates?.forEach { add(it) }
             record.lanCandidates.forEach { add(it) }
         }.toList()
+        val resolvedAlias = if (preserveExistingMeta && existing != null && existing.alias.isNotBlank() && existing.alias != existing.deviceId) {
+            existing.alias
+        } else {
+            record.alias.ifBlank { existing?.alias ?: record.deviceId }
+        }
+        val resolvedOrigin = if (preserveExistingMeta && existing != null && existing.origin.isNotBlank()) {
+            existing.origin
+        } else {
+            record.origin
+        }
+        val resolvedLastWorkingOrigin = if (preserveExistingMeta && existing != null && existing.lastWorkingOrigin.isNotBlank()) {
+            existing.lastWorkingOrigin
+        } else {
+            record.lastWorkingOrigin.ifBlank { existing?.lastWorkingOrigin ?: "" }
+        }
+        val resolvedLastActiveAt = if (preserveExistingMeta) {
+            existing?.lastActiveAt ?: 0L
+        } else {
+            System.currentTimeMillis()
+        }
         val merged = record.copy(
-            alias = record.alias.ifBlank { existing?.alias ?: record.deviceId },
+            alias = resolvedAlias,
+            origin = resolvedOrigin,
             publicUrl = record.publicUrl.ifBlank { existing?.publicUrl ?: "" },
             lanCandidates = mergedLan,
             token = record.token.ifBlank { existing?.token ?: "" },
             peerToken = record.peerToken.ifBlank { existing?.peerToken ?: "" },
-            lastActiveAt = System.currentTimeMillis(),
+            lastActiveAt = resolvedLastActiveAt,
             publicEndpointsJson = record.publicEndpointsJson.ifBlank { existing?.publicEndpointsJson ?: "" },
             pathStatsJson = record.pathStatsJson.ifBlank { existing?.pathStatsJson ?: "" },
             punchHintsJson = record.punchHintsJson.ifBlank { existing?.punchHintsJson ?: "" },
-            lastWorkingOrigin = record.lastWorkingOrigin.ifBlank { existing?.lastWorkingOrigin ?: "" }
+            lastWorkingOrigin = resolvedLastWorkingOrigin
         )
         val now = System.currentTimeMillis()
         val sameAsExisting = existing != null &&
@@ -182,7 +204,7 @@ class SecureDeviceStore(context: Context) {
             existing.punchHintsJson == merged.punchHintsJson &&
             existing.lastWorkingOrigin == merged.lastWorkingOrigin &&
             (!setActive || activeDeviceId == merged.deviceId) &&
-            (now - existing.lastActiveAt) < 30_000L
+            (preserveExistingMeta || (now - existing.lastActiveAt) < 30_000L)
         devices[merged.deviceId] = merged
         if (setActive || (allowAutoActivate && activeDeviceId.isEmpty())) {
             activeDeviceId = merged.deviceId

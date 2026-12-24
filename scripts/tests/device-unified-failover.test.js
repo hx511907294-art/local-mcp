@@ -111,6 +111,15 @@ test("4. Backend direct-session endpoint and Android/Web failover wiring exist",
 
   const bridgeKt = readRepo("android/app/src/main/java/net/localmcp/mobile/MobileBridge.kt");
   assert.match(bridgeKt, /fun upsertStandbyDevice\(recordJson: String\): Boolean/);
+  assert.match(
+    bridgeKt,
+    /fun upsertStandbyDevice[\s\S]*?setActive\s*=\s*false[\s\S]*?allowAutoActivate\s*=\s*false[\s\S]*?preserveExistingMeta\s*=\s*true/
+  );
+
+  const deviceStoreKt = readRepo("android/app/src/main/java/net/localmcp/mobile/SecureDeviceStore.kt");
+  assert.match(deviceStoreKt, /preserveExistingMeta:\s*Boolean\s*=\s*false/);
+  assert.match(deviceStoreKt, /existing\?\.lastActiveAt\s*\?:\s*0L/);
+  assert.match(deviceStoreKt, /existing\.alias\.isNotBlank\(\)\s*&&\s*existing\.alias\s*!=\s*existing\.deviceId/);
 
   const bridgeJs = readRepo("src/ui/public/mobile-bridge.js");
   assert.match(bridgeJs, /export function upsertStandbyMobileDevice/);

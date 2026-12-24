@@ -114,7 +114,12 @@ class MobileBridge(
         return try {
             val obj = JSONObject(recordJson)
             val record = DeviceRecord.fromJson(obj) ?: return false
-            deviceStore.upsertDevice(record, setActive = false)
+            deviceStore.upsertDevice(
+                record,
+                setActive = false,
+                allowAutoActivate = false,
+                preserveExistingMeta = true
+            )
             true
         } catch (_: Exception) {
             false

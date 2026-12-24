@@ -6201,17 +6201,45 @@ function upsertWebStandbyDevice(record) {
   try {
     const cleanId = String(record.deviceId || "").trim();
     if (!cleanId) return false;
-    const list = readWebStandbyDevices().filter((d) => d.deviceId !== cleanId);
+    const prevList = readWebStandbyDevices();
+    const existing = prevList.find((d) => d.deviceId === cleanId) || null;
+    const list = prevList.filter((d) => d.deviceId !== cleanId);
+    const mergedLan = Array.from(
+      new Set([
+        ...(Array.isArray(existing?.lanCandidates) ? existing.lanCandidates : []),
+        ...(Array.isArray(record.lanCandidates) ? record.lanCandidates : []),
+      ].filter(Boolean))
+    );
+    const mergedBackup = Array.from(
+      new Set([
+        ...(Array.isArray(existing?.backupOrigins) ? existing.backupOrigins : []),
+        ...(Array.isArray(record.backupOrigins) ? record.backupOrigins : []),
+      ].filter(Boolean))
+    );
+    const incomingAlias = String(record.alias || "").trim();
+    const resolvedAlias =
+      existing?.alias && existing.alias !== cleanId
+        ? existing.alias
+        : incomingAlias || existing?.alias || cleanId;
+    const incomingOrigin = String(record.origin || "").trim().replace(/\/+$/, "");
+    const resolvedOrigin = existing?.origin || incomingOrigin;
+    const incomingPublic = String(record.publicUrl || "").trim().replace(/\/+$/, "");
+    const resolvedPublic = incomingPublic || existing?.publicUrl || "";
+    const incomingToken = String(record.token || "").trim();
+    const resolvedToken = incomingToken || existing?.token || "";
+    const resolvedExpiresAt = incomingToken
+      ? Number(record.expiresAt || 0)
+      : Number(existing?.expiresAt || record.expiresAt || 0);
     list.unshift({
       deviceId: cleanId,
-      alias: String(record.alias || cleanId).trim(),
-      platform: String(record.platform || "").trim(),
-      origin: String(record.origin || "").trim().replace(/\/+$/, ""),
-      publicUrl: String(record.publicUrl || "").trim().replace(/\/+$/, ""),
-      lanCandidates: Array.isArray(record.lanCandidates) ? record.lanCandidates : [],
-      backupOrigins: Array.isArray(record.backupOrigins) ? record.backupOrigins : [],
-      token: String(record.token || "").trim(),
-      expiresAt: Number(record.expiresAt || 0),
+      alias: resolvedAlias,
+      platform: String(record.platform || existing?.platform || "").trim(),
+      origin: resolvedOrigin,
+      publicUrl: resolvedPublic,
+      lanCandidates: mergedLan,
+      backupOrigins: mergedBackup,
+      token: resolvedToken,
+      expiresAt: resolvedExpiresAt,
       updatedAt: Date.now(),
     });
     localStorage.setItem(WEB_STANDBY_DEVICES_KEY, JSON.stringify(list.slice(0, 20)));
