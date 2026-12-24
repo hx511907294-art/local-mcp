@@ -838,6 +838,8 @@ with sync_playwright() as p:
 
     page.goto(origin + "/remote/chat", wait_until="domcontentloaded")
     page.wait_for_selector('#cockpit-shell [data-action="toggle-mobile-quick-add"]', timeout=10000)
+    # quick-add renders synchronously at 0ms before /api/ui/bootstrap returns; wait until bootstrap applies capabilities & engines.
+    page.wait_for_selector('#cockpit-shell .desktop-only-create-btn', state="attached", timeout=15000)
     page.evaluate("""() => {
         localStorage.setItem('lmcp_ui_lang', 'zh');
         document.documentElement.classList.add('is-native-insets');
