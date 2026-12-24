@@ -51,11 +51,11 @@ jobs:
           node mobile/tool/sync_copy.mjs
           git diff --exit-code mobile/assets/i18n/
 
-      - name: Setup JDK 17
+      - name: Setup JDK 21
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Setup Go 1.27 for Android standalone node sidecars
         uses: actions/setup-go@v6
