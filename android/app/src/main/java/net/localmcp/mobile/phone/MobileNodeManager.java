@@ -121,6 +121,18 @@ final class MobileNodeManager {
             if (!dnsCsv.isEmpty()) {
                 env.put("LOCALMCP_DNS_SERVERS", dnsCsv);
             }
+            String ifacesJson = TunnelEnvHelper.collectAndroidInterfacesJson(appCtx);
+            if (!ifacesJson.isEmpty()) {
+                env.put("LOCALMCP_ANDROID_INTERFACES_JSON", ifacesJson);
+            }
+            String defaultIf = TunnelEnvHelper.collectDefaultRouteInterface(appCtx);
+            if (!defaultIf.isEmpty()) {
+                env.put("LOCALMCP_ANDROID_DEFAULT_ROUTE_IF", defaultIf);
+            }
+            String defaultGw = TunnelEnvHelper.collectDefaultGateway(appCtx);
+            if (!defaultGw.isEmpty()) {
+                env.put("LOCALMCP_ANDROID_DEFAULT_GATEWAY", defaultGw);
+            }
 
             Process proc = pb.start();
             nodeProcess = proc;
@@ -218,10 +230,15 @@ final class MobileNodeManager {
                             break;
                         case "tunnel_auth_url":
                             st.authUrl = ev.optString("authUrl", "");
+                            lastError = "";
                             break;
                         case "tunnel_ready":
-                            st.mcpUrl = ev.optString("url", "");
-                            st.authUrl = "";
+                            String readyUrl = ev.optString("url", "");
+                            if (!readyUrl.isEmpty()) {
+                                st.mcpUrl = readyUrl;
+                                st.authUrl = "";
+                                lastError = "";
+                            }
                             st.funnelReady = !st.mcpUrl.isEmpty();
                             if ("tailscale_funnel".equals(ev.optString("mode", ""))) {
                                 st.tsOnline = true;
@@ -236,7 +253,10 @@ final class MobileNodeManager {
                         case "tunnel_error":
                         case "error":
                             sawStructuredError = true;
-                            lastError = redactTail(ev.optString("message", ""), bridgeToken, nodeSecret);
+                            lastError = formatFriendlyError(
+                                redactTail(ev.optString("message", ""), bridgeToken, nodeSecret),
+                                ev.optString("code", "")
+                            );
                             break;
                         default:
                             break;
@@ -352,6 +372,20 @@ final class MobileNodeManager {
             clean = clean.substring(clean.length() - MAX_CRASH_TAIL_CHARS);
         }
         return clean;
+    }
+
+    private static String formatFriendlyError(String redacted, String code) {
+        String lower = redacted == null ? "" : redacted.toLowerCase();
+        if (lower.contains("netlinkrib") || (lower.contains("route ip+net") && lower.contains("permission denied"))) {
+            return "Android blocked network interface lookup (netlink). Update the app to the latest build or switch tunnel mode.";
+        }
+        if ("https_disabled".equals(code) || lower.contains("https must be enabled") || lower.contains("magicdns")) {
+            return "Enable MagicDNS and HTTPS certificates in Tailscale admin DNS settings, then retry.";
+        }
+        if ("funnel_disabled".equals(code) || lower.contains("funnel") && lower.contains("not available")) {
+            return "Enable Funnel in your Tailscale ACL node attributes, then retry.";
+        }
+        return redacted == null ? "" : redacted;
     }
 
     private static String joinTail(Deque<String> lines) {

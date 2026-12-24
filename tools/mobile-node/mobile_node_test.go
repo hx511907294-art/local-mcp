@@ -227,3 +227,50 @@ func TestLoopbackHostAndNonLoopbackFailClosedAuth(t *testing.T) {
 		t.Fatalf("expected 401 for non-loopback with empty secret, got %d", rec.Code)
 	}
 }
+
+func TestScanOutputHandlesTSFunnelAuthURLConnectedAndReady(t *testing.T) {
+	var out bytes.Buffer
+	m := newTunnelManager(context.Background(), newEventEmitter(&out), 8790, t.TempDir(), "", "and_23456789abcd")
+	m.mu.Lock()
+	m.st = tunnelStatus{Mode: tunnelModeTSFunnel, State: "starting", LastError: "old transient error"}
+	m.mu.Unlock()
+
+	stream := strings.Join([]string{
+		`{"event":"auth_url","url":"https://login.tailscale.com/a/abc123"}`,
+		`{"event":"connected","fqdn":"phone.tailnet.ts.net"}`,
+		`{"event":"ready","url":"https://phone.tailnet.ts.net","funnel":true}`,
+	}, "\n")
+	m.scanOutput(tunnelModeTSFunnel, strings.NewReader(stream))
+
+	st := m.status()
+	if st.State != "connected" {
+		t.Fatalf("expected state connected, got %q", st.State)
+	}
+	if st.AuthURL != "" {
+		t.Fatalf("expected authUrl cleared after connected/ready, got %q", st.AuthURL)
+	}
+	if st.LastError != "" {
+		t.Fatalf("expected lastError cleared after auth_url/ready, got %q", st.LastError)
+	}
+	if st.PublicURL != "https://phone.tailnet.ts.net" {
+		t.Fatalf("expected public URL populated from ready event, got %q", st.PublicURL)
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 emitted events, got %d: %s", len(lines), out.String())
+	}
+	var ev0, ev2 nodeEvent
+	if err := json.Unmarshal([]byte(lines[0]), &ev0); err != nil {
+		t.Fatal(err)
+	}
+	if ev0.Event != "tunnel_auth_url" || ev0.AuthURL != "https://login.tailscale.com/a/abc123" {
+		t.Fatalf("unexpected auth event: %+v", ev0)
+	}
+	if err := json.Unmarshal([]byte(lines[2]), &ev2); err != nil {
+		t.Fatal(err)
+	}
+	if ev2.Event != "tunnel_ready" || ev2.URL != "https://phone.tailnet.ts.net" {
+		t.Fatalf("unexpected ready event: %+v", ev2)
+	}
+}

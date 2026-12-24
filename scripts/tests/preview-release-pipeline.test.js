@@ -257,6 +257,9 @@ test("preview-release.yml & release.yml cover all 4 platforms, lock npm --tag pr
   assert.doesNotMatch(androidWf, /^  push:/m, "android-apk.yml should not duplicate push builds on preview");
   assert.match(androidWf, /^  pull_request:/m);
   assert.match(androidWf, /dist-android-sidecars/);
+
+  assert.match(previewWf, /EDGEONE_PURGE_BASE_URL:/);
+  assert.match(readFileSync(path.join(REPO_ROOT, "scripts", "sync-r2-mirror.mjs"), "utf8"), /warmEdgeOneCache\(/);
 });
 
 test("buildPreviewChangelogNotes extracts categorized trilingual highlights and preview-release.yml integrates it", async () => {

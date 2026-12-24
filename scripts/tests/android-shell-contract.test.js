@@ -947,4 +947,51 @@ test("Android standalone node enforces LAN fail-closed auth, a11y unbound status
   assert.doesNotMatch(localDetailHtml, /data-action="connect-switch-saved-device"/);
   assert.doesNotMatch(localDetailHtml, /data-action="connect-remove-saved-device"/);
   assert.match(localDetailHtml, /data-action="node-rotate-secret"/);
+
+  // Android 11+ netlink fix contract: tsfunnel registers netmon interface getter + androidbin fallback,
+  // TunnelEnvHelper/MobileNodeManager pass live interfaces JSON, and UI renders localized login/error hints.
+  const tsAndroidNet = readRepoFile("tools/tsfunnel/android_net_linux.go");
+  assert.match(tsAndroidNet, /_ "tailscale\.com\/feature\/androidbin"/);
+  assert.match(tsAndroidNet, /netmon\.RegisterInterfaceGetter\(/);
+  assert.match(tsAndroidNet, /updateAndroidDefaultRoute\(/);
+  assert.match(readRepoFile("tools/tsfunnel/android_net_android.go"), /UpdateLastKnownDefaultRouteInterface/);
+  assert.match(readRepoFile("tools/tsfunnel/main.go"), /configureAndroidNetmon\(\)/);
+  assert.match(readRepoFile("android/app/src/main/java/net/localmcp/mobile/phone/TunnelEnvHelper.java"), /collectAndroidInterfacesJson\(/);
+  assert.match(manager, /LOCALMCP_ANDROID_INTERFACES_JSON/);
+  assert.match(manager, /formatFriendlyError\(/);
+  assert.match(readRepoFile("tools/mobile-node/tunnel.go"), /case "ready":/);
+
+  const authHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    standaloneNode: {
+      ...baseNode,
+      tunnelMode: "tailscale_funnel",
+      mcpUrl: "",
+      lanUrl: "",
+      authUrl: "https://login.tailscale.com/a/test1234",
+      lastError: "",
+    },
+    copy: {
+      nodeLoginRequired: "需要登录授权 Tailscale",
+      nodeLoginBtn: "去登录",
+    },
+  });
+  assert.match(authHtml, /需要登录授权 Tailscale/);
+  assert.match(authHtml, /href="https:\/\/login\.tailscale\.com\/a\/test1234"/);
+
+  const errHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    standaloneNode: {
+      ...baseNode,
+      tunnelMode: "tailscale_funnel",
+      mcpUrl: "",
+      lanUrl: "",
+      lastError: "tsnet: route ip+net: netlinkrib: permission denied",
+    },
+    copy: {
+      nodeNetlinkErrorHint: "系统限制了网络接口读取（netlink），请更新到最新版 App 或切换其他隧道模式",
+    },
+  });
+  assert.match(errHtml, /系统限制了网络接口读取（netlink）/);
+  assert.doesNotMatch(errHtml, /netlinkrib: permission denied/);
 });

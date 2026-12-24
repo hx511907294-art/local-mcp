@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -164,5 +165,57 @@ func TestEmitterDeduplicatesAuthURLAndWritesJSONLines(t *testing.T) {
 	}
 	if last.Event != "ready" || last.URL != "https://box.tail.ts.net" || !last.Funnel {
 		t.Fatalf("unexpected ready event: %+v", last)
+	}
+}
+
+func TestSelectAndroidInterfacesAvoidsNetlinkAndHandlesHandoff(t *testing.T) {
+	snapshot := `[
+		{"name":"wlan0","index":12,"mtu":1500,"up":true,"broadcast":true,"multicast":true,"addrs":["192.168.18.55/24","fe80::1/64"]}
+	]`
+	// Matching live outbound IP keeps rich Java snapshot and guarantees non-nil AltAddrs.
+	ifaces, inferred := selectAndroidInterfaces(snapshot, func(network, _ string) (netip.Addr, bool) {
+		if network == "udp4" {
+			return netip.MustParseAddr("192.168.18.55"), true
+		}
+		return netip.Addr{}, false
+	})
+	if inferred != "wlan0" {
+		t.Fatalf("expected inferred wlan0, got %q", inferred)
+	}
+	if len(ifaces) < 2 {
+		t.Fatalf("expected loopback + wlan0, got %d", len(ifaces))
+	}
+	for _, ifc := range ifaces {
+		if ifc.Interface == nil || ifc.AltAddrs == nil {
+			t.Fatalf("every interface must have non-nil Interface and AltAddrs: %+v", ifc)
+		}
+	}
+
+	// Wi-Fi -> 5G handoff (live outbound IP differs from stale startup snapshot) switches to synthetic interface.
+	handoffIfaces, handoffIf := selectAndroidInterfaces(snapshot, func(network, _ string) (netip.Addr, bool) {
+		if network == "udp4" {
+			return netip.MustParseAddr("10.12.34.56"), true
+		}
+		return netip.Addr{}, false
+	})
+	if handoffIf != "android" {
+		t.Fatalf("expected android fallback on IP handoff, got %q", handoffIf)
+	}
+	found5G := false
+	for _, ifc := range handoffIfaces {
+		if ifc.Name == "android" && len(ifc.AltAddrs) == 1 && ifc.AltAddrs[0].String() == "10.12.34.56/32" {
+			found5G = true
+		}
+	}
+	if !found5G {
+		t.Fatalf("expected live 5G address in synthetic interface, got %+v", handoffIfaces)
+	}
+
+	// Malformed JSON and offline probe gracefully fall back to loopback without error.
+	offlineIfaces, offlineIf := selectAndroidInterfaces("{bad-json", func(string, string) (netip.Addr, bool) {
+		return netip.Addr{}, false
+	})
+	if offlineIf != "" || len(offlineIfaces) != 1 || offlineIfaces[0].Name != "lo" {
+		t.Fatalf("expected loopback-only offline fallback, got if=%q ifaces=%+v", offlineIf, offlineIfaces)
 	}
 }

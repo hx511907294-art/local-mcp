@@ -17,6 +17,7 @@ import {
 } from "../../src/core/android-update-proxy.js";
 import {
   buildEdgeOnePurgePlan,
+  buildEdgeOneWarmupPlan,
   computeKeysToDelete,
   createR2Client,
   extractReferencedPreviewKeys,
@@ -25,6 +26,7 @@ import {
   runR2MirrorSync,
   signTencentCloudTc3Request,
   sortUploadEntriesForZeroDowntime,
+  warmEdgeOneCache,
 } from "../sync-r2-mirror.mjs";
 
 const require = createRequire(import.meta.url);
@@ -896,6 +898,38 @@ test("EdgeOne TC3-HMAC-SHA256 cache purge signs requests cleanly, skips without 
     assert.match(text, /TENCENTCLOUD_SECRET_ID:\s*\$\{\{\s*secrets\.TENCENTCLOUD_SECRET_ID\s*\}\}/, `${wfName} should pass TENCENTCLOUD_SECRET_ID`);
     assert.match(text, /TENCENTCLOUD_SECRET_KEY:\s*\$\{\{\s*secrets\.TENCENTCLOUD_SECRET_KEY\s*\}\}/, `${wfName} should pass TENCENTCLOUD_SECRET_KEY`);
   }
+});
+
+test("EdgeOne warmup sends lightweight manifest GET and APK Range requests non-fatally", async () => {
+  const plan = buildEdgeOneWarmupPlan({ channel: "preview", baseUrl: "https://dl-cn.example.com/" });
+  assert.deepEqual(plan, [
+    { url: "https://dl-cn.example.com/releases/download/preview/android-version.json", method: "GET", headers: {} },
+    { url: "https://dl-cn.example.com/releases/download/preview/preview-version.json", method: "GET", headers: {} },
+    { url: "https://dl-cn.example.com/releases/download/preview/LocalMCP-android-preview.apk", method: "GET", headers: { Range: "bytes=0-0" } },
+  ]);
+
+  const seen = [];
+  const res = await warmEdgeOneCache({
+    channel: "preview",
+    baseUrl: "https://dl-cn.example.com",
+    log: () => {},
+    fetchImpl: async (url, init) => {
+      seen.push({ url, method: init.method, headers: init.headers });
+      if (url.endsWith(".apk")) {
+        return new Response(new Uint8Array([0x50]), { status: 206, headers: { "eo-cache-status": "MISS" } });
+      }
+      if (url.endsWith("preview-version.json")) {
+        throw new Error("timeout");
+      }
+      return new Response("{}", { status: 200, headers: { "eo-cache-status": "HIT" } });
+    },
+  });
+  assert.equal(seen.length, 3);
+  assert.equal(res.ok, false);
+  assert.equal(res.requests[0].cacheStatus, "HIT");
+  assert.equal(res.requests[1].error, "timeout");
+  assert.equal(res.requests[2].status, 206);
+  assert.equal(res.requests[2].cacheStatus, "MISS");
 });
 
 

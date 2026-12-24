@@ -3,17 +3,22 @@ package net.localmcp.mobile.phone;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
+import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.RouteInfo;
 import android.os.Build;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.security.SecureRandom;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Helper collecting Android DNS servers for Go sidecars and persisting
@@ -53,6 +58,124 @@ final class TunnelEnvHelper {
         } catch (Exception ignored) {
         }
         return String.join(",", servers);
+    }
+
+    static String collectDefaultRouteInterface(Context ctx) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                Network active = cm.getActiveNetwork();
+                if (active != null) {
+                    LinkProperties lp = cm.getLinkProperties(active);
+                    if (lp != null && lp.getInterfaceName() != null) {
+                        return lp.getInterfaceName().trim();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    static String collectDefaultGateway(Context ctx) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                Network active = cm.getActiveNetwork();
+                if (active != null) {
+                    LinkProperties lp = cm.getLinkProperties(active);
+                    if (lp != null) {
+                        for (RouteInfo route : lp.getRoutes()) {
+                            if (route != null && route.isDefaultRoute() && route.hasGateway()) {
+                                InetAddress gw = route.getGateway();
+                                if (gw instanceof Inet4Address && gw.getHostAddress() != null) {
+                                    return gw.getHostAddress().trim();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    static String collectAndroidInterfacesJson(Context ctx) {
+        JSONArray arr = new JSONArray();
+        try {
+            List<NetworkInterface> ifaces = Collections.list(NetworkInterface.getNetworkInterfaces());
+            for (NetworkInterface nif : ifaces) {
+                if (nif == null || nif.getName() == null || nif.getName().trim().isEmpty()) {
+                    continue;
+                }
+                JSONArray addrs = new JSONArray();
+                for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
+                    if (ia == null || ia.getAddress() == null) {
+                        continue;
+                    }
+                    String host = ia.getAddress().getHostAddress();
+                    if (host == null || host.isEmpty()) {
+                        continue;
+                    }
+                    int zoneIdx = host.indexOf('%');
+                    if (zoneIdx >= 0) {
+                        host = host.substring(0, zoneIdx);
+                    }
+                    int prefixLen = ia.getNetworkPrefixLength();
+                    addrs.put(prefixLen > 0 ? host + "/" + prefixLen : host);
+                }
+                JSONObject obj = new JSONObject();
+                obj.put("name", nif.getName().trim());
+                obj.put("index", nif.getIndex());
+                obj.put("mtu", nif.getMTU());
+                obj.put("up", nif.isUp());
+                obj.put("loopback", nif.isLoopback());
+                obj.put("broadcast", nif.supportsMulticast());
+                obj.put("multicast", nif.supportsMulticast());
+                obj.put("pointToPoint", nif.isPointToPoint());
+                obj.put("addrs", addrs);
+                arr.put(obj);
+            }
+        } catch (Exception ignored) {
+        }
+        if (arr.length() == 0) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    Network active = cm.getActiveNetwork();
+                    if (active != null) {
+                        LinkProperties lp = cm.getLinkProperties(active);
+                        if (lp != null && lp.getInterfaceName() != null && !lp.getInterfaceName().trim().isEmpty()) {
+                            JSONArray addrs = new JSONArray();
+                            for (LinkAddress la : lp.getLinkAddresses()) {
+                                if (la != null && la.getAddress() != null && la.getAddress().getHostAddress() != null) {
+                                    String host = la.getAddress().getHostAddress();
+                                    int zoneIdx = host.indexOf('%');
+                                    if (zoneIdx >= 0) {
+                                        host = host.substring(0, zoneIdx);
+                                    }
+                                    addrs.put(host + "/" + la.getPrefixLength());
+                                }
+                            }
+                            JSONObject obj = new JSONObject();
+                            obj.put("name", lp.getInterfaceName().trim());
+                            obj.put("index", 2);
+                            obj.put("mtu", Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ? lp.getMtu() : 1500);
+                            obj.put("up", true);
+                            obj.put("loopback", false);
+                            obj.put("broadcast", true);
+                            obj.put("multicast", true);
+                            obj.put("pointToPoint", false);
+                            obj.put("addrs", addrs);
+                            arr.put(obj);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return arr.length() > 0 ? arr.toString() : "";
     }
 
     static String getOrCreateDeviceId(Context ctx) {

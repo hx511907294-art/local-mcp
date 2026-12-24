@@ -448,6 +448,7 @@ func run(ctx context.Context, emitter *eventEmitter, hostname, stateDir string, 
 }
 
 func main() {
+	configureAndroidNetmon()
 	configureAndroidDNS()
 
 	hostnameFlag := flag.String("hostname", "localmcp", "Tailscale machine hostname")

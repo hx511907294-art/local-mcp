@@ -1067,6 +1067,27 @@ test("Android updater generator, proxy, and Kotlin AppUpdater prioritize dl-cn E
   assert.match(updaterKt, /extraMirrors:\s*List<String>\s*=\s*emptyList\(\)/);
   assert.match(updaterKt, /obj\.optJSONArray\("mirrors"\)/);
   assert.match(updaterKt, /Mirror SHA-256 verification failed/);
+  assert.match(updaterKt, /fun partitionCdnAndGitHubCandidates\(/);
+
+  // Verify CDN-first ordering in both downloadApkWithFallback and fetchManifestWithFallback:
+  // direct CDN mirrors -> authenticated PC proxy fallback -> github.com origin.
+  const dlBody = updaterKt.slice(
+    updaterKt.indexOf("private fun downloadApkWithFallback("),
+    updaterKt.indexOf("private fun streamResponseToFile(")
+  );
+  const dlCdnIdx = dlBody.indexOf("for (candidateUrl in cdnCandidates)");
+  const dlProxyIdx = dlBody.indexOf("/api/mobile/update-apk?channel=");
+  const dlGhIdx = dlBody.indexOf("in githubCandidates");
+  assert.ok(dlCdnIdx >= 0 && dlProxyIdx > dlCdnIdx && dlGhIdx > dlProxyIdx, "downloadApkWithFallback must try CDN -> PC proxy -> github.com");
+
+  const mfBody = updaterKt.slice(
+    updaterKt.indexOf("private fun fetchManifestWithFallback("),
+    updaterKt.indexOf("private fun downloadApkWithFallback(")
+  );
+  const mfCdnIdx = mfBody.indexOf("for (candidateUrl in cdnCandidates)");
+  const mfProxyIdx = mfBody.indexOf("/api/mobile/update-manifest?channel=");
+  const mfGhIdx = mfBody.indexOf("for (candidateUrl in githubCandidates)");
+  assert.ok(mfCdnIdx >= 0 && mfProxyIdx > mfCdnIdx && mfGhIdx > mfProxyIdx, "fetchManifestWithFallback must try CDN -> PC proxy -> github.com");
 
   for (const wfPath of [
     ".github/workflows/preview-release.yml",

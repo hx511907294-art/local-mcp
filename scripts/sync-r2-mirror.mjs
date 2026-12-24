@@ -1651,6 +1651,93 @@ export async function purgeEdgeOneCache({
   };
 }
 
+export function buildEdgeOneWarmupPlan({
+  channel = "all",
+  baseUrl = DEFAULT_EDGEONE_PURGE_BASE_URL,
+} = {}) {
+  const origin = String(baseUrl || DEFAULT_EDGEONE_PURGE_BASE_URL).trim().replace(/\/+$/, "");
+  const cleanChannel = String(channel || "all").toLowerCase();
+  const requests = [];
+
+  if (cleanChannel === "preview" || cleanChannel === "all") {
+    requests.push({
+      url: `${origin}/releases/download/preview/android-version.json`,
+      method: "GET",
+      headers: {},
+    });
+    requests.push({
+      url: `${origin}/releases/download/preview/preview-version.json`,
+      method: "GET",
+      headers: {},
+    });
+    requests.push({
+      url: `${origin}/releases/download/preview/LocalMCP-android-preview.apk`,
+      method: "GET",
+      headers: { Range: "bytes=0-0" },
+    });
+  }
+  if (cleanChannel === "stable" || cleanChannel === "all") {
+    requests.push({
+      url: `${origin}/version.json`,
+      method: "GET",
+      headers: {},
+    });
+    requests.push({
+      url: `${origin}/releases/latest/download/android-version.json`,
+      method: "GET",
+      headers: {},
+    });
+    requests.push({
+      url: `${origin}/releases/latest/download/LocalMCP-android.apk`,
+      method: "GET",
+      headers: { Range: "bytes=0-0" },
+    });
+  }
+
+  return requests;
+}
+
+export async function warmEdgeOneCache({
+  channel = "all",
+  baseUrl = DEFAULT_EDGEONE_PURGE_BASE_URL,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 10_000,
+  log = (msg) => console.log(msg),
+} = {}) {
+  const plan = buildEdgeOneWarmupPlan({ channel, baseUrl });
+  const results = [];
+  for (const step of plan) {
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const res = await fetchImpl(step.url, {
+        method: step.method,
+        headers: step.headers,
+        signal: controller?.signal,
+      });
+      const cacheStatus = String(res.headers?.get?.("eo-cache-status") || "").trim();
+      if (res.body?.cancel) {
+        try {
+          await res.body.cancel();
+        } catch {}
+      }
+      const ok = Boolean(res.ok || res.status === 206);
+      log(`[r2-mirror] EdgeOne warmup ${ok ? "ok" : "WARN"} (${res.status}${cacheStatus ? `, ${cacheStatus}` : ""}): ${step.url}`);
+      results.push({ url: step.url, status: res.status, cacheStatus, ok });
+    } catch (err) {
+      const errMsg = err?.message || String(err);
+      log(`[r2-mirror] WARN: EdgeOne warmup error (${errMsg}): ${step.url}`);
+      results.push({ url: step.url, status: 0, cacheStatus: "", ok: false, error: errMsg });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  return {
+    ok: results.every((r) => r.ok),
+    requests: results,
+  };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const channel = String(args.channel || "all").toLowerCase();
@@ -1741,14 +1828,21 @@ async function main() {
   });
 
   if (!dryRun) {
+    const edgeOneBaseUrl = String(args["edgeone-base-url"] || process.env.EDGEONE_PURGE_BASE_URL || DEFAULT_EDGEONE_PURGE_BASE_URL).trim();
     const edgeOnePurge = await purgeEdgeOneCache({
       zoneId: String(args["edgeone-zone-id"] || process.env.EDGEONE_ZONE_ID || "").trim(),
       secretId: String(args["tencentcloud-secret-id"] || process.env.TENCENTCLOUD_SECRET_ID || "").trim(),
       secretKey: String(args["tencentcloud-secret-key"] || process.env.TENCENTCLOUD_SECRET_KEY || "").trim(),
       channel,
-      baseUrl: String(args["edgeone-base-url"] || process.env.EDGEONE_PURGE_BASE_URL || DEFAULT_EDGEONE_PURGE_BASE_URL).trim(),
+      baseUrl: edgeOneBaseUrl,
     });
     summary.edgeOnePurge = edgeOnePurge;
+    if (!edgeOnePurge.skipped) {
+      summary.edgeOneWarmup = await warmEdgeOneCache({
+        channel,
+        baseUrl: edgeOneBaseUrl,
+      });
+    }
   }
 
   console.log(JSON.stringify(summary, null, 2));

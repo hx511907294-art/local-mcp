@@ -414,11 +414,25 @@ func (m *tunnelManager) scanOutput(mode string, r io.Reader) {
 					m.mu.Lock()
 					m.st.AuthURL = ev.URL
 					m.st.State = "needs_login"
+					m.st.LastError = ""
 					m.mu.Unlock()
 					m.emitter.emit(nodeEvent{Event: "tunnel_auth_url", Mode: mode, AuthURL: ev.URL})
 				case "connected":
 					m.mu.Lock()
-					m.st.PublicURL = ev.URL
+					if ev.URL != "" {
+						m.st.PublicURL = ev.URL
+					}
+					m.st.AuthURL = ""
+					m.st.State = "connected"
+					m.st.LastError = ""
+					m.mu.Unlock()
+					m.emitter.emit(nodeEvent{Event: "tunnel_ready", Mode: mode, URL: ev.URL, FQDN: ev.FQDN})
+				case "ready":
+					m.mu.Lock()
+					if ev.URL != "" {
+						m.st.PublicURL = ev.URL
+					}
+					m.st.AuthURL = ""
 					m.st.State = "connected"
 					m.st.LastError = ""
 					m.mu.Unlock()
