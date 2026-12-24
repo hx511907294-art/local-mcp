@@ -93,8 +93,7 @@ final class RpcDispatcher {
 
     private static boolean isReadOnlyFilesCall(String action, JSONObject p) {
         if (!"files".equals(action) || p == null) return false;
-        String op = p.optString("action", "");
-        return "list".equals(op) || "get".equals(op);
+        return FileRules.isReadOnlyOp(p.optString("action", ""));
     }
 
     /**
@@ -315,10 +314,14 @@ final class RpcDispatcher {
                 return "clipboard";
             case "files": {
                 // file_id, filename and payload stay out of the journal.
-                String op = p.optString("action", "");
-                if ("write".equals(op)) return "write -> " + shorten(p.optString("destination", ""));
-                if ("list".equals(op)) return "list " + shorten(p.optString("location", FileRules.LOC_INBOX));
-                if ("get".equals(op)) return "get";
+                String op = FileRules.normalizeOp(p.optString("action", ""));
+                String loc = shorten(p.optString("location", FileRules.LOC_INBOX));
+                if ("write".equals(op)) return "write " + loc;
+                if ("mkdir".equals(op)) return "mkdir " + loc;
+                if ("delete".equals(op)) return "delete " + loc;
+                if ("list".equals(op)) return "list " + loc;
+                if ("stat".equals(op)) return "stat " + loc;
+                if ("read".equals(op) || "get".equals(op)) return op + " " + loc;
                 return "copy -> " + shorten(p.optString("destination", ""));
             }
             case "click": {

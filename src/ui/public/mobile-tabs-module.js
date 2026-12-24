@@ -538,6 +538,8 @@ export function renderMobileConnectTabMarkup({
   standaloneNode = null,
   nodeSubView = false,
   nodeUrlCopied = false,
+  nodeMcpUrlCopied = false,
+  activeUrlCopied = false,
   nodeIdCopied = false,
   nodeSecretVisible = false,
   nodeSecretText = "",
@@ -893,6 +895,7 @@ export function renderMobileConnectTabMarkup({
   const nodeA11yConfigured = Boolean(node?.accessibilityConfigured);
   const nodeBatteryOk = Boolean(node?.batteryIgnored);
   const nodeNotifOk = Boolean(node?.notificationsEnabled);
+  const nodeStorageOk = Boolean(node?.storageGranted);
   const nodeShizukuInstalled = Boolean(node?.shizukuInstalled);
   const rawNodeErr = String(node?.lastError || "").trim();
   const nodeAuthUrl = String(node?.authUrl || "").trim();
@@ -906,7 +909,7 @@ export function renderMobileConnectTabMarkup({
         : /funnel.*not available|funnel.*node attribute|funnel acl/i.test(rawNodeErr)
           ? c.nodeFunnelAclHint || rawNodeErr
           : rawNodeErr;
-  const nodeNeedsAttention = nodeEnabled && (!nodeA11y || !nodeBatteryOk);
+  const nodeNeedsAttention = nodeEnabled && (!nodeA11y || !nodeBatteryOk || !nodeStorageOk);
   const nodeToneCls = nodeErr
     ? "tone-err"
     : hasSafeAuthUrl
@@ -983,6 +986,7 @@ export function renderMobileConnectTabMarkup({
             ${renderSysRow("accessibility", c.nodeA11yLabel || "Accessibility", nodeA11y, c.nodeStatusOn || "On", a11yOffText)}
             ${renderSysRow("battery", c.nodeBatteryLabel || "Battery Keep-Alive", nodeBatteryOk, c.nodeStatusExempt || "Unrestricted", c.nodeStatusNeedSetup || "Setup")}
             ${renderSysRow("notifications", c.nodeNotifLabel || "Notification Access", nodeNotifOk, c.nodeStatusOn || "On", c.nodeStatusOff || "Off")}
+            ${renderSysRow("storage", c.nodeStorageLabel || "All Files Access", nodeStorageOk, c.nodeStatusOn || "On", c.nodeStatusNeedSetup || "Setup")}
           </div>
         </section>
 
@@ -1131,7 +1135,14 @@ export function renderMobileConnectTabMarkup({
                           ? `<button type="button" class="btn btn-sm connect-node-copy" data-action="node-copy-url" data-url="${esc(nodeDisplayUrl)}">${esc(nodeUrlCopied ? c.nodeCopiedTip || "Copied" : c.nodeCopyUrlBtn || "Copy")}</button>`
                           : ""
                       }
-                    </div>`
+                    </div>
+                    ${
+                      nodeDisplayUrl
+                        ? `<button type="button" class="btn btn-gold connect-hero-btn connect-node-mcp-copy" data-action="node-copy-mcp-url" data-url="${esc(nodeDisplayUrl)}">
+                            ${icons.copy || icons.link || ""}<span>${esc(nodeMcpUrlCopied ? c.nodeCopiedTip || "Copied" : c.nodeCopyMcpUrlBtn || "Copy Connection URL")}</span>
+                          </button>`
+                        : ""
+                    }`
                   : ""
             }
             ${nodeErr ? `<div class="connect-inline-err" role="alert">${esc(nodeErr)}</div>` : ""}
@@ -1163,7 +1174,14 @@ export function renderMobileConnectTabMarkup({
             }
           </div>
           <div class="connect-hero-actions">
-            <button type="button" class="btn btn-gold connect-hero-btn" data-action="open-peers-modal">
+            ${
+              activeDevId
+                ? `<button type="button" class="btn btn-gold connect-hero-btn connect-hero-btn-primary" data-action="connect-copy-active-url" data-device-id="${esc(activeDevId)}">
+                    ${icons.copy || icons.link || ""}<span>${esc(activeUrlCopied ? c.nodeCopiedTip || c.connectCopied || "Copied" : c.nodeCopyMcpUrlBtn || "Copy Connection URL")}</span>
+                  </button>`
+                : ""
+            }
+            <button type="button" class="btn${activeDevId ? "" : " btn-gold"} connect-hero-btn" data-action="open-peers-modal">
               ${icons.plus || "+"}<span>${esc(c.connectAddComputerBtn || c.connectAddHostBtn || "Add Device")}</span>
             </button>
             <button type="button" class="btn connect-hero-btn" data-action="connect-open-network">

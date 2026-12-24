@@ -221,6 +221,14 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
+    private val storagePermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        if (hasLoadedInitialPage) {
+            dispatchAppResumeEvent("permission_result")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -2208,8 +2216,54 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     override fun setStandaloneNodePermission(permission: String): Boolean =
         net.localmcp.mobile.phone.BridgeService.setStandaloneNodePermission(this, permission)
 
+    private fun tryLaunchSettingsFallback(vararg intents: Intent): Boolean {
+        for (intent in intents) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        return false
+    }
+
     override fun openSystemSetting(target: String): Boolean {
         val key = target.trim().lowercase()
+        if (key == "storage") {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                tryLaunchSettingsFallback(
+                    Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                        data = Uri.parse("package:$packageName")
+                    },
+                    Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                    Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                )
+            } else {
+                val perms = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+                    arrayOf(
+                        android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    )
+                } else {
+                    arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                }
+                runOnUiThread {
+                    try {
+                        storagePermLauncher.launch(perms)
+                    } catch (_: Exception) {
+                        tryLaunchSettingsFallback(
+                            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.parse("package:$packageName")
+                            }
+                        )
+                    }
+                }
+                true
+            }
+        }
         val intent = try {
             when (key) {
                 "accessibility" -> Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)

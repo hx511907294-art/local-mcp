@@ -16971,6 +16971,14 @@ html.dark [data-member-tone="5"] {
   justify-content: center;
 }
 
+.connect-hero-btn-primary {
+  grid-column: 1 / -1;
+}
+
+.connect-node-mcp-copy {
+  width: 100%;
+}
+
 .connect-hero-btn > span {
   min-width: 0;
   overflow: hidden;

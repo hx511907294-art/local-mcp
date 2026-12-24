@@ -417,13 +417,23 @@ export function readAndroidNodeCapabilities() {
       notifications: false,
       qrScan: false,
       accessibility: false,
+      storageGranted: false,
     };
   }
   let a11yReady = false;
+  let storageGranted = false;
   try {
     if (typeof bridge.getAccessibilityStatus === "function") {
-      const raw = String(bridge.getAccessibilityStatus() || "").trim().toLowerCase();
-      a11yReady = raw === "ready" || raw === "enabled" || raw === "true";
+      const raw = String(bridge.getAccessibilityStatus() || "").trim();
+      if (raw.startsWith("{")) {
+        const parsed = JSON.parse(raw);
+        const stateText = String(parsed?.accessibility ?? parsed?.status ?? "").trim().toLowerCase();
+        a11yReady = stateText === "ready" || stateText === "enabled" || stateText === "true";
+        storageGranted = Boolean(parsed?.storageGranted);
+      } else {
+        const lower = raw.toLowerCase();
+        a11yReady = lower === "ready" || lower === "enabled" || lower === "true";
+      }
     }
   } catch {}
   return {
@@ -433,6 +443,7 @@ export function readAndroidNodeCapabilities() {
     notifications: typeof bridge.notify === "function",
     qrScan: typeof bridge.startQrScan === "function",
     accessibility: a11yReady,
+    storageGranted,
   };
 }
 
@@ -465,6 +476,7 @@ export function readStandaloneNodeStatus() {
       accessibilityConfigured: Boolean(parsed.accessibilityConfigured),
       batteryIgnored: Boolean(parsed.batteryIgnored),
       notificationsEnabled: Boolean(parsed.notificationsEnabled),
+      storageGranted: Boolean(parsed.storageGranted),
       shizukuInstalled: Boolean(parsed.shizukuInstalled),
       paused: Boolean(parsed.paused),
       lastError: String(parsed.lastError || ""),

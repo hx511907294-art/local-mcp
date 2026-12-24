@@ -213,7 +213,7 @@ export function classifyToolPermission(toolName, args = {}) {
 
   if (name === "phone_files") {
     const action = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
-    if (action === "list" || action === "get") {
+    if (action === "list" || action === "get" || action === "read" || action === "stat") {
       return { allowedInReadonly: true, reason: "" };
     }
     return {

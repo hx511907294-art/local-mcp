@@ -995,3 +995,266 @@ test("Android standalone node enforces LAN fail-closed auth, a11y unbound status
   assert.match(errHtml, /系统限制了网络接口读取（netlink）/);
   assert.doesNotMatch(errHtml, /netlinkrib: permission denied/);
 });
+
+test("Android storage permission, phone_files jail, and mobile one-click copy URL contracts", async () => {
+  const manifest = readRepoFile("android/app/src/main/AndroidManifest.xml");
+  assert.match(manifest, /android\.permission\.MANAGE_EXTERNAL_STORAGE/);
+  assert.match(manifest, /android:name="android\.permission\.READ_EXTERNAL_STORAGE"[\s\S]*?android:maxSdkVersion="32"/);
+  assert.match(manifest, /android:name="android\.permission\.WRITE_EXTERNAL_STORAGE"[\s\S]*?android:maxSdkVersion="29"/);
+
+  const manager = readRepoFile("android/app/src/main/java/net/localmcp/mobile/phone/MobileNodeManager.java");
+  assert.match(manager, /Environment\.isExternalStorageManager\(\)/);
+  assert.match(manager, /ContextCompat\.checkSelfPermission\(ctx,\s*Manifest\.permission\.READ_EXTERNAL_STORAGE\)/);
+  assert.match(manager, /out\.put\("storageGranted",\s*isStoragePermissionGranted\(ctx\)\)/);
+
+  const mainKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/MainActivity.kt");
+  assert.match(mainKt, /if \(key == "storage"\)/);
+  assert.match(mainKt, /ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION/);
+  assert.match(mainKt, /ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION/);
+  assert.match(mainKt, /ACTION_APPLICATION_DETAILS_SETTINGS/);
+  assert.match(mainKt, /storagePermLauncher\.launch\(perms\)/);
+
+  const phoneFiles = readRepoFile("android/app/src/main/java/net/localmcp/mobile/phone/PhoneFiles.java");
+  assert.match(phoneFiles, /STORAGE_PERMISSION_REQUIRED/);
+  assert.match(phoneFiles, /READONLY_MODE/);
+  assert.match(phoneFiles, /Environment\.getExternalStorageDirectory\(\)/);
+  assert.match(phoneFiles, /FileTransferStore\.shared\(\)/);
+  assert.match(phoneFiles, /FileRules\.resolveJailedFile\(/);
+  assert.match(phoneFiles, /FileRules\.resolveJailedEntryForDelete\(/);
+  assert.match(phoneFiles, /FileRules\.MAX_READ_BYTES/);
+  assert.match(phoneFiles, /"truncated"/);
+
+  const rpcDispatcher = readRepoFile("android/app/src/main/java/net/localmcp/mobile/phone/RpcDispatcher.java");
+  assert.match(rpcDispatcher, /FileRules\.isReadOnlyOp\(/);
+
+  const goMcp = readRepoFile("tools/mobile-node/mcp_server.go");
+  assert.match(goMcp, /op == "list" \|\| op == "get" \|\| op == "read" \|\| op == "stat"/);
+  assert.match(goMcp, /"location":/);
+  assert.match(goMcp, /"max_bytes":/);
+
+  for (const allowedOp of ["list", "get", "read", "stat"]) {
+    assert.equal(classifyToolPermission("phone_files", { action: allowedOp }).allowedInReadonly, true);
+  }
+  for (const blockedOp of ["write", "put", "mkdir", "delete", "copy"]) {
+    assert.equal(classifyToolPermission("phone_files", { action: blockedOp }).allowedInReadonly, false);
+  }
+
+  // Test readAndroidNodeCapabilities JSON and legacy string parsing
+  const { readAndroidNodeCapabilities, readStandaloneNodeStatus } = await import("../../src/ui/public/mobile-bridge.js");
+  const prevWindow = globalThis.window;
+  try {
+    globalThis.window = {
+      mcpMobile: {
+        getAccessibilityStatus: () => JSON.stringify({ status: "ready", accessibility: "ready", storageGranted: true }),
+        getStandaloneNodeStatusJson: () => JSON.stringify({ running: true, enabled: true, storageGranted: true }),
+      },
+    };
+    assert.equal(readAndroidNodeCapabilities().accessibility, true);
+    assert.equal(readAndroidNodeCapabilities().storageGranted, true);
+    assert.equal(readStandaloneNodeStatus().storageGranted, true);
+
+    globalThis.window = {
+      mcpMobile: {
+        getAccessibilityStatus: () => "unbound",
+        getStandaloneNodeStatusJson: () => JSON.stringify({ running: true, enabled: true, storageGranted: false }),
+      },
+    };
+    assert.equal(readAndroidNodeCapabilities().accessibility, false);
+    assert.equal(readAndroidNodeCapabilities().storageGranted, false);
+    assert.equal(readStandaloneNodeStatus().storageGranted, false);
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+  }
+
+  // UI assertions: storage row, attention dot, Android gold copy button, non-Android hero copy button
+  const { renderMobileConnectTabMarkup } = await import("../../src/ui/public/mobile-tabs-module.js");
+  const okNode = {
+    enabled: true,
+    running: true,
+    deviceId: "and_test123456",
+    deviceName: "LocalMCP (Test)",
+    port: 8790,
+    tunnelMode: "none",
+    permission: "readwrite",
+    lanUrl: "http://192.168.18.55:8790",
+    mcpUrl: "",
+    accessibility: true,
+    accessibilityConfigured: true,
+    batteryIgnored: true,
+    notificationsEnabled: true,
+    storageGranted: true,
+    lastError: "",
+  };
+  const missingStorageHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    standaloneNode: { ...okNode, storageGranted: false },
+    copy: {
+      nodeCopyMcpUrlBtn: "复制连接地址",
+      nodeCopyUrlBtn: "复制",
+      nodeStorageLabel: "所有文件访问",
+      nodeStatusOn: "已开启",
+      nodeStatusNeedSetup: "去开启",
+    },
+  });
+  assert.match(missingStorageHtml, /data-action="node-copy-mcp-url" data-url="http:\/\/192\.168\.18\.55:8790"/);
+  assert.match(missingStorageHtml, /data-action="node-copy-url" data-url="http:\/\/192\.168\.18\.55:8790"/);
+  assert.match(missingStorageHtml, /class="connect-node-link-meta">\s*<span class="status-dot tone-gold"/);
+
+  const allOkHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    standaloneNode: okNode,
+  });
+  assert.doesNotMatch(allOkHtml, /class="connect-node-link-meta">\s*<span class="status-dot tone-gold"/);
+
+  const subViewStorageHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    nodeSubView: true,
+    standaloneNode: { ...okNode, storageGranted: false },
+    copy: {
+      nodeStorageLabel: "所有文件访问",
+      nodeStatusOn: "已开启",
+      nodeStatusNeedSetup: "去开启",
+    },
+  });
+  assert.match(subViewStorageHtml, /data-setting="storage"/);
+  assert.match(subViewStorageHtml, /所有文件访问/);
+
+  const webHeroHtml = renderMobileConnectTabMarkup({
+    isAndroid: false,
+    activeDeviceId: "win_host_1",
+    serverName: "Office PC",
+    activeOrigin: "https://office.example",
+    copy: {
+      nodeCopyMcpUrlBtn: "Copy Connection URL",
+      connectAddComputerBtn: "Add Device",
+      connectNetworkBtn: "Network",
+    },
+  });
+  assert.match(webHeroHtml, /data-action="connect-copy-active-url" data-device-id="win_host_1"/);
+  assert.doesNotMatch(webHeroHtml, /data-action="connect-copy-device-url"/);
+
+  const appJs = readRepoFile("src/ui/public/app.js");
+  assert.match(appJs, /if \(action === "node-copy-mcp-url"\)/);
+  assert.match(appJs, /encodeURIComponent\(secret\)/);
+  assert.match(appJs, /action === "connect-copy-active-url"/);
+});
+
+test("FileRules.java enforces canonical-path jail, symlink checks, readonly ops, and size caps", (t) => {
+  const probe = spawnSync("javac", ["-version"], { encoding: "utf8", windowsHide: true });
+  if (probe.status !== 0) {
+    t.skip("javac is not installed in this environment.");
+    return;
+  }
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "lmcp-filerules-"));
+  try {
+    const pkgDir = path.join(tmpDir, "net", "localmcp", "mobile", "phone");
+    mkdirSync(pkgDir, { recursive: true });
+    const harnessPath = path.join(pkgDir, "FileRulesHarness.java");
+    writeFileSync(harnessPath, `package net.localmcp.mobile.phone;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+public class FileRulesHarness {
+    private static void mustThrow(Runnable r, String label) {
+        try {
+            r.run();
+            throw new AssertionError("Expected exception for " + label);
+        } catch (RuntimeException expected) {}
+    }
+    private static void assertEq(Object a, Object b, String label) {
+        if (!java.util.Objects.equals(a, b)) {
+            throw new AssertionError(label + ": expected " + a + " got " + b);
+        }
+    }
+    public static void main(String[] args) throws Exception {
+        assertEq("inbox", FileRules.normalizeLocation(""), "empty location");
+        assertEq("inbox", FileRules.normalizeLocation("transfer"), "transfer location");
+        assertEq("storage", FileRules.normalizeLocation("storage"), "storage location");
+        assertEq("storage", FileRules.normalizeLocation("sdcard"), "sdcard location");
+        mustThrow(() -> FileRules.normalizeLocation("system"), "bad location");
+
+        assertEq(true, FileRules.isReadOnlyOp("list"), "ro list");
+        assertEq(true, FileRules.isReadOnlyOp("get"), "ro get");
+        assertEq(true, FileRules.isReadOnlyOp("read"), "ro read");
+        assertEq(true, FileRules.isReadOnlyOp("stat"), "ro stat");
+        assertEq(false, FileRules.isReadOnlyOp("write"), "rw write");
+        assertEq(false, FileRules.isReadOnlyOp("put"), "rw put");
+        assertEq(false, FileRules.isReadOnlyOp("mkdir"), "rw mkdir");
+        assertEq(false, FileRules.isReadOnlyOp("delete"), "rw delete");
+        assertEq(false, FileRules.isReadOnlyOp("copy"), "rw copy");
+
+        assertEq("", FileRules.validateRelativePath(""), "empty rel");
+        assertEq("", FileRules.validateRelativePath("/"), "slash root");
+        assertEq("Download/a.txt", FileRules.validateRelativePath("Download/./a.txt"), "normalized rel");
+        mustThrow(() -> FileRules.validateRelativePath("../secret"), "parent traversal");
+        mustThrow(() -> FileRules.validateRelativePath("a/../../b"), "nested traversal");
+        mustThrow(() -> FileRules.validateRelativePath("/etc/passwd"), "absolute unix path");
+        mustThrow(() -> FileRules.validateRelativePath("a\\\\b"), "backslash path");
+        mustThrow(() -> FileRules.validateRelativePath("a\\0b"), "nul byte");
+        mustThrow(() -> FileRules.validateRelativePath("C:/Windows"), "drive prefix");
+
+        assertEq(2 * 1024 * 1024, FileRules.clampReadBytes(0), "default read cap");
+        assertEq(2 * 1024 * 1024, FileRules.clampReadBytes(10 * 1024 * 1024), "clamped read cap");
+        assertEq(1024, FileRules.clampReadBytes(1024), "smaller read cap");
+
+        byte[] utf8 = "hello world".getBytes(StandardCharsets.UTF_8);
+        assertEq(false, FileRules.looksBinary(utf8, utf8.length), "utf8 text");
+        byte[] nul = new byte[]{65, 0, 66};
+        assertEq(true, FileRules.looksBinary(nul, nul.length), "nul binary");
+        byte[] cjk = "\u4f60\u597d\u4e16\u754c".getBytes(StandardCharsets.UTF_8);
+        assertEq(false, FileRules.looksBinary(cjk, cjk.length - 1), "partial trailing utf8");
+
+        Path base = Files.createTempDirectory("lmcp-jail-");
+        Path root = Files.createDirectories(base.resolve("sdcard"));
+        Path outside = Files.createDirectories(base.resolve("outside"));
+        Files.writeString(outside.resolve("secret.txt"), "nope");
+        Files.createDirectories(root.resolve("Download"));
+        Files.writeString(root.resolve("Download/ok.txt"), "ok");
+
+        File okFile = FileRules.resolveJailedFile(root.toFile(), "Download/ok.txt");
+        assertEq("Download/ok.txt", FileRules.relativize(root.toFile(), okFile), "relativize ok");
+        mustThrow(() -> {
+            try { FileRules.resolveJailedEntryForDelete(root.toFile(), ""); }
+            catch (Exception e) { throw new RuntimeException(e); }
+        }, "delete root");
+
+        boolean symlinkTested = false;
+        try {
+            Path escapeLink = root.resolve("escape");
+            Files.createSymbolicLink(escapeLink, outside.resolve("secret.txt"));
+            symlinkTested = true;
+            mustThrow(() -> {
+                try { FileRules.resolveJailedFile(root.toFile(), "escape"); }
+                catch (Exception e) { throw new RuntimeException(e); }
+            }, "symlink escape");
+            Path danglingLink = root.resolve("dangling");
+            Files.createSymbolicLink(danglingLink, outside.resolve("missing.txt"));
+            mustThrow(() -> {
+                try { FileRules.resolveJailedFile(root.toFile(), "dangling"); }
+                catch (Exception e) { throw new RuntimeException(e); }
+            }, "dangling symlink escape");
+        } catch (UnsupportedOperationException | java.nio.file.FileSystemException ignored) {
+            // Unprivileged Windows accounts may disallow symlink creation.
+        }
+        System.out.println("FILERULES_OK symlinkTested=" + symlinkTested);
+    }
+}
+`);
+    const fileRulesSrc = path.join(REPO_ROOT, "android/app/src/main/java/net/localmcp/mobile/phone/FileRules.java");
+    const compile = spawnSync("javac", ["-encoding", "UTF-8", "-d", tmpDir, fileRulesSrc, harnessPath], {
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    assert.equal(compile.status, 0, `javac failed:\n${compile.stderr}`);
+    const run = spawnSync("java", ["-cp", tmpDir, "net.localmcp.mobile.phone.FileRulesHarness"], {
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    assert.equal(run.status, 0, `FileRulesHarness failed:\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`);
+    assert.match(run.stdout, /FILERULES_OK/);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
