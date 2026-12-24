@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { realpathSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import test from "node:test";
+
+import { AgentStore } from "../../src/agents/store.js";
 
 import { createSessionController } from "../../src/ui/sessions.js";
 import { ACP_AGENT_CATALOG } from "../../src/agents/acp-registry.js";
@@ -582,4 +585,365 @@ test("OpenCode SQLite v2 (session_v2/session_message/session_part) + mixed v1/v2
     projects.some((p) => path.resolve(p.path || p.cwd || "") === path.resolve(repoDir)),
     "project discovery must discover workspaces from session_v2"
   );
+});
+
+async function writeFakeHelpCli(dir, name, helpLines, { stderr = false } = {}) {
+  if (process.platform === "win32") {
+    const filePath = path.join(dir, `${name}.cmd`);
+    const redir = stderr ? " 1>&2" : "";
+    const body = ["@echo off", ...helpLines.map((line) => `echo ${line}${redir}`)].join("\r\n");
+    await writeFile(filePath, `${body}\r\n`, "utf8");
+    return filePath;
+  }
+  const filePath = path.join(dir, name);
+  const redir = stderr ? " >&2" : "";
+  const body = ["#!/bin/sh", ...helpLines.map((line) => `printf '%s\\n' '${line.replace(/'/g, "'\\''")}'${redir}`)].join("\n");
+  await writeFile(filePath, `${body}\n`, "utf8");
+  await chmod(filePath, 0o755);
+  return filePath;
+}
+
+test("OpenCode CLI run fallback detects --dir support via run --help (v2 omits --dir, v1 keeps --dir)", async (t) => {
+  const home = await makeTempDir(t);
+  const repoDir = path.join(home, "workspace");
+  await mkdir(repoDir, { recursive: true });
+
+  const v2Bin = await writeFakeHelpCli(home, "opencode-v2", [
+    "DESCRIPTION",
+    "  Run opencode with a prompt",
+    "OPTIONS",
+    "  --format  output format",
+    "  --title   session title",
+  ]);
+  const v1Bin = await writeFakeHelpCli(
+    home,
+    "opencode-v1",
+    [
+      "opencode run [message..]",
+      "Options:",
+      "  --format  format json or default",
+      "  --dir     directory to run in",
+    ],
+    { stderr: true }
+  );
+
+  const v2Calls = [];
+  const v2Adapter = createOpenCodeAdapter({
+    homeDir: home,
+    env: {},
+    findBin: () => v2Bin,
+    probeServer: async () => "",
+    spawnCli: (opts) => {
+      v2Calls.push(opts);
+      return { pid: 1001 };
+    },
+  });
+  t.after(() => v2Adapter.close());
+
+  await v2Adapter.dispatch({ prompt: "hello v2", cwd: repoDir, title: "V2 Task" });
+  await v2Adapter.pushMessage({ targetId: "ses_v2_1", message: "follow up v2", cwd: repoDir });
+  assert.equal(v2Calls.length, 2);
+  assert.ok(!v2Calls[0].args.includes("--dir"), `v2 dispatch must omit --dir, got: ${v2Calls[0].args.join(" ")}`);
+  assert.equal(v2Calls[0].cwd, repoDir);
+  assert.ok(!v2Calls[1].args.includes("--dir"), `v2 pushMessage must omit --dir, got: ${v2Calls[1].args.join(" ")}`);
+  assert.equal(v2Calls[1].cwd, repoDir);
+
+  const v1Calls = [];
+  const v1Adapter = createOpenCodeAdapter({
+    homeDir: home,
+    env: {},
+    findBin: () => v1Bin,
+    probeServer: async () => "",
+    spawnCli: (opts) => {
+      v1Calls.push(opts);
+      return { pid: 1002 };
+    },
+  });
+  t.after(() => v1Adapter.close());
+
+  await v1Adapter.dispatch({ prompt: "hello v1", cwd: repoDir, title: "V1 Task" });
+  await v1Adapter.pushMessage({ targetId: "ses_v1_1", message: "follow up v1", cwd: repoDir });
+  assert.equal(v1Calls.length, 2);
+  assert.ok(v1Calls[0].args.includes("--dir"), "v1 dispatch must keep --dir when supported");
+  assert.equal(v1Calls[0].args[v1Calls[0].args.indexOf("--dir") + 1], repoDir);
+  assert.ok(v1Calls[1].args.includes("--dir"), "v1 pushMessage must keep --dir when supported");
+});
+
+test("OpenCode v2 ensureServer probes /api, rejects SPA HTML/401, and avoids double session creation / twin error sessions", async (t) => {
+  const home = await makeTempDir(t);
+  const repoDir = path.join(home, "proj");
+  await mkdir(repoDir, { recursive: true });
+  const store = new AgentStore(path.join(home, "store"), { homeDir: home });
+
+  const v2Bin = await writeFakeHelpCli(home, "opencode-cli-v2", [
+    "DESCRIPTION",
+    "  Run opencode v2",
+    "OPTIONS",
+    "  --format  json",
+  ]);
+
+  // Case 1: ensureServer serves SPA HTML on /session and 401 on /api/session -> skip HTTP & fall back to run without --dir.
+  const spa401Srv = http.createServer((req, res) => {
+    const urlPath = (req.url || "").split("?")[0];
+    if (urlPath === "/session") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><html>SPA</html>");
+      return;
+    }
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ message: "Unauthorized" }));
+  });
+  await new Promise((r) => spa401Srv.listen(0, "127.0.0.1", r));
+  const spa401Url = `http://127.0.0.1:${spa401Srv.address().port}`;
+  t.after(() => {
+    spa401Srv.closeAllConnections?.();
+    spa401Srv.close();
+  });
+
+  let spaSpawnCount = 0;
+  const spaCliCalls = [];
+  const spaAdapter = createOpenCodeAdapter({
+    homeDir: home,
+    env: {},
+    findBin: () => v2Bin,
+    serverUrls: [],
+    spawnServer: () => {
+      spaSpawnCount += 1;
+      const child = new EventEmitter();
+      child.pid = 2001;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      setImmediate(() => child.stdout.emit("data", `listening on ${spa401Url}\n`));
+      return child;
+    },
+    spawnCli: (opts) => {
+      spaCliCalls.push(opts);
+      return { pid: 2002 };
+    },
+  });
+  t.after(() => spaAdapter.close());
+
+  const res1 = await spaAdapter.dispatch({ prompt: "first", cwd: repoDir, title: "SPA 401" });
+  const res2 = await spaAdapter.dispatch({ prompt: "second", cwd: repoDir, title: "SPA 401 #2" });
+  assert.equal(res1.transport, "opencode_cli");
+  assert.equal(res2.transport, "opencode_cli");
+  assert.equal(spaSpawnCount, 1, "incompatible managed server must not be respawned on every dispatch");
+  assert.equal(spaAdapter.probe().transport, "opencode_cli", "probe must not report incompatible managed server as opencode_http");
+  assert.ok(!spaCliCalls[0].args.includes("--dir"));
+  assert.ok(!spaCliCalls[1].args.includes("--dir"));
+
+  // Case 2: POST /session succeeds but prompt_async (405) + message (404) fail ->
+  // single POST /session, DELETE cleanup, no poisoned failed task/sessionId, truthful log args (no "serve sse").
+  const calls = [];
+  const brokenDispatchSrv = http.createServer((req, res) => {
+    const urlPath = (req.url || "").split("?")[0];
+    calls.push({ method: req.method, path: urlPath });
+    if (req.method === "GET" && urlPath === "/session") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><html>SPA</html>");
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/api/session") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [] }));
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/api/global/event") {
+      res.writeHead(404).end();
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/api/event") {
+      res.writeHead(404).end();
+      return;
+    }
+    if (req.method === "POST" && urlPath === "/api/session") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: { id: "ses_orphan_v2" } }));
+      return;
+    }
+    if (req.method === "POST" && urlPath === "/api/session/ses_orphan_v2/prompt_async") {
+      res.writeHead(405).end();
+      return;
+    }
+    if (req.method === "POST" && urlPath === "/api/session/ses_orphan_v2/message") {
+      res.writeHead(404).end();
+      return;
+    }
+    if (req.method === "DELETE" && urlPath === "/api/session/ses_orphan_v2") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === "POST" && urlPath.includes("/ses_existing_v2/")) {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><html>SPA</html>");
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => brokenDispatchSrv.listen(0, "127.0.0.1", r));
+  const brokenUrl = `http://127.0.0.1:${brokenDispatchSrv.address().port}`;
+  t.after(() => {
+    brokenDispatchSrv.closeAllConnections?.();
+    brokenDispatchSrv.close();
+  });
+
+  const fallbackCliCalls = [];
+  const brokenAdapter = createOpenCodeAdapter({
+    homeDir: home,
+    env: {},
+    findBin: () => v2Bin,
+    serverUrls: [],
+    spawnServer: () => {
+      const child = new EventEmitter();
+      child.pid = 3000;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      setImmediate(() => child.stdout.emit("data", `listening on ${brokenUrl}\n`));
+      return child;
+    },
+    spawnCli: (opts) => {
+      fallbackCliCalls.push(opts);
+      return { pid: 3001 };
+    },
+  });
+  t.after(() => brokenAdapter.close());
+
+  const task = store.createTask({ engine: "opencode", prompt: "v2 dispatch", cwd: repoDir, title: "V2 Dispatch" });
+  const dispatchRes = await brokenAdapter.dispatch({
+    prompt: "v2 dispatch",
+    cwd: repoDir,
+    title: "V2 Dispatch",
+    taskId: task.taskId,
+    store,
+  });
+  assert.equal(dispatchRes.transport, "opencode_cli");
+  assert.equal(fallbackCliCalls.length, 1);
+  assert.ok(!fallbackCliCalls[0].args.includes("--dir"), "fallback CLI must omit --dir for v2");
+
+  const createCalls = calls.filter((c) => c.method === "POST" && c.path === "/api/session");
+  const deleteCalls = calls.filter((c) => c.method === "DELETE" && c.path === "/api/session/ses_orphan_v2");
+  assert.equal(createCalls.length, 1, "must not POST /session twice on HTTP prompt failure");
+  assert.equal(deleteCalls.length, 1, "must best-effort DELETE orphaned session created before prompt failure");
+
+  const taskAfter = store.getTask(task.taskId);
+  assert.notEqual(taskAfter.status, "failed", "task must not be poisoned as failed before CLI fallback runs");
+  assert.notEqual(taskAfter.sessionId, "ses_orphan_v2", "task must not keep orphaned HTTP sessionId");
+
+  const logPath = store.resolveTaskLogPath(task.taskId);
+  const logContents = await readFile(logPath, "utf8");
+  assert.ok(logContents.length > 0, "disk log must be written");
+  assert.ok(!logContents.includes("serve sse"), "disk log must not falsely claim 'serve sse'");
+
+  // Case 2b: Direct HTTP fallback (no RPC stream) also avoids orphaned sessions on prompt failure.
+  const directCallsStart = calls.length;
+  const directAdapter = createOpenCodeAdapter({
+    homeDir: home,
+    env: {},
+    findBin: () => v2Bin,
+    serverUrls: [brokenUrl],
+    spawnCli: (opts) => {
+      fallbackCliCalls.push(opts);
+      return { pid: 3002 };
+    },
+  });
+  t.after(() => directAdapter.close());
+  await directAdapter.refreshProbe();
+  assert.equal(directAdapter.probe().transport, "opencode_http");
+  const directRes = await directAdapter.dispatch({ prompt: "direct v2", cwd: repoDir, title: "Direct V2" });
+  assert.equal(directRes.transport, "opencode_cli");
+  const directSlice = calls.slice(directCallsStart);
+  assert.equal(directSlice.filter((c) => c.method === "POST" && c.path === "/api/session").length, 1);
+  assert.equal(directSlice.filter((c) => c.method === "DELETE" && c.path === "/api/session/ses_orphan_v2").length, 1);
+
+  // Strict RPC mode (sse: true) still throws and records failed task status on HTTP 404/405.
+  const strictAdapter = createOpenCodeAdapter({
+    homeDir: home,
+    env: {},
+    findBin: () => v2Bin,
+    serverUrls: [brokenUrl],
+    sse: true,
+    spawnCli: () => assert.fail("strict RPC mode must not fall back to CLI"),
+  });
+  t.after(() => strictAdapter.close());
+  await strictAdapter.refreshProbe();
+  const strictTask = store.createTask({ engine: "opencode", prompt: "strict rpc", cwd: repoDir, title: "Strict RPC" });
+  await assert.rejects(
+    () =>
+      strictAdapter.dispatch({
+        prompt: "strict rpc",
+        cwd: repoDir,
+        title: "Strict RPC",
+        taskId: strictTask.taskId,
+        store,
+      }),
+    /HTTP 404/
+  );
+  assert.equal(store.getTask(strictTask.taskId).status, "failed");
+
+  // Existing session follow-up hitting 200 SPA HTML must NOT delete the user's session and must fail steer cleanly.
+  await directAdapter.refreshProbe({ force: true });
+  const steerRes = await directAdapter.steer({ targetId: "ses_existing_v2", message: "steer html", cwd: repoDir });
+  assert.equal(steerRes.supported, false, "steer must reject 200 SPA HTML response");
+
+  const pushRes = await directAdapter.pushMessage({ targetId: "ses_existing_v2", message: "push html", cwd: repoDir });
+  assert.equal(pushRes.transport, "opencode_cli");
+  assert.ok(!calls.some((c) => c.method === "DELETE" && c.path === "/api/session/ses_existing_v2"));
+  assert.ok(!fallbackCliCalls.at(-1).args.includes("--dir"));
+
+  // Case 3: ensureServer resolves /api and reuses it across subsequent dispatches.
+  const apiHits = [];
+  const validV2Srv = http.createServer((req, res) => {
+    const urlPath = (req.url || "").split("?")[0];
+    apiHits.push(`${req.method} ${urlPath}`);
+    if (req.method === "GET" && urlPath === "/session") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><html>SPA</html>");
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/api/session") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [] }));
+      return;
+    }
+    if (req.method === "POST" && urlPath === "/api/session") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: { id: "ses_v2_ok" } }));
+      return;
+    }
+    if (req.method === "POST" && urlPath === "/api/session/ses_v2_ok/prompt_async") {
+      res.writeHead(204).end();
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => validV2Srv.listen(0, "127.0.0.1", r));
+  const validV2Url = `http://127.0.0.1:${validV2Srv.address().port}`;
+  t.after(() => {
+    validV2Srv.closeAllConnections?.();
+    validV2Srv.close();
+  });
+
+  const validV2Adapter = createOpenCodeAdapter({
+    homeDir: home,
+    env: {},
+    findBin: () => v2Bin,
+    serverUrls: [],
+    spawnServer: () => {
+      const child = new EventEmitter();
+      child.pid = 4001;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      setImmediate(() => child.stdout.emit("data", `OpenCode listening on ${validV2Url}\n`));
+      return child;
+    },
+    spawnCli: () => assert.fail("unexpected CLI fallback when /api works"),
+  });
+  t.after(() => validV2Adapter.close());
+
+  const ok1 = await validV2Adapter.dispatch({ prompt: "one", cwd: repoDir });
+  const ok2 = await validV2Adapter.dispatch({ prompt: "two", cwd: repoDir });
+  assert.equal(ok1.transport, "opencode_http");
+  assert.equal(ok2.transport, "opencode_http");
+  assert.equal(apiHits.filter((h) => h === "POST /api/session").length, 2, "both dispatches must reuse resolved /api base");
 });

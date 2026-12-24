@@ -22,6 +22,23 @@ export function openCodeDirectoryHeaders(cwd, name = "x-opencode-directory") {
   return cwd && !/[^\x20-\x7e]/.test(cwd) ? { [name]: cwd } : {};
 }
 
+export function isHtmlResponse(res) {
+  const ct = String(res?.headers?.get?.("content-type") || "").toLowerCase();
+  return ct.includes("html");
+}
+
+function isHttpIncompatibleStatus(status) {
+  const code = Number(status || 0);
+  return code === 401 || code === 403 || code === 404 || code === 405;
+}
+
+function createHttpCompatError(message, { status = 0, html = false } = {}) {
+  const err = new Error(message);
+  err.status = Number(status || 0);
+  err.httpIncompatible = Boolean(html || isHttpIncompatibleStatus(err.status));
+  return err;
+}
+
 function normalizeDirKey(cwd) {
   const clean = String(cwd || "").trim();
   if (!clean) return "";
@@ -309,7 +326,7 @@ export function createOpenCodeRpcRuntime({
         },
         signal: controller.signal,
       });
-      if (!res?.ok) {
+      if (!res?.ok || isHtmlResponse(res)) {
         if (res && (res.status === 400 || res.status === 404)) {
           // OpenCode v2 exposes session details at /api/session/:sessionID instead of /session/status.
           const sessRes = await runFetch(`${cleanUrl}/session/${encodeURIComponent(cleanSid)}${dirQuery}`, {
@@ -321,7 +338,7 @@ export function createOpenCodeRpcRuntime({
             },
             signal: controller.signal,
           });
-          if (sessRes?.ok) {
+          if (sessRes?.ok && !isHtmlResponse(sessRes)) {
             const payload = await sessRes.json().catch(() => null);
             const sess = payload?.data && typeof payload.data === "object" ? payload.data : payload;
             if (sess && typeof sess === "object" && sess.time && typeof sess.time === "object") {
@@ -371,7 +388,7 @@ export function createOpenCodeRpcRuntime({
         },
         signal: controller.signal,
       });
-      if (!res?.ok) return { ok: false, messages: [] };
+      if (!res?.ok || isHtmlResponse(res)) return { ok: false, messages: [] };
       const data = await res.json().catch(() => null);
       const messages = Array.isArray(data)
         ? data
@@ -948,6 +965,24 @@ export function createOpenCodeRpcRuntime({
     return await startPromise;
   }
 
+  async function cleanupCreatedSession(cleanUrl, sid, dirQuery, headers) {
+    if (!cleanUrl || !sid) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1_500);
+    timer.unref?.();
+    try {
+      await runFetch(`${cleanUrl}/session/${encodeURIComponent(sid)}${dirQuery}`, {
+        method: "DELETE",
+        headers,
+        signal: controller.signal,
+      });
+    } catch {
+      // Best-effort cleanup only.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function dispatchPrompt({
     baseUrl,
     sessionId = "",
@@ -960,6 +995,7 @@ export function createOpenCodeRpcRuntime({
     taskId = "",
     store = null,
     bin = "",
+    deferFailure = false,
   } = {}) {
     const cleanUrl = String(baseUrl || "").replace(/\/+$/, "");
     const cleanMode = String(mode || "").trim();
@@ -971,6 +1007,7 @@ export function createOpenCodeRpcRuntime({
       ...openCodeDirectoryHeaders(cwd, directoryHeader),
     };
 
+    const createdNewSession = !String(sessionId || "").trim();
     let sid = String(sessionId || "").trim();
     if (!sid) {
       const createRes = await runFetch(`${cleanUrl}/session${dirQuery}`, {
@@ -982,28 +1019,36 @@ export function createOpenCodeRpcRuntime({
         }),
       });
       if (!createRes.ok) {
-        throw new Error(`${label} session create failed (HTTP ${createRes.status}).`);
+        throw createHttpCompatError(`${label} session create failed (HTTP ${createRes.status}).`, {
+          status: createRes.status,
+        });
+      }
+      if (isHtmlResponse(createRes)) {
+        throw createHttpCompatError(`${label} session create returned HTML instead of JSON API.`, {
+          status: createRes.status,
+          html: true,
+        });
       }
       const created = await createRes.json().catch(() => ({}));
       sid = String(created?.id || created?.sessionID || created?.data?.id || created?.data?.sessionID || "").trim();
       if (!sid) {
-        throw new Error(`${label} session create did not return session id.`);
+        throw createHttpCompatError(`${label} session create did not return session id.`, { html: true });
       }
     }
 
+    const matchedServer = findServerByUrl(cleanUrl);
     const diskLogger =
       taskId && store
         ? createTaskDiskLogger({
             taskId,
             bin: bin || cleanUrl,
-            args: ["serve", "sse"],
+            args: matchedServer && Array.isArray(serverServeArgs) ? serverServeArgs : ["serve"],
             cwd: cwd || homeDir,
             store,
             homeDir,
             transport,
           })
         : null;
-    const matchedServer = findServerByUrl(cleanUrl);
     diskLogger?.logStart?.({ pid: matchedServer?.child?.pid || null });
 
     const existingRun = sid ? activeRunsBySessionId.get(sid) : null;
@@ -1023,16 +1068,22 @@ export function createOpenCodeRpcRuntime({
         headers,
         body,
       });
-      if (msgRes.status === 404 || msgRes.status === 405) {
+      if (msgRes.status === 404 || msgRes.status === 405 || (msgRes.ok && isHtmlResponse(msgRes))) {
         msgRes = await runFetch(`${cleanUrl}/session/${encodeURIComponent(sid)}/message${dirQuery}`, {
           method: "POST",
           headers,
           body,
         });
       }
-      if (!msgRes.ok) {
-        const errText = sanitizeSensitiveText(await msgRes.text().catch(() => "")).slice(0, 300);
-        throw new Error(errText || `${label} steer prompt failed (HTTP ${msgRes.status}).`);
+      if (!msgRes.ok || isHtmlResponse(msgRes)) {
+        const htmlResp = Boolean(msgRes.ok && isHtmlResponse(msgRes));
+        const errText = htmlResp
+          ? `${label} steer returned HTML instead of JSON API`
+          : sanitizeSensitiveText(await msgRes.text().catch(() => "")).slice(0, 300);
+        throw createHttpCompatError(errText || `${label} steer prompt failed (HTTP ${msgRes.status}).`, {
+          status: msgRes.status,
+          html: htmlResp,
+        });
       }
       if (store && taskId) {
         store.updateTask(taskId, {
@@ -1098,17 +1149,22 @@ export function createOpenCodeRpcRuntime({
 
     await ensureEventStream(cleanUrl, cwd);
 
-    if (store && taskId) {
-      store.updateTask(taskId, {
-        sessionId: sid,
-        pid: matchedServer?.child?.pid || null,
-        status: "working",
-        statusMessage: `${label} SSE session active (${sid.slice(0, 8)})`,
-        transport,
-        foregroundVisible: !matchedServer,
-        remoteStopSupported: true,
-        ...(diskLogger?.logPath ? { logPath: diskLogger.logPath } : {}),
-      });
+    const markTaskWorking = () => {
+      if (store && taskId && !run.settled) {
+        store.updateTask(taskId, {
+          sessionId: sid,
+          pid: matchedServer?.child?.pid || null,
+          status: "working",
+          statusMessage: `${label} SSE session active (${sid.slice(0, 8)})`,
+          transport,
+          foregroundVisible: !matchedServer,
+          remoteStopSupported: true,
+          ...(diskLogger?.logPath ? { logPath: diskLogger.logPath } : {}),
+        });
+      }
+    };
+    if (!deferFailure) {
+      markTaskWorking();
     }
 
     let usedSyncMessageEndpoint = false;
@@ -1117,7 +1173,7 @@ export function createOpenCodeRpcRuntime({
       headers,
       body,
     });
-    if (msgRes.status === 404 || msgRes.status === 405) {
+    if (msgRes.status === 404 || msgRes.status === 405 || (msgRes.ok && isHtmlResponse(msgRes))) {
       usedSyncMessageEndpoint = true;
       msgRes = await runFetch(`${cleanUrl}/session/${encodeURIComponent(sid)}/message${dirQuery}`, {
         method: "POST",
@@ -1125,14 +1181,41 @@ export function createOpenCodeRpcRuntime({
         body,
       });
     }
-    if (!msgRes.ok) {
-      const errText = sanitizeSensitiveText(await msgRes.text().catch(() => "")).slice(0, 300);
+    if (!msgRes.ok || isHtmlResponse(msgRes)) {
+      const htmlResp = Boolean(msgRes.ok && isHtmlResponse(msgRes));
+      const errText = htmlResp
+        ? `${label} prompt returned HTML instead of JSON API`
+        : sanitizeSensitiveText(await msgRes.text().catch(() => "")).slice(0, 300);
+      const err = createHttpCompatError(errText || `${label} prompt failed (HTTP ${msgRes.status}).`, {
+        status: msgRes.status,
+        html: htmlResp,
+      });
+      if (createdNewSession) {
+        await cleanupCreatedSession(cleanUrl, sid, dirQuery, headers);
+      }
+      if (deferFailure) {
+        run.settled = true;
+        clearRunGraceTimer(run);
+        pendingPermissions.delete(run.taskId);
+        activeRunsByTaskId.delete(run.taskId);
+        if (run.sessionId && activeRunsBySessionId.get(run.sessionId) === run) {
+          activeRunsBySessionId.delete(run.sessionId);
+        }
+        stopWatchdogIfIdle();
+        run.diskLogger?.logExit?.({ code: 1, status: "fallback" });
+        run.settleResolve?.("failed");
+        throw err;
+      }
       finishRun(run, {
         status: "failed",
         statusMessage: errText || `${label} prompt failed (HTTP ${msgRes.status})`,
         error: { code: -32000, message: errText || `${label} HTTP ${msgRes.status}` },
       });
-      throw new Error(errText || `${label} prompt failed (HTTP ${msgRes.status}).`);
+      throw err;
+    }
+
+    if (deferFailure) {
+      markTaskWorking();
     }
 
     if (usedSyncMessageEndpoint && !run.settled) {
