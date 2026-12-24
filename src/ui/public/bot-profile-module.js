@@ -438,7 +438,7 @@ export function renderBotProfileModalMarkup({
             ${isExternal && activeBot.source ? `<p class="bp-hero-source">${esc(activeBot.source)}</p>` : ""}
             ${activeBot.purpose || activeBot.description ? `<p class="bp-hero-purpose">${esc(activeBot.purpose || activeBot.description)}</p>` : ""}
             ${activeBot.note ? `<p class="bp-hero-note">${esc(activeBot.note)}</p>` : ""}
-            ${!isExternal ? `<button type="button" class="bp-edit-pill" data-action="bot-profile-edit" data-bot-id="${esc(botId)}">${esc(copy.botProfileEditBtn || "Edit")}</button>` : ""}
+            <button type="button" class="bp-edit-pill" data-action="bot-profile-edit" data-bot-id="${esc(botId)}">${esc(copy.botProfileEditBtn || "Edit")}</button>
           </div>
 
           <div class="bp-group">

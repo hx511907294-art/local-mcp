@@ -195,6 +195,17 @@ test("bot-profile-module extracts safe library items and renders all sub-views w
     assert.match(html, new RegExp(`data-bp-view="${view}"`));
     assert.doesNotMatch(html, /<img src=x/);
   }
+
+  const extHomeHtml = renderBotProfileModalMarkup({
+    profile: { ...baseProfile, botId: "ext_1" },
+    bot: { botId: "ext_1", name: "AtaGrok", runtimeKind: "external", source: "Grok Bot", description: "External helper" },
+    copy,
+    renderBotAvatar: () => "<svg></svg>",
+  });
+  assert.match(extHomeHtml, /data-action="bot-profile-edit" data-bot-id="ext_1"/);
+  assert.match(extHomeHtml, /AtaGrok/);
+  assert.match(extHomeHtml, /Grok Bot/);
+  assert.doesNotMatch(extHomeHtml, /data-action="bot-profile-notify-toggle"/);
 });
 
 test("DELETE /api/ui/bots/:id reconciles result_verification-only and expired running deliveries before checking BOT_BUSY", async () => {
