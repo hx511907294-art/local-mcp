@@ -107,6 +107,9 @@ jobs:
   prepare:
     name: Prepare SemVer 2.0 Phased Prerelease & Preflight
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       preview_version: ${{ steps.meta.outputs.preview_version }}
       prerelease_stage: ${{ steps.meta.outputs.prerelease_stage }}
@@ -121,6 +124,7 @@ jobs:
       source_version: ${{ steps.meta.outputs.source_version }}
       short_sha: ${{ steps.meta.outputs.short_sha }}
       build_time: ${{ steps.meta.outputs.build_time }}
+      ci_green: ${{ steps.ci_check.outputs.ci_green }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -283,6 +287,32 @@ jobs:
 
           echo "Phased Prerelease Version: ${PREVIEW_VER} (stage=${STAGE}, targets=${NORM_TARGETS}, archiveTag=${ARCHIVE_TAG}, sourceStable=${PKG_VER}, androidCode=${ANDROID_VER_CODE}, sha=${SHORT_SHA})"
 
+      - name: Check whether exact commit SHA already passed CI on main
+        id: ci_check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          CI_GREEN="false"
+          if RESPONSE="$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${TARGET_SHA}&branch=main&status=completed&per_page=20" 2>/dev/null)"; then
+            CI_GREEN="$(printf '%s' "$RESPONSE" | node -e '
+              try {
+                const data = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+                const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
+                const ok = runs.some((r) => r && r.status === "completed" && r.conclusion === "success" && r.head_sha === process.env.TARGET_SHA && r.head_branch === "main");
+                console.log(ok ? "true" : "false");
+              } catch {
+                console.log("false");
+              }
+            ')"
+          else
+            echo "::notice::Could not query CI workflow status for ${TARGET_SHA}; failing closed (ci_green=false)."
+          fi
+          echo "ci_green=${CI_GREEN}" >> "$GITHUB_OUTPUT"
+          echo "CI green on main for ${TARGET_SHA}: ${CI_GREEN}"
+
   build-ui:
     needs: [prepare]
     name: Build Shared UI Bundles (ubuntu-latest)
@@ -359,6 +389,18 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            tools/mobile-node/go.sum
+            tools/tsfunnel/go.sum
+
+      - name: Cache Android node sidecar downloads (SHA-256 verified before reuse)
+        uses: actions/cache@v4
+        with:
+          path: dist-android-sidecars
+          key: android-sidecars-${{ runner.os }}-${{ hashFiles('scripts/build-android-node-sidecars.mjs', 'tools/mobile-node/**', 'tools/tsfunnel/**') }}
+          restore-keys: |
+            android-sidecars-${{ runner.os }}-
 
       - name: Build & verify Android node Go sidecars (arm64-v8a)
         run: node scripts/build-android-node-sidecars.mjs
@@ -639,13 +681,15 @@ jobs:
           name: ui-bundles
           path: .
 
-      - name: Check syntax and run unit tests
+      - name: Check syntax and test registration
+        run: npm run check
+
+      - name: Run unit tests (skipped when exact SHA already passed CI on main)
+        if: ${{ inputs.run_full_e2e == true || needs.prepare.outputs.ci_green != 'true' }}
         env:
           LOCALMCP_TEST_BROWSER_CONCURRENCY: "1"
           LOCALMCP_TEST_POOL: ${{ inputs.run_full_e2e == true && 'all' || 'fast' }}
-        run: |
-          npm run check
-          npm test
+        run: npm test
 
       - name: Build Windows Preview MSI and Portable ZIP
         run: npm run desktop:release -- --skip-ui
@@ -820,14 +864,18 @@ jobs:
           name: ui-bundles
           path: .
 
-      - name: Check syntax and run unit tests
+      - name: Check syntax and test registration
+        shell: bash
+        run: npm run check
+
+      - name: Run unit tests (skipped when exact SHA already passed CI on main)
+        if: ${{ inputs.run_full_e2e == true || needs.prepare.outputs.ci_green != 'true' }}
         env:
           LOCALMCP_TEST_BROWSER_CONCURRENCY: "1"
           LOCALMCP_TEST_POOL: ${{ inputs.run_full_e2e == true && 'all' || 'fast' }}
         shell: bash
         run: |
           set -euo pipefail
-          npm run check
           PW_BROWSERS_DIR="${HOME}/Library/Caches/ms-playwright"
           TEST_HOME="$(mktemp -d)"
           trap 'rm -rf "$TEST_HOME"' EXIT
@@ -994,40 +1042,12 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Download verified Android preview artifact
-        if: ${{ needs.prepare.outputs.run_android == 'true' }}
+      - name: Download verified preview artifacts in parallel
         uses: actions/download-artifact@v8
         with:
-          name: preview-android
-          path: verified-artifacts/preview-android
-
-      - name: Download verified Windows preview artifact
-        if: ${{ needs.prepare.outputs.run_win == 'true' }}
-        uses: actions/download-artifact@v8
-        with:
-          name: preview-windows
-          path: verified-artifacts/preview-windows
-
-      - name: Download verified macOS preview artifact
-        if: ${{ needs.prepare.outputs.run_mac == 'true' }}
-        uses: actions/download-artifact@v8
-        with:
-          name: preview-macos
-          path: verified-artifacts/preview-macos
-
-      - name: Download verified Linux preview artifact
-        if: ${{ needs.prepare.outputs.run_linux == 'true' }}
-        uses: actions/download-artifact@v8
-        with:
-          name: preview-linux
-          path: verified-artifacts/preview-linux
-
-      - name: Download verified npm preview artifact
-        if: ${{ needs.prepare.outputs.run_npm == 'true' }}
-        uses: actions/download-artifact@v8
-        with:
-          name: preview-npm
-          path: verified-artifacts/preview-npm
+          pattern: preview-*
+          path: verified-artifacts
+          merge-multiple: false
 
       - name: Publish immutable archive Pre-release (v<ver>) and update rolling preview pointer
         env:
