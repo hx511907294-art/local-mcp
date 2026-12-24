@@ -79,6 +79,20 @@ public final class BridgeService {
         return true;
     }
 
+    public static boolean setStandaloneNodeCfConfig(Context ctx, String hostname, String token) {
+        if (ctx == null) {
+            return false;
+        }
+        return MobileNodeManager.get().setCfConfig(ctx, hostname, token);
+    }
+
+    public static boolean resetStandaloneNodeCfAuth(Context ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        return MobileNodeManager.get().resetCfAuth(ctx);
+    }
+
     static void accessibilityChanged() {
         BridgeState.get().accessibilityConnected = PhoneAccessibilityService.instance != null;
         if (BridgeState.get().accessibilityConnected) {

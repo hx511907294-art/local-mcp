@@ -29,6 +29,7 @@ func main() {
 	permissionFlag := flag.String("permission", "readonly", "Initial peer permission: readonly|readwrite")
 	frpConfigFlag := flag.String("frp-config", "", "Path to frpc TOML/INI config file")
 	cfTokenEnvFlag := flag.String("cf-token-env", "LOCALMCP_CF_TUNNEL_TOKEN", "Env var containing Cloudflare named tunnel token")
+	cfHostnameFlag := flag.String("cf-hostname", "", "Optional Cloudflare fixed hostname or subdomain prefix")
 	tsHostnameFlag := flag.String("ts-hostname", "", "Tailscale Funnel hostname")
 	tsAuthKeyEnvFlag := flag.String("ts-authkey-env", "TS_AUTHKEY", "Env var containing optional Tailscale auth key")
 	versionFlag := flag.Bool("version", false, "Print version and exit")
@@ -74,7 +75,16 @@ func main() {
 
 	tunnels := newTunnelManager(ctx, emitter, actualPort, artifactDir, nativeLibDir, strings.TrimSpace(*deviceIDFlag))
 	tunnels.setFrpConfig(*frpConfigFlag)
-	tunnels.setCFToken(os.Getenv(strings.TrimSpace(*cfTokenEnvFlag)))
+	cfTokenVal := strings.TrimSpace(os.Getenv("LOCALMCP_CF_TOKEN"))
+	if cfTokenVal == "" {
+		cfTokenVal = strings.TrimSpace(os.Getenv(strings.TrimSpace(*cfTokenEnvFlag)))
+	}
+	tunnels.setCFToken(cfTokenVal)
+	cfHostVal := strings.TrimSpace(*cfHostnameFlag)
+	if cfHostVal == "" {
+		cfHostVal = strings.TrimSpace(os.Getenv("LOCALMCP_CF_HOSTNAME"))
+	}
+	tunnels.setCFHostname(cfHostVal)
 	tunnels.setTSHostname(*tsHostnameFlag)
 	tunnels.setTSAuthKey(os.Getenv(strings.TrimSpace(*tsAuthKeyEnvFlag)))
 

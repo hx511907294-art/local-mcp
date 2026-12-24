@@ -33,6 +33,7 @@ var (
 	tunnelKeyValRe        = regexp.MustCompile(`(?i)\b((?:token|secret|password|authkey|api[_-]?key|csrf|key)[=:]\s*["']?)[^\s"',;&]+`)
 	tunnelJWTRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
 	tunnelPEMRe           = regexp.MustCompile(`-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----`)
+	tunnelProxyCredRe     = regexp.MustCompile(`http://lmcp:[^\s@]+@127\.0\.0\.1`)
 	tunnelControlSpaceRe  = regexp.MustCompile(`[\x00-\x1f\x7f]+|\s+`)
 )
 
@@ -51,11 +52,12 @@ func sanitizeTunnelLogLine(raw string, extraSecrets ...string) string {
 			s = strings.ReplaceAll(s, trimmed, "[REDACTED]")
 		}
 	}
-	for _, envName := range []string{"LOCALMCP_SECRET_KEY", "LOCALMCP_BRIDGE_TOKEN", "TS_AUTHKEY", "LOCALMCP_CF_TUNNEL_TOKEN"} {
+	for _, envName := range []string{"LOCALMCP_SECRET_KEY", "LOCALMCP_BRIDGE_TOKEN", "TS_AUTHKEY", "LOCALMCP_CF_TOKEN", "LOCALMCP_CF_TUNNEL_TOKEN"} {
 		if val := strings.TrimSpace(os.Getenv(envName)); val != "" {
 			s = strings.ReplaceAll(s, val, "[REDACTED]")
 		}
 	}
+	s = tunnelProxyCredRe.ReplaceAllString(s, "http://lmcp:[REDACTED]@127.0.0.1")
 	s = tunnelPEMRe.ReplaceAllString(s, "[REDACTED]")
 	s = tunnelTSKeyRe.ReplaceAllString(s, "[REDACTED]")
 	s = tunnelJWTRe.ReplaceAllString(s, "[REDACTED]")
@@ -86,13 +88,15 @@ func subprocessEnvForTunnel(baseEnv []string, extras ...string) []string {
 }
 
 type tunnelStatus struct {
-	Mode       string   `json:"mode"`
-	State      string   `json:"state"`
-	PublicURL  string   `json:"publicUrl,omitempty"`
-	AuthURL    string   `json:"authUrl,omitempty"`
-	LastError  string   `json:"lastError,omitempty"`
-	CertReady  bool     `json:"certReady"`
-	StderrTail []string `json:"stderrTail,omitempty"`
+	Mode         string   `json:"mode"`
+	State        string   `json:"state"`
+	PublicURL    string   `json:"publicUrl,omitempty"`
+	AuthURL      string   `json:"authUrl,omitempty"`
+	LastError    string   `json:"lastError,omitempty"`
+	CertReady    bool     `json:"certReady"`
+	CFAuthorized bool     `json:"cfAuthorized"`
+	CFHostname   string   `json:"cfHostname,omitempty"`
+	StderrTail   []string `json:"stderrTail,omitempty"`
 }
 
 type nodeEvent struct {
@@ -173,6 +177,7 @@ type tunnelManager struct {
 	deviceID     string
 	frpConfig    string
 	cfToken      string
+	cfHostname   string
 	tsHostname   string
 	tsAuthKey    string
 
@@ -196,6 +201,7 @@ func newTunnelManager(ctx context.Context, emitter *eventEmitter, localPort int,
 
 func (m *tunnelManager) setFrpConfig(p string)  { m.mu.Lock(); m.frpConfig = strings.TrimSpace(p); m.mu.Unlock() }
 func (m *tunnelManager) setCFToken(t string)    { m.mu.Lock(); m.cfToken = strings.TrimSpace(t); m.mu.Unlock() }
+func (m *tunnelManager) setCFHostname(h string) { m.mu.Lock(); m.cfHostname = strings.TrimSpace(h); m.mu.Unlock() }
 func (m *tunnelManager) setTSHostname(h string) { m.mu.Lock(); m.tsHostname = strings.TrimSpace(h); m.mu.Unlock() }
 func (m *tunnelManager) setTSAuthKey(k string)  { m.mu.Lock(); m.tsAuthKey = strings.TrimSpace(k); m.mu.Unlock() }
 
@@ -203,6 +209,10 @@ func (m *tunnelManager) status() tunnelStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cp := m.st
+	cp.CFAuthorized = cp.CFAuthorized || hasCloudflareCert(m.artifactDir) || strings.TrimSpace(m.cfToken) != ""
+	if cp.CFHostname == "" && strings.TrimSpace(m.cfHostname) != "" {
+		cp.CFHostname = normalizeCFHostname(m.cfHostname)
+	}
 	if len(m.st.StderrTail) > 0 {
 		cp.StderrTail = make([]string, len(m.st.StderrTail))
 		copy(cp.StderrTail, m.st.StderrTail)
@@ -293,7 +303,7 @@ func (m *tunnelManager) buildCommand(ctx context.Context, mode string) (*exec.Cm
 		args = append(args, "run", qt.ID)
 		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Dir = m.artifactDir
-		cmd.Env = subprocessEnvForTunnel(os.Environ())
+		cmd.Env = cloudflaredEnv(os.Environ(), m.artifactDir, "")
 		return cmd, "https://" + qt.Hostname, nil
 
 	case tunnelModeCFAuth:
@@ -417,6 +427,9 @@ func (m *tunnelManager) runLoop(ctx context.Context, mode string) {
 }
 
 func (m *tunnelManager) runSingleAttempt(ctx context.Context, stateMode, provider string) error {
+	if provider == tunnelModeCFAuth {
+		return runCloudflareAuthAttempt(ctx, m)
+	}
 	if spec, ok := getSSHTunnelSpec(provider); ok {
 		return runSSHTunnelOnce(ctx, m.artifactDir, spec, m.localPort, func(u string) {
 			m.mu.Lock()
@@ -569,6 +582,33 @@ func (m *tunnelManager) scanOutput(mode string, r io.Reader, isStderr bool) {
 					m.emitter.emit(nodeEvent{Event: "tunnel_error", Mode: mode, Code: ev.Code, Message: msg})
 				}
 				continue
+			}
+		}
+		if mode == tunnelModeCFAuth {
+			if match := cfDashAuthURLRe.FindString(line); match != "" {
+				m.mu.Lock()
+				changed := m.st.AuthURL != match
+				m.st.AuthURL = match
+				m.st.State = "needs_login"
+				m.st.LastError = ""
+				m.mu.Unlock()
+				if changed {
+					m.emitter.emit(nodeEvent{Event: "tunnel_auth_url", Mode: mode, AuthURL: match})
+				}
+			}
+			if cfRegisteredLogRe.MatchString(line) {
+				m.mu.Lock()
+				already := m.st.State == "connected"
+				m.st.State = "connected"
+				m.st.CFAuthorized = true
+				m.st.AuthURL = ""
+				m.st.LastError = ""
+				readyURL := m.st.PublicURL
+				readyHost := m.st.CFHostname
+				m.mu.Unlock()
+				if !already {
+					m.emitter.emit(nodeEvent{Event: "tunnel_ready", Mode: mode, URL: readyURL, FQDN: readyHost})
+				}
 			}
 		}
 		if mode == tunnelModeCFQuick {

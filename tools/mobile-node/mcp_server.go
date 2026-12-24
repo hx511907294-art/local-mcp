@@ -175,20 +175,33 @@ func (s *nodeServer) handleTunnelControl(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tunnel": s.tunnels.status()})
 	case http.MethodPost:
 		var req struct {
-			Mode       string `json:"mode"`
-			FrpConfig  string `json:"frpConfig"`
-			TSHostname string `json:"tsHostname"`
+			Mode        string `json:"mode"`
+			FrpConfig   string `json:"frpConfig"`
+			TSHostname  string `json:"tsHostname"`
+			CFHostname  string `json:"cfHostname"`
+			CFToken     string `json:"cfToken"`
+			ResetCFAuth bool   `json:"resetCfAuth"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		mode := normalizeTunnelMode(req.Mode)
+		if req.ResetCFAuth {
+			resetCloudflareAuthFiles(s.tunnels.artifactDir)
+			s.tunnels.setCFToken("")
+		}
 		if req.FrpConfig != "" {
 			s.tunnels.setFrpConfig(req.FrpConfig)
 		}
 		if req.TSHostname != "" {
 			s.tunnels.setTSHostname(req.TSHostname)
+		}
+		if req.CFHostname != "" {
+			s.tunnels.setCFHostname(req.CFHostname)
+		}
+		if req.CFToken != "" {
+			s.tunnels.setCFToken(req.CFToken)
 		}
 		if err := s.tunnels.switchMode(mode); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})

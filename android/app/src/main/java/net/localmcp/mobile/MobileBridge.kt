@@ -45,6 +45,8 @@ class MobileBridge(
         fun setStandaloneNodeEnabled(enabled: Boolean, tunnelMode: String): Boolean
         fun setStandaloneNodeTunnelMode(tunnelMode: String): Boolean
         fun setStandaloneNodePermission(permission: String): Boolean
+        fun setStandaloneNodeCfConfig(hostname: String, token: String): Boolean
+        fun resetStandaloneNodeCfAuth(): Boolean
         fun openSystemSetting(target: String): Boolean
     }
 
@@ -295,6 +297,14 @@ class MobileBridge(
     @JavascriptInterface
     fun setStandaloneNodePermission(permission: String): Boolean =
         host.setStandaloneNodePermission(permission)
+
+    @JavascriptInterface
+    fun setStandaloneNodeCfConfig(hostname: String, token: String): Boolean =
+        host.setStandaloneNodeCfConfig(hostname, token)
+
+    @JavascriptInterface
+    fun resetStandaloneNodeCfAuth(): Boolean =
+        host.resetStandaloneNodeCfAuth()
 
     @JavascriptInterface
     fun openSystemSetting(target: String): Boolean =

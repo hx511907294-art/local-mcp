@@ -40,6 +40,7 @@ final class MobileNodeManager {
     private volatile String activeHost = "127.0.0.1";
     private volatile String activeBridgeToken = "";
     private volatile String activeNodeSecret = "";
+    private volatile String activeCfToken = "";
 
     private MobileNodeManager() {}
 
@@ -87,6 +88,8 @@ final class MobileNodeManager {
 
             String deviceId = TunnelEnvHelper.getOrCreateDeviceId(appCtx);
             String nodeSecret = TunnelEnvHelper.getOrCreateNodeSecret(appCtx);
+            String cfToken = TunnelEnvHelper.getCfToken(appCtx);
+            String cfHostname = TunnelEnvHelper.getCfHostname(appCtx);
             boolean lanMode = isLanOnlyMode(mode);
             if (lanMode && (nodeSecret == null || nodeSecret.trim().isEmpty())) {
                 lastError = "Cannot expose LAN node without a secret key";
@@ -97,6 +100,7 @@ final class MobileNodeManager {
             activeHost = bindHost;
             activeBridgeToken = bridgeToken;
             activeNodeSecret = nodeSecret;
+            activeCfToken = cfToken;
 
             List<String> cmd = new ArrayList<>();
             cmd.add(nodeBin.getAbsolutePath());
@@ -120,6 +124,13 @@ final class MobileNodeManager {
             env.put("LOCALMCP_NATIVE_LIB_DIR", nativeDir.getAbsolutePath());
             env.put("LOCALMCP_BRIDGE_TOKEN", bridgeToken);
             env.put("LOCALMCP_SECRET_KEY", nodeSecret);
+            if (!cfToken.isEmpty()) {
+                env.put("LOCALMCP_CF_TOKEN", cfToken);
+                env.put("LOCALMCP_CF_TUNNEL_TOKEN", cfToken);
+            }
+            if (!cfHostname.isEmpty()) {
+                env.put("LOCALMCP_CF_HOSTNAME", cfHostname);
+            }
             String dnsCsv = TunnelEnvHelper.collectDnsServersCsv(appCtx);
             if (!dnsCsv.isEmpty()) {
                 env.put("LOCALMCP_DNS_SERVERS", dnsCsv);
@@ -153,12 +164,12 @@ final class MobileNodeManager {
                 st.tsOnline = false;
             }
 
-            Thread reader = new Thread(() -> readEvents(proc, bridgeToken, nodeSecret), "lmcp-mobile-node-events");
+            Thread reader = new Thread(() -> readEvents(appCtx, proc, bridgeToken, nodeSecret, cfToken), "lmcp-mobile-node-events");
             reader.setDaemon(true);
             reader.start();
             return true;
         } catch (Exception e) {
-            lastError = redactTail(String.valueOf(e.getMessage()), activeBridgeToken, activeNodeSecret);
+            lastError = redactTail(String.valueOf(e.getMessage()), activeBridgeToken, activeNodeSecret, activeCfToken);
             stop(appCtx, false);
             return false;
         }
@@ -195,6 +206,7 @@ final class MobileNodeManager {
         }
         activeBridgeToken = "";
         activeNodeSecret = "";
+        activeCfToken = "";
         activeHost = "127.0.0.1";
         BridgeState st = BridgeState.get();
         st.funnelReady = false;
@@ -204,7 +216,7 @@ final class MobileNodeManager {
         st.tunnelMode = "none";
     }
 
-    private void readEvents(Process proc, String bridgeToken, String nodeSecret) {
+    private void readEvents(Context appCtx, Process proc, String bridgeToken, String nodeSecret, String cfToken) {
         Deque<String> crashTail = new ArrayDeque<>();
         boolean sawStructuredError = false;
         try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream()))) {
@@ -215,7 +227,7 @@ final class MobileNodeManager {
                     continue;
                 }
                 if (!trimmed.startsWith("{")) {
-                    String safeLine = redactTail(trimmed, bridgeToken, nodeSecret);
+                    String safeLine = redactTail(trimmed, bridgeToken, nodeSecret, cfToken);
                     if (crashTail.size() >= MAX_CRASH_TAIL_LINES) {
                         crashTail.removeFirst();
                     }
@@ -234,6 +246,16 @@ final class MobileNodeManager {
                         case "tunnel_auth_url":
                             st.authUrl = ev.optString("authUrl", "");
                             lastError = "";
+                            break;
+                        case "cf_authorized":
+                            st.authUrl = "";
+                            lastError = "";
+                            break;
+                        case "cf_hostname":
+                            String fqdn = ev.optString("fqdn", "");
+                            if (!fqdn.isEmpty() && TunnelEnvHelper.getCfHostname(appCtx).isEmpty()) {
+                                TunnelEnvHelper.setCfHostname(appCtx, fqdn);
+                            }
                             break;
                         case "tunnel_ready":
                             String readyUrl = ev.optString("url", "");
@@ -257,7 +279,7 @@ final class MobileNodeManager {
                         case "error":
                             sawStructuredError = true;
                             lastError = formatFriendlyError(
-                                redactTail(ev.optString("message", ""), bridgeToken, nodeSecret),
+                                redactTail(ev.optString("message", ""), bridgeToken, nodeSecret, cfToken),
                                 ev.optString("code", "")
                             );
                             break;
@@ -300,6 +322,37 @@ final class MobileNodeManager {
         TunnelEnvHelper.rotateNodeSecret(appCtx);
         if (running.get() || TunnelEnvHelper.isNodeEnabled(appCtx)) {
             String mode = TunnelEnvHelper.getTunnelMode(appCtx);
+            stop(appCtx, false);
+            return start(appCtx, mode);
+        }
+        return true;
+    }
+
+    synchronized boolean setCfConfig(Context ctx, String hostname, String token) {
+        if (ctx == null) {
+            return false;
+        }
+        Context appCtx = ctx.getApplicationContext();
+        TunnelEnvHelper.setCfHostname(appCtx, hostname);
+        if (token != null && !token.trim().isEmpty()) {
+            TunnelEnvHelper.setCfToken(appCtx, token);
+        }
+        String mode = TunnelEnvHelper.getTunnelMode(appCtx);
+        if (running.get() && ("cloudflare_auth".equalsIgnoreCase(mode) || "cloudflare_token".equalsIgnoreCase(mode))) {
+            stop(appCtx, false);
+            return start(appCtx, mode);
+        }
+        return true;
+    }
+
+    synchronized boolean resetCfAuth(Context ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        Context appCtx = ctx.getApplicationContext();
+        TunnelEnvHelper.clearCfAuth(appCtx);
+        String mode = TunnelEnvHelper.getTunnelMode(appCtx);
+        if (running.get() && ("cloudflare_auth".equalsIgnoreCase(mode) || "cloudflare_token".equalsIgnoreCase(mode))) {
             stop(appCtx, false);
             return start(appCtx, mode);
         }
@@ -366,6 +419,9 @@ final class MobileNodeManager {
             out.put("authUrl", st.authUrl);
             out.put("funnelReady", st.funnelReady);
             out.put("tsOnline", st.tsOnline);
+            out.put("cfAuthorized", TunnelEnvHelper.isCfAuthorized(ctx));
+            out.put("cfHostname", TunnelEnvHelper.getCfHostname(ctx));
+            out.put("cfTokenSet", TunnelEnvHelper.hasCfToken(ctx));
             out.put("secretSet", secret != null && secret.length() >= 32);
             out.put("accessibility", PhoneAccessibilityService.instance != null);
             out.put("accessibilityConfigured", AccessibilityMonitor.configured(ctx));
@@ -386,7 +442,7 @@ final class MobileNodeManager {
         return clean.isEmpty() || "none".equals(clean) || "local".equals(clean) || "off".equals(clean);
     }
 
-    private static String redactTail(String raw, String bridgeToken, String nodeSecret) {
+    private static String redactTail(String raw, String bridgeToken, String nodeSecret, String cfToken) {
         if (raw == null) return "";
         String clean = raw.replace('\r', ' ').replace('\n', ' ').trim();
         if (bridgeToken != null && !bridgeToken.isEmpty()) {
@@ -394,6 +450,9 @@ final class MobileNodeManager {
         }
         if (nodeSecret != null && !nodeSecret.isEmpty()) {
             clean = clean.replace(nodeSecret, "[REDACTED]");
+        }
+        if (cfToken != null && !cfToken.isEmpty()) {
+            clean = clean.replace(cfToken, "[REDACTED]");
         }
         clean = BEARER_REDACT_RE.matcher(clean).replaceAll("$1[REDACTED]");
         if (clean.length() > MAX_CRASH_TAIL_CHARS) {

@@ -16825,6 +16825,74 @@ html.dark [data-member-tone="5"] {
   padding-top: 6px;
 }
 
+.connect-node-cf {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.connect-node-cf-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.connect-node-cf-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 13px;
+  font-family: var(--font-mono);
+  outline: none;
+}
+
+.connect-node-cf-input:focus {
+  border-color: var(--gold);
+}
+
+.connect-node-cf-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.connect-node-cf-toggle {
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+}
+
+.connect-node-cf-toggle:hover,
+.connect-node-cf-toggle:focus-visible {
+  color: var(--gold);
+}
+
+.connect-node-cf-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--gold);
+  border-radius: 2px;
+  color: var(--gold);
+  font-size: 13px;
+  line-height: 1.2;
+}
+
 .connect-sec-head-bar {
   display: flex;
   align-items: center;

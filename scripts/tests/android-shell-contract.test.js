@@ -1258,3 +1258,123 @@ public class FileRulesHarness {
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("android cloudflare auth bridge guards, status redaction, and connect card UI", async () => {
+  const mainKt = readFileSync(
+    path.join(REPO_ROOT, "android/app/src/main/java/net/localmcp/mobile/MainActivity.kt"),
+    "utf8",
+  );
+  const bridgeKt = readFileSync(
+    path.join(REPO_ROOT, "android/app/src/main/java/net/localmcp/mobile/MobileBridge.kt"),
+    "utf8",
+  );
+  const bridgeSvc = readFileSync(
+    path.join(REPO_ROOT, "android/app/src/main/java/net/localmcp/mobile/phone/BridgeService.java"),
+    "utf8",
+  );
+  const nodeMgr = readFileSync(
+    path.join(REPO_ROOT, "android/app/src/main/java/net/localmcp/mobile/phone/MobileNodeManager.java"),
+    "utf8",
+  );
+  const mobileBridgeJs = readFileSync(
+    path.join(REPO_ROOT, "src/ui/public/mobile-bridge.js"),
+    "utf8",
+  );
+
+  // Bridge contract and WebView origin guards.
+  assert.match(bridgeKt, /fun setStandaloneNodeCfConfig\(hostname: String, token: String\): Boolean/);
+  assert.match(bridgeKt, /fun resetStandaloneNodeCfAuth\(\): Boolean/);
+  assert.match(bridgeSvc, /public static boolean setStandaloneNodeCfConfig\(/);
+  assert.match(bridgeSvc, /public static boolean resetStandaloneNodeCfAuth\(/);
+  assert.match(
+    mainKt,
+    /override fun setStandaloneNodeCfConfig\(hostname: String, token: String\): Boolean \{\s*if \(!isTrustedLocalWebView\(\)\) return false/,
+  );
+  assert.match(
+    mainKt,
+    /override fun resetStandaloneNodeCfAuth\(\): Boolean \{\s*if \(!isTrustedLocalWebView\(\)\) return false/,
+  );
+
+  // getStatusJson exposes safe state flags only and never plaintext cfToken.
+  const statusMethodMatch = nodeMgr.match(/JSONObject getStatusJson\([\s\S]*?\n    \}/);
+  assert.ok(statusMethodMatch, "MobileNodeManager.getStatusJson must exist");
+  const statusMethodBody = statusMethodMatch[0];
+  assert.match(statusMethodBody, /put\("cfAuthorized",/);
+  assert.match(statusMethodBody, /put\("cfHostname",/);
+  assert.match(statusMethodBody, /put\("cfTokenSet",/);
+  assert.doesNotMatch(statusMethodBody, /put\("cfToken",/);
+  assert.doesNotMatch(statusMethodBody, /getCfToken\(/);
+
+  // JS bridge exports and status parsing.
+  assert.match(mobileBridgeJs, /export function setStandaloneNodeCfConfig\(/);
+  assert.match(mobileBridgeJs, /export function resetStandaloneNodeCfAuth\(/);
+  assert.match(mobileBridgeJs, /cfAuthorized:\s*Boolean\(parsed\.cfAuthorized\)/);
+  assert.match(mobileBridgeJs, /cfHostname:\s*String\(parsed\.cfHostname/);
+  assert.match(mobileBridgeJs, /cfTokenSet:\s*Boolean\(parsed\.cfTokenSet\)/);
+
+  // UI contract: safe Cloudflare dash auth link, untrusted URL rejection, optional token, reset.
+  const { renderMobileConnectTabMarkup } = await import("../../src/ui/public/mobile-tabs-module.js");
+  const cfAuthUrl = "https://dash.cloudflare.com/argotunnel?aud=&callback=https%3A%2F%2Flogin.cloudflareaccess.org%2Fabc";
+  const authHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    standaloneNode: {
+      enabled: true,
+      running: true,
+      tunnelMode: "cloudflare_auth",
+      authUrl: cfAuthUrl,
+      cfAuthorized: false,
+      cfHostname: "phone.example.com",
+      cfTokenSet: false,
+    },
+    copy: {
+      nodeCfLoginRequired: "CF Login Required",
+      nodeCfLoginBtn: "Authorize",
+      nodeCfHostnamePlaceholder: "Domain",
+      nodeCfSaveBtn: "Save",
+      nodeCfTokenToggle: "Use Tunnel Token (optional)",
+      nodeCfTokenPlaceholder: "Paste token",
+      nodeCfTokenSavedTag: "Token saved",
+      nodeCfResetBtn: "Clear / Re-authorize",
+    },
+  });
+  assert.match(authHtml, /class="btn btn-sm btn-gold connect-node-copy"[^>]*href="https:\/\/dash\.cloudflare\.com\/argotunnel/);
+  assert.match(authHtml, />Authorize</);
+  assert.match(authHtml, /data-node-cf-hostname="1"/);
+  assert.match(authHtml, /value="phone\.example\.com"/);
+  assert.match(authHtml, /data-action="node-cf-save"/);
+  assert.match(authHtml, /data-action="node-cf-toggle-token"/);
+  assert.doesNotMatch(authHtml, /data-node-cf-token="1"/);
+  assert.doesNotMatch(authHtml, /data-action="node-cf-reset"/);
+
+  const evilHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    standaloneNode: {
+      enabled: true,
+      running: true,
+      tunnelMode: "cloudflare_auth",
+      authUrl: "https://evil.example/phish",
+    },
+  });
+  assert.doesNotMatch(evilHtml, /evil\.example\/phish/);
+
+  const tokenOpenHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    nodeCfTokenOpen: true,
+    standaloneNode: {
+      enabled: true,
+      running: true,
+      tunnelMode: "cloudflare_auth",
+      cfAuthorized: true,
+      cfHostname: "phone.example.com",
+      cfTokenSet: true,
+    },
+    copy: {
+      nodeCfTokenSavedTag: "Token saved",
+      nodeCfResetBtn: "Clear / Re-authorize",
+    },
+  });
+  assert.match(tokenOpenHtml, /type="password"[\s\S]*data-node-cf-token="1"/);
+  assert.match(tokenOpenHtml, />Token saved</);
+  assert.match(tokenOpenHtml, /data-action="node-cf-reset"/);
+});
+
