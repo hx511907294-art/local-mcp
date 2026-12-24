@@ -1,5 +1,7 @@
 // Standard CommonMark + GFM + CJK-friendly + file:/// renderer for LocalMCP Remote Chat (/remote/chat).
 import { isExplicitFilePath, normalizeUri, parseFileLink, parseMarkdown } from "./markdown-parser.js";
+import { extractMathPlaceholders, restoreMathPlaceholders } from "./math.js";
+import { renderMermaidDiagram } from "./mermaid.js";
 import { highlightCode } from "./syntax-highlight.js";
 import { isA2uiFenceLang, renderA2uiSurfaceHtml } from "./a2ui-renderer.js";
 import { escHtml } from "./html-escape.js";
@@ -459,6 +461,8 @@ function renderCarousel(rawBody, ctx) {
       const num = String(idx + 1).padStart(2, "0");
       const slideInner = renderMarkdownInner(slideMd, {
         copyCodeLabel: ctx.copyCodeLabel,
+        diagramViewLabel: ctx.diagramViewLabel,
+        sourceViewLabel: ctx.sourceViewLabel,
         resolveLocalImageUrl: ctx.resolveLocalImageUrl,
         inCarousel: true,
       });
@@ -521,6 +525,27 @@ function renderCode(node, ctx) {
 
   const copyLabel = ctx.copyCodeLabel || "Copy";
   const copyIconSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
+
+  if (lowerLang === "mermaid") {
+    const rendered = renderMermaidDiagram(codeText);
+    if (rendered?.svg) {
+      const diagramLbl = ctx.diagramViewLabel || "图形";
+      const sourceLbl = ctx.sourceViewLabel || "源码";
+      return `
+    <div class="md-code-card md-mermaid-card" data-mermaid-type="${escHtml(rendered.type)}">
+      <div class="md-code-bar">
+        <span class="md-code-lang">mermaid</span>
+        <div class="md-mermaid-actions">
+          <button type="button" class="md-mermaid-toggle" data-action="toggle-mermaid-view" data-diagram-label="${escHtml(diagramLbl)}" data-source-label="${escHtml(sourceLbl)}" aria-pressed="false" title="${escHtml(sourceLbl)}">${escHtml(sourceLbl)}</button>
+          <button type="button" class="md-copy-btn" data-action="copy-raw" data-copy="${escHtml(codeText)}" title="${escHtml(copyLabel)}" aria-label="${escHtml(copyLabel)}">${copyIconSvg}</button>
+        </div>
+      </div>
+      <div class="md-mermaid-stage">${rendered.svg}</div>
+      <pre class="md-pre md-mermaid-source"><code>${bodyHtml}</code></pre>
+    </div>
+  `;
+    }
+  }
 
   return `
     <div class="md-code-card">
@@ -754,11 +779,38 @@ function renderGitHubHtmlNode(rawValue, ctx) {
   return out;
 }
 
+function renderTextWithHighlights(rawText) {
+  const src = String(rawText ?? "");
+  if (!src.includes("==")) return escHtml(src);
+  const re = /(^|[^\w=])==([^\s=](?:[^=\n]|=(?!=))*?[^\s=]|[^\s=])==(?=$|[^\w=])/g;
+  let out = "";
+  let last = 0;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    out += escHtml(src.slice(last, m.index) + m[1]);
+    out += `<mark class="md-mark">${escHtml(m[2])}</mark>`;
+    last = m.index + m[0].length;
+  }
+  if (last === 0) return escHtml(src);
+  out += escHtml(src.slice(last));
+  return out;
+}
+
+function docHashHex(str) {
+  let h = 0x811c9dc5;
+  const s = String(str ?? "");
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
 function renderNode(node, ctx) {
   if (!node || typeof node !== "object") return "";
   switch (node.type) {
     case "text":
-      return escHtml(node.value);
+      return renderTextWithHighlights(node.value);
     case "paragraph":
       return renderParagraph(node, ctx);
     case "heading": {
@@ -818,7 +870,9 @@ function renderNode(node, ctx) {
       if (!ctx.footnoteCounts.has(id)) ctx.footnoteOrder.push(id);
       ctx.footnoteCounts.set(id, (ctx.footnoteCounts.get(id) || 0) + 1);
       const num = ctx.footnoteOrder.indexOf(id) + 1;
-      return `<sup class="md-fn-ref">[${num}]</sup>`;
+      const refId = `md-fnref-${ctx.docHash}-${num}`;
+      const targetId = `md-fn-${ctx.docHash}-${num}`;
+      return `<sup class="md-fn-ref"><a class="md-fn-link" id="${refId}" href="#${targetId}">[${num}]</a></sup>`;
     }
     case "definition":
     case "footnoteDefinition":
@@ -831,28 +885,188 @@ function renderNode(node, ctx) {
 function renderFootnoteSection(ctx) {
   if (ctx.footnoteOrder.length === 0) return "";
   const items = [];
-  for (const id of ctx.footnoteOrder) {
+  for (let i = 0; i < ctx.footnoteOrder.length; i += 1) {
+    const id = ctx.footnoteOrder[i];
     const def = ctx.targets.footnotes.get(id);
     if (!def) continue;
+    const num = i + 1;
     const bodyHtml = renderChildren(def.children, ctx);
-    items.push(`<li>${bodyHtml}</li>`);
+    const backIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>';
+    const backLink = `<a class="md-fn-back" href="#md-fnref-${ctx.docHash}-${num}" aria-label="back">${backIcon}</a>`;
+    const mergedBody = bodyHtml.endsWith("</p>")
+      ? `${bodyHtml.slice(0, -4)}${backLink}</p>`
+      : `${bodyHtml}${backLink}`;
+    items.push(`<li id="md-fn-${ctx.docHash}-${num}">${mergedBody}</li>`);
   }
   if (items.length === 0) return "";
   return `<section class="md-footnotes" data-footnotes="1"><ol class="md-list">${items.join("")}</ol></section>`;
 }
 
-function renderMarkdownInner(source, { copyCodeLabel = "复制代码", resolveLocalImageUrl = null, inCarousel = false, a2uiLabels = null } = {}) {
+const FM_KEY_RE = /^([\p{L}_][\p{L}\p{N}_.-]*)[ \t]*:(?:[ \t]+(.*)|[ \t]*)$/u;
+
+function unquoteYamlScalar(raw) {
+  const s = String(raw ?? "").trim();
+  if (s.length >= 2) {
+    if (s.startsWith('"') && s.endsWith('"')) {
+      return s.slice(1, -1).replace(/\\(["\\])/g, "$1");
+    }
+    if (s.startsWith("'") && s.endsWith("'")) {
+      return s.slice(1, -1).replace(/''/g, "'");
+    }
+  }
+  return s;
+}
+
+function parseSimpleYamlFrontmatter(rawBody) {
+  const lines = String(rawBody ?? "").split("\n");
+  const entries = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim() || /^\s*#/.test(line)) {
+      i += 1;
+      continue;
+    }
+    const m = FM_KEY_RE.exec(line);
+    if (!m) return null;
+    const key = m[1];
+    const rest = (m[2] ?? "").trim();
+
+    if (/^[|>][+-]?$/.test(rest)) {
+      const folded = rest.startsWith(">");
+      const block = [];
+      let baseIndent = -1;
+      i += 1;
+      while (i < lines.length) {
+        const next = lines[i];
+        if (!next.trim()) {
+          block.push("");
+          i += 1;
+          continue;
+        }
+        const indent = next.match(/^[ \t]*/)[0].length;
+        if (indent === 0) break;
+        if (baseIndent === -1) baseIndent = indent;
+        block.push(next.slice(Math.min(indent, baseIndent)));
+        i += 1;
+      }
+      while (block.length && !block[block.length - 1].trim()) block.pop();
+      const val = folded
+        ? block.map((b) => b.trim()).join("\n").replace(/([^\n])\n([^\n])/g, "$1 $2")
+        : block.join("\n");
+      entries.push({ key, kind: "text", value: val });
+      continue;
+    }
+
+    if (!rest) {
+      const items = [];
+      let j = i + 1;
+      let hasNonBlank = false;
+      let isSimpleList = true;
+      while (j < lines.length) {
+        const next = lines[j];
+        if (!next.trim()) {
+          j += 1;
+          continue;
+        }
+        const indent = next.match(/^[ \t]*/)[0].length;
+        if (indent === 0) break;
+        hasNonBlank = true;
+        const itemMatch = next.match(/^[ \t]+-[ \t]+(.*)$/);
+        if (!itemMatch) {
+          isSimpleList = false;
+          break;
+        }
+        items.push(unquoteYamlScalar(itemMatch[1]));
+        j += 1;
+      }
+      if (!isSimpleList) return null;
+      if (hasNonBlank && items.length > 0) {
+        entries.push({ key, kind: "list", items });
+        i = j;
+        continue;
+      }
+      entries.push({ key, kind: "text", value: "" });
+      i += 1;
+      continue;
+    }
+
+    entries.push({ key, kind: "text", value: unquoteYamlScalar(rest) });
+    i += 1;
+  }
+  return entries.length > 0 ? entries : null;
+}
+
+function splitYamlFrontmatter(normalized) {
+  const clean = normalized.startsWith("\uFEFF") ? normalized.slice(1) : normalized;
+  if (!/^---[ \t]*\n/.test(clean)) return { frontmatter: "", body: normalized };
+  const firstNl = clean.indexOf("\n");
+  const rest = clean.slice(firstNl + 1);
+  const lines = rest.split("\n");
+  let closeIdx = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[i])) {
+      closeIdx = i;
+      break;
+    }
+  }
+  if (closeIdx <= 0) return { frontmatter: "", body: normalized };
+  const fmBody = lines.slice(0, closeIdx).join("\n");
+  if (!fmBody.trim()) return { frontmatter: "", body: normalized };
+  const hasYamlKey = fmBody.split("\n").some((line) => FM_KEY_RE.test(line));
+  if (!hasYamlKey) return { frontmatter: "", body: normalized };
+  const body = lines.slice(closeIdx + 1).join("\n");
+  return { frontmatter: fmBody, body };
+}
+
+function renderYamlFrontmatter(rawBody) {
+  const entries = parseSimpleYamlFrontmatter(rawBody);
+  if (!entries) {
+    return `<div class="md-frontmatter md-frontmatter-fallback" data-frontmatter="yaml"><pre class="md-frontmatter-raw"><code>${escHtml(rawBody.trim())}</code></pre></div>`;
+  }
+  const rows = entries
+    .map((entry) => {
+      const valHtml =
+        entry.kind === "list"
+          ? `<span class="md-fm-tags">${entry.items.map((item) => `<span class="md-fm-tag">${escHtml(item)}</span>`).join("")}</span>`
+          : escHtml(entry.value).replace(/\n/g, "<br />");
+      return `<div class="md-fm-row"><dt class="md-fm-key">${escHtml(entry.key)}</dt><dd class="md-fm-val">${valHtml}</dd></div>`;
+    })
+    .join("");
+  return `<div class="md-frontmatter" data-frontmatter="yaml"><dl class="md-fm-list">${rows}</dl></div>`;
+}
+
+function renderMarkdownInner(
+  source,
+  {
+    copyCodeLabel = "复制代码",
+    diagramViewLabel = "图形",
+    sourceViewLabel = "源码",
+    resolveLocalImageUrl = null,
+    inCarousel = false,
+    a2uiLabels = null,
+  } = {}
+) {
   const raw = String(source ?? "").replace(/\r\n?/g, "\n").trim();
   if (!raw) return "";
 
-  const ast = parseMarkdown(raw);
+  const split = inCarousel ? { frontmatter: "", body: raw } : splitYamlFrontmatter(raw);
+  const frontmatterHtml = split.frontmatter ? renderYamlFrontmatter(split.frontmatter) : "";
+  const bodySource = split.body.trim();
+  if (!bodySource) return frontmatterHtml;
+
+  const mathExtracted = extractMathPlaceholders(bodySource);
+  const ast = parseMarkdown(mathExtracted.text);
   const targets = { definitions: new Map(), footnotes: new Map() };
   collectReferenceTargets(ast.children, targets);
 
   const ctx = {
     copyCodeLabel,
+    diagramViewLabel,
+    sourceViewLabel,
     a2uiLabels: a2uiLabels && typeof a2uiLabels === "object" ? a2uiLabels : null,
     resolveLocalImageUrl: typeof resolveLocalImageUrl === "function" ? resolveLocalImageUrl : null,
+    docHash: docHashHex(bodySource),
     inBlockquote: false,
     inCarousel: Boolean(inCarousel),
     inLink: false,
@@ -878,15 +1092,22 @@ function renderMarkdownInner(source, { copyCodeLabel = "复制代码", resolveLo
     .join("");
 
   const footnotesHtml = renderFootnoteSection(ctx);
-  return `${bodyHtml}${footnotesHtml}`;
+  const combined = `${frontmatterHtml}${bodyHtml}${footnotesHtml}`;
+  return restoreMathPlaceholders(combined, mathExtracted.items, mathExtracted.tokenPrefix);
 }
 
-export function renderMarkdownInnerHtml(source, { copyCodeLabel = "复制代码", resolveLocalImageUrl = null, a2uiLabels = null } = {}) {
-  return renderMarkdownInner(source, { copyCodeLabel, resolveLocalImageUrl, inCarousel: false, a2uiLabels });
+export function renderMarkdownInnerHtml(
+  source,
+  { copyCodeLabel = "复制代码", diagramViewLabel = "图形", sourceViewLabel = "源码", resolveLocalImageUrl = null, a2uiLabels = null } = {}
+) {
+  return renderMarkdownInner(source, { copyCodeLabel, diagramViewLabel, sourceViewLabel, resolveLocalImageUrl, inCarousel: false, a2uiLabels });
 }
 
-export function renderMarkdown(source, { copyCodeLabel = "复制代码", resolveLocalImageUrl = null, a2uiLabels = null } = {}) {
-  const innerHtml = renderMarkdownInner(source, { copyCodeLabel, resolveLocalImageUrl, inCarousel: false, a2uiLabels });
+export function renderMarkdown(
+  source,
+  { copyCodeLabel = "复制代码", diagramViewLabel = "图形", sourceViewLabel = "源码", resolveLocalImageUrl = null, a2uiLabels = null } = {}
+) {
+  const innerHtml = renderMarkdownInner(source, { copyCodeLabel, diagramViewLabel, sourceViewLabel, resolveLocalImageUrl, inCarousel: false, a2uiLabels });
   if (!innerHtml) return "";
   return `<div class="md-prose">${innerHtml}</div>`;
 }

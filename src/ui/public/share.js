@@ -657,15 +657,16 @@ document.addEventListener("click", (e) => {
   if (!actionEl) {
     const copyBtn = e.target.closest(".md-copy-btn");
     if (copyBtn) {
-      const codeEl = copyBtn.closest(".md-code-block")?.querySelector("code");
-      if (codeEl && navigator.clipboard) {
+      const rawText = copyBtn.dataset.copy ?? copyBtn.closest(".md-code-block")?.querySelector("code")?.textContent ?? "";
+      if (rawText && navigator.clipboard) {
         navigator.clipboard
-          .writeText(codeEl.textContent || "")
+          .writeText(rawText)
           .then(() => {
-            const orig = copyBtn.textContent;
-            copyBtn.textContent = sessCopy.copiedText || "Copied";
+            const orig = copyBtn.innerHTML;
+            copyBtn.classList.add("is-copied");
             setTimeout(() => {
-              copyBtn.textContent = orig;
+              copyBtn.classList.remove("is-copied");
+              copyBtn.innerHTML = orig;
             }, 1400);
           })
           .catch(() => {});
@@ -681,6 +682,32 @@ document.addEventListener("click", (e) => {
   }
 
   const action = actionEl.dataset.action;
+  if (action === "toggle-mermaid-view") {
+    const card = actionEl.closest(".md-mermaid-card");
+    if (card) {
+      const showSource = card.classList.toggle("is-source");
+      const nextLabel = showSource
+        ? actionEl.dataset.diagramLabel || "Diagram"
+        : actionEl.dataset.sourceLabel || "Source";
+      actionEl.textContent = nextLabel;
+      actionEl.title = nextLabel;
+      actionEl.setAttribute("aria-pressed", showSource ? "true" : "false");
+    }
+    return;
+  }
+  if (action === "copy-raw") {
+    const raw = actionEl.dataset.copy || "";
+    if (raw && navigator.clipboard) {
+      navigator.clipboard
+        .writeText(raw)
+        .then(() => {
+          actionEl.classList.add("is-copied");
+          setTimeout(() => actionEl.classList.remove("is-copied"), 1400);
+        })
+        .catch(() => {});
+    }
+    return;
+  }
   if (action === "toggle-theme") {
     toggleTheme();
     return;

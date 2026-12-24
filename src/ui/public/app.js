@@ -1405,6 +1405,12 @@ const state = {
   stopping: false,
   filesCwd: "",
   filesSub: "",
+  filesTabStates: new Map(),
+  activeFilesTabId: "panel:files",
+  nextFilesTabSeq: 1,
+  filesPathEditing: false,
+  filesPathDraft: "",
+  filesPathMenuOpen: false,
   filesProjectKey: "",
   filesEntries: [],
   filesEntriesCwd: "",
@@ -1432,6 +1438,11 @@ const state = {
   fileSaving: false,
   diffCwd: "",
   diffData: null,
+  diffSection: "changes",
+  diffRef: "",
+  diffExpandedCommit: "",
+  diffCommitLoading: "",
+  diffCommitCache: new Map(),
   diffLoading: false,
   diffError: "",
   shells: [],
@@ -2572,11 +2583,13 @@ function renderTurnMarkdownCached(
   { isStreaming = false, preSplitText = undefined } = {}
 ) {
   const copyLbl = UI_COPY.session.copyCode || "";
+  const diagramLbl = UI_COPY.session.diagramView || "Diagram";
+  const sourceLbl = UI_COPY.session.sourceView || "Source";
   const seqKey = item?.seq !== undefined && item?.seq !== null ? String(item.seq) : "";
   const effectiveBase =
     baseDir || (state.activeDetail?.id === detailId ? state.activeDetail?.cwd : "") || getActiveWorkspaceCwd() || "";
   const mobileFlag = `${isMobileContainerEnv() ? "m" : "w"}:${isAppInBackground() ? "bg" : "fg"}`;
-  const scopeKey = `${detailId}|${seqKey}|${item?.kind || ""}|${copyLbl}|${effectiveBase}|${mobileFlag}`;
+  const scopeKey = `${detailId}|${seqKey}|${item?.kind || ""}|${copyLbl}|${diagramLbl}|${sourceLbl}|${effectiveBase}|${mobileFlag}`;
   const key = `${scopeKey}|${isStreaming ? "stream" : "settled"}|${hashTextFnv1a(item?.text || "")}`;
   if (isStreaming && streamingMdCache.key === key) {
     return streamingMdCache.html;
@@ -2595,6 +2608,8 @@ function renderTurnMarkdownCached(
       : item?.text || "";
   const mdOpts = {
     copyCodeLabel: copyLbl,
+    diagramViewLabel: diagramLbl,
+    sourceViewLabel: sourceLbl,
     a2uiLabels: UI_COPY.session.a2ui || null,
     resolveLocalImageUrl: (filePath) => buildMarkdownLocalImageUrl(filePath, effectiveBase),
   };
@@ -14256,8 +14271,258 @@ function persistActiveRightWorkspaceState({ projectKeyOverride = "" } = {}) {
 
 let filesReqSeq = 0;
 let diffReqSeq = 0;
+let commitDetailReqSeq = 0;
 let shellListReqSeq = 0;
 let silentFilesRefreshTimer = null;
+
+function folderBaseName(p) {
+  const clean = String(p || "").trim().replace(/[\\/]+$/, "");
+  if (!clean) return "";
+  const parts = clean.split(/[\\/]+/).filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : clean;
+}
+
+function normalizeManualPathInput(raw) {
+  let s = String(raw || "").trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function computeJoinedFilesPath(cwd, sub) {
+  const base = String(cwd || "").trim();
+  const rel = String(sub || "").trim().replace(/^[/\\]+/, "");
+  if (!base) return "";
+  if (!rel) return base;
+  const sep = base.includes("\\") ? "\\" : "/";
+  const trimmedBase = /^[A-Za-z]:[\\/]?$/.test(base) ? `${base.slice(0, 2)}\\` : base.replace(/[\\/]+$/, "");
+  const joinedRel = rel.replace(/[\\/]+/g, sep);
+  return trimmedBase.endsWith(sep) ? `${trimmedBase}${joinedRel}` : `${trimmedBase}${sep}${joinedRel}`;
+}
+
+function buildPathBreadcrumbs(fullPath) {
+  const raw = String(fullPath || "").trim();
+  if (!raw) return [];
+  if (/^[A-Za-z]:/.test(raw)) {
+    const drive = raw.slice(0, 2);
+    const rest = raw.slice(2).replace(/^[\\/]+/, "").replace(/[\\/]+$/, "");
+    const segs = rest ? rest.split(/[\\/]+/).filter(Boolean) : [];
+    const crumbs = [{ label: drive, fullPath: `${drive}\\` }];
+    let acc = `${drive}\\`;
+    for (const seg of segs) {
+      acc = acc.endsWith("\\") ? `${acc}${seg}` : `${acc}\\${seg}`;
+      crumbs.push({ label: seg, fullPath: acc });
+    }
+    return crumbs;
+  }
+  if (raw.startsWith("\\\\")) {
+    const rest = raw.slice(2).replace(/[\\/]+$/, "");
+    const segs = rest.split(/[\\/]+/).filter(Boolean);
+    if (segs.length >= 2) {
+      const shareRoot = `\\\\${segs[0]}\\${segs[1]}`;
+      const crumbs = [{ label: shareRoot, fullPath: shareRoot }];
+      let acc = shareRoot;
+      for (const seg of segs.slice(2)) {
+        acc = `${acc}\\${seg}`;
+        crumbs.push({ label: seg, fullPath: acc });
+      }
+      return crumbs;
+    }
+  }
+  const normalized = raw.replace(/\\/g, "/");
+  const isAbsPosix = normalized.startsWith("/");
+  const segs = normalized.split("/").filter(Boolean);
+  const crumbs = isAbsPosix ? [{ label: "/", fullPath: "/" }] : [];
+  let acc = isAbsPosix ? "/" : "";
+  for (const seg of segs) {
+    acc = acc ? (acc.endsWith("/") ? `${acc}${seg}` : `${acc}/${seg}`) : seg;
+    crumbs.push({ label: seg, fullPath: acc });
+  }
+  return crumbs;
+}
+
+function normalizePathForCompare(p) {
+  return String(p || "")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/\/+$/, "");
+}
+
+function getRelativeSubIfInside(absPath, rootCwd) {
+  const absNorm = normalizePathForCompare(absPath);
+  const rootNorm = normalizePathForCompare(rootCwd);
+  if (!absNorm || !rootNorm) return null;
+  const isWin = /^[A-Za-z]:/.test(absNorm) || /^[A-Za-z]:/.test(rootNorm);
+  const a = isWin ? absNorm.toLowerCase() : absNorm;
+  const r = isWin ? rootNorm.toLowerCase() : rootNorm;
+  if (a === r) return "";
+  if (a.startsWith(`${r}/`)) return absNorm.slice(rootNorm.length + 1);
+  return null;
+}
+
+function formatGitRelativeTime(unixSec) {
+  const secNum = Number(unixSec) || 0;
+  if (secNum <= 0) return "";
+  const ms = Date.now() - secNum * 1000;
+  if (!Number.isFinite(ms)) return "";
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  if (sec < 60) return UI_COPY.time.justNow;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return UI_COPY.time.minutesAgo.replace("{n}", String(min));
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return UI_COPY.time.hoursAgo.replace("{n}", String(hr));
+  const days = Math.floor(hr / 24);
+  if (days < 30) return `${days}d`;
+  const d = new Date(secNum * 1000);
+  const yy = String(d.getFullYear());
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+function isFilesTabObject(tab) {
+  return Boolean(tab && (tab.kind === "files" || (tab.kind === "panel" && tab.panel === "files")));
+}
+
+function cloneFilesTabStatesForSnapshot(map) {
+  const out = new Map();
+  if (!(map instanceof Map)) return out;
+  for (const [k, v] of map.entries()) {
+    if (!v || typeof v !== "object") continue;
+    out.set(k, {
+      ...v,
+      entries: Array.isArray(v.entries) ? v.entries.slice() : [],
+      selectedPaths: new Set(v.selectedPaths || []),
+    });
+  }
+  return out;
+}
+
+function saveActiveFilesTabSnapshot() {
+  const tid = state.activeFilesTabId || "panel:files";
+  if (!(state.filesTabStates instanceof Map)) state.filesTabStates = new Map();
+  state.filesTabStates.set(tid, {
+    cwd: state.filesCwd || "",
+    sub: state.filesSub || "",
+    entries: Array.isArray(state.filesEntries) ? state.filesEntries : [],
+    entriesCwd: state.filesEntriesCwd || "",
+    entriesSub: state.filesEntriesSub || "",
+    loading: Boolean(state.filesLoading),
+    lastLoadedAt: Number(state.filesLastLoadedAt || 0),
+    error: state.filesError || "",
+    selectMode: Boolean(state.filesSelectMode),
+    selectedPaths: new Set(state.filesSelectedPaths || []),
+    lastSelectAnchor: state.filesLastSelectAnchor || "",
+  });
+  const tabObj = (state.rightTabs || []).find((t) => t.id === tid);
+  if (tabObj && isFilesTabObject(tabObj)) {
+    tabObj.cwd = state.filesCwd || "";
+    tabObj.sub = state.filesSub || "";
+    const curAbs = computeJoinedFilesPath(state.filesCwd, state.filesSub);
+    tabObj.label = folderBaseName(curAbs) || "";
+  }
+}
+
+function restoreFilesTabSnapshot(tabId) {
+  const tid = tabId || "panel:files";
+  state.activeFilesTabId = tid;
+  state.filesPathEditing = false;
+  state.filesPathDraft = "";
+  state.filesPathMenuOpen = false;
+  state.filesCreatingKind = "";
+  state.filesCreateDraft = "";
+  state.filesCreateError = "";
+  state.filesCreateBusy = false;
+  const snap = state.filesTabStates instanceof Map ? state.filesTabStates.get(tid) : null;
+  if (snap) {
+    state.filesCwd = snap.cwd || "";
+    state.filesSub = snap.sub || "";
+    state.filesEntries = Array.isArray(snap.entries) ? snap.entries : [];
+    state.filesEntriesCwd = snap.entriesCwd || "";
+    state.filesEntriesSub = snap.entriesSub || "";
+    state.filesLoading = Boolean(snap.loading);
+    state.filesLastLoadedAt = Number(snap.lastLoadedAt || 0);
+    state.filesError = snap.error || "";
+    state.filesSelectMode = Boolean(snap.selectMode);
+    state.filesSelectedPaths = new Set(snap.selectedPaths || []);
+    state.filesLastSelectAnchor = snap.lastSelectAnchor || "";
+    return true;
+  }
+  const tabObj = (state.rightTabs || []).find((t) => t.id === tid);
+  state.filesCwd = tabObj?.cwd || "";
+  state.filesSub = tabObj?.sub || "";
+  state.filesEntries = [];
+  state.filesEntriesCwd = "";
+  state.filesEntriesSub = "";
+  state.filesLoading = false;
+  state.filesLastLoadedAt = 0;
+  state.filesError = "";
+  state.filesSelectMode = false;
+  state.filesSelectedPaths = new Set();
+  state.filesLastSelectAnchor = "";
+  return false;
+}
+
+async function createNewFilesTab({ cwd = "", sub = "" } = {}) {
+  const wsCwd = cwd || getActiveWorkspaceCwd();
+  if (state.rightTab === "files" && !state.openFile) {
+    saveActiveFilesTabSnapshot();
+  }
+  if (!Array.isArray(state.rightTabs)) state.rightTabs = [];
+  const seq = Number(state.nextFilesTabSeq || 1);
+  state.nextFilesTabSeq = seq + 1;
+  const id = `files:${seq}`;
+  const label = folderBaseName(computeJoinedFilesPath(wsCwd, sub)) || wbCopy().tabFiles || "Files";
+  state.rightTabs.push({
+    id,
+    kind: "files",
+    cwd: wsCwd,
+    sub,
+    label,
+  });
+  cancelPendingWorkspaceFileLoad();
+  wkDisposeMedia(state.openFile);
+  state.openFile = null;
+  state.openFileHighlight = null;
+  state.fileEditing = false;
+  state.activeRightTabId = id;
+  state.activeFilesTabId = id;
+  state.rightTab = "files";
+  state.filesPathEditing = false;
+  state.filesPathDraft = "";
+  state.filesPathMenuOpen = false;
+  state.filesCwd = wsCwd;
+  state.filesSub = sub;
+  state.filesEntries = [];
+  state.filesEntriesCwd = "";
+  state.filesEntriesSub = "";
+  state.filesLoading = false;
+  state.filesLastLoadedAt = 0;
+  state.filesError = "";
+  resetWorkspaceFileActionStates();
+  localStorage.setItem("lmcp_ui_right_tab", "files");
+  saveActiveFilesTabSnapshot();
+  patchRightPane();
+  if (wsCwd) {
+    await loadWorkspaceFiles(wsCwd, sub);
+  }
+}
+
+async function navigateFilesToAbsPath(rawAbsPath) {
+  const cleaned = normalizeManualPathInput(rawAbsPath);
+  if (!cleaned) return;
+  state.filesPathEditing = false;
+  state.filesPathDraft = "";
+  state.filesPathMenuOpen = false;
+  const wsCwd = getActiveWorkspaceCwd();
+  const relInside = getRelativeSubIfInside(cleaned, wsCwd);
+  if (relInside !== null) {
+    await loadWorkspaceFiles(wsCwd, relInside);
+  } else {
+    await loadWorkspaceFiles(cleaned, "");
+  }
+}
 
 function computeWorkspaceEntriesSig(entries) {
   return (entries || [])
@@ -14347,6 +14612,15 @@ async function loadWorkspaceFiles(cwd, sub = "", { preserveScroll = false, silen
   }
 
   if (res.ok) {
+    if (res.data?.isFile && res.data.filePath) {
+      state.filesPathEditing = false;
+      state.filesPathDraft = "";
+      state.filesPathMenuOpen = false;
+      await openWorkspaceFile(res.data.filePath, res.data.relPath || res.data.name, {
+        cwdOverride: res.data.cwd || cwd,
+      });
+      return;
+    }
     const nextCwd = res.data.cwd || cwd;
     const nextSub = res.data.relPath || "";
     const nextEntries = (Array.isArray(res.data.entries) ? res.data.entries : []).map((ent) => ({
@@ -14377,6 +14651,7 @@ async function loadWorkspaceFiles(cwd, sub = "", { preserveScroll = false, silen
       });
     }
     const nextSig = computeWorkspaceEntriesSig(nextEntries);
+    saveActiveFilesTabSnapshot();
     if (!silent || nextSig !== prevSig || prevErr !== "" || nextCwd !== prevCwd || nextSub !== prevSub) {
       patchRightPane();
     }
@@ -14386,6 +14661,7 @@ async function loadWorkspaceFiles(cwd, sub = "", { preserveScroll = false, silen
     state.filesEntriesSub = "";
     state.filesError = res.data?.error || wbCopy().filesOutsideRoots || "Access denied";
     state.filesLastLoadedAt = Date.now();
+    saveActiveFilesTabSnapshot();
     patchRightPane();
   }
   if (state.authenticated) {
@@ -15316,6 +15592,7 @@ function cancelRightPaneInflightRequests() {
   silentFilesRefreshTimer = null;
   filesReqSeq += 1;
   diffReqSeq += 1;
+  commitDetailReqSeq += 1;
   shellListReqSeq += 1;
   subagentReqSeq += 1;
   if (subagentAbort) {
@@ -15379,6 +15656,12 @@ function saveRightPaneSnapshotForSession(sessionKey = state.rightPaneSessionKey)
     activeFileMeta,
     filesCwd: String(state.filesCwd || ""),
     filesSub: String(state.filesSub || ""),
+    filesTabStates: cloneFilesTabStatesForSnapshot(state.filesTabStates),
+    activeFilesTabId: String(state.activeFilesTabId || "panel:files"),
+    nextFilesTabSeq: Number(state.nextFilesTabSeq || 1),
+    filesPathEditing: Boolean(state.filesPathEditing),
+    filesPathDraft: String(state.filesPathDraft || ""),
+    filesPathMenuOpen: Boolean(state.filesPathMenuOpen),
     filesProjectKey: String(state.filesProjectKey || ""),
     filesEntries: Array.isArray(state.filesEntries) ? state.filesEntries.slice() : [],
     filesEntriesCwd: String(state.filesEntriesCwd || ""),
@@ -15396,6 +15679,11 @@ function saveRightPaneSnapshotForSession(sessionKey = state.rightPaneSessionKey)
     launcherQuery: String(state.launcherQuery || ""),
     diffCwd: String(state.diffCwd || ""),
     diffData: state.diffData || null,
+    diffSection: String(state.diffSection || "changes"),
+    diffRef: String(state.diffRef || ""),
+    diffExpandedCommit: String(state.diffExpandedCommit || ""),
+    diffCommitLoading: "",
+    diffCommitCache: state.diffCommitCache instanceof Map ? new Map(state.diffCommitCache) : new Map(),
     diffError: String(state.diffError || ""),
     activeShellId: String(state.activeShellId || ""),
     shellCmdDraft: String(state.shellCmdDraft || ""),
@@ -15438,6 +15726,12 @@ function resetLiveRightPaneToFresh({ keepRightTab = "", keepRightPanelOpen = fal
   state.fileSaving = false;
   state.filesCwd = "";
   state.filesSub = "";
+  state.filesTabStates = new Map();
+  state.activeFilesTabId = "panel:files";
+  state.nextFilesTabSeq = 1;
+  state.filesPathEditing = false;
+  state.filesPathDraft = "";
+  state.filesPathMenuOpen = false;
   state.filesEntries = [];
   state.filesEntriesCwd = "";
   state.filesEntriesSub = "";
@@ -15457,6 +15751,11 @@ function resetLiveRightPaneToFresh({ keepRightTab = "", keepRightPanelOpen = fal
   state.launcherQuery = "";
   state.diffCwd = "";
   state.diffData = null;
+  state.diffSection = "changes";
+  state.diffRef = "";
+  state.diffExpandedCommit = "";
+  state.diffCommitLoading = "";
+  state.diffCommitCache = new Map();
   state.diffLoading = false;
   state.diffError = "";
   state.activeShellId = "";
@@ -15511,6 +15810,12 @@ function applyRightPaneSnapshotForSession(nextKey, { forceFresh = false } = {}) 
     state.fileSaving = false;
     state.filesCwd = String(snap.filesCwd || "");
     state.filesSub = String(snap.filesSub || "");
+    state.filesTabStates = cloneFilesTabStatesForSnapshot(snap.filesTabStates);
+    state.activeFilesTabId = String(snap.activeFilesTabId || "panel:files");
+    state.nextFilesTabSeq = Number(snap.nextFilesTabSeq || 1);
+    state.filesPathEditing = Boolean(snap.filesPathEditing);
+    state.filesPathDraft = String(snap.filesPathDraft || "");
+    state.filesPathMenuOpen = Boolean(snap.filesPathMenuOpen);
     state.filesProjectKey = String(snap.filesProjectKey || "");
     state.filesEntries = Array.isArray(snap.filesEntries) ? snap.filesEntries.slice() : [];
     state.filesEntriesCwd = String(snap.filesEntriesCwd || "");
@@ -15530,6 +15835,11 @@ function applyRightPaneSnapshotForSession(nextKey, { forceFresh = false } = {}) 
     state.launcherQuery = String(snap.launcherQuery || "");
     state.diffCwd = String(snap.diffCwd || "");
     state.diffData = snap.diffData || null;
+    state.diffSection = String(snap.diffSection || "changes");
+    state.diffRef = String(snap.diffRef || "");
+    state.diffExpandedCommit = String(snap.diffExpandedCommit || "");
+    state.diffCommitLoading = "";
+    state.diffCommitCache = snap.diffCommitCache instanceof Map ? new Map(snap.diffCommitCache) : new Map();
     state.diffLoading = false;
     state.diffError = String(snap.diffError || "");
     state.activeShellId = String(snap.activeShellId || "");
@@ -16653,29 +16963,62 @@ async function saveOpenWorkspaceFile() {
   patchRightPane();
 }
 
-async function loadWorkspaceDiff(cwd) {
+async function loadWorkspaceDiff(cwd, { ref = state.diffRef } = {}) {
   if (!cwd) {
     state.diffCwd = "";
     state.diffData = null;
+    state.diffRef = "";
+    state.diffExpandedCommit = "";
+    state.diffCommitCache = new Map();
     state.diffError = wbCopy().filesNoCwd || "No workspace directory";
     patchRightPane();
     return;
   }
+  const cwdChanged = state.diffCwd && state.diffCwd !== cwd;
+  if (cwdChanged) {
+    state.diffExpandedCommit = "";
+    state.diffCommitCache = new Map();
+    state.diffRef = "";
+  }
+  const targetRef = cwdChanged ? "" : String(ref || "").trim();
   state.diffLoading = true;
   state.diffError = "";
   state.diffCwd = cwd;
+  state.diffRef = targetRef;
   patchRightPane();
   const reqSeq = ++diffReqSeq;
   const reqPaneKey = getCurrentRightPaneSessionKey();
-  const res = await apiFetch(`/api/ui/workspace/diff?cwd=${encodeURIComponent(cwd)}`);
+  const params = new URLSearchParams({ cwd });
+  if (targetRef) params.set("ref", targetRef);
+  const res = await apiFetch(`/api/ui/workspace/diff?${params.toString()}`);
   if (reqSeq !== diffReqSeq || getCurrentRightPaneSessionKey() !== reqPaneKey) return;
   state.diffLoading = false;
   if (res.ok) {
     state.diffData = res.data;
+    state.diffRef = res.data?.selectedRef || "";
     state.diffError = "";
   } else {
     state.diffData = null;
     state.diffError = res.data?.error || wbCopy().filesOutsideRoots || "Access denied";
+  }
+  patchRightPane();
+}
+
+async function loadWorkspaceCommitDetail(cwd, hash) {
+  const cleanHash = String(hash || "").trim();
+  if (!cwd || !cleanHash) return;
+  if (!(state.diffCommitCache instanceof Map)) state.diffCommitCache = new Map();
+  if (state.diffCommitCache.has(cleanHash)) return;
+  state.diffCommitLoading = cleanHash;
+  patchRightPane();
+  const reqSeq = ++commitDetailReqSeq;
+  const reqPaneKey = getCurrentRightPaneSessionKey();
+  const params = new URLSearchParams({ cwd, hash: cleanHash });
+  const res = await apiFetch(`/api/ui/workspace/commit?${params.toString()}`);
+  if (reqSeq !== commitDetailReqSeq || getCurrentRightPaneSessionKey() !== reqPaneKey) return;
+  if (state.diffCommitLoading === cleanHash) state.diffCommitLoading = "";
+  if (res.ok && res.data?.commit) {
+    state.diffCommitCache.set(cleanHash, res.data.commit);
   }
   patchRightPane();
 }
@@ -25341,7 +25684,79 @@ function renderRightFilesMarkup() {
     `;
   }
 
-  const crumb = state.filesSub ? `${shortPath(state.filesCwd)}/${state.filesSub}` : shortPath(state.filesCwd) || "—";
+  const currentAbsPath = computeJoinedFilesPath(state.filesCwd, state.filesSub);
+  const activeWsCwd = getActiveWorkspaceCwd();
+  const isOutsideWorkspaceRoot = Boolean(
+    currentAbsPath && activeWsCwd && getRelativeSubIfInside(currentAbsPath, activeWsCwd) === null
+  );
+  const pathCrumbs = buildPathBreadcrumbs(currentAbsPath);
+  let pathBarHtml = "";
+  if (state.filesPathEditing) {
+    pathBarHtml = `
+      <form id="wb-path-form" class="wb-path-form">
+        <input
+          id="wb-path-input"
+          type="text"
+          class="wb-path-input"
+          value="${esc(state.filesPathDraft)}"
+          placeholder="${esc(wb.filesPathPlaceholder || "Paste or type a path, press Enter")}"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button type="submit" class="btn btn-icon btn-compact btn-gold" title="${esc(wb.filesPathGo || "Open")}" aria-label="${esc(wb.filesPathGo || "Open")}">${ICONS.check}</button>
+        <button type="button" class="btn btn-icon btn-compact" data-action="files-path-cancel" title="${esc(wb.filesCancel || "Cancel")}" aria-label="${esc(wb.filesCancel || "Cancel")}">${ICONS.close}</button>
+      </form>
+    `;
+  } else {
+    const maxVisibleTail = 2;
+    const shouldCollapse = pathCrumbs.length > maxVisibleTail + 1;
+    const hiddenCrumbs = shouldCollapse ? pathCrumbs.slice(1, pathCrumbs.length - maxVisibleTail) : [];
+    const visibleCrumbs = shouldCollapse
+      ? [pathCrumbs[0], ...pathCrumbs.slice(pathCrumbs.length - maxVisibleTail)]
+      : pathCrumbs;
+    const segsHtml = [];
+    visibleCrumbs.forEach((c, idx) => {
+      const isLast = idx === visibleCrumbs.length - 1;
+      if (idx > 0) {
+        segsHtml.push(`<span class="wb-path-sep" aria-hidden="true">${ICONS.chevronRight}</span>`);
+      }
+      segsHtml.push(
+        `<button type="button" class="wb-path-seg${isLast ? " is-current" : ""}" data-action="files-open-abs" data-path="${esc(c.fullPath)}" title="${esc(c.fullPath)}">${esc(c.label)}</button>`
+      );
+      if (idx === 0 && shouldCollapse) {
+        segsHtml.push(`<span class="wb-path-sep" aria-hidden="true">${ICONS.chevronRight}</span>`);
+        segsHtml.push(
+          `<span class="wb-path-more-wrap">
+            <button type="button" class="wb-path-seg wb-path-more-btn${state.filesPathMenuOpen ? " is-active" : ""}" data-action="files-path-menu-toggle" title="${esc(wb.filesPathMenu || "Show parent folders")}" aria-label="${esc(wb.filesPathMenu || "Show parent folders")}">...</button>
+            ${
+              state.filesPathMenuOpen
+                ? `<div class="wb-path-menu" role="menu">
+                    ${hiddenCrumbs
+                      .map(
+                        (hc) =>
+                          `<button type="button" class="wb-path-menu-item" role="menuitem" data-action="files-open-abs" data-path="${esc(hc.fullPath)}" title="${esc(hc.fullPath)}">${ICONS.folder}<span>${esc(hc.label)}</span></button>`
+                      )
+                      .join("")}
+                  </div>`
+                : ""
+            }
+          </span>`
+        );
+      }
+    });
+    pathBarHtml = `
+      <div class="wb-path-crumb wb-path-breadcrumbs" data-action="files-path-edit-area" title="${esc(currentAbsPath || state.filesCwd)}">
+        ${segsHtml.length > 0 ? segsHtml.join("") : `<span class="wb-path-empty">—</span>`}
+      </div>
+      <button
+        type="button"
+        class="btn btn-icon btn-compact wb-path-edit-btn"
+        data-action="files-path-edit"
+        title="${esc(wb.filesPathEdit || "Edit path")}"
+        aria-label="${esc(wb.filesPathEdit || "Edit path")}"
+      >${ICONS.pencil}</button>
+    `;
+  }
   const canWrite = Boolean(state.capabilities?.writes) && !isExternalContactTarget();
   const canCreateHere = canWrite && Boolean(state.filesCwd) && !state.filesError;
   const selectMode = Boolean(state.filesSelectMode);
@@ -25501,16 +25916,21 @@ function renderRightFilesMarkup() {
     : "";
 
   return `
-    <div class="wb-toolbar wb-files-toolbar">
+    <div class="wb-toolbar wb-files-toolbar${state.filesPathEditing ? " is-editing-path" : ""}">
       <div class="wb-files-path-group">
         ${
-          state.filesSub
+          !state.filesPathEditing && isOutsideWorkspaceRoot
+            ? `<button type="button" class="btn btn-icon btn-compact" data-action="files-go-workspace" title="${esc(wb.filesPathHome || "Workspace root")}" aria-label="${esc(wb.filesPathHome || "Workspace root")}">${ICONS.folder}</button>`
+            : !state.filesPathEditing && state.filesSub
             ? `<button type="button" class="btn btn-icon btn-compact" data-action="files-go-up" title="${esc(wb.filesUp || "Up")}" aria-label="${esc(wb.filesUp || "Up")}">${ICONS.arrowUp}</button>`
             : ""
         }
-        <span class="wb-path-crumb" title="${esc(state.filesCwd)}">${esc(crumb)}</span>
+        ${pathBarHtml}
       </div>
-      <div class="wb-toolbar-actions">
+      ${
+        state.filesPathEditing
+          ? ""
+          : `<div class="wb-toolbar-actions">
         <button
           type="button"
           class="btn btn-icon btn-compact${state.filesCreatingKind === "file" ? " is-active" : ""}"
@@ -25543,7 +25963,8 @@ function renderRightFilesMarkup() {
           title="${esc(wb.filesRefresh || "Refresh")}"
           aria-label="${esc(wb.filesRefresh || "Refresh")}"
         >${ICONS.refresh}</button>
-      </div>
+      </div>`
+      }
     </div>
     ${createRowHtml}
     <div class="wb-scroll">${listHtml}</div>
@@ -25554,6 +25975,51 @@ function renderRightFilesMarkup() {
 function renderRightDiffMarkup() {
   const wb = wbCopy();
   const d = state.diffData;
+  const activeSection = state.diffSection || "changes";
+  const dirtyCount = d?.isGit ? Number(d.totalFiles ?? (d.files || []).length) : 0;
+  const commits = Array.isArray(d?.commits) ? d.commits : [];
+  const localBranches = Array.isArray(d?.branches?.local) ? d.branches.local : [];
+  const remoteBranches = Array.isArray(d?.branches?.remote) ? d.branches.remote : [];
+  const branchTotal = localBranches.length + remoteBranches.length;
+  const headLabel = d?.isGit
+    ? d.branch === "HEAD"
+      ? `${wb.diffDetachedHead || "Detached HEAD"}${d.headHash ? ` (${d.headHash})` : ""}`
+      : d.branch || d.headHash || "HEAD"
+    : shortPath(state.diffCwd || getActiveWorkspaceCwd()) || "Git";
+  const isPreviewingOtherRef = Boolean(d?.isGit && d.selectedRef && d.selectedRef !== d.branch);
+  const abHtml =
+    d?.isGit && (d.ahead > 0 || d.behind > 0)
+      ? `<span class="wb-git-ab" title="${esc(d.upstream || "")}">${d.ahead > 0 ? `↑${d.ahead}` : ""}${d.ahead > 0 && d.behind > 0 ? " " : ""}${d.behind > 0 ? `↓${d.behind}` : ""}</span>`
+      : "";
+
+  const subtabsHtml = d?.isGit
+    ? `
+      <div class="wb-git-subtabs" role="tablist">
+        <button type="button" class="wb-git-subtab${activeSection === "changes" ? " is-active" : ""}" data-action="diff-set-section" data-section="changes" role="tab" aria-selected="${activeSection === "changes" ? "true" : "false"}">
+          <span>${esc(wb.diffTabChanges || "Changes")}</span>
+          <span class="wb-git-subtab-count${dirtyCount > 0 ? " is-dirty" : ""}">${dirtyCount}</span>
+        </button>
+        <button type="button" class="wb-git-subtab${activeSection === "commits" ? " is-active" : ""}" data-action="diff-set-section" data-section="commits" role="tab" aria-selected="${activeSection === "commits" ? "true" : "false"}">
+          <span>${esc(wb.diffTabCommits || "Commits")}</span>
+          <span class="wb-git-subtab-count">${commits.length}</span>
+        </button>
+        <button type="button" class="wb-git-subtab${activeSection === "branches" ? " is-active" : ""}" data-action="diff-set-section" data-section="branches" role="tab" aria-selected="${activeSection === "branches" ? "true" : "false"}">
+          <span>${esc(wb.diffTabBranches || "Branches")}</span>
+          <span class="wb-git-subtab-count">${branchTotal}</span>
+        </button>
+      </div>
+    `
+    : "";
+
+  const previewBannerHtml = isPreviewingOtherRef
+    ? `
+      <div class="wb-git-preview-banner">
+        <span class="wb-git-preview-text">${esc((wb.diffPreviewingRef || "Previewing {ref}").replace("{ref}", d.selectedRef))}</span>
+        <button type="button" class="btn btn-compact" data-action="diff-clear-ref">${esc(wb.diffBackToHead || "Back to HEAD")}</button>
+      </div>
+    `
+    : "";
+
   let body = "";
   if (state.diffLoading) {
     body = renderRightListSkeletonMarkup(5);
@@ -25561,8 +26027,137 @@ function renderRightDiffMarkup() {
     body = `<div class="empty-state"><div class="empty-hint">${esc(state.diffError)}</div></div>`;
   } else if (!d || !d.isGit) {
     body = `<div class="empty-state"><div class="empty-hint">${esc(wb.diffNotGit || "Not a Git repo")}</div></div>`;
+  } else if (activeSection === "commits") {
+    if (commits.length === 0) {
+      body = `${previewBannerHtml}<div class="empty-state"><div class="empty-hint">${esc(wb.diffNoCommits || "No commits yet")}</div></div>`;
+    } else {
+      const commitsHtml = commits
+        .map((c) => {
+          const isExpanded = state.diffExpandedCommit === c.hash;
+          const detail = state.diffCommitCache instanceof Map ? state.diffCommitCache.get(c.hash) : null;
+          const isLoadingDetail = state.diffCommitLoading === c.hash;
+          const filesCountLabel = (wb.diffFilesChanged || "{n} files").replace("{n}", String(c.filesChanged || 0));
+          const refsHtml = (c.refs || [])
+            .slice(0, 3)
+            .map((r) => `<span class="wb-git-ref-badge">${esc(r.replace(/^HEAD -> /, ""))}</span>`)
+            .join("");
+          let detailHtml = "";
+          if (isExpanded) {
+            if (isLoadingDetail) {
+              detailHtml = `<div class="wb-git-commit-detail"><div class="empty-hint">${esc(wb.diffCommitLoading || "Loading...")}</div></div>`;
+            } else if (detail) {
+              const dfList = Array.isArray(detail.files) ? detail.files : [];
+              detailHtml = `
+                <div class="wb-git-commit-detail">
+                  ${detail.body ? `<div class="wb-git-commit-body">${esc(detail.body)}</div>` : ""}
+                  ${
+                    dfList.length === 0
+                      ? `<div class="empty-hint">${esc(wb.diffCommitEmpty || "No file changes")}</div>`
+                      : `<div class="wb-git-commit-files">
+                          ${dfList
+                            .map((f) => {
+                              const statPart =
+                                f.insertions !== null || f.deletions !== null
+                                  ? `<span class="wb-git-stat-nums">${f.insertions ? `<span class="wb-git-stat-add">+${f.insertions}</span>` : ""}${f.deletions ? `<span class="wb-git-stat-del">-${f.deletions}</span>` : ""}</span>`
+                                  : "";
+                              return `
+                                <button type="button" class="wb-git-commit-file-row" data-action="diff-open-commit-file" data-rel="${esc(f.path)}" title="${esc(f.path)}">
+                                  <span class="wb-git-badge is-sm">${esc(f.status || "M")}</span>
+                                  <span class="wb-git-commit-file-path">${esc(f.path)}</span>
+                                  ${statPart}
+                                </button>
+                              `;
+                            })
+                            .join("")}
+                        </div>`
+                  }
+                </div>
+              `;
+            }
+          }
+          return `
+            <div class="wb-git-commit-item${isExpanded ? " is-expanded" : ""}">
+              <button type="button" class="wb-git-commit-row" data-action="diff-toggle-commit" data-hash="${esc(c.hash)}">
+                <div class="wb-git-commit-top">
+                  <span class="wb-git-commit-subject">${esc(c.subject || "(no message)")}</span>
+                </div>
+                ${refsHtml ? `<div class="wb-git-commit-refs">${refsHtml}</div>` : ""}
+                <div class="wb-git-commit-meta">
+                  <span class="wb-git-hash">${esc(c.shortHash)}</span>
+                  <span class="wb-git-author">${esc(c.author || "—")}</span>
+                  <span class="wb-git-time">${esc(formatGitRelativeTime(c.timestamp))}</span>
+                  <span class="wb-git-files-count">${esc(filesCountLabel)}</span>
+                  ${c.insertions > 0 ? `<span class="wb-git-stat-add">+${c.insertions}</span>` : ""}
+                  ${c.deletions > 0 ? `<span class="wb-git-stat-del">-${c.deletions}</span>` : ""}
+                </div>
+              </button>
+              ${detailHtml}
+            </div>
+          `;
+        })
+        .join("");
+      body = `
+        ${previewBannerHtml}
+        <div class="wb-scroll">
+          <div class="wb-git-commit-list">${commitsHtml}</div>
+        </div>
+      `;
+    }
+  } else if (activeSection === "branches") {
+    const renderBranchGroup = (title, items) => {
+      if (items.length === 0) return "";
+      return `
+        <div class="wb-git-branch-group">
+          <div class="wb-diff-title">${esc(title)} (${items.length})</div>
+          ${items
+            .map((b) => {
+              const isSelected = (d.selectedRef || d.branch) === b.name;
+              const bAb =
+                b.ahead > 0 || b.behind > 0
+                  ? `<span class="wb-git-ab">${b.ahead > 0 ? `↑${b.ahead}` : ""}${b.ahead > 0 && b.behind > 0 ? " " : ""}${b.behind > 0 ? `↓${b.behind}` : ""}</span>`
+                  : "";
+              return `
+                <button type="button" class="wb-git-branch-row${isSelected ? " is-selected" : ""}" data-action="diff-preview-ref" data-ref="${esc(b.name)}">
+                  <div class="wb-git-branch-row-top">
+                    <span class="wb-git-branch-name">${ICONS.gitBranch}<span>${esc(b.name)}</span></span>
+                    <span class="wb-git-branch-badges">
+                      ${b.isCurrent ? `<span class="wb-git-ref-badge is-current">${esc(wb.diffCurrentBranch || "Current")}</span>` : ""}
+                      ${bAb}
+                      <span class="wb-git-hash">${esc(b.shortHash)}</span>
+                    </span>
+                  </div>
+                  <div class="wb-git-branch-row-meta">
+                    <span class="wb-git-branch-subject">${esc(b.subject || "")}</span>
+                  </div>
+                  <div class="wb-git-branch-row-sub">
+                    <span>${esc(b.author || "")}</span>
+                    <span>${esc(formatGitRelativeTime(b.timestamp))}</span>
+                  </div>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+      `;
+    };
+    body =
+      branchTotal === 0
+        ? `<div class="empty-state"><div class="empty-hint">${esc(wb.diffNoBranches || "No branches")}</div></div>`
+        : `<div class="wb-scroll">
+            ${renderBranchGroup(wb.diffLocalBranches || "Local branches", localBranches)}
+            ${renderBranchGroup(wb.diffRemoteBranches || "Remote branches", remoteBranches)}
+          </div>`;
   } else if ((d.files || []).length === 0 && !d.unstaged && !d.staged) {
-    body = `<div class="empty-state"><div class="empty-hint">${esc(wb.diffClean || "Clean")}</div></div>`;
+    body = `
+      <div class="empty-state">
+        <div class="empty-hint">${esc(wb.diffClean || "Clean")}</div>
+        ${
+          commits.length > 0
+            ? `<button type="button" class="btn btn-compact" data-action="diff-set-section" data-section="commits">${esc(wb.diffTabCommits || "Commits")} (${commits.length})</button>`
+            : ""
+        }
+      </div>
+    `;
   } else {
     const filesHtml = (d.files || [])
       .map(
@@ -25606,12 +26201,17 @@ function renderRightDiffMarkup() {
     `;
   }
   return `
-    <div class="wb-toolbar">
-      <span class="wb-path-crumb">${esc(shortPath(state.diffCwd || getActiveWorkspaceCwd()) || "Git")}</span>
+    <div class="wb-toolbar wb-git-toolbar">
+      <div class="wb-git-head-group">
+        ${d?.isGit ? `<span class="wb-git-head-icon" aria-hidden="true">${ICONS.gitBranch}</span>` : ""}
+        <span class="wb-path-crumb wb-git-head-branch" title="${esc(headLabel)}">${esc(headLabel)}</span>
+        ${abHtml}
+      </div>
       <div class="wb-toolbar-actions">
         <button type="button" class="btn btn-icon btn-compact" data-action="diff-refresh" title="${esc(wb.diffRefresh || "Refresh")}" aria-label="${esc(wb.diffRefresh || "Refresh")}">${ICONS.refresh}</button>
       </div>
     </div>
+    ${subtabsHtml}
     ${body}
   `;
 }
@@ -26663,10 +27263,35 @@ function renderRightPaneMarkup() {
     },
   };
 
-  const tabsHtml = getVisibleRightTabs()
-    .filter((tab) => !(isExternalContactTarget() && tab.kind === "panel" && (tab.panel === "shell" || tab.panel === "diff")))
+  const visibleTabsList = getVisibleRightTabs().filter(
+    (tab) => !(isExternalContactTarget() && tab.kind === "panel" && (tab.panel === "shell" || tab.panel === "diff"))
+  );
+  const filesTabsCount = visibleTabsList.filter((tab) => isFilesTabObject(tab)).length;
+  const activeWsForTab = getActiveWorkspaceCwd();
+  const tabsHtml = visibleTabsList
     .map((tab) => {
       const isActive = state.rightTab !== "launcher" && state.activeRightTabId === tab.id;
+      if (isFilesTabObject(tab)) {
+        const snap = state.filesTabStates instanceof Map ? state.filesTabStates.get(tab.id) : null;
+        const tabAbs = computeJoinedFilesPath(
+          isActive && state.rightTab === "files" && !state.openFile ? state.filesCwd : snap?.cwd || tab.cwd,
+          isActive && state.rightTab === "files" && !state.openFile ? state.filesSub : snap?.sub || tab.sub
+        );
+        const tabFolderName = folderBaseName(tabAbs);
+        const showFolderLabel =
+          Boolean(tabFolderName) &&
+          (filesTabsCount > 1 || Boolean(tabAbs && activeWsForTab && getRelativeSubIfInside(tabAbs, activeWsForTab) !== ""));
+        const label = showFolderLabel ? tabFolderName : wb.tabFiles || "Files";
+        return `
+          <div class="right-tab-item${isActive ? " is-active" : ""}" data-tab-id="${esc(tab.id)}">
+            <button type="button" class="right-tab-btn${isActive ? " is-active" : ""}" data-action="set-right-tab" data-tab="files" data-tab-id="${esc(tab.id)}" title="${esc(tabAbs || label)}">
+              ${ICONS.folder}
+              <span class="right-tab-label">${esc(label)}</span>
+            </button>
+            <button type="button" class="right-tab-close" data-action="right-tab-close" data-tab-id="${esc(tab.id)}" title="${esc(wb.closeTab || "Close tab")}" aria-label="${esc(wb.closeTab || "Close tab")} ${esc(label)}">${ICONS.close}</button>
+          </div>
+        `;
+      }
       if (tab.kind === "panel") {
         const meta = panelMeta[tab.panel] || panelMeta.files;
         return `
@@ -28333,7 +28958,12 @@ function patchCodeCardInPlace(curCard, nextCard) {
 }
 
 function patchProseElementInPlace(curEl, nextEl) {
-  if (curEl.tagName === nextEl.tagName && curEl.classList?.contains("md-code-card")) {
+  if (
+    curEl.tagName === nextEl.tagName &&
+    curEl.classList?.contains("md-code-card") &&
+    !curEl.classList.contains("md-mermaid-card") &&
+    !nextEl.classList?.contains("md-mermaid-card")
+  ) {
     if (patchCodeCardInPlace(curEl, nextEl)) return;
   }
   if (preserveHydratedImageStates(curEl, nextEl)) return;
@@ -33495,6 +34125,10 @@ document.addEventListener("click", async (e) => {
     state.deviceSelectorOpen = false;
     patchDeviceSwitcherOnly();
   }
+  if (state.filesPathMenuOpen && !clickTarget?.closest(".wb-path-more-wrap")) {
+    state.filesPathMenuOpen = false;
+    patchRightPane();
+  }
   if (state.mobileQuickAddOpen && !clickTarget?.closest('[data-combo-root="mobile-quick-add"]')) {
     state.mobileQuickAddOpen = false;
     document.querySelector(".mobile-quick-add-popover")?.remove();
@@ -37014,6 +37648,9 @@ document.addEventListener("click", async (e) => {
       state.openFileHighlight = null;
       state.fileEditing = false;
     }
+    if (isFilesTabObject(closed) && state.filesTabStates instanceof Map) {
+      state.filesTabStates.delete(closed.id);
+    }
     if (!wasActive) {
       patchRightPane();
       return;
@@ -37043,6 +37680,23 @@ document.addEventListener("click", async (e) => {
       patchRightPane();
       return;
     }
+    if (isFilesTabObject(nextTab)) {
+      cancelPendingWorkspaceFileLoad();
+      wkDisposeMedia(state.openFile);
+      state.openFile = null;
+      state.openFileHighlight = null;
+      state.fileEditing = false;
+      state.activeRightTabId = nextTab.id;
+      state.rightTab = "files";
+      const hasSnap = restoreFilesTabSnapshot(nextTab.id);
+      localStorage.setItem("lmcp_ui_right_tab", "files");
+      patchRightPane();
+      if (!hasSnap || !state.filesCwd) {
+        await loadWorkspaceFiles(state.filesCwd || getActiveWorkspaceCwd(), state.filesSub || "");
+      }
+      syncLiveSubscription();
+      return;
+    }
     state.activeRightTabId = nextTab.id;
     state.rightTab = nextTab.panel;
     localStorage.setItem("lmcp_ui_right_tab", nextTab.panel);
@@ -37055,20 +37709,51 @@ document.addEventListener("click", async (e) => {
 
   if (action === "set-right-tab") {
     const tab = normalizeRightPanelName(actionEl.dataset.tab || "files");
+    const targetTabId = actionEl.dataset.tabId || "";
+    const fromLauncher = actionEl.dataset.fromLauncher === "1";
     stopActiveBrowserPicker();
     if (state.rightTab !== tab) {
       persistActiveRightTabScroll();
+    }
+    if (state.rightTab === "files" && !state.openFile) {
+      saveActiveFilesTabSnapshot();
     }
     if (tab === "subagents" && state.rightTab === "subagents" && state.subagentSelectedId) {
       returnToSubagentList();
       return;
     }
     if (tab === "files") {
+      if (fromLauncher && (state.rightTabs || []).some((t) => isFilesTabObject(t))) {
+        await createNewFilesTab({ cwd: getActiveWorkspaceCwd(), sub: "" });
+        return;
+      }
       cancelPendingWorkspaceFileLoad();
       wkDisposeMedia(state.openFile);
       state.openFile = null;
       state.openFileHighlight = null;
       state.fileEditing = false;
+      const desiredId = targetTabId || rightPanelTabId("files");
+      const existingFilesTab = (state.rightTabs || []).find((t) => t.id === desiredId && isFilesTabObject(t));
+      if (existingFilesTab) {
+        state.activeRightTabId = existingFilesTab.id;
+        state.rightTab = "files";
+        const hasSnap = restoreFilesTabSnapshot(existingFilesTab.id);
+        localStorage.setItem("lmcp_ui_right_tab", "files");
+        patchRightPane();
+        if (!hasSnap || !state.filesCwd) {
+          await loadWorkspaceFiles(state.filesCwd || getActiveWorkspaceCwd(), state.filesSub || "");
+        } else {
+          scheduleSilentFilesRefresh({ minAgeMs: 3000, delayMs: 60 });
+        }
+        return;
+      }
+      ensureRightPanelTab("files", { activate: true });
+      state.activeFilesTabId = rightPanelTabId("files");
+      localStorage.setItem("lmcp_ui_right_tab", "files");
+      patchRightPane();
+      await syncRightPanelForSession();
+      syncLiveSubscription();
+      return;
     }
     ensureRightPanelTab(tab, { activate: true });
     localStorage.setItem("lmcp_ui_right_tab", tab);
@@ -38191,11 +38876,56 @@ document.addEventListener("click", async (e) => {
 
   if (action === "files-open-dir") {
     const rel = actionEl.dataset.rel || "";
+    state.filesPathMenuOpen = false;
     await loadWorkspaceFiles(state.filesCwd || getActiveWorkspaceCwd(), rel);
     return;
   }
 
+  if (action === "files-open-abs") {
+    const targetPath = actionEl.dataset.path || "";
+    if (!targetPath) return;
+    await navigateFilesToAbsPath(targetPath);
+    return;
+  }
+
+  if (action === "files-go-workspace") {
+    state.filesPathEditing = false;
+    state.filesPathDraft = "";
+    state.filesPathMenuOpen = false;
+    await loadWorkspaceFiles(getActiveWorkspaceCwd(), "");
+    return;
+  }
+
+  if (action === "files-path-menu-toggle") {
+    state.filesPathMenuOpen = !state.filesPathMenuOpen;
+    patchRightPane();
+    return;
+  }
+
+  if (action === "files-path-edit" || (action === "files-path-edit-area" && !clickTarget?.closest?.("button, .wb-path-menu"))) {
+    state.filesPathMenuOpen = false;
+    state.filesPathEditing = true;
+    state.filesPathDraft = computeJoinedFilesPath(state.filesCwd, state.filesSub) || state.filesCwd || "";
+    patchRightPane();
+    requestAnimationFrame(() => {
+      const inp = document.getElementById("wb-path-input");
+      if (inp) {
+        inp.focus();
+        inp.select();
+      }
+    });
+    return;
+  }
+
+  if (action === "files-path-cancel") {
+    state.filesPathEditing = false;
+    state.filesPathDraft = "";
+    patchRightPane();
+    return;
+  }
+
   if (action === "files-go-up") {
+    state.filesPathMenuOpen = false;
     const parts = String(state.filesSub || "").split("/").filter(Boolean);
     parts.pop();
     await loadWorkspaceFiles(state.filesCwd || getActiveWorkspaceCwd(), parts.join("/"));
@@ -38482,7 +39212,57 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "diff-refresh") {
-    await loadWorkspaceDiff(getActiveWorkspaceCwd());
+    if (state.diffCommitCache instanceof Map) state.diffCommitCache.clear();
+    await loadWorkspaceDiff(getActiveWorkspaceCwd(), { ref: state.diffRef });
+    return;
+  }
+
+  if (action === "diff-set-section") {
+    const section = actionEl.dataset.section || "changes";
+    if (section === "changes" || section === "commits" || section === "branches") {
+      state.diffSection = section;
+      patchRightPane();
+    }
+    return;
+  }
+
+  if (action === "diff-preview-ref") {
+    const ref = actionEl.dataset.ref || "";
+    state.diffSection = "commits";
+    state.diffExpandedCommit = "";
+    await loadWorkspaceDiff(state.diffCwd || getActiveWorkspaceCwd(), { ref });
+    return;
+  }
+
+  if (action === "diff-clear-ref") {
+    state.diffExpandedCommit = "";
+    await loadWorkspaceDiff(state.diffCwd || getActiveWorkspaceCwd(), { ref: "" });
+    return;
+  }
+
+  if (action === "diff-toggle-commit") {
+    const hash = actionEl.dataset.hash || "";
+    if (!hash) return;
+    if (state.diffExpandedCommit === hash) {
+      state.diffExpandedCommit = "";
+      patchRightPane();
+      return;
+    }
+    state.diffExpandedCommit = hash;
+    patchRightPane();
+    await loadWorkspaceCommitDetail(state.diffCwd || getActiveWorkspaceCwd(), hash);
+    return;
+  }
+
+  if (action === "diff-open-commit-file") {
+    const rel = actionEl.dataset.rel || "";
+    const baseCwd = state.diffCwd || getActiveWorkspaceCwd();
+    if (!rel || !baseCwd) return;
+    const sep = baseCwd.includes("\\") ? "\\" : "/";
+    const fullPath = `${baseCwd.replace(/[\\/]+$/, "")}${sep}${rel.replace(/\//g, sep)}`;
+    state.rightTab = "files";
+    localStorage.setItem("lmcp_ui_right_tab", "files");
+    await openWorkspaceFile(fullPath, rel, { cwdOverride: baseCwd });
     return;
   }
 
@@ -38734,6 +39514,20 @@ document.addEventListener("click", async (e) => {
   if (action === "reload-ui-version") {
     uiVersionReloading = true;
     window.location.reload();
+    return;
+  }
+
+  if (action === "toggle-mermaid-view") {
+    const card = actionEl.closest(".md-mermaid-card");
+    if (card) {
+      const showSource = card.classList.toggle("is-source");
+      const nextLabel = showSource
+        ? actionEl.dataset.diagramLabel || UI_COPY.session.diagramView || "Diagram"
+        : actionEl.dataset.sourceLabel || UI_COPY.session.sourceView || "Source";
+      actionEl.textContent = nextLabel;
+      actionEl.title = nextLabel;
+      actionEl.setAttribute("aria-pressed", showSource ? "true" : "false");
+    }
     return;
   }
 
@@ -40723,6 +41517,8 @@ document.addEventListener("input", async (e) => {
     syncCodeEditorDirtyCrumb();
   } else if (e.target.id === "shell-cmd-input") {
     syncShellDraftFromElement(e.target);
+  } else if (e.target.id === "wb-path-input") {
+    state.filesPathDraft = e.target.value;
   } else if (e.target.id === "wb-create-input") {
     state.filesCreateDraft = e.target.value;
     if (state.filesCreateError) {
@@ -41056,6 +41852,13 @@ document.addEventListener("keydown", (e) => {
     } else if (hasAnyOpenModal()) {
       if (state.filesDeleteModal?.deleting) return;
       closeActiveModal();
+    } else if (state.filesPathEditing) {
+      state.filesPathEditing = false;
+      state.filesPathDraft = "";
+      patchRightPane();
+    } else if (state.filesPathMenuOpen) {
+      state.filesPathMenuOpen = false;
+      patchRightPane();
     } else if (state.filesCreatingKind) {
       state.filesCreatingKind = "";
       state.filesCreateDraft = "";
@@ -42376,6 +43179,12 @@ document.addEventListener("submit", async (e) => {
   if (e.target.id === "web-peer-alias-form") {
     e.preventDefault();
     await commitWebPeerRename();
+    return;
+  }
+
+  if (e.target.id === "wb-path-form") {
+    e.preventDefault();
+    await navigateFilesToAbsPath(state.filesPathDraft);
     return;
   }
 

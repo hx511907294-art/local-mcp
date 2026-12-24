@@ -6223,6 +6223,25 @@ export function createUiRouter({
           sendJson(res, 403, { ok: false, error: "Subpath escapes project root" }, SECURITY_HEADERS);
           return true;
         }
+        const targetStat = await stat(targetDir);
+        if (!targetStat.isDirectory()) {
+          const parentDir = path.dirname(targetDir);
+          const fileName = path.basename(targetDir);
+          sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              isFile: true,
+              cwd: parentDir,
+              filePath: targetDir,
+              relPath: fileName,
+              name: fileName,
+            },
+            SECURITY_HEADERS
+          );
+          return true;
+        }
         const dirents = await readdir(targetDir, { withFileTypes: true });
         const filtered = [];
         for (const d of dirents) {
@@ -7115,6 +7134,7 @@ export function createUiRouter({
     if (req.method === "GET" && pathname === "/api/ui/workspace/diff") {
       try {
         const rawCwd = String(url.searchParams.get("cwd") || "").trim();
+        const rawRef = String(url.searchParams.get("ref") || "").trim();
         if (!rawCwd) {
           sendJson(res, 400, { ok: false, error: "Missing cwd" }, SECURITY_HEADERS);
           return true;
@@ -7122,17 +7142,154 @@ export function createUiRouter({
         const rootDir = await config.resolveAllowedPath(rawCwd, { mustExist: true, accessMode: "read" });
         const check = await runGitReadOnly(rootDir, ["rev-parse", "--is-inside-work-tree"]);
         if (!check.ok || check.stdout.trim() !== "true") {
-          sendJson(res, 200, { ok: true, isGit: false, files: [], unstaged: "", staged: "" }, SECURITY_HEADERS);
+          sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              isGit: false,
+              files: [],
+              unstaged: "",
+              staged: "",
+              branch: "",
+              headHash: "",
+              upstream: "",
+              ahead: 0,
+              behind: 0,
+              statusCounts: { staged: 0, unstaged: 0, untracked: 0 },
+              selectedRef: "",
+              branches: { local: [], remote: [] },
+              commits: [],
+            },
+            SECURITY_HEADERS
+          );
           return true;
         }
-        const [statusRes, unstagedRes, stagedRes] = await Promise.all([
-          runGitReadOnly(rootDir, ["status", "--porcelain=v1", "-uall"]),
-          runGitReadOnly(rootDir, ["diff", "--no-color"]),
-          runGitReadOnly(rootDir, ["diff", "--cached", "--no-color"]),
+        const [statusRes, unstagedRes, stagedRes, headBranchRes, headHashRes, upstreamRes, abRes, refsRes] =
+          await Promise.all([
+            runGitReadOnly(rootDir, ["-c", "core.quotepath=false", "status", "--porcelain=v1", "-uall"]),
+            runGitReadOnly(rootDir, ["-c", "core.quotepath=false", "diff", "--no-color"]),
+            runGitReadOnly(rootDir, ["-c", "core.quotepath=false", "diff", "--cached", "--no-color"]),
+            runGitReadOnly(rootDir, ["rev-parse", "--abbrev-ref", "HEAD"]),
+            runGitReadOnly(rootDir, ["rev-parse", "--short", "HEAD"]),
+            runGitReadOnly(rootDir, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]),
+            runGitReadOnly(rootDir, ["rev-list", "--left-right", "--count", "HEAD...@{u}"]),
+            runGitReadOnly(rootDir, [
+              "-c",
+              "core.quotepath=false",
+              "for-each-ref",
+              "--sort=-committerdate",
+              "--format=%(refname)\x1f%(refname:short)\x1f%(objectname:short)\x1f%(HEAD)\x1f%(upstream:short)\x1f%(upstream:track)\x1f%(committerdate:unix)\x1f%(authorname)\x1f%(subject)",
+              "refs/heads",
+              "refs/remotes",
+            ]),
+          ]);
+        const branch = headBranchRes.ok ? headBranchRes.stdout.trim() : "";
+        const headHash = headHashRes.ok ? headHashRes.stdout.trim() : "";
+        const upstream = upstreamRes.ok ? upstreamRes.stdout.trim() : "";
+        let ahead = 0;
+        let behind = 0;
+        if (abRes.ok) {
+          const abMatch = abRes.stdout.trim().match(/^(\d+)\s+(\d+)$/);
+          if (abMatch) {
+            ahead = Number(abMatch[1]) || 0;
+            behind = Number(abMatch[2]) || 0;
+          }
+        }
+        const localBranches = [];
+        const remoteBranches = [];
+        const allowedRefs = new Map();
+        if (refsRes.ok) {
+          for (const line of refsRes.stdout.split(/\r?\n/)) {
+            if (!line) continue;
+            const parts = line.split("\x1f");
+            const fullRef = parts[0] || "";
+            const name = parts[1] || "";
+            if (!name || fullRef.endsWith("/HEAD")) continue;
+            const track = parts[5] || "";
+            const aMatch = track.match(/ahead (\d+)/);
+            const bMatch = track.match(/behind (\d+)/);
+            const item = {
+              name,
+              fullRef,
+              shortHash: parts[2] || "",
+              isCurrent: parts[3] === "*",
+              upstream: parts[4] || "",
+              ahead: aMatch ? Number(aMatch[1]) || 0 : 0,
+              behind: bMatch ? Number(bMatch[1]) || 0 : 0,
+              timestamp: Number(parts[6]) || 0,
+              author: parts[7] || "",
+              subject: parts[8] || "",
+            };
+            allowedRefs.set(name, fullRef);
+            if (fullRef.startsWith("refs/heads/")) localBranches.push(item);
+            else if (fullRef.startsWith("refs/remotes/")) remoteBranches.push(item);
+          }
+        }
+        const selectedRef = rawRef && allowedRefs.has(rawRef) ? rawRef : "";
+        const logTarget = selectedRef ? allowedRefs.get(selectedRef) : "HEAD";
+        const logRes = await runGitReadOnly(rootDir, [
+          "-c",
+          "core.quotepath=false",
+          "log",
+          "-n",
+          "30",
+          "--no-color",
+          "--shortstat",
+          "--format=%x1e%H%x1f%h%x1f%an%x1f%at%x1f%D%x1f%s%x1f",
+          logTarget,
+          "--",
         ]);
+        const commits = [];
+        if (logRes.ok && logRes.stdout) {
+          const chunks = logRes.stdout.split("\x1e");
+          for (const chunk of chunks) {
+            const trimmed = chunk.trim();
+            if (!trimmed) continue;
+            const fields = chunk.split("\x1f");
+            const hash = (fields[0] || "").trim();
+            if (!hash || !/^[0-9a-f]{7,40}$/i.test(hash)) continue;
+            const tail = fields.slice(6).join("\x1f");
+            const filesMatch = tail.match(/(\d+)\s+files?\s+changed/i);
+            const insMatch = tail.match(/(\d+)\s+insertions?\(\+\)/i);
+            const delMatch = tail.match(/(\d+)\s+deletions?\(-\)/i);
+            const rawDecor = (fields[4] || "").trim();
+            const refs = rawDecor
+              ? rawDecor
+                  .split(",")
+                  .map((r) => r.trim())
+                  .filter(Boolean)
+                  .slice(0, 6)
+              : [];
+            commits.push({
+              hash,
+              shortHash: (fields[1] || hash.slice(0, 7)).trim(),
+              author: (fields[2] || "").trim(),
+              timestamp: Number((fields[3] || "0").trim()) || 0,
+              refs,
+              subject: (fields[5] || "").trim(),
+              filesChanged: filesMatch ? Number(filesMatch[1]) || 0 : 0,
+              insertions: insMatch ? Number(insMatch[1]) || 0 : 0,
+              deletions: delMatch ? Number(delMatch[1]) || 0 : 0,
+            });
+          }
+        }
         const allStatusLines = statusRes.stdout
           .split(/\r?\n/)
           .filter((l) => l.length >= 4);
+        let stagedCount = 0;
+        let unstagedCount = 0;
+        let untrackedCount = 0;
+        for (const line of allStatusLines) {
+          const x = line[0];
+          const y = line[1];
+          if (x === "?" && y === "?") {
+            untrackedCount += 1;
+          } else {
+            if (x && x !== " ") stagedCount += 1;
+            if (y && y !== " ") unstagedCount += 1;
+          }
+        }
         const files = allStatusLines
           .slice(0, 200)
           .map((line) => ({
@@ -7147,6 +7304,22 @@ export function createUiRouter({
             ok: true,
             isGit: true,
             cwd: rootDir,
+            branch,
+            headHash,
+            upstream,
+            ahead,
+            behind,
+            statusCounts: {
+              staged: stagedCount,
+              unstaged: unstagedCount,
+              untracked: untrackedCount,
+            },
+            selectedRef,
+            branches: {
+              local: localBranches.slice(0, 100),
+              remote: remoteBranches.slice(0, 100),
+            },
+            commits,
             files,
             totalFiles: allStatusLines.length,
             filesTruncated,
@@ -7158,6 +7331,116 @@ export function createUiRouter({
         );
       } catch (err) {
         sendJson(res, 403, { ok: false, error: err.message || "Failed to read git diff" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/workspace/commit") {
+      try {
+        const rawCwd = String(url.searchParams.get("cwd") || "").trim();
+        const rawHash = String(url.searchParams.get("hash") || "").trim();
+        if (!rawCwd || !/^[0-9a-f]{7,40}$/i.test(rawHash)) {
+          sendJson(res, 400, { ok: false, error: "Invalid cwd or commit hash" }, SECURITY_HEADERS);
+          return true;
+        }
+        const rootDir = await config.resolveAllowedPath(rawCwd, { mustExist: true, accessMode: "read" });
+        const [metaRes, numstatRes, nameStatusRes] = await Promise.all([
+          runGitReadOnly(rootDir, [
+            "-c",
+            "core.quotepath=false",
+            "show",
+            "--no-color",
+            "-s",
+            "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s%x1f%b",
+            rawHash,
+          ]),
+          runGitReadOnly(rootDir, [
+            "-c",
+            "core.quotepath=false",
+            "diff-tree",
+            "--no-commit-id",
+            "--root",
+            "--numstat",
+            "-r",
+            "-m",
+            "--first-parent",
+            rawHash,
+          ]),
+          runGitReadOnly(rootDir, [
+            "-c",
+            "core.quotepath=false",
+            "diff-tree",
+            "--no-commit-id",
+            "--root",
+            "--name-status",
+            "-r",
+            "-m",
+            "--first-parent",
+            rawHash,
+          ]),
+        ]);
+        if (!metaRes.ok || !metaRes.stdout.trim()) {
+          sendJson(res, 404, { ok: false, error: "Commit not found" }, SECURITY_HEADERS);
+          return true;
+        }
+        const mf = metaRes.stdout.split("\x1f");
+        const statByPath = new Map();
+        if (numstatRes.ok) {
+          for (const line of numstatRes.stdout.split(/\r?\n/)) {
+            if (!line) continue;
+            const cols = line.split("\t");
+            if (cols.length < 3) continue;
+            const filePath = cols.slice(2).join("\t").trim();
+            statByPath.set(filePath, {
+              insertions: cols[0] === "-" ? null : Number(cols[0]) || 0,
+              deletions: cols[1] === "-" ? null : Number(cols[1]) || 0,
+            });
+          }
+        }
+        const allFiles = [];
+        if (nameStatusRes.ok) {
+          for (const line of nameStatusRes.stdout.split(/\r?\n/)) {
+            if (!line) continue;
+            const cols = line.split("\t");
+            const status = (cols[0] || "M").trim().slice(0, 1);
+            const filePath = cols.length >= 3 ? cols[2].trim() : (cols[1] || "").trim();
+            if (!filePath) continue;
+            const oldPath = cols.length >= 3 ? cols[1].trim() : "";
+            const st = statByPath.get(filePath) || (oldPath ? statByPath.get(`${oldPath} => ${filePath}`) : null) || {};
+            allFiles.push({
+              status,
+              path: filePath,
+              oldPath: oldPath || undefined,
+              insertions: st.insertions ?? null,
+              deletions: st.deletions ?? null,
+            });
+          }
+        }
+        const files = allFiles.slice(0, 200);
+        const rawDecor = (mf[5] || "").trim();
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            commit: {
+              hash: (mf[0] || rawHash).trim(),
+              shortHash: (mf[1] || rawHash.slice(0, 7)).trim(),
+              author: (mf[2] || "").trim(),
+              email: (mf[3] || "").trim(),
+              timestamp: Number((mf[4] || "0").trim()) || 0,
+              refs: rawDecor ? rawDecor.split(",").map((r) => r.trim()).filter(Boolean).slice(0, 6) : [],
+              subject: (mf[6] || "").trim(),
+              body: (mf.slice(7).join("\x1f") || "").trim().slice(0, 4000),
+              files,
+              totalFiles: allFiles.length,
+              truncated: allFiles.length > files.length,
+            },
+          },
+          SECURITY_HEADERS
+        );
+      } catch (err) {
+        sendJson(res, 403, { ok: false, error: err.message || "Failed to read commit" }, SECURITY_HEADERS);
       }
       return true;
     }

@@ -461,3 +461,181 @@ test("renderMarkdown supports GitHub README HTML constructs (details, align, pic
   assert.ok(html.includes('<details class="md-details" open>'));
   assert.ok(html.includes('<summary class="md-summary">More Details</summary>'));
 });
+
+test("renderMarkdown renders YAML frontmatter as metadata card instead of Setext H2 heading", () => {
+  const skillMd = [
+    "---",
+    "name: agent-history-miner",
+    "description: 挖掘 Codex/Claude/Cursor/Pi 的 JSONL 对话历史，提炼高频工作流并做 Skill 沉淀决策。",
+    "tags:",
+    "  - workflow",
+    "  - skill",
+    "note: |-",
+    "  第一行",
+    "  第二行",
+    "---",
+    "",
+    "# Agent 对话历史工作流挖掘（总路由）",
+  ].join("\n");
+
+  const html = renderMarkdown(skillMd);
+  assert.ok(html.includes('class="md-frontmatter" data-frontmatter="yaml"'), html);
+  assert.ok(!/<h2\b[^>]*>[^<]*agent-history-miner/i.test(html), "frontmatter must not render as Setext H2");
+  assert.ok(html.includes('<dt class="md-fm-key">name</dt>'));
+  assert.ok(html.includes('<dd class="md-fm-val">agent-history-miner</dd>'));
+  assert.ok(html.includes('<span class="md-fm-tag">workflow</span>'));
+  assert.ok(html.includes("第一行<br />第二行"));
+  assert.ok(html.includes('<h1 id="md-h-'));
+
+  const nestedYaml = [
+    "---",
+    "name: demo",
+    "meta:",
+    "  nested: value",
+    "---",
+    "",
+    "Body",
+  ].join("\n");
+  const fallbackHtml = renderMarkdown(nestedYaml);
+  assert.ok(fallbackHtml.includes("md-frontmatter-fallback"));
+  assert.ok(fallbackHtml.includes('<pre class="md-frontmatter-raw">'));
+  assert.ok(!/<h2\b/i.test(fallbackHtml));
+
+  const xssYaml = [
+    "---",
+    'name: "<script>alert(1)</script>"',
+    "---",
+    "Safe",
+  ].join("\n");
+  const xssHtml = renderMarkdown(xssYaml);
+  assert.ok(!xssHtml.includes("<script>"));
+  assert.ok(xssHtml.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+
+  const plainRules = "---\n普通段落没有冒号\n---\n\n正文";
+  const plainHtml = renderMarkdown(plainRules);
+  assert.ok(!plainHtml.includes("md-frontmatter"));
+});
+
+test("renderMarkdown renders Mermaid flowcharts (including screenshot <br/>, diamond, quoted edge labels), sequence, state, and pie safely", () => {
+  const md = [
+    "```mermaid",
+    "flowchart TD",
+    '    A["1. 粘贴店铺 / 榜单链接"] --> B["2. 全量采集并留存 (如 980 条)"]',
+    '    B --> C["3. screen-source 一次硬筛<br/>父体去重 + 仅 FBA + 售价 + 重量 + 上架天数 + 自身月销 >= 30 + 双语排除词/IP"]',
+    '    C --> D["4. AI 语义复核<br/>补踢成人 / 儿童 / 敏感 / 大牌 IP 等"]',
+    '    D --> F["6. 费率与三渠道核价<br/>海运 / 卡航 / 空派 (DE 为 UPS)"]',
+    '    F --> G{"7. 海运净利率 >= 15% ?"}',
+    '    G -- "否 (10%~15% 待定 / <10% 淘汰)" --> H["8. 写入任务待审核 (人工可放行)"]',
+    '    G -- "是" --> I["9. 市场 5 竞品真实核验<br/>minSales=30 / maxPrice=12 / 三层递补"]',
+    '    I --> J["10. 人工确认入主选品池"]',
+    "```",
+    "",
+    "```mermaid",
+    "flowchart LR",
+    "    subgraph Core [核心流程]",
+    '        S1([开始]) --> S2{{"判断"}}',
+    '        S2 -->|重试| S1',
+    '        S2 ==> S3[(数据库)]',
+    "    end",
+    '    style S1 fill:#123456,stroke:url(javascript:alert(1))',
+    '    S4["<script>alert(1)</script>"] --> S3',
+    "```",
+    "",
+    "```mermaid",
+    "sequenceDiagram",
+    "    autonumber",
+    "    actor U as 用户",
+    "    participant S as 服务端",
+    "    U->>S: 提交任务",
+    "    alt 校验通过",
+    "        S-->>U: 返回结果",
+    "    else 校验失败",
+    "        S--xU: 报错提示",
+    "    end",
+    "    Note over U,S: 结束说明",
+    "```",
+    "",
+    "```mermaid",
+    "stateDiagram-v2",
+    "    [*] --> Idle",
+    "    Idle --> Running : start",
+    "    Running --> [*]",
+    "```",
+    "",
+    "```mermaid",
+    "pie showData",
+    "    title 渠道占比",
+    '    "海运" : 65',
+    '    "卡航" : 25',
+    '    "空派" : 10',
+    "```",
+    "",
+    "```mermaid",
+    "gantt",
+    "    title unsupported falls back",
+    "```",
+  ].join("\n");
+
+  const html = renderMarkdown(md, { copyCodeLabel: "复制代码", diagramViewLabel: "图形", sourceViewLabel: "源码" });
+  assert.equal((html.match(/class="md-code-card md-mermaid-card"/g) || []).length, 5, "all 5 supported mermaid blocks render");
+  assert.ok(html.includes('data-mermaid-type="flowchart"'));
+  assert.ok(html.includes('data-mermaid-type="sequence"'));
+  assert.ok(html.includes('data-mermaid-type="pie"'));
+  assert.ok(html.includes('data-action="toggle-mermaid-view"'));
+  assert.ok(html.includes("否 (10%~15% 待定 / &lt;10% 淘汰)"), "angle bracket inside quoted edge label must be escaped and preserved");
+  assert.ok(html.includes("md-mermaid-source"), "source view must remain toggleable");
+  const svgBlocks = [...html.matchAll(/<svg class="mmd-svg"[\s\S]*?<\/svg>/g)].map((m) => m[0]);
+  assert.equal(svgBlocks.length, 5, "should emit exactly 5 mermaid SVGs");
+  const allSvg = svgBlocks.join("\n");
+  assert.ok(allSvg.includes("核心流程"), "subgraph title should render");
+  assert.ok(allSvg.includes('fill="#123456"'), "safe fill style should apply");
+  assert.ok(!allSvg.includes("javascript:alert(1)"), "unsafe style url must be stripped from SVG");
+  assert.ok(!allSvg.includes("<script>alert(1)</script>"), "XSS node label must be escaped in SVG");
+  assert.ok(allSvg.includes("alt · 校验通过"), "sequence alt frame should render");
+  assert.ok(!allSvg.includes(">S-<"), "S--xU must not greedily create participant S-");
+  assert.ok(allSvg.includes("海运 (65, 65.0%)"), "pie showData legend should render");
+  assert.ok(allSvg.includes("mmd-arr-"), "marker definitions should render");
+  assert.ok(html.includes('class="md-code-card"'), "unsupported gantt block should fall back to code card");
+  const markerIds = [...allSvg.matchAll(/<marker id="(mmd-arr-[0-9a-f]+)"/g)].map((m) => m[1]);
+  assert.equal(markerIds.length, new Set(markerIds).size, "marker IDs must be unique per diagram");
+  assert.ok(!/font-size="(?:[0-9]|1[0-2])(?:\.\d+)?"/.test(allSvg), "SVG font-size must stay >= 13");
+});
+
+test("renderMarkdown supports LaTeX math (display, inline, currency-safe), ==highlight==, and scoped footnote jump links", () => {
+  const md = [
+    "价格区间 $29.99 与 $34.99，范围 $10-$20，转义 \\$50，代码 `$x_1 + x_2$` 均保持原样。",
+    "",
+    "行内公式 $O(n \\log n)$ 以及 \\(E = mc^2\\)，重点 ==核心结论==，比较式 a == b 保留原样。[^n1]",
+    "",
+    "$$",
+    "\\text{净利润} = \\frac{R - C}{R} \\times \\sqrt{x_1^2 + x_2^2}",
+    "$$",
+    "",
+    "\\[",
+    "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}",
+    "\\]",
+    "",
+    "[^n1]: 脚注说明内容。",
+  ].join("\n");
+
+  const html = renderMarkdown(md);
+  assert.ok(html.includes("$29.99"), html);
+  assert.ok(html.includes("$34.99"), html);
+  assert.ok(html.includes("$10-$20"), html);
+  assert.ok(html.includes("$50"), html);
+  assert.ok(html.includes('<code class="md-inline-code">$x_1 + x_2$</code>'));
+  assert.ok(!html.includes("<em>1 + x</em>"), "underscores inside math must not turn into <em>");
+  assert.ok(html.includes('<span class="md-math-inline"'), "inline math should render");
+  assert.ok(html.includes('<div class="md-math-block"'), "display math should render");
+  assert.ok(html.includes("<mfrac>"), "fraction should convert to MathML <mfrac>");
+  assert.ok(html.includes("<msqrt>"), "sqrt should convert to MathML <msqrt>");
+  assert.ok(html.includes("<munderover>"), "sum limits should convert to MathML <munderover>");
+  assert.ok(html.includes('<mark class="md-mark">核心结论</mark>'));
+  assert.ok(html.includes("a == b"));
+  assert.ok(html.includes('class="md-fn-link"'));
+  assert.ok(html.includes('class="md-fn-back"'));
+
+  const mathXss = renderMarkdown("$$\\text{<script>alert(1)</script>}$$");
+  assert.ok(!mathXss.includes("<script>alert(1)</script>"));
+  assert.ok(mathXss.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+});
