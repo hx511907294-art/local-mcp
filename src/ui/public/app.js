@@ -15560,6 +15560,10 @@ function rightPanelTabId(panel) {
 
 function normalizeFileTabPathKey(filePath) {
   let s = String(filePath || "").replace(/\\/g, "/");
+  const isUnc = s.startsWith("//");
+  s = s.replace(/\/{2,}/g, "/");
+  if (isUnc) s = `/${s}`;
+  s = s.replace(/\/\.(?=\/|$)/g, "");
   if (/^[a-zA-Z]:\//.test(s)) {
     s = s[0].toLowerCase() + s.slice(1);
   }
@@ -16318,6 +16322,8 @@ async function openWorkspaceFile(
   }
 
   const projKey = state.filesProjectKey || getActiveWorkspaceProjectContextKey();
+  const targetTabId = rightFileTabId(normalizedPath);
+  const hadTargetTabBeforeOpen = Array.isArray(state.rightTabs) && state.rightTabs.some((t) => t.id === targetTabId);
   let renderedFromCache = false;
   if (cachedData && workspaceKitMod) {
     state.fileLoadingTarget = null;
@@ -16455,6 +16461,9 @@ async function openWorkspaceFile(
       pushToast(resolveFriendlyFileError(res.data), true);
     }
     if ((openRightPanel || silentOnError) && !state.openFile && state.filesEntries.length === 0 && activeCwd) {
+      if (!hadTargetTabBeforeOpen && Array.isArray(state.rightTabs)) {
+        state.rightTabs = state.rightTabs.filter((t) => t.id !== targetTabId);
+      }
       void loadWorkspaceFiles(activeCwd, state.filesSub || "");
       return;
     }
