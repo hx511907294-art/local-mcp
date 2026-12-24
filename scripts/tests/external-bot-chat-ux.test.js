@@ -457,6 +457,10 @@ test("external bot live waiting, timeout, and queued copy has 9-locale parity wi
     "externalBotReasonFailed",
     "externalBotRetryBtn",
     "externalBotRestoreBtn",
+    "externalBotCancelWaitBtn",
+    "externalBotCancelledBadge",
+    "externalBotReasonCancelled",
+    "externalBotCancelledToast",
   ];
   for (const loc of EXPECTED_LOCALES) {
     const rooms = UI_LOCALES[loc]?.workbench?.rooms;
@@ -647,15 +651,23 @@ test("external bot waiting bar shows calm short wait (<20s) and reassuring long 
   const shortMarkup = renderTimelineRunningBarMarkup(detail, { UI_COPY: zhCopy, now: baseCreated + 8_000 });
   assert.match(shortMarkup, /is-external-wait/);
   assert.doesNotMatch(shortMarkup, /is-long-wait/);
+  assert.doesNotMatch(shortMarkup, /cancel-external-bot-wait/);
 
   const longInfo = resolveRunningPhaseInfo(detail, { UI_COPY: zhCopy, now: baseCreated + EXTERNAL_BOT_LONG_WAIT_MS + 130_000 });
   assert.equal(longInfo?.phase, "external_waiting_long");
   assert.match(longInfo?.label || "", /2m 30s/);
   assert.match(longInfo?.label || "", /自动显示/);
+  assert.equal(longInfo?.canCancelWait, true);
+  assert.equal(longInfo?.botId, "ext-1");
+  assert.equal(longInfo?.deliveryId, "d1");
   const longMarkup = renderTimelineRunningBarMarkup(detail, { UI_COPY: zhCopy, now: baseCreated + EXTERNAL_BOT_LONG_WAIT_MS + 130_000 });
   assert.match(longMarkup, /is-external-wait is-long-wait/);
+  assert.match(longMarkup, /data-action="cancel-external-bot-wait"/);
+  assert.match(longMarkup, /data-bot-id="ext-1"/);
+  assert.match(longMarkup, /data-delivery-id="d1"/);
+  assert.match(longMarkup, /取消等待/);
 
-  // queued_not_woken long wait uses dedicated reassuring queued message
+  // queued_not_woken long wait uses dedicated reassuring queued message and still exposes cancel button
   const queuedDetail = {
     ...detail,
     timeline: [
@@ -666,6 +678,8 @@ test("external bot waiting bar shows calm short wait (<20s) and reassuring long 
   assert.equal(queuedLongInfo?.phase, "external_waiting_long");
   assert.match(queuedLongInfo?.label || "", /45s/);
   assert.match(queuedLongInfo?.label || "", /重试唤醒/);
+  assert.equal(queuedLongInfo?.canCancelWait, true);
+  assert.equal(queuedLongInfo?.deliveryId, "d2");
 });
 
 test("external bot adaptive polling never stops at 40s, backs off smoothly, and stops once terminal", async () => {
@@ -740,12 +754,13 @@ test("external bot adaptive polling never stops at 40s, backs off smoothly, and 
   assert.equal(scheduled.length, 2);
   assert.equal(botListRefreshes, 1);
 
-  // Timeline mapping & failure reason mapping for timed_out and wake_exhausted
+  // Timeline mapping & failure reason mapping for timed_out, cancelled, and wake_exhausted
   const zhRooms = getUiCopy("zh").workbench.rooms;
   const tl = api.externalBotTimelineFromMessages(
     [
       { deliveryId: "t1", status: "timed_out", failureReason: "claim_timeout", content: "q1", createdAt: 1000 },
       { deliveryId: "f1", status: "failed", failureReason: "wake_exhausted", content: "q2", createdAt: 2000 },
+      { deliveryId: "c1", status: "cancelled", failureReason: "owner_cancelled", content: "q3", createdAt: 3000 },
     ],
     "AtaGrok"
   );
@@ -753,14 +768,22 @@ test("external bot adaptive polling never stops at 40s, backs off smoothly, and 
   assert.equal(tl[0].failureReason, "claim_timeout");
   assert.equal(tl[1]._deliveryNotice, "delivery_failed");
   assert.equal(tl[1].failureReason, "wake_exhausted");
+  assert.equal(tl[2]._deliveryNotice, "cancelled");
+  assert.equal(tl[2].failureReason, "owner_cancelled");
+  assert.equal(api.hasPendingExternalBotDeliveries(tl), false);
   assert.match(api.resolveExternalBotFailureReasonText(tl[0], zhRooms), /长时间未返回结果/);
   assert.match(api.resolveExternalBotFailureReasonText(tl[1], zhRooms), /多次尝试唤醒/);
+  assert.match(api.resolveExternalBotFailureReasonText(tl[2], zhRooms), /取消等待/);
 
-  // Source guards for SSE live push, cockpit/focus/visibility/reconnect sync, and retry/restore buttons
+  // Source guards for SSE live push, cockpit/focus/visibility/reconnect sync, cancel wait, and retry/restore buttons
   assert.match(appCode, /msg\.type === "external_bot_inbox_updated"/);
+  assert.match(appCode, /"cancelled"\]\.includes\(String\(msg\.status \|\| ""\)\)/);
   assert.match(appCode, /const activeExtBotId = getActiveExternalBotId\(\);/);
   assert.match(appCode, /data-action="retry-external-bot-msg"/);
   assert.match(appCode, /data-action="restore-external-bot-draft"/);
   assert.match(appCode, /if \(action === "retry-external-bot-msg"/);
   assert.match(appCode, /if \(action === "restore-external-bot-draft"/);
+  assert.match(appCode, /if \(action === "cancel-external-bot-wait"/);
+  assert.match(appCode, /\/external\/deliveries\/\$\{encodeURIComponent\(deliveryId\)\}\/cancel/);
+  assert.match(appCode, /timeline-running-cancel-btn/);
 });

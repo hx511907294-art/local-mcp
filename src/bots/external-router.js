@@ -108,7 +108,8 @@ export function createExternalBotHttpHandler({ adapter, readJsonBody, sendJson, 
     const grants = pathname === "/api/ui/bots/external/agent-grants";
     const policy = pathname === "/api/ui/bots/external/rate-policy";
     const match = pathname.match(/^\/api\/ui\/bots\/([a-zA-Z0-9_-]{1,100})\/external(?:\/(revoke|reset|challenge|permissions))?$/);
-    if (!enrollment && !capabilities && !grants && !policy && !match) return false;
+    const cancelDelivery = pathname.match(/^\/api\/ui\/bots\/([a-zA-Z0-9_-]{1,100})\/external\/deliveries\/([a-zA-Z0-9_-]{1,128})\/cancel$/);
+    if (!enrollment && !capabilities && !grants && !policy && !match && !cancelDelivery) return false;
     res.setHeader("cache-control", "no-store");
     if (!isOwner) { sendJson(res, 403, { ok: false, error: "Owner authorization required" }); return true; }
     if (!adapter.isAuthorityReady()) { sendJson(res, 503, { ok: false, code: "EXTERNAL_BOT_AUTHORITY_UNAVAILABLE", error: "External bot private authority is unavailable" }); return true; }
@@ -129,6 +130,30 @@ export function createExternalBotHttpHandler({ adapter, readJsonBody, sendJson, 
         sendJson(res, 200, adapter.getRatePolicy());
       } else if (policy && req.method === "PUT") {
         sendJson(res, 200, adapter.setRatePolicy(await readJsonBody(req, 8192)));
+      } else if (cancelDelivery && req.method === "POST") {
+        let body = {};
+        try { body = (await readJsonBody(req, 8192)) || {}; }
+        catch (err) {
+          if (err && /empty|unexpected end/i.test(String(err.message || ""))) body = {};
+          else throw err;
+        }
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Invalid cancel request");
+        if (body.botId !== undefined && String(body.botId || "").trim() !== cancelDelivery[1]) {
+          sendJson(res, 403, { ok: false, error: "Bot mismatch" });
+          return true;
+        }
+        const options = {};
+        if (body.minAgeMs !== undefined) options.minAgeMs = body.minAgeMs;
+        if (body.includePending !== undefined) options.includePending = Boolean(body.includePending);
+        if (body.includeRunning !== undefined) options.includeRunning = Boolean(body.includeRunning);
+        if (Array.isArray(body.deliveryIds)) options.deliveryIds = body.deliveryIds;
+        if (typeof body.reason === "string" && body.reason.trim()) options.reason = body.reason.trim();
+        const outcome = await adapter.cancelInboxDelivery(cancelDelivery[1], cancelDelivery[2], options);
+        if (outcome?.notFound) {
+          sendJson(res, 404, { ok: false, error: outcome.error || "Delivery not found" });
+        } else {
+          sendJson(res, 200, outcome);
+        }
       } else if (match && !match[2] && req.method === "GET") {
         sendJson(res, 200, await adapter.status(match[1]));
       } else if (match && match[2] === "permissions" && req.method === "PUT") {

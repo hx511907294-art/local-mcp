@@ -4153,6 +4153,12 @@ function resolveExternalBotFailureReasonText(item, copy = roomCopy()) {
       "The external Bot did not reply in time, so this request timed out"
     );
   }
+  if (reason === "owner_cancelled" || item?._deliveryNotice === "cancelled") {
+    return (
+      copy.externalBotReasonCancelled ||
+      "Waiting for this reply was cancelled. You can resend it or move it back to the input"
+    );
+  }
   return (
     copy.externalBotReasonFailed ||
     "The external Bot failed to process this message. You can resend it or move it back to the input"
@@ -4424,6 +4430,7 @@ function externalBotTimelineFromMessages(messages, botName, bot = null) {
       continue;
     }
     const isTimedOut = item.status === "timed_out";
+    const isCancelled = item.status === "cancelled";
     const isDeliveryFailed = item.status === "failed";
     const isQueued = item.status === "queued" || item.status === "waking";
     const isSignalPoll =
@@ -4438,6 +4445,8 @@ function externalBotTimelineFromMessages(messages, botName, bot = null) {
     );
     const deliveryNotice = isTimedOut
       ? "timed_out"
+      : isCancelled
+      ? "cancelled"
       : isDeliveryFailed
       ? "delivery_failed"
       : isWaitingSignalPoll
@@ -19655,7 +19664,7 @@ async function handleLiveServerMessage(msg) {
     if (activeExtBotId && (!msg.botId || msg.botId === activeExtBotId)) {
       scheduleExternalBotChatRefresh(activeExtBotId, { reason: "live_event", delayMs: 120 });
     }
-    if (["done", "failed", "timed_out"].includes(String(msg.status || ""))) {
+    if (["done", "failed", "timed_out", "cancelled"].includes(String(msg.status || ""))) {
       void refreshBotList();
     }
     return;
@@ -22677,6 +22686,7 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     const isWaitingSignalPoll = !isOptFailed && deliveryNotice === "waiting_signal_poll";
     const isQueuedNotWoken = !isOptFailed && deliveryNotice === "queued_not_woken";
     const isExtTimedOut = !isOptFailed && deliveryNotice === "timed_out";
+    const isExtCancelled = !isOptFailed && deliveryNotice === "cancelled";
     const isExtFailed = !isOptFailed && deliveryNotice === "delivery_failed";
     const extBotId = isBotDraftSessionId(detailId) ? botIdFromDraftSessionId(detailId) : String(state.activeDetail?.botId || "");
     const optId = String(item._optimisticId || "");
@@ -22690,6 +22700,8 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       ? `<span class="turn-optimistic-badge is-failed">${esc(wbCopy().sendFailedStatus || UI_COPY.session.sendFailed || "Failed")}</span>`
       : isExtTimedOut
       ? `<span class="turn-optimistic-badge is-failed">${esc(roomCopy().externalBotTimedOutBadge || "Timed out")}</span>`
+      : isExtCancelled
+      ? `<span class="turn-optimistic-badge is-queued-calm">${esc(roomCopy().externalBotCancelledBadge || "Cancelled")}</span>`
       : isExtFailed
       ? `<span class="turn-optimistic-badge is-failed">${esc(roomCopy().externalBotFailedBadge || "Delivery failed")}</span>`
       : isWaitingSignalPoll
@@ -22719,9 +22731,9 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
           </div>
         </div>
       `
-      : isExtTimedOut || isExtFailed
+      : isExtTimedOut || isExtFailed || isExtCancelled
       ? `
-        <div class="turn-failed-card is-external-delivery${isExtTimedOut ? " is-external-timed-out" : ""}" role="alert" data-delivery-id="${esc(item.deliveryId || "")}">
+        <div class="turn-failed-card is-external-delivery${isExtTimedOut ? " is-external-timed-out" : ""}${isExtCancelled ? " is-external-cancelled" : ""}" role="alert" data-delivery-id="${esc(item.deliveryId || "")}">
           <div class="turn-failed-reason">${esc(resolveExternalBotFailureReasonText(item, roomCopy()))}</div>
           <div class="turn-failed-actions">
             <button type="button" class="btn btn-compact btn-gold" data-action="retry-external-bot-msg" data-bot-id="${esc(extBotId)}" data-delivery-id="${esc(item.deliveryId || "")}" data-restore-prompt="${esc(displayText)}">${ICONS.refresh}<span>${esc(roomCopy().externalBotRetryBtn || wbCopy().retrySendBtn || "Resend")}</span></button>
@@ -29614,17 +29626,30 @@ function syncTimelineRunningBar(inner, detail) {
   const toolDisplay = info.toolDisplayName || info.toolName;
   const isExternalWait = info.phase === "external_waiting" || info.phase === "external_waiting_long";
   const isLongWait = info.phase === "external_waiting_long";
+  const wantCancel = Boolean(isLongWait && info.canCancelWait && info.botId && info.deliveryId);
+  const cancelLabel = String(info.cancelLabel || "Cancel wait");
+  const curCancelBtn = curBar.querySelector(".timeline-running-cancel-btn");
+  const curDeliveryId = curBar.dataset.deliveryId || "";
+  const nextDeliveryId = String(info.deliveryId || "");
   if (
     curBar.dataset.phase !== info.phase ||
     (curBar.dataset.tool || "") !== info.toolName ||
     (curBar.dataset.toolDisplay || "") !== toolDisplay ||
+    curDeliveryId !== nextDeliveryId ||
     curBar.classList.contains("is-external-wait") !== isExternalWait ||
     curBar.classList.contains("is-long-wait") !== isLongWait ||
-    curBar.querySelector(".timeline-running-label")?.textContent !== info.label
+    curBar.querySelector(".timeline-running-label")?.textContent !== info.label ||
+    Boolean(curCancelBtn) !== wantCancel ||
+    (wantCancel &&
+      (curCancelBtn.dataset.botId !== info.botId ||
+        curCancelBtn.dataset.deliveryId !== info.deliveryId ||
+        curCancelBtn.textContent !== cancelLabel))
   ) {
     curBar.dataset.phase = info.phase;
     curBar.dataset.tool = info.toolName;
     curBar.dataset.toolDisplay = toolDisplay;
+    if (nextDeliveryId) curBar.dataset.deliveryId = nextDeliveryId;
+    else delete curBar.dataset.deliveryId;
     curBar.classList.toggle("is-external-wait", isExternalWait);
     curBar.classList.toggle("is-long-wait", isLongWait);
     const labelEl = curBar.querySelector(".timeline-running-label");
@@ -29645,6 +29670,23 @@ function syncTimelineRunningBar(inner, detail) {
       }
     } else if (toolEl) {
       toolEl.remove();
+    }
+    if (wantCancel) {
+      const btn = curCancelBtn || document.createElement("button");
+      if (!curCancelBtn) {
+        btn.type = "button";
+        btn.className = "btn btn-compact btn-ghost timeline-running-cancel-btn";
+        btn.dataset.action = "cancel-external-bot-wait";
+        curBar.appendChild(btn);
+      }
+      if (btn.dataset.deliveryId !== info.deliveryId || btn.dataset.botId !== info.botId) {
+        btn.disabled = false;
+      }
+      btn.dataset.botId = info.botId;
+      btn.dataset.deliveryId = info.deliveryId;
+      btn.textContent = cancelLabel;
+    } else if (curCancelBtn) {
+      curCancelBtn.remove();
     }
     return true;
   }
@@ -39763,6 +39805,36 @@ document.addEventListener("click", async (e) => {
       tl.__lastUserInteractMs = 0;
     }
     scrollTimelineToBottom({ persist: true, smooth: true });
+    return;
+  }
+
+  if (action === "cancel-external-bot-wait" && state.activeDetail) {
+    const botId = String(actionEl.dataset.botId || getActiveExternalBotId() || "").trim();
+    const deliveryId = String(actionEl.dataset.deliveryId || "stale").trim();
+    if (!botId || !deliveryId || actionEl.disabled) return;
+    actionEl.disabled = true;
+    try {
+      const res = await apiFetch(
+        `/api/ui/bots/${encodeURIComponent(botId)}/external/deliveries/${encodeURIComponent(deliveryId)}/cancel`,
+        {
+          method: "POST",
+          timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS,
+          retries: 0,
+          body: JSON.stringify({}),
+        }
+      );
+      if (!res.ok) {
+        actionEl.disabled = false;
+        pushToast(res.data?.error || roomCopy().externalBotError || "Operation failed", true);
+        return;
+      }
+      pushToast(roomCopy().externalBotCancelledToast || "Stopped waiting for reply", false);
+      await refreshExternalBotChatTimeline(botId, { reason: "cancel_wait" });
+      if (typeof refreshBotList === "function") void refreshBotList();
+    } catch (err) {
+      actionEl.disabled = false;
+      pushToast(err?.message || roomCopy().externalBotError || "Operation failed", true);
+    }
     return;
   }
 

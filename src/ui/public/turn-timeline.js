@@ -1125,12 +1125,22 @@ export function resolveRunningPhaseInfo(detail, { UI_COPY, localizeToolMeta, now
           "Message is queued while retrying wake ({elapsed} elapsed). The reply will appear automatically"
         : roomsCopy.externalBotWaitingLong ||
           "External Bot is still working ({elapsed} elapsed). The reply will appear automatically, no refresh needed";
+      const rawBotId = String(
+        detail.botId ||
+          (String(detail.id || "").startsWith("__bot_draft__:") ? String(detail.id).slice("__bot_draft__:".length) : "")
+      ).trim();
+      const rawDeliveryId = String(pendingUserItem?.deliveryId || (!pendingUserItem?._optimistic ? "stale" : "")).trim();
+      const canCancelWait = Boolean(rawBotId && rawDeliveryId);
       return {
         phase: "external_waiting_long",
         label: String(tpl).replace("{elapsed}", elapsed),
         toolName: "",
         toolDisplayName: "",
         toolDescription: "",
+        ...(rawBotId ? { botId: rawBotId } : {}),
+        ...(rawDeliveryId ? { deliveryId: rawDeliveryId } : {}),
+        canCancelWait,
+        cancelLabel: String(roomsCopy.externalBotCancelWaitBtn || "Cancel wait"),
       };
     }
     return {
@@ -1536,5 +1546,10 @@ export function renderTimelineRunningBarMarkup(detail, { UI_COPY, localizeToolMe
   const isExternalWait = info.phase === "external_waiting" || info.phase === "external_waiting_long";
   const isLongWait = info.phase === "external_waiting_long";
   const extraClass = isExternalWait ? ` is-external-wait${isLongWait ? " is-long-wait" : ""}` : "";
-  return `<div class="timeline-running-bar${extraClass}" role="status" aria-live="polite" data-phase="${esc(info.phase)}" data-tool="${esc(info.toolName)}" data-tool-display="${esc(toolDisplay)}"><span class="timeline-running-dot" aria-hidden="true"></span><span class="timeline-running-label">${esc(info.label)}</span>${toolHtml}</div>`;
+  const cancelHtml =
+    isLongWait && info.canCancelWait && info.botId && info.deliveryId
+      ? `<button type="button" class="btn btn-compact btn-ghost timeline-running-cancel-btn" data-action="cancel-external-bot-wait" data-bot-id="${esc(info.botId)}" data-delivery-id="${esc(info.deliveryId)}">${esc(info.cancelLabel || "Cancel wait")}</button>`
+      : "";
+  const deliveryAttr = info.deliveryId ? ` data-delivery-id="${esc(info.deliveryId)}"` : "";
+  return `<div class="timeline-running-bar${extraClass}" role="status" aria-live="polite" data-phase="${esc(info.phase)}" data-tool="${esc(info.toolName)}" data-tool-display="${esc(toolDisplay)}"${deliveryAttr}><span class="timeline-running-dot" aria-hidden="true"></span><span class="timeline-running-label">${esc(info.label)}</span>${toolHtml}${cancelHtml}</div>`;
 }

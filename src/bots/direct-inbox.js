@@ -33,6 +33,7 @@ export function mapInboxStatusToTaskStatus(status) {
   if (status === "done") return "completed";
   if (status === "failed") return "failed";
   if (status === "timed_out") return "timed_out";
+  if (status === "cancelled") return "cancelled";
   if (["queued", "waking", "claimed", "running"].includes(status)) return "running";
   return status || "unknown";
 }
@@ -141,7 +142,7 @@ export function formatDirectDispatchResult({ botId, deliveryId, snapshot, wake =
   const status = snapshot?.status || wake?.status || "queued";
   const taskStatus = mapInboxStatusToTaskStatus(status);
   const reply = snapshot?.reply || "";
-  const isTerminalFailure = status === "failed" || status === "timed_out";
+  const isTerminalFailure = status === "failed" || status === "timed_out" || status === "cancelled";
   const persisted = Boolean(snapshot) && !isTerminalFailure;
   const failureReason = snapshot?.failureReason || wake?.failureReason || "";
   const fromBotId = String(snapshot?.fromBotId || meta?.fromBotId || "").trim();
@@ -183,7 +184,7 @@ export async function waitForDirectReply(adapter, botId, deliveryId, waitSeconds
   let snapshot = adapter.inboxStatus(botId, deliveryId);
   if (waitMs <= 0) return snapshot;
   const deadline = Date.now() + waitMs;
-  while (Date.now() < deadline && snapshot && !["done", "failed", "timed_out"].includes(snapshot.status)) {
+  while (Date.now() < deadline && snapshot && !["done", "failed", "timed_out", "cancelled"].includes(snapshot.status)) {
     await sleep(250);
     snapshot = adapter.inboxStatus(botId, deliveryId);
   }

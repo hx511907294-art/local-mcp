@@ -296,6 +296,112 @@ test("GET /bot/check enforces Bearer auth, leaks no bodies, isolates two bots, a
   }
 });
 
+test("owner cancel endpoint clears stuck running delivery, blocks external-bot & cross-bot auth, preserves /bot/check 5 fields, and handles late bot_reply", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "localmcp-bot-cancel-"));
+  const db = new DatabaseSync(":memory:");
+  let nowMs = 3_000_000;
+  const privateStore = { db, verify() {}, seal: (v) => `sealed:${Buffer.from(v).toString("base64")}`, unseal: (v) => Buffer.from(v.slice(7), "base64").toString() };
+  const authority = createExternalBotAuthority(privateStore, { now: () => nowMs, unclaimedTtlMs: 60 * 60_000, claimTimeoutMs: 60 * 60_000, executionTtlMs: 60 * 60_000 });
+  let router;
+  let api;
+  let registry;
+  try {
+    const config = createRuntimeConfig({ cwd: root, env: { HOME: root, USERPROFILE: root, LOCALMCP_RUNTIME_DIR: root, SECRET_KEY: "cancel-master-secret", ALLOW_AGENTS: "1", LOCALMCP_INSTANCE_ID: "bot-cancel-test", LOCAL_MCP_DATA_DIR: path.join(root, "bots-data"), SENSITIVE_PATH_GUARD: "0" } });
+    config.state.publicMcpUrl = "https://localmcp.example/mcp";
+    const auth = createAuthService({ config });
+    const audit = createAuditLogger({ auditDir: config.state.auditDir });
+    router = createUiRouter({ config, auth, audit, agentHub: {}, homeDir: root, dbPath: ":memory:", botDataDir: path.join(root, "bots-data"), enableRoomScheduleTimer: false, getExternalAuthority: async () => authority });
+    registry = createToolRegistry({ config, auth, audit, ensureRoomService: async () => router.roomService, getExternalAuthority: async () => authority, getExternalBotAdapter: () => router.getExternalBotAdapter() });
+    api = http.createServer((req, res) => { void (async () => {
+      const url = new URL(req.url, "http://localhost");
+      if (url.pathname === "/mcp") {
+        const authentication = await authenticateExternalBotBearer(auth.extractBearerToken(req), async () => authority);
+        if (!authentication.authContext) { res.writeHead(401).end(); return; }
+        const body = await readRpcBody(req);
+        if (await handleClassicStatelessRpc(req, res, body, registry, authentication.authContext, config.state, auth)) return;
+        res.writeHead(400).end();
+        return;
+      }
+      await router.handle(req, res, url);
+    })().catch(() => res.writeHead(500).end()); });
+    await listenIsolated(api);
+    const base = `http://127.0.0.1:${api.address().port}`;
+    const owner = { "x-secret-key": "cancel-master-secret", "content-type": "application/json" };
+
+    const enrollBot = async (requestId, name) => {
+      const created = await (await fetch(`${base}/api/ui/bots/external/enrollments`, { method: "POST", headers: owner, body: JSON.stringify({ requestId, name, transports: [{ type: "signal_poll" }] }) })).json();
+      const registration = JSON.parse(created.guide.split("\n").find((line) => line.startsWith("{")));
+      const paired = await (await fetch(`${base}/api/external-bots/enroll`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(registration) })).json();
+      return { botId: created.bot.botId, token: paired.callbackToken };
+    };
+    const botA = await enrollBot("cancel-a", "Muse");
+    const botB = await enrollBot("cancel-b", "Other");
+    const callMcp = async (token, name, args) => {
+      const response = await fetch(`${base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+      return response.status === 200 ? (await response.json()).result : { httpStatus: response.status };
+    };
+
+    // Reproduce live bug: earlier delivery stuck in running, later delivery completes done
+    await fetch(`${base}/api/ui/bots/${botA.botId}/messages`, { method: "POST", headers: owner, body: JSON.stringify({ content: "stuck question", deliveryId: "mcp_stuck_1" }) });
+    await callMcp(botA.token, "bot_inbox_claim", { deliveryId: "mcp_stuck_1" });
+    await callMcp(botA.token, "bot_heartbeat", { deliveryId: "mcp_stuck_1" });
+
+    nowMs += 60_000;
+    await fetch(`${base}/api/ui/bots/${botA.botId}/messages`, { method: "POST", headers: owner, body: JSON.stringify({ content: "later ok", deliveryId: "mcp_done_2" }) });
+    await callMcp(botA.token, "bot_inbox_claim", { deliveryId: "mcp_done_2" });
+    const doneReply = await callMcp(botA.token, "bot_reply", { deliveryId: "mcp_done_2", content: "all good", status: "done" });
+    assert.equal(doneReply.structuredContent.status, "done");
+
+    await fetch(`${base}/api/ui/bots/${botB.botId}/messages`, { method: "POST", headers: owner, body: JSON.stringify({ content: "bot b pending", deliveryId: "b_pend_1" }) });
+
+    // Security checks: unauthenticated, external-bot token, wrong botId in body, cross-bot deliveryId
+    assert.equal((await fetch(`${base}/api/ui/bots/${botA.botId}/external/deliveries/mcp_stuck_1/cancel`, { method: "POST" })).status, 401);
+    assert.equal((await fetch(`${base}/api/ui/bots/${botA.botId}/external/deliveries/mcp_stuck_1/cancel`, { method: "POST", headers: { authorization: `Bearer ${botA.token}` } })).status, 401);
+    assert.equal((await fetch(`${base}/api/ui/bots/${botA.botId}/external/deliveries/mcp_stuck_1/cancel`, { method: "POST", headers: owner, body: JSON.stringify({ botId: botB.botId }) })).status, 403);
+    assert.equal((await fetch(`${base}/api/ui/bots/${botA.botId}/external/deliveries/b_pend_1/cancel`, { method: "POST", headers: owner })).status, 404);
+
+    // Owner cancels stuck delivery cleanly without touching done delivery or Bot B
+    const cancelRes = await fetch(`${base}/api/ui/bots/${botA.botId}/external/deliveries/mcp_stuck_1/cancel`, { method: "POST", headers: owner });
+    assert.equal(cancelRes.status, 200);
+    const cancelJson = await cancelRes.json();
+    assert.equal(cancelJson.ok, true);
+    assert.equal(cancelJson.status, "cancelled");
+    assert.deepEqual(cancelJson.cancelled, ["mcp_stuck_1"]);
+
+    const msgs = (await (await fetch(`${base}/api/ui/bots/${botA.botId}/messages`, { headers: owner })).json()).messages;
+    assert.equal(msgs.find((m) => m.deliveryId === "mcp_stuck_1")?.status, "cancelled");
+    assert.equal(msgs.find((m) => m.deliveryId === "mcp_done_2")?.status, "done");
+    assert.equal(db.prepare("SELECT state FROM ext_bot_inbox WHERE bot_id=? AND delivery_id='b_pend_1'").get(botB.botId).state, "waking");
+
+    // Late bot_reply to cancelled delivery returns clean non-crashing response and never reopens running
+    const lateReply = await callMcp(botA.token, "bot_reply", { deliveryId: "mcp_stuck_1", content: "too late", status: "done" });
+    assert.equal(lateReply.isError, undefined);
+    assert.equal(lateReply.structuredContent.ok, false);
+    assert.equal(lateReply.structuredContent.accepted, false);
+    assert.equal(lateReply.structuredContent.status, "cancelled");
+    assert.equal(lateReply.structuredContent.code, "INBOX_DELIVERY_CANCELLED");
+    assert.equal(db.prepare("SELECT state FROM ext_bot_inbox WHERE bot_id=? AND delivery_id='mcp_stuck_1'").get(botA.botId).state, "cancelled");
+
+    // Owner cancels stale waiting delivery for Bot B
+    const cancelStaleRes = await fetch(`${base}/api/ui/bots/${botB.botId}/external/deliveries/stale/cancel`, { method: "POST", headers: owner, body: JSON.stringify({}) });
+    assert.equal(cancelStaleRes.status, 200);
+    const cancelStaleJson = await cancelStaleRes.json();
+    assert.deepEqual(cancelStaleJson.cancelled, ["b_pend_1"]);
+
+    // GET /bot/check preserves exact 5-field contract after cancellations
+    const checkJson = await (await fetch(`${base}/bot/check`, { headers: { authorization: `Bearer ${botB.token}` } })).json();
+    assert.deepEqual(Object.keys(checkJson).sort(), ["count", "cursor", "hasNew", "nextPollMs", "ok"]);
+    assert.equal(checkJson.ok, true);
+    assert.equal(checkJson.hasNew, false);
+    assert.equal(checkJson.count, 0);
+  } finally {
+    if (api) await new Promise((resolve) => api.close(resolve));
+    router?.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("bot routes validate owner, inject context, forward settings, and deduplicate", async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "localmcp-bot-api-"));
   let store;
