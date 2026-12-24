@@ -1,4 +1,12 @@
-import { externalBotAvatarUrl, externalBotCapabilities, externalBotCreateOutcome, externalBotCreatePayload, renderExternalBotCreate } from "/assets/external-bot-create.js";
+import {
+  externalBotAvatarUrl,
+  externalBotCapabilities,
+  externalBotCreateOutcome,
+  externalBotCreatePayload,
+  renderExternalBotCreate,
+  renderExternalBotSourcePickerMarkup,
+} from "/assets/external-bot-create.js";
+import { renderCallerIconMarkup } from "/assets/caller-source.js";
 import {
   getGalleryAvatarById,
   getPresetTemplateSpecs,
@@ -8,6 +16,7 @@ import {
   resolveAvatarStateFromRuntime,
   resolveBotAvatarConfig,
   resolveBotStateLabel,
+  resolveExternalPlatformBadge,
   safeAvatarImageUrl,
   seedBotAvatar,
   syncBotAvatarHosts,
@@ -21874,9 +21883,11 @@ function renderBotSidebarRowMarkup(bot, { inProjectGroup = false } = {}) {
     state: botState,
     size: 24,
     showStateDot: true,
+    source: isExternal ? bot.source || "" : "",
     copy: c,
   });
-  const engineText = isExternal ? (c.externalBotExternal || "External Bot") : (bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot");
+  const extSourceLabel = isExternal ? String(bot.source || "").trim() : "";
+  const engineText = isExternal ? (extSourceLabel || c.externalBotExternal || "External Bot") : (bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot");
   const cwdShort = !inProjectGroup && bot.defaultCwd ? shortPath(bot.defaultCwd) : "";
   const timeTs = Number(bot.lastActiveAt || bot.runtime?.lastInteraction || bot.updatedAt || bot.createdAt || 0);
   const timeText = timeTs > 0 ? formatCompactSidebarTime(new Date(timeTs).toISOString()) : "";
@@ -21907,7 +21918,7 @@ function renderBotSidebarRowMarkup(bot, { inProjectGroup = false } = {}) {
           </div>
           <div class="session-meta-row">
             <span class="session-engine-wrap">
-              <span class="session-engine">${!isExternal && bot.defaultEngine ? renderEngineIconMarkup(bot.defaultEngine, { size: 14 }) : ""}<span class="session-engine-label">${esc(engineText)}</span></span>
+              <span class="session-engine"${extSourceLabel ? ` title="${esc(extSourceLabel)}"` : ""}>${!isExternal && bot.defaultEngine ? renderEngineIconMarkup(bot.defaultEngine, { size: 14 }) : ""}<span class="session-engine-label">${esc(engineText)}</span></span>
             </span>
             <span class="session-preview-sep" aria-hidden="true">·</span>
             <div class="session-preview">${esc(stateLabel)}</div>
@@ -22574,11 +22585,36 @@ function buildActiveAsyncIdSets(detail) {
   return { activeBgTaskIds, activeSubagentIds };
 }
 
+function renderCollabPlatformBadge(source) {
+  const badge = resolveExternalPlatformBadge(source);
+  if (!badge) return "";
+  return `<span class="oba-platform-badge is-collab" data-platform-badge="${esc(badge.key)}" title="${esc(badge.title)}" aria-label="${esc(badge.label)}">${renderCallerIconMarkup(badge.info, { size: 10, className: "oba-platform-badge-svg" })}</span>`;
+}
+
+function resolveBotSourceById(botId) {
+  const id = String(botId || "").trim();
+  if (!id) return "";
+  const hit = (state.botList || []).find((b) => b?.botId === id);
+  return String(hit?.source || "").trim();
+}
+
 function renderProcessGroupMarkup(detailId, group, idx) {
   const { activeBgTaskIds, activeSubagentIds } = buildActiveAsyncIdSets(
     state.activeDetail?.id === detailId ? state.activeDetail : null
   );
-  return renderProcessGroupTurnMarkup(detailId, group, idx, {
+  const enrichedGroup = Array.isArray(group?.steps) && group.steps.some((st) => st?.collab && ((st.collab.fromBotId && !st.collab.fromSource) || (st.collab.peerBotId && !st.collab.peerSource)))
+    ? {
+        ...group,
+        steps: group.steps.map((st) => {
+          if (!st?.collab) return st;
+          const fromSource = st.collab.fromSource || resolveBotSourceById(st.collab.fromBotId);
+          const peerSource = st.collab.peerSource || resolveBotSourceById(st.collab.peerBotId);
+          if (fromSource === (st.collab.fromSource || "") && peerSource === (st.collab.peerSource || "")) return st;
+          return { ...st, collab: { ...st.collab, ...(fromSource ? { fromSource } : {}), ...(peerSource ? { peerSource } : {}) } };
+        }),
+      }
+    : group;
+  return renderProcessGroupTurnMarkup(detailId, enrichedGroup, idx, {
     UI_COPY,
     ICONS,
     toolVariantIcon,
@@ -22588,6 +22624,7 @@ function renderProcessGroupMarkup(detailId, group, idx) {
     engineLabel,
     currentSessionTitle: state.activeDetail?.id === detailId ? state.activeDetail?.title || "" : "",
     renderEngineIcon: renderEngineIconMarkup,
+    renderPlatformBadge: renderCollabPlatformBadge,
     userToggledGroups: state.userToggledGroups,
     expandedStepDetails: state.expandedStepDetails,
     stepDetailCache: state.stepDetailCache,
@@ -22645,13 +22682,17 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
   if (item.kind === "user") {
     const rel = formatRelativeTime(item.time);
     const currentSessionTitle = state.activeDetail?.id === detailId ? state.activeDetail?.title || "" : "";
-    const inboundHtml = renderInboundCollabMarkup(item.inboundCollab, {
+    const enrichedInbound = item.inboundCollab && item.inboundCollab.fromBotId && !item.inboundCollab.fromSource
+      ? { ...item.inboundCollab, fromSource: resolveBotSourceById(item.inboundCollab.fromBotId) }
+      : item.inboundCollab;
+    const inboundHtml = renderInboundCollabMarkup(enrichedInbound, {
       UI_COPY,
       ICONS,
       engineLabel,
       detailId,
       currentSessionTitle,
       renderEngineIcon: renderEngineIconMarkup,
+      renderPlatformBadge: renderCollabPlatformBadge,
     });
     const stripped = stripLeadingHandoffShortcutUi(item.text);
     const afterHandoffText = stripped.text || String(item.text || "");
@@ -23011,10 +23052,11 @@ function renderTimelineMarkup(detail) {
       size: 56,
       followPointer: !isPhoneViewport(),
       showStateDot: true,
+      source: isExternal ? bot.source || detail.source || "" : "",
       copy: c,
     });
     const metaParts = isExternal
-      ? [c.externalBotExternal || "External Bot", resolveBotStateLabel(botState, c)].filter(Boolean)
+      ? [String(bot.source || detail.source || "").trim() || c.externalBotExternal || "External Bot", resolveBotStateLabel(botState, c)].filter(Boolean)
       : [
           detail.engine ? engineLabel(detail.engine) : "",
           detail.cwd ? shortPath(detail.cwd) : "",
@@ -24919,10 +24961,12 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
       state: botState,
       size: 28,
       showStateDot: true,
+      source: isExternal ? bot.source || detail.source || "" : "",
       copy: c,
     });
+    const extHeaderSource = isExternal ? String(bot.source || detail.source || "").trim() : "";
     const subHtml = isExternal
-      ? `<span class="detail-sub-engine"><span class="engine-name-label">${esc(c.externalBotExternal || "External Bot")}</span></span>${stateLabel ? `<span class="detail-status-text">${esc(stateLabel)}</span>` : ""}`
+      ? `<span class="detail-sub-engine"${extHeaderSource ? ` title="${esc(extHeaderSource)}"` : ""}><span class="engine-name-label">${esc(extHeaderSource || c.externalBotExternal || "External Bot")}</span></span>${stateLabel ? `<span class="detail-status-text">${esc(stateLabel)}</span>` : ""}`
       : `${detail.engine ? `<span class="detail-sub-engine">${renderEngineIconMarkup(detail.engine, { size: 14 })}<span class="engine-name-label">${esc(engineLabel(detail.engine))}</span></span>` : ""}${detail.cwd ? `<span class="detail-sub-cwd" data-tip="${esc(detail.cwd)}">${esc(shortPath(detail.cwd))}</span>` : ""}`;
     const actionBtnHtml = !isRemoteDeviceSelected()
       ? isExternal
@@ -31885,6 +31929,20 @@ async function refreshExternalBotDetail(detail) {
         detail.rooms = null;
         changed = true;
       }
+      if (!detail.profileDirty) {
+        const listBot = state.botList.find((item) => item.botId === detail.id) || null;
+        const nextName = String(listBot?.name || status.data.bot?.name || detail.name || detail.id);
+        const nextSource = String(listBot?.source || status.data.bot?.source || "");
+        const nextDesc = String(listBot?.description || "");
+        const nextNote = String(listBot?.note || "");
+        if (detail.name !== nextName || detail.source !== nextSource || detail.description !== nextDesc || detail.note !== nextNote) {
+          detail.name = nextName;
+          detail.source = nextSource;
+          detail.description = nextDesc;
+          detail.note = nextNote;
+          changed = true;
+        }
+      }
     }
   } catch { /* Keep the status unknown if it cannot be verified. */ }
   finally {
@@ -31913,6 +31971,10 @@ function computeBotListSignature(bots, folders) {
       [
         b?.botId || "",
         b?.name || "",
+        b?.source || "",
+        b?.description || "",
+        b?.note || "",
+        typeof b?.avatar === "string" ? b.avatar : `${b?.avatar?.definition?.id || ""}:${b?.avatar?.color || ""}`,
         b?.avatarState || "",
         b?.defaultEngine || "",
         b?.defaultCwd || "",
@@ -32193,15 +32255,17 @@ function renderModalsMarkup() {
           <div class="modal-head hg-hatch"><div class="modal-head-left"><h3 class="modal-title">${esc(externalDetail?.name || (external ? c.externalBotCreate : chat ? chat.name : d ? (d.botId ? c.botEdit || "Edit Bot" : state.botCreateView === "import" ? c.botImportTitle || "Import a bot" : state.botCreateView === "templates" ? c.botBrowseTemplates || "Browse 24 templates" : c.botCreate || "Create Bot") : c.botsTitle || "My Bots"))}</h3></div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(c.cancelBtn || "Cancel")}" ${state.botSaving ? "disabled" : ""}>${ICONS.close}</button>
           </div>
-          ${externalDetail ? `<div class="modal-body"><div class="field-group"><span class="field-label">${esc(c.externalBotStatus)}</span><span role="status">${esc(externalDetail.loading ? c.externalBotUnknown : externalStatus[externalDetail.status] || c.externalBotUnknown)}${externalDetail.status === "active" && typeof externalDetail.online === "boolean" ? ` · ${esc(externalDetail.online ? c.externalBotOnline : c.externalBotOffline)}` : ""}</span></div>${externalDetail.transports?.length ? `<div class="field-group"><span class="field-label">${esc(c.externalBotAdapters)}</span><span>${esc(externalDetail.transports.join(", "))}</span></div>` : ""}${(() => { const capTools = Array.isArray(state.externalBotCaps?.tools) && state.externalBotCaps.tools.length ? state.externalBotCaps.tools : (Array.isArray(externalDetail.tools) ? externalDetail.tools.map((name) => ({ name })) : []); if (!capTools.length) return ""; const curSet = new Set(Array.isArray(externalDetail.tools) ? externalDetail.tools : []); const rows = capTools.map((t) => { const nm = String(t?.name || "").trim(); if (!nm) return ""; const lbl = nm === "full_access" ? (c.externalBotFullAccess || "Full access mode") : nm; return `<label class="field-group"><span><input type="checkbox" name="external-detail-tool" value="${esc(nm)}" ${curSet.has(nm) ? "checked" : ""} ${state.botSaving || externalDetail.loading ? "disabled" : ""} /> ${esc(lbl)}</span></label>`; }).join(""); return `<fieldset class="external-bot-fields"><legend>${esc(c.externalBotTools)}</legend>${rows}<button type="button" class="btn btn-compact btn-gold" data-action="external-bot-save-permissions" ${state.botSaving || externalDetail.loading ? "disabled" : ""}>${esc(c.externalBotSavePerms || "Save permissions")}</button></fieldset>`; })()}${externalDetail.guide ? `<div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span>${externalDetail.expiresAt ? `<span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(externalDetail.expiresAt).toLocaleString()))}</span>` : ""}<textarea id="external-bot-guide" class="field-input field-textarea" rows="5" readonly>${esc(externalDetail.guide)}</textarea><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : ""}<div class="field-group" style="display:flex;flex-wrap:wrap;gap:8px;flex-direction:row"><button type="button" class="btn btn-compact" data-action="external-bot-reset" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotReset)}</button>${externalDetail.status !== "revoked" ? `<button type="button" class="btn btn-compact" data-action="external-bot-revoke" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotRevoke)}</button>` : ""}<button type="button" class="btn btn-compact bp-danger-outline-btn" data-action="bot-delete-prompt" data-bot-id="${esc(externalDetail.id)}" data-confirm-from="external" ${state.botSaving ? "disabled" : ""}>${esc(c.botDelete || "Delete Bot")}</button></div></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn)}</button></div>` : external?.guide ? `<div class="modal-body"><div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span><span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(external.expiresAt).toLocaleString()))}</span><textarea id="external-bot-guide" class="field-input field-textarea" rows="6" readonly>${esc(external.guide)}</textarea></div></div><div class="modal-foot"><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : external?.uncertain ? `<div class="modal-body" role="alert">${esc(c.externalBotCreateUncertain)}</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals">${esc(c.cancelBtn)}</button></div>` : external ? renderExternalBotCreate({
+          ${externalDetail ? `<div class="modal-body"><div class="field-group"><span class="field-label">${esc(c.externalBotStatus)}</span><span role="status">${esc(externalDetail.loading ? c.externalBotUnknown : externalStatus[externalDetail.status] || c.externalBotUnknown)}${externalDetail.status === "active" && typeof externalDetail.online === "boolean" ? ` · ${esc(externalDetail.online ? c.externalBotOnline : c.externalBotOffline)}` : ""}</span></div>${externalDetail.transports?.length ? `<div class="field-group"><span class="field-label">${esc(c.externalBotAdapters)}</span><span>${esc(externalDetail.transports.join(", "))}</span></div>` : ""}<form id="external-bot-profile-form" class="external-bot-fields"><div class="field-group"><label class="field-label" for="ext-detail-name">${esc(c.botName || "Bot name")}</label><input id="ext-detail-name" name="name" class="field-input" maxlength="100" value="${esc(externalDetail.name || "")}" required ${state.botSaving ? "disabled" : ""} /></div><div class="field-group"><span class="field-label">${esc(c.externalBotSource || "Source")}</span>${renderExternalBotSourcePickerMarkup({ source: externalDetail.source || "", copy: c, escape: esc, inputId: "ext-detail-source", inputName: "source", scope: "detail", disabled: state.botSaving })}</div><div class="field-group"><label class="field-label" for="ext-detail-description">${esc(c.externalBotDescription || "Description")}</label><textarea id="ext-detail-description" name="description" class="field-input field-textarea" rows="2" maxlength="1000" ${state.botSaving ? "disabled" : ""}>${esc(externalDetail.description || "")}</textarea></div><div class="field-group"><label class="field-label" for="ext-detail-note">${esc(c.externalBotNote || "Note")}</label><textarea id="ext-detail-note" name="note" class="field-input field-textarea" rows="2" maxlength="1000" placeholder="${esc(c.externalBotNotePlaceholder || "")}" ${state.botSaving ? "disabled" : ""}>${esc(externalDetail.note || "")}</textarea></div><button type="submit" class="btn btn-compact btn-gold" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotSaveProfile || c.saveBtn || "Save")}</button></form>${(() => { const capTools = Array.isArray(state.externalBotCaps?.tools) && state.externalBotCaps.tools.length ? state.externalBotCaps.tools : (Array.isArray(externalDetail.tools) ? externalDetail.tools.map((name) => ({ name })) : []); if (!capTools.length) return ""; const curSet = new Set(Array.isArray(externalDetail.tools) ? externalDetail.tools : []); const rows = capTools.map((t) => { const nm = String(t?.name || "").trim(); if (!nm) return ""; const lbl = nm === "full_access" ? (c.externalBotFullAccess || "Full access mode") : nm; return `<label class="field-group"><span><input type="checkbox" name="external-detail-tool" value="${esc(nm)}" ${curSet.has(nm) ? "checked" : ""} ${state.botSaving || externalDetail.loading ? "disabled" : ""} /> ${esc(lbl)}</span></label>`; }).join(""); return `<fieldset class="external-bot-fields"><legend>${esc(c.externalBotTools)}</legend>${rows}<button type="button" class="btn btn-compact btn-gold" data-action="external-bot-save-permissions" ${state.botSaving || externalDetail.loading ? "disabled" : ""}>${esc(c.externalBotSavePerms || "Save permissions")}</button></fieldset>`; })()}${externalDetail.guide ? `<div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span>${externalDetail.expiresAt ? `<span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(externalDetail.expiresAt).toLocaleString()))}</span>` : ""}<textarea id="external-bot-guide" class="field-input field-textarea" rows="5" readonly>${esc(externalDetail.guide)}</textarea><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : ""}<div class="field-group" style="display:flex;flex-wrap:wrap;gap:8px;flex-direction:row"><button type="button" class="btn btn-compact" data-action="external-bot-reset" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotReset)}</button>${externalDetail.status !== "revoked" ? `<button type="button" class="btn btn-compact" data-action="external-bot-revoke" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotRevoke)}</button>` : ""}<button type="button" class="btn btn-compact bp-danger-outline-btn" data-action="bot-delete-prompt" data-bot-id="${esc(externalDetail.id)}" data-confirm-from="external" ${state.botSaving ? "disabled" : ""}>${esc(c.botDelete || "Delete Bot")}</button></div></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn)}</button></div>` : external?.guide ? `<div class="modal-body"><div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span><span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(external.expiresAt).toLocaleString()))}</span><textarea id="external-bot-guide" class="field-input field-textarea" rows="6" readonly>${esc(external.guide)}</textarea></div></div><div class="modal-foot"><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : external?.uncertain ? `<div class="modal-body" role="alert">${esc(c.externalBotCreateUncertain)}</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals">${esc(c.cancelBtn)}</button></div>` : external ? renderExternalBotCreate({
             copy: c,
             capabilities: state.externalBotCaps,
             escape: esc,
             saving: state.botSaving,
             name: external.name || "",
+            source: external.source || "",
             avatar: external.avatar || null,
             avatarUrl: external.avatarUrl || "",
             description: external.description || "",
+            note: external.note || "",
             defaultCwd: external.defaultCwd ?? (state.activeDetail?.cwd || state.createCwd || getCreateProjectOptions()[0]?.path || ""),
             projectOptions: getCreateProjectOptions(),
             soul: external.soul || "",
@@ -32222,6 +32286,7 @@ function renderModalsMarkup() {
               size: 42,
               followPointer: true,
               showStateDot: true,
+              source: chatBot?.runtimeKind === "external" ? chatBot.source || "" : "",
               copy: c,
             });
             return `<form id="bot-chat-form" class="modal-form"><div class="modal-body">
@@ -32418,6 +32483,7 @@ function renderModalsMarkup() {
                 <div class="field-group" id="bot-effort-group" ${efforts.length ? "" : 'style="display:none"'}><label class="field-label" for="bot-effort">${esc(UI_COPY.session.effortLabel || "Reasoning")}</label><select class="field-input" id="bot-effort" name="effort"><option value="">${esc(UI_COPY.session.effortDefault || "Default")}</option>${d.defaultEffort && engine === d.defaultEngine && !efforts.includes(d.defaultEffort) ? `<option value="${esc(d.defaultEffort)}" selected>${esc(d.defaultEffort)}</option>` : ""}${efforts.map((value) => `<option value="${esc(value)}"${value === d.defaultEffort ? " selected" : ""}>${esc(effortDisplayLabel(value))}</option>`).join("")}</select></div>
                 <div class="field-group"><label class="field-label" for="bot-permission">${esc(c.botPermissions || "Permissions")}</label><select class="field-input" id="bot-permission" name="permission" ${canPreservePermission ? "" : "required"} ${perm?.options?.length ? "" : "disabled"}><option value="">${esc(c.botPermissionsUnavailable || "Permissions unavailable")}</option>${(perm?.options || []).map((item) => `<option value="${esc(item.id)}"${item.id === perm.selected ? " selected" : ""}>${esc(UI_COPY.session[item.labelKey] || item.label || item.id)}</option>`).join("")}</select><button type="button" class="btn btn-compact" id="bot-permission-retry" data-action="refresh-bot-permission" ${perm?.options?.length ? 'style="display:none"' : ""}>${esc(UI_COPY.session.retryDetail || "Retry")}</button></div>
                 ${d.agentsSupported ? `<div class="field-group"><label class="field-label" for="bot-agents">${esc(c.botAgents || "Behavior rules (optional)")}</label><textarea class="field-input field-textarea" id="bot-agents" name="agents" rows="3">${esc(d.agents || "")}</textarea></div>` : ""}
+                <div class="field-group"><label class="field-label" for="bot-note">${esc(c.externalBotNote || "Note")}</label><textarea class="field-input field-textarea" id="bot-note" name="note" rows="2" maxlength="1000" placeholder="${esc(c.externalBotNotePlaceholder || "")}">${esc(d.note || "")}</textarea></div>
               </div>
             </details>
             ${!isCreating ? `
@@ -32457,6 +32523,7 @@ function renderModalsMarkup() {
               state: botState,
               size: 34,
               showStateDot: true,
+              source: bot.runtimeKind === "external" ? bot.source || "" : "",
               copy: c,
             })}</span>`;
             const externalContact = bot.runtimeKind === "external" ? resolveExternalBotContactFields(bot, c) : null;
@@ -33504,6 +33571,7 @@ function render({ skipHistorySync = false } = {}) {
     cwd: botEditorForm.querySelector("#bot-cwd")?.value ?? "",
     soul: botEditorForm.querySelector("#bot-soul")?.value ?? "",
     memory: botEditorForm.querySelector("#bot-memory")?.value ?? "",
+    note: botEditorForm.querySelector("#bot-note")?.value ?? "",
     agents: botEditorForm.querySelector("#bot-agents")?.value ?? null,
     advancedOpen: Boolean(botEditorForm.querySelector("#bot-advanced")?.open),
     focusId: botEditorForm.contains(document.activeElement) ? document.activeElement.id : "",
@@ -33862,12 +33930,14 @@ function render({ skipHistorySync = false } = {}) {
       const cwdEl = restored.querySelector("#bot-cwd");
       const soulEl = restored.querySelector("#bot-soul");
       const memEl = restored.querySelector("#bot-memory");
+      const noteEl = restored.querySelector("#bot-note");
       const agentsEl = restored.querySelector("#bot-agents");
       if (nameEl) nameEl.value = botEditorDraft.name;
       if (purposeEl) purposeEl.value = botEditorDraft.purpose;
       if (cwdEl) cwdEl.value = botEditorDraft.cwd;
       if (soulEl) soulEl.value = botEditorDraft.soul;
       if (memEl) memEl.value = botEditorDraft.memory;
+      if (noteEl) noteEl.value = botEditorDraft.note;
       if (agentsEl && botEditorDraft.agents !== null) agentsEl.value = botEditorDraft.agents;
       const adv = restored.querySelector("#bot-advanced");
       if (adv) adv.open = botEditorDraft.advancedOpen;
@@ -36409,6 +36479,9 @@ document.addEventListener("click", async (e) => {
       guide: "",
       uncertain: false,
       name: defaultName,
+      source: "",
+      description: "",
+      note: "",
       avatar: seedBotAvatar(defaultName),
       avatarUrl: "",
       avatarDirty: false,
@@ -36418,6 +36491,34 @@ document.addEventListener("click", async (e) => {
     };
     render({ skipHistorySync: true });
     document.getElementById("external-bot-name")?.focus();
+    return;
+  }
+
+  if (action === "external-bot-select-source") {
+    const scope = String(actionEl.dataset.sourceScope || "create");
+    const picked = String(actionEl.dataset.sourceValue || "");
+    const targetObj = scope === "detail" ? state.externalBotDetail : state.externalBotCreate;
+    const inputId = scope === "detail" ? "ext-detail-source" : "external-bot-source";
+    if (!targetObj || state.botSaving) return;
+    const inputEl = document.getElementById(inputId);
+    if (picked === "__custom__") {
+      if (inputEl) {
+        inputEl.focus();
+        inputEl.select?.();
+      }
+      return;
+    }
+    targetObj.source = picked;
+    if (scope === "detail") targetObj.profileDirty = true;
+    if (inputEl) inputEl.value = picked;
+    const group = actionEl.closest(".external-source-chips");
+    if (group) {
+      for (const chip of group.querySelectorAll(".external-source-chip")) {
+        const active = chip === actionEl;
+        chip.classList.toggle("is-selected", active);
+        chip.setAttribute("aria-pressed", active ? "true" : "false");
+      }
+    }
     return;
   }
 
@@ -36451,11 +36552,35 @@ document.addEventListener("click", async (e) => {
       return;
     }
     stopExternalBotDetailPoll();
-    const detail = { id, name: bot.name || id, loading: true, status: "", online: null, transports: [], tools: [], rooms: null, guide: "", expiresAt: null };
+    const detail = {
+      id,
+      name: bot.name || id,
+      source: String(bot.source || ""),
+      description: String(bot.description || ""),
+      note: String(bot.note || ""),
+      profileDirty: false,
+      loading: true,
+      status: "",
+      online: null,
+      transports: [],
+      tools: [],
+      rooms: null,
+      guide: "",
+      expiresAt: null,
+    };
     state.externalBotCreate = null;
     state.externalBotDetail = detail;
     state.botManagerOpen = true;
     render({ skipHistorySync: true });
+    void apiFetch(`/api/ui/bots/${encodeURIComponent(id)}`).then((botRes) => {
+      if (state.externalBotDetail !== detail || detail.profileDirty || !botRes?.ok || !botRes.data?.bot) return;
+      const fetched = botRes.data.bot;
+      detail.name = String(fetched.name || detail.name);
+      detail.source = String(fetched.source || "");
+      detail.description = String(fetched.description || "");
+      detail.note = String(fetched.note || "");
+      render({ skipHistorySync: true });
+    }).catch(() => {});
     await refreshExternalBotDetail(detail);
     scheduleExternalBotDetailPoll();
     return;
@@ -36960,6 +37085,7 @@ document.addEventListener("click", async (e) => {
         ...result.data.bot,
         originalEngine: result.data.bot.defaultEngine || "",
         defaultCwd: result.data.bot.defaultCwd || "",
+        note: result.data.bot.note || "",
         runtime: result.data.runtime,
         soul: result.data.soul || "",
         memory: result.data.memory || "",
@@ -36979,6 +37105,7 @@ document.addEventListener("click", async (e) => {
       state.botEditor = {
         name: "",
         purpose: "",
+        note: "",
         templateId: "",
         defaultCwd: state.activeDetail?.cwd || state.createCwd || getCreateProjectOptions()[0]?.path || "",
         soul: "",
@@ -41663,8 +41790,8 @@ document.addEventListener("input", async (e) => {
     }
     return;
   }
-  if (state.botEditor && ["bot-name", "bot-purpose", "bot-soul", "bot-memory", "bot-agents"].includes(e.target.id)) {
-    const key = e.target.id === "bot-name" ? "name" : e.target.id === "bot-purpose" ? "purpose" : e.target.id === "bot-soul" ? "soul" : e.target.id === "bot-memory" ? "memory" : "agents";
+  if (state.botEditor && ["bot-name", "bot-purpose", "bot-soul", "bot-memory", "bot-note", "bot-agents"].includes(e.target.id)) {
+    const key = e.target.id === "bot-name" ? "name" : e.target.id === "bot-purpose" ? "purpose" : e.target.id === "bot-soul" ? "soul" : e.target.id === "bot-memory" ? "memory" : e.target.id === "bot-note" ? "note" : "agents";
     state.botEditor[key] = e.target.value;
     if (e.target.id === "bot-name" && !state.botEditor.avatarDirty && !state.botEditor.avatarUrl) {
       state.botEditor.avatar = seedBotAvatar(e.target.value);
@@ -41672,12 +41799,19 @@ document.addEventListener("input", async (e) => {
     }
     return;
   }
-  if (state.externalBotCreate && e.target.id === "external-bot-name") {
-    state.externalBotCreate.name = e.target.value;
-    if (!state.externalBotCreate.avatarDirty && !state.externalBotCreate.avatarUrl) {
+  if (state.externalBotCreate && ["external-bot-name", "external-bot-source", "external-bot-description", "external-bot-note"].includes(e.target.id)) {
+    const key = e.target.id === "external-bot-name" ? "name" : e.target.id === "external-bot-source" ? "source" : e.target.id === "external-bot-description" ? "description" : "note";
+    state.externalBotCreate[key] = e.target.value;
+    if (e.target.id === "external-bot-name" && !state.externalBotCreate.avatarDirty && !state.externalBotCreate.avatarUrl) {
       state.externalBotCreate.avatar = seedBotAvatar(e.target.value);
       syncAvatarPickerInForm(getActiveAvatarPickerContext(), { replaceWholePicker: false });
     }
+    return;
+  }
+  if (state.externalBotDetail && ["ext-detail-name", "ext-detail-source", "ext-detail-description", "ext-detail-note"].includes(e.target.id)) {
+    const key = e.target.id === "ext-detail-name" ? "name" : e.target.id === "ext-detail-source" ? "source" : e.target.id === "ext-detail-description" ? "description" : "note";
+    state.externalBotDetail[key] = e.target.value;
+    state.externalBotDetail.profileDirty = true;
     return;
   }
   if (e.target.id === "bot-avatar-url" || e.target.id === "external-bot-avatar") {
@@ -43388,6 +43522,51 @@ document.addEventListener("submit", async (e) => {
     e.preventDefault();
     return;
   }
+  if (e.target.id === "external-bot-profile-form") {
+    e.preventDefault();
+    const detail = state.externalBotDetail;
+    if (!detail || state.botSaving || isRemoteDeviceSelected()) return;
+    const fd = new FormData(e.target);
+    const name = String(fd.get("name") || "").trim();
+    const source = String(fd.get("source") || "").trim();
+    const description = String(fd.get("description") || "");
+    const note = String(fd.get("note") || "");
+    if (!name || name.length > 100 || source.length > 64 || description.length > 1000 || note.length > 1000) {
+      pushToast(roomCopy().externalBotInvalid || "Check the name and wake methods", true);
+      return;
+    }
+    const deviceId = state.activeDeviceId || state.deviceId || "";
+    stopExternalBotDetailPoll();
+    state.botSaving = true;
+    render({ skipHistorySync: true });
+    try {
+      const response = await apiFetch(`/api/ui/bots/${encodeURIComponent(detail.id)}`, {
+        method: "PATCH",
+        timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS,
+        retries: 0,
+        body: JSON.stringify({ name, source, description, note }),
+      });
+      if (state.externalBotDetail !== detail || isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
+      if (!response.ok || !response.data?.bot) throw new Error(response.data?.error || "Action failed");
+      const saved = response.data.bot;
+      detail.name = String(saved.name || name);
+      detail.source = String(saved.source || "");
+      detail.description = String(saved.description || "");
+      detail.note = String(saved.note || "");
+      detail.profileDirty = false;
+      state.botList = state.botList.map((item) => item.botId === detail.id ? { ...item, name: detail.name, source: detail.source, description: detail.description, note: detail.note } : item);
+      pushToast(roomCopy().externalBotProfileSaved || roomCopy().botSaved || "Profile updated");
+    } catch (err) {
+      if (state.externalBotDetail === detail) pushToast(err?.message || roomCopy().externalBotError || "Action failed", true);
+    } finally {
+      state.botSaving = false;
+      if (state.externalBotDetail === detail) {
+        render({ skipHistorySync: true });
+        scheduleExternalBotDetailPoll();
+      }
+    }
+    return;
+  }
   if (e.target.id === "external-bot-create-form") {
     e.preventDefault();
     const ext = state.externalBotCreate;
@@ -43456,9 +43635,11 @@ document.addEventListener("submit", async (e) => {
       } catch {}
     }
     const purpose = String(fd.get("purpose") || "").trim().slice(0, 500);
+    const note = String(fd.get("note") || "").slice(0, 1000);
     const body = {
       name,
       ...(purpose ? { purpose, description: purpose } : {}),
+      ...(Object.hasOwn(d, "note") || note ? { note } : {}),
       ...(d.templateId ? { templateId: d.templateId } : {}),
       avatar: avatarValue,
       defaultEngine: engine,
@@ -43467,7 +43648,7 @@ document.addEventListener("submit", async (e) => {
       defaultCwd,
       permissions: { engineModes },
     };
-    Object.assign(d, { name, purpose, avatar: avatarValue, avatarUrl: rawAvatarUrl, defaultEngine: engine, defaultModel: model, defaultEffort: effort, defaultCwd, soul: String(fd.get("soul") || ""), memory: String(fd.get("memory") || ""), ...(d.agentsSupported ? { agents: String(fd.get("agents") || "") } : {}) });
+    Object.assign(d, { name, purpose, note, avatar: avatarValue, avatarUrl: rawAvatarUrl, defaultEngine: engine, defaultModel: model, defaultEffort: effort, defaultCwd, soul: String(fd.get("soul") || ""), memory: String(fd.get("memory") || ""), ...(d.agentsSupported ? { agents: String(fd.get("agents") || "") } : {}) });
     state.botSaving = true;
     render({ skipHistorySync: true });
     try {

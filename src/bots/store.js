@@ -203,7 +203,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       return base;
     });
   }
-  function create({ botId, id = botId || randomUUID(), ownerId = "", name, avatar = "", description = "", purpose = "", templateId = "", folderId = "", sortOrder = null, firstRun = null, importedFrom = null, homeDeviceId = deviceId, defaultEngine = "", defaultModel = "", defaultEffort = "", defaultCwd = "", defaultDistillEngine = "", permissions = { engineModes: {} }, skills = [], mcpServers = [], enabled = true, guardrails = {}, runtimeKind = "local", requestId = "", configHash = "", source = "" }) {
+  function create({ botId, id = botId || randomUUID(), ownerId = "", name, avatar = "", description = "", note = "", purpose = "", templateId = "", folderId = "", sortOrder = null, firstRun = null, importedFrom = null, homeDeviceId = deviceId, defaultEngine = "", defaultModel = "", defaultEffort = "", defaultCwd = "", defaultDistillEngine = "", permissions = { engineModes: {} }, skills = [], mcpServers = [], enabled = true, guardrails = {}, runtimeKind = "local", requestId = "", configHash = "", source = "" }) {
     validId(id);
     if (homeDeviceId !== deviceId) throw new Error("Only the home device can create a bot");
     if (get(id)) throw new Error("Bot already exists");
@@ -224,6 +224,8 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     } : null;
     const cleanSource = String(source || "").trim();
     if (cleanSource && (cleanSource.length > 64 || /[\x00-\x1f\x7f]/.test(cleanSource))) throw new Error("Invalid bot source");
+    const cleanNote = String(note || "");
+    if (cleanNote.length > 1000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(cleanNote)) throw new Error("Invalid bot note");
     if (requestId) {
       if (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(requestId) || !/^[a-f0-9]{64}$/.test(String(configHash || ""))) {
         throw new Error("Invalid bot request identity");
@@ -266,6 +268,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       updatedAt: createdAt,
       ...(runtimeKind === "external" ? { runtimeKind } : {}),
       ...(cleanSource ? { source: cleanSource } : {}),
+      ...(cleanNote ? { note: cleanNote } : {}),
     };
     mkdirSync(dir(id));
     mkdirSync(path.join(dir(id), "memory"), { recursive: true });
@@ -315,10 +318,31 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     return withWriteLock(() => {
       const bot = get(id);
       requireHome(bot);
-      const allowed = ["name", "avatar", "description", "purpose", "folderId", "sortOrder", "firstRun", "importedFrom", "defaultEngine", "defaultModel", "defaultEffort", "defaultCwd", "defaultDistillEngine", "permissions", "skills", "mcpServers", "enabled", "guardrails"];
+      const allowed = ["name", "avatar", "description", "note", "source", "purpose", "folderId", "sortOrder", "firstRun", "importedFrom", "defaultEngine", "defaultModel", "defaultEffort", "defaultCwd", "defaultDistillEngine", "permissions", "skills", "mcpServers", "enabled", "guardrails"];
       for (const key of Object.keys(changes)) if (!allowed.includes(key)) throw new Error("Unsupported bot field");
       if (Object.hasOwn(changes, "permissions")) assertPermissions(changes.permissions);
       const nextChanges = Object.hasOwn(changes, "avatar") ? { ...changes, avatar: normalizeBotAvatar(changes.avatar) } : { ...changes };
+      if (Object.hasOwn(nextChanges, "name")) {
+        if (typeof nextChanges.name !== "string") throw new Error("Invalid bot name");
+        const cleanName = nextChanges.name.trim();
+        if (!cleanName || cleanName.length > 100 || /[\x00-\x1f\x7f]/.test(cleanName)) throw new Error("Invalid bot name");
+        nextChanges.name = cleanName;
+      }
+      if (Object.hasOwn(nextChanges, "description")) {
+        if (typeof nextChanges.description !== "string" || nextChanges.description.length > 1000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(nextChanges.description)) {
+          throw new Error("Invalid bot description");
+        }
+      }
+      if (Object.hasOwn(nextChanges, "note")) {
+        if (typeof nextChanges.note !== "string" || nextChanges.note.length > 1000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(nextChanges.note)) {
+          throw new Error("Invalid bot note");
+        }
+      }
+      if (Object.hasOwn(nextChanges, "source")) {
+        const cleanSource = String(nextChanges.source ?? "").trim();
+        if (cleanSource && (cleanSource.length > 64 || /[\x00-\x1f\x7f]/.test(cleanSource))) throw new Error("Invalid bot source");
+        nextChanges.source = cleanSource;
+      }
       if (Object.hasOwn(nextChanges, "purpose")) nextChanges.purpose = String(nextChanges.purpose || "").trim().slice(0, 500);
       if (Object.hasOwn(nextChanges, "folderId")) nextChanges.folderId = String(nextChanges.folderId || "").trim().slice(0, 100);
       if (Object.hasOwn(nextChanges, "sortOrder")) nextChanges.sortOrder = nextChanges.sortOrder === null ? null : Math.trunc(Number(nextChanges.sortOrder) || 0);
@@ -643,7 +667,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     const current = get(id);
     if (current && current.homeDeviceId === deviceId) throw new Error("Cannot replace the home copy with a snapshot");
     if (current && current.homeDeviceId !== bot.homeDeviceId) throw new Error("Home migration requires explicit verification");
-    const allowed = ["botId", "ownerId", "homeDeviceId", "name", "avatar", "description", "defaultEngine", "defaultModel", "defaultEffort", "defaultCwd", "defaultDistillEngine", "permissions", "skills", "enabled", "guardrails", "runtimeKind", "createdAt", "updatedAt"];
+    const allowed = ["botId", "ownerId", "homeDeviceId", "name", "avatar", "description", "note", "source", "defaultEngine", "defaultModel", "defaultEffort", "defaultCwd", "defaultDistillEngine", "permissions", "skills", "enabled", "guardrails", "runtimeKind", "createdAt", "updatedAt"];
     const sanitized = Object.fromEntries(allowed.filter((key) => Object.hasOwn(bot, key)).map((key) => [key, bot[key]]));
     if (Object.hasOwn(sanitized, "avatar")) {
       try { sanitized.avatar = normalizeBotAvatar(sanitized.avatar); } catch { sanitized.avatar = ""; }

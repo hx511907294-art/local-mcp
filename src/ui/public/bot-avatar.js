@@ -15,6 +15,7 @@ import {
   randomBotAvatar,
   seedBotAvatar,
 } from "./bot-avatar-gallery.js";
+import { parseCallerSource, renderCallerIconMarkup } from "./caller-source.js";
 import { escHtml as escAttr } from "./html-escape.js";
 
 const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
@@ -183,6 +184,21 @@ function resolveRenderMaterial() {
   return "flat";
 }
 
+export function resolveExternalPlatformBadge(source) {
+  const raw = String(source || "").trim();
+  if (!raw) return null;
+  const info = parseCallerSource(raw);
+  if (info.isUnknown || info.key === "unknown" || info.key === "local" || info.key === "client") {
+    return null;
+  }
+  return {
+    key: info.key,
+    label: info.label,
+    title: raw === info.label ? info.label : `${info.label} (${raw})`,
+    info,
+  };
+}
+
 export function renderBotAvatarMarkup({
   avatar = "",
   seedName = "Bot",
@@ -192,6 +208,7 @@ export function renderBotAvatarMarkup({
   still = false,
   followPointer = false,
   showStateDot = false,
+  source = "",
   copy = {},
 } = {}) {
   const safeState = BOT_AVATAR_STATES.includes(state) ? state : "idle";
@@ -200,9 +217,13 @@ export function renderBotAvatarMarkup({
   const dotHtml = showStateDot
     ? `<span class="oba-state-dot is-${escAttr(safeState)}" title="${escAttr(dotTitle)}" aria-hidden="true"></span>`
     : "";
-  const extraClass = className ? ` ${escAttr(className)}` : "";
+  const badge = resolveExternalPlatformBadge(source);
+  const badgeHtml = badge
+    ? `<span class="oba-platform-badge" data-platform-badge="${escAttr(badge.key)}" title="${escAttr(badge.title)}" aria-label="${escAttr(badge.label)}">${renderCallerIconMarkup(badge.info, { size: 10, className: "oba-platform-badge-svg" })}</span>`
+    : "";
+  const extraClass = `${className ? ` ${escAttr(className)}` : ""}${badge ? " has-platform-badge" : ""}`;
   if (cfg.kind === "image") {
-    return `<span class="oba-avatar-shell is-image${extraClass}" data-oba-state="${escAttr(safeState)}" style="--oba-size:${Number(size) || 34}px"><img class="oba-avatar-img" src="${escAttr(cfg.url)}" alt="" loading="lazy" referrerpolicy="no-referrer" />${dotHtml}</span>`;
+    return `<span class="oba-avatar-shell is-image${extraClass}" data-oba-state="${escAttr(safeState)}" style="--oba-size:${Number(size) || 34}px"><img class="oba-avatar-img" src="${escAttr(cfg.url)}" alt="" loading="lazy" referrerpolicy="no-referrer" />${badgeHtml}${dotHtml}</span>`;
   }
   const svg = renderAvatarSvg(cfg.definition, {
     color: cfg.color,
@@ -214,7 +235,7 @@ export function renderBotAvatarMarkup({
     color: cfg.color,
     material: cfg.material || "flat",
   });
-  return `<span class="oba-avatar-shell${extraClass}" data-oba-state="${escAttr(safeState)}" style="--oba-size:${Number(size) || 34}px"><span class="oba-avatar-host" data-oba-avatar="${escAttr(payload)}" data-oba-state="${escAttr(safeState)}" data-oba-size="${Number(size) || 34}" data-oba-still="${still ? "1" : "0"}" data-oba-follow="${followPointer ? "1" : "0"}">${svg}</span>${dotHtml}</span>`;
+  return `<span class="oba-avatar-shell${extraClass}" data-oba-state="${escAttr(safeState)}" style="--oba-size:${Number(size) || 34}px"><span class="oba-avatar-host" data-oba-avatar="${escAttr(payload)}" data-oba-state="${escAttr(safeState)}" data-oba-size="${Number(size) || 34}" data-oba-still="${still ? "1" : "0"}" data-oba-follow="${followPointer ? "1" : "0"}">${svg}</span>${badgeHtml}${dotHtml}</span>`;
 }
 
 export function pruneDetachedBotAvatars() {

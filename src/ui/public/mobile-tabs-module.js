@@ -1498,6 +1498,7 @@ export function renderDesktopContactDetailMarkup({
       size: 54,
       followPointer: true,
       showStateDot: true,
+      source: isExternal ? bot.source || "" : "",
       copy: c,
     })}</div>`;
     titleText = bot.name || bot.botId;
@@ -1513,6 +1514,7 @@ export function renderDesktopContactDetailMarkup({
             value: `${c.externalBotExternal || "External Bot"} · ${stateText}`,
           },
           { label: c.externalBotDescription || "Description", value: String(bot.description || "").trim() },
+          { label: c.externalBotNote || "Note", value: String(bot.note || "").trim() },
           { label: "ID", value: String(bot.botId || ""), mono: true },
         ]
       : [
@@ -1525,6 +1527,7 @@ export function renderDesktopContactDetailMarkup({
           { label: c.externalBotRuntime || "Runtime", value: bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot" },
           { label: c.botCwd || "Working Directory", value: String(bot.defaultCwd || "").trim(), mono: true },
           { label: c.externalBotDescription || "Description", value: String(bot.description || "").trim() },
+          { label: c.externalBotNote || "Note", value: String(bot.note || "").trim() },
           { label: "ID", value: String(bot.botId || ""), mono: true },
         ];
     if (!isExternal && canManageBots) {
@@ -1849,6 +1852,7 @@ export function renderMobileContactsTabMarkup({
       state: botState,
       size: 34,
       showStateDot: true,
+      source: bot.runtimeKind === "external" ? bot.source || "" : "",
       copy: c,
     })}</span>`;
     const externalContact = bot.runtimeKind === "external" ? resolveExternalBotContactFields(bot, c) : null;

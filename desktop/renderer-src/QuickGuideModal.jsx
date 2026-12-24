@@ -269,7 +269,7 @@ export function QuickGuideModal({
                             key={client.id}
                             className="inline-flex items-center rounded-[2px] border border-border bg-muted/45 px-2 py-1"
                           >
-                            <CallerSourceBadge caller={client.id} size={12} compact />
+                            <CallerSourceBadge caller={client.id} label={client.label} size={12} compact />
                           </span>
                         ))}
                       </div>

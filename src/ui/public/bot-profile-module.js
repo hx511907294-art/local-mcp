@@ -414,6 +414,7 @@ export function renderBotProfileModalMarkup({
     size: 76,
     followPointer: Boolean(followPointer),
     showStateDot: true,
+    source: isExternal ? activeBot.source || "" : "",
     copy,
   });
 
@@ -434,7 +435,9 @@ export function renderBotProfileModalMarkup({
           <div class="bp-hero">
             <div class="bp-hero-avatar is-oba">${avatarHtml}</div>
             <h2 class="bp-hero-name">${esc(name)}</h2>
+            ${isExternal && activeBot.source ? `<p class="bp-hero-source">${esc(activeBot.source)}</p>` : ""}
             ${activeBot.purpose || activeBot.description ? `<p class="bp-hero-purpose">${esc(activeBot.purpose || activeBot.description)}</p>` : ""}
+            ${activeBot.note ? `<p class="bp-hero-note">${esc(activeBot.note)}</p>` : ""}
             ${!isExternal ? `<button type="button" class="bp-edit-pill" data-action="bot-profile-edit" data-bot-id="${esc(botId)}">${esc(copy.botProfileEditBtn || "Edit")}</button>` : ""}
           </div>
 

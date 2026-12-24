@@ -51,6 +51,7 @@ export function CallerSourceIcon({ source, caller, size = 13, className = "" }) 
 export function CallerSourceBadge({
   source,
   caller,
+  label = "",
   logsCopy,
   size = 13,
   compact = false,
@@ -59,7 +60,8 @@ export function CallerSourceBadge({
   const info = source && typeof source === "object" && "iconKind" in source
     ? source
     : parseCallerSource(caller ?? source, logsCopy);
-  const tooltip = info.title || info.label;
+  const displayLabel = label || info.label;
+  const tooltip = info.title || displayLabel;
   return (
     <span
       className={cn(
@@ -73,7 +75,7 @@ export function CallerSourceBadge({
       data-caller-source={info.key}
     >
       <CallerSourceIcon source={info} size={size} />
-      <span className="truncate">{info.label}</span>
+      <span className="truncate">{displayLabel}</span>
     </span>
   );
 }

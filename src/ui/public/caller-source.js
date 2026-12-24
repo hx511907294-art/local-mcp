@@ -71,6 +71,7 @@ const CANONICAL_LABELS = Object.freeze({
   openhands: "OpenHands",
   mistral: "Mistral",
   muse: "Muse",
+  grokbot: "Grok Bot",
   mesh: "Mesh",
   bot: "Bot",
 });
@@ -81,6 +82,9 @@ const KNOWN_PREFIX_RULES = Object.freeze([
   { re: /^(?:google[-_\s]?)?gemini(?:[\s/:_-]|$)/i, engineId: "gemini" },
   { re: /^(?:openai[-_\s]?)?codex(?:[\s/:_-]|$)/i, engineId: "codex" },
   { re: /^(?:cursor|grok[-_\s]?build)(?:[\s/:_-]|$)/i, engineId: "cursor" },
+  { re: /^(?:xai[-_\s]?)?grok[-_\s]?bot(?:[\s/:_-]|$)/i, engineId: "grokbot" },
+  { re: /^(?:xai[-_\s]?)?grok(?:[\s/:_-]|$)/i, engineId: "grok" },
+  { re: /^(?:bytedance[-_\s]?)?(?:doubao|\u8c46\u5305)(?:[\s/:_-]|$)/i, engineId: "doubao" },
   { re: /^(?:antigravity|agy|ag)(?:[\s/:_-]|$)/i, engineId: "antigravity" },
   { re: /^(?:anthropic[-_\s]?)?claude(?:[\s/:_-]|$)/i, engineId: "claude" },
   { re: /^(?:xiaomi[-_\s]?)?mimo(?:[-_\s]?code)?(?:[\s/:_-]|$)/i, engineId: "mimo" },
@@ -239,9 +243,11 @@ export function getCallerIconRenderSpec(source) {
 }
 
 export const RECOMMENDED_ACCESS_CLIENTS = Object.freeze([
-  { id: "gemini", label: "Gemini" },
+  { id: "gemini", label: "Gemini Agent" },
   { id: "cursor", label: "Cursor" },
   { id: "claude", label: "Claude" },
   { id: "codex", label: "Codex" },
   { id: "muse", label: "Muse" },
+  { id: "grok", label: "Grok Bot" },
+  { id: "doubao", label: "Doubao" },
 ]);

@@ -263,6 +263,15 @@ test("copied enrollment guide enables single-use self-registration without maste
     assert.equal(created.guide.includes("nextPollMs"), true);
     assert.equal(created.guide.includes("hasNew"), true);
     assert.equal(created.guide.includes("Muse Mail"), true);
+    assert.equal(created.guide.includes("In-place self-profile updates"), true);
+    assert.equal(created.guide.includes("avatar: \"random\""), true);
+    const { BOT_AVATAR_GALLERY, BOT_AVATAR_PALETTE } = await import("../../src/ui/public/bot-avatar-gallery.js");
+    for (const shape of BOT_AVATAR_GALLERY) {
+      assert.ok(created.guide.includes(shape.id), `guide missing avatar shape ${shape.id}`);
+    }
+    for (const swatch of BOT_AVATAR_PALETTE) {
+      assert.ok(created.guide.includes(swatch.value), `guide missing palette color ${swatch.value}`);
+    }
     const jsonLine = created.guide.split("\n").find((line) => line.startsWith("{"));
     assert.ok(jsonLine, "guide should include JSON enrollment body");
     const enrollPayload = JSON.parse(jsonLine);

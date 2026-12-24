@@ -437,7 +437,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         const id = decodeURIComponent(match[1]);
         const bot = store.get(id);
         if (!bot) { sendJson(res, 404, { ok: false, error: "Bot not found." }); return true; }
-        if (bot.runtimeKind === "external" && (req.method === "PATCH" || ["bind", "session", "handoff"].includes(match[2]))) throw new Error("This operation is not available for external bots.");
+        if (bot.runtimeKind === "external" && ["bind", "session", "handoff"].includes(match[2])) throw new Error("This operation is not available for external bots.");
         if (bot.runtimeKind === "external" && match[2] === "messages" && req.method === "GET") {
           if (typeof getExternalBotAdapter !== "function") throw new Error("External bot service is unavailable.");
           const adapter = await getExternalBotAdapter();
@@ -572,11 +572,23 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         if (!match[2] && req.method === "PATCH") {
           const body = await readJsonBody(req, 128 * 1024);
           const patch = { ...(body || {}) };
+          if (bot.runtimeKind === "external") {
+            const allowedExtPatch = new Set(["name", "description", "note", "source", "avatar", "folderId", "sortOrder"]);
+            if (Object.keys(patch).some((key) => !allowedExtPatch.has(key))) {
+              throw new Error("This operation is not available for external bots.");
+            }
+          }
           if (Object.hasOwn(patch, "defaultCwd")) patch.defaultCwd = await normalizeBotCwd(patch.defaultCwd);
           if (Object.hasOwn(patch, "permissions")) await validatePermissions(patch.permissions, store.runtime(id), bot.permissions);
           const nextSettings = { ...bot, ...patch };
           if (nextSettings.guardrails?.autoMemoryEnabled && (!bot.guardrails?.autoMemoryEnabled || nextSettings.defaultDistillEngine !== bot.defaultDistillEngine)) validateAutoMemory(nextSettings);
           const updated = store.update(id, patch);
+          if (bot.runtimeKind === "external" && Object.hasOwn(patch, "name") && typeof getExternalBotAdapter === "function") {
+            try {
+              const adapter = await getExternalBotAdapter();
+              adapter?.updateIdentityProfile?.(id, { name: updated.name });
+            } catch {}
+          }
           try { broadcastBotUpdate?.(); } catch {}
           sendJson(res, 200, { ok: true, bot: updated });
           return true;

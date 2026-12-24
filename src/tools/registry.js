@@ -160,7 +160,7 @@ export function createToolRegistry({
   const cuaTools = createDesktopCuaTools({ config, auth });
   const agentTools = createAgentTools({ config, auth, audit, agentHub, getAgentHub, ensureRoomService, getSessionController, getExternalAuthority, getExternalBotAdapter, getBotStore, onBotsChanged, replyTicketStore, onReplyTicketsChanged });
   const proxyTools = createPortProxyTools({ config, auth, portProxy });
-  const botTools = createExternalBotTools({ getExternalAuthority, projectBotReply, ensureRoomService, broadcastEvent });
+  const botTools = createExternalBotTools({ getExternalAuthority, projectBotReply, ensureRoomService, getBotStore, onBotsChanged, broadcastEvent });
   const ownerBotTool = getExternalBotAdapter ? createOwnerBotTool({ getExternalBotAdapter, getBotStore, getSessionController, getAgentHub, agentHub, getOwnerId, onBotsChanged, config }) : null;
   const botToolNames = new Set(botTools.map((tool) => tool.name));
 

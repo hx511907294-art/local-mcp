@@ -73,12 +73,49 @@ test("external Bot contacts do not expose local session or edit actions", () => 
   assert.doesNotMatch(markup, /private-bearer|signingSecret/);
 });
 
-test("external Bot creation keeps source optional and omits a mandatory source field", () => {
+test("external Bot creation keeps source optional and exposes platform preset selector", () => {
   const caps = externalBotCapabilities(capabilities);
-  const copy = Object.fromEntries(["botName", "externalBotAvatar", "externalBotDescription", "externalBotRuntime", "externalBotExternal", "externalBotAdapters", "externalBotWebhook", "externalBotWebhookUrl", "externalBotBearer", "externalBotBearerHint", "externalBotEmail", "externalBotEmailAddress", "externalBotSignal", "externalBotTools", "externalBotCreate", "externalBotPriority", "cancelBtn", "externalBotSource"].map((key) => [key, key]));
+  const copy = Object.fromEntries(["botName", "externalBotAvatar", "externalBotDescription", "externalBotNote", "externalBotRuntime", "externalBotExternal", "externalBotAdapters", "externalBotWebhook", "externalBotWebhookUrl", "externalBotBearer", "externalBotBearerHint", "externalBotEmail", "externalBotEmailAddress", "externalBotSignal", "externalBotTools", "externalBotCreate", "externalBotPriority", "cancelBtn", "externalBotSource", "externalBotSourceCustom"].map((key) => [key, key]));
   const html = renderExternalBotCreate({ copy, capabilities: caps, escape: (value) => String(value) });
-  assert.doesNotMatch(html, /name="source"/);
-  assert.doesNotMatch(html, /externalBotSource/);
+  assert.match(html, /name="source"/);
+  assert.doesNotMatch(html, /<input[^>]*name="source"[^>]*\brequired\b/);
+  for (const preset of ["Muse", "Grok Bot", "Doubao", "Gemini Agent", "Claude", "ChatGPT", "OpenClaw"]) {
+    assert.ok(html.includes(`data-source-value="${preset}"`), `missing source preset ${preset}`);
+  }
+  assert.ok(html.includes('data-source-value="__custom__"'));
+
+  const oldFormData = globalThis.FormData;
+  globalThis.FormData = class {
+    constructor(values) { this.values = values; }
+    get(name) { const value = this.values[name]; return Array.isArray(value) ? value[0] : value ?? null; }
+    getAll(name) { const value = this.values[name]; return value === undefined ? [] : Array.isArray(value) ? value : [value]; }
+  };
+  try {
+    const payload = externalBotCreatePayload({
+      name: "Preset Bot",
+      source: "Grok Bot",
+      note: "Team helper",
+      avatar: "",
+      description: "Desc",
+      transport: "signal_poll",
+      "priority:signal_poll": "1",
+      tool: ["bot_reply"],
+    }, caps, "req-src");
+    assert.equal(payload.source, "Grok Bot");
+    assert.equal(payload.note, "Team helper");
+    const omitted = externalBotCreatePayload({
+      name: "Plain Bot",
+      source: "",
+      note: "",
+      avatar: "",
+      description: "",
+      transport: "signal_poll",
+      "priority:signal_poll": "1",
+      tool: ["bot_reply"],
+    }, caps, "req-plain");
+    assert.equal(omitted.source, undefined);
+    assert.equal(omitted.note, undefined);
+  } finally { globalThis.FormData = oldFormData; }
 });
 
 test("external Bot creation does not expose failed or expired one-time guides", () => {

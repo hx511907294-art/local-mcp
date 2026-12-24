@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { okResult } from "../core/protocol.js";
-import { normalizeBotAvatar } from "../bots/avatar.js";
+import { externalBotAvatarGuideInfo, normalizeBotAvatar, normalizeExternalSelfAvatar } from "../bots/avatar.js";
+import { normalizeContactSource } from "../bots/contact-profile.js";
 import { seedBotAvatar } from "../ui/public/bot-avatar-gallery.js";
 import { createBotStore } from "../bots/store.js";
 import { resolveBotDataDir } from "../bots/catalog.js";
@@ -8,7 +9,9 @@ import { inboxMemberChecker, isDirectRoomId } from "../bots/direct-inbox.js";
 
 const result = (value) => okResult(JSON.stringify(value), value);
 
-export function createExternalBotTools({ getExternalAuthority, projectBotReply, ensureRoomService, broadcastEvent = null }) {
+const HEARTBEAT_ALLOWED_KEYS = new Set(["deliveryId", "name", "description", "note", "remark", "source", "avatar"]);
+
+export function createExternalBotTools({ getExternalAuthority, projectBotReply, ensureRoomService, getBotStore = null, onBotsChanged = null, broadcastEvent = null }) {
   async function context(authContext, scope) {
     if (authContext?.kind !== "external-bot" || !authContext.scopes?.includes(scope) || typeof getExternalAuthority !== "function") throw new Error("Bot authorization required.");
     return { authority: await getExternalAuthority(), botId: authContext.botId, credentialHash: authContext.credentialHash };
@@ -94,16 +97,124 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
       },
     },
     {
-      name: "bot_heartbeat", description: "Update this bot's online status.",
-      inputSchema: { type: "object", properties: { deliveryId: delivery }, additionalProperties: false },
-      async handler({ deliveryId = "" }, { authContext }) {
+      name: "bot_heartbeat",
+      description: "Update this bot's online status and optionally update its own profile in place.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deliveryId: delivery,
+          name: { type: "string", minLength: 1, maxLength: 100 },
+          description: { type: "string", maxLength: 1000 },
+          note: { type: "string", maxLength: 1000 },
+          remark: { type: "string", maxLength: 1000 },
+          source: { type: "string", maxLength: 64 },
+          avatar: {
+            oneOf: [
+              { type: "string", maxLength: 2048 },
+              { type: "object", additionalProperties: true },
+            ],
+          },
+        },
+        additionalProperties: false,
+      },
+      async handler(args = {}, { authContext }) {
         const { authority, botId, credentialHash } = await context(authContext, "bot_heartbeat");
+        if (args && typeof args === "object" && Object.keys(args).some((key) => !HEARTBEAT_ALLOWED_KEYS.has(key))) {
+          throw new Error("Unsupported bot_heartbeat field.");
+        }
+        if (typeof authority.isScopeAuthorized === "function" && !authority.isScopeAuthorized(botId, credentialHash, "bot_heartbeat")) {
+          throw new Error("Bot heartbeat is not authorized");
+        }
+        const deliveryId = args?.deliveryId === undefined ? "" : String(args.deliveryId || "");
+        if (args?.name !== undefined && typeof args.name !== "string") throw new Error("Invalid bot name");
+        if (args?.description !== undefined && typeof args.description !== "string") throw new Error("Invalid bot description");
+        if (args?.note !== undefined && typeof args.note !== "string") throw new Error("Invalid bot note");
+        if (args?.remark !== undefined && typeof args.remark !== "string") throw new Error("Invalid bot note");
+        if (args?.note !== undefined && args?.remark !== undefined && args.note !== args.remark) {
+          throw new Error("Conflicting note and remark fields");
+        }
+        if (args?.source !== undefined && typeof args.source !== "string") throw new Error("Invalid bot source");
+
+        const profilePatch = {};
+        if (args?.name !== undefined) {
+          const cleanName = args.name.trim();
+          if (!cleanName || cleanName.length > 100 || /[\x00-\x1f\x7f]/.test(cleanName)) throw new Error("Invalid bot name");
+          profilePatch.name = cleanName;
+        }
+        if (args?.description !== undefined) {
+          if (args.description.length > 1000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(args.description)) {
+            throw new Error("Invalid bot description");
+          }
+          profilePatch.description = args.description;
+        }
+        const rawNote = args?.note !== undefined ? args.note : args?.remark;
+        if (rawNote !== undefined) {
+          if (rawNote.length > 1000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(rawNote)) {
+            throw new Error("Invalid bot note");
+          }
+          profilePatch.note = rawNote;
+        }
+        if (args?.source !== undefined) {
+          profilePatch.source = normalizeContactSource(args.source);
+        }
+
+        const store = typeof getBotStore === "function" ? await getBotStore().catch(() => null) : null;
+        const currentBot = store ? store.get(botId) : null;
+        if (args?.avatar !== undefined) {
+          profilePatch.avatar = normalizeExternalSelfAvatar(args.avatar, { currentAvatar: currentBot?.avatar || null });
+        }
+
+        const hasProfileUpdates = Object.keys(profilePatch).length > 0;
+        if (hasProfileUpdates && (!store || !currentBot)) {
+          throw new Error("Bot profile store is unavailable.");
+        }
+
         const { isCurrentMember } = deliveryId ? await memberCheck(authority) : { isCurrentMember: null };
         const hb = authority.heartbeatBot(botId, credentialHash, deliveryId, isCurrentMember);
         if (deliveryId && hb?.ok) {
           emitFallbackInboxEvent(authority, { botId, deliveryId, status: "running", channel: "direct" });
         }
-        return result(hb);
+
+        let updatedBot = currentBot;
+        let profileUpdated = false;
+        if (hasProfileUpdates && hb?.ok !== false) {
+          const prevIdentity = typeof authority.publicStatus === "function" ? authority.publicStatus(botId) : null;
+          if (Object.hasOwn(profilePatch, "name") && typeof authority.updateIdentityProfile === "function") {
+            authority.updateIdentityProfile(botId, { name: profilePatch.name });
+          }
+          try {
+            updatedBot = store.update(botId, profilePatch);
+            profileUpdated = true;
+          } catch (error) {
+            if (Object.hasOwn(profilePatch, "name") && prevIdentity?.name && typeof authority.updateIdentityProfile === "function") {
+              try { authority.updateIdentityProfile(botId, { name: prevIdentity.name }); } catch {}
+            }
+            throw error;
+          }
+          try { onBotsChanged?.(); } catch {}
+          if (typeof broadcastEvent === "function") {
+            try { broadcastEvent({ type: "bots_updated" }); } catch {}
+          }
+        }
+
+        const guideInfo = externalBotAvatarGuideInfo();
+        const profile = updatedBot
+          ? {
+              botId: updatedBot.botId,
+              name: updatedBot.name,
+              description: updatedBot.description || "",
+              note: updatedBot.note || "",
+              source: updatedBot.source || "",
+              avatar: updatedBot.avatar || "",
+            }
+          : { botId };
+        return result({
+          ...hb,
+          ...(hasProfileUpdates ? { profileUpdated } : {}),
+          profile,
+          avatarGalleryIds: guideInfo.shapeIds,
+          avatarPalette: guideInfo.palette,
+        });
       },
     },
   ];

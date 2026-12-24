@@ -5,6 +5,7 @@ import { deliverOutboundWebhook } from "../rooms/triggers.js";
 import { BOT_ALLOWED_SCOPES, BOT_LIFECYCLE_TOOLS } from "./scopes.js";
 import { normalizeBotAvatar } from "./avatar.js";
 import { normalizeContactSource, publicWakeTransports } from "./contact-profile.js";
+import { BOT_AVATAR_GALLERY, BOT_AVATAR_PALETTE } from "../ui/public/bot-avatar-gallery.js";
 
 // Reference-only inbox wake is used by production. Legacy message callbacks
 // remain isolated and are not exposed by the production HTTP router.
@@ -50,6 +51,8 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
     const base = origin();
     const registrationUrl = `${base}/api/external-bots/enroll`;
     const checkUrl = `${base}/bot/check`;
+    const shapeIds = BOT_AVATAR_GALLERY.map((item) => item.id).join(", ");
+    const paletteList = BOT_AVATAR_PALETTE.map((item) => `${item.name}(${item.value})`).join(", ");
     const guide = [
       "This one-time enrollment token expires in 15 minutes and can be used once. Keep it private.",
       "No host master secret-key is included. Complete these steps to register as this external bot:",
@@ -66,6 +69,9 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
       ] : [
         `4. Optional check endpoint: GET ${checkUrl} with Authorization: Bearer <callbackToken> returns { ok, hasNew, count, nextPollMs, cursor } without message bodies.`,
       ]),
+      "5. In-place self-profile updates: call bot_heartbeat with optional fields name, description, note (alias: remark), source, and avatar to update YOUR OWN bot profile in place (preserving botId, credentials, permissions, and history).",
+      `   Built-in open-bot-avatar shape IDs: ${shapeIds}. Pass avatar: "random" for a random built-in icon, or avatar: { shape: "<id>", color: "<palette name|#hex|random>" } (or a public HTTPS non-SVG image URL).`,
+      `   Theme-matched avatar palette colors: ${paletteList}.`,
     ].join("\n");
     return { ok: true, bot, guide, expiresAt: enrollment.expiresAt };
   }
@@ -96,17 +102,18 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
   async function createReferenceEnrollment(input = {}) {
     if (config?.state?.allowAgents === false) throw new Error("Agent capability is disabled");
     mcpUrl();
-    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some((key) => !["requestId", "name", "avatar", "description", "permissions", "transports", "defaultCwd", "soul", "memory", "source"].includes(key)) ||
-        ["name", "description", "defaultCwd", "soul", "memory", "source"].some((key) => input[key] !== undefined && typeof input[key] !== "string") ||
+    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some((key) => !["requestId", "name", "avatar", "description", "note", "permissions", "transports", "defaultCwd", "soul", "memory", "source"].includes(key)) ||
+        ["name", "description", "note", "defaultCwd", "soul", "memory", "source"].some((key) => input[key] !== undefined && typeof input[key] !== "string") ||
         (input.avatar !== undefined && typeof input.avatar !== "string" && (typeof input.avatar !== "object" || input.avatar === null || Array.isArray(input.avatar))) ||
         (input.permissions !== undefined && (!input.permissions || typeof input.permissions !== "object" || Array.isArray(input.permissions) || Object.keys(input.permissions).some((key) => key !== "tools")))) throw new Error("Invalid bot configuration");
     const name = String(input.name || "External Bot").trim();
     const description = String(input.description || "");
+    const note = String(input.note || "");
     const defaultCwd = String(input.defaultCwd || "").trim();
     const soul = String(input.soul || "");
     const memory = String(input.memory || "");
     const source = normalizeContactSource(input.source);
-    if (!name || name.length > 100 || description.length > 1000 || defaultCwd.length > 1024 || soul.length > 64000 || memory.length > 8000) throw new Error("Invalid bot profile");
+    if (!name || name.length > 100 || /[\x00-\x1f\x7f]/.test(name) || description.length > 1000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(description) || note.length > 1000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(note) || defaultCwd.length > 1024 || soul.length > 64000 || memory.length > 8000) throw new Error("Invalid bot profile");
     let avatar = "";
     try { avatar = normalizeBotAvatar(input.avatar); } catch { throw new Error("Invalid bot avatar"); }
     const tools = input.permissions && Object.hasOwn(input.permissions, "tools") ? input.permissions.tools : [...BOT_LIFECYCLE_TOOLS];
@@ -116,7 +123,7 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
     if (typeof getBotStore !== "function") throw new Error("Bot store is unavailable");
     const context = identityContext();
     const reservation = authority.reserveRequest({ actor: "owner", requestId: input.requestId, name });
-    const configHash = createHash("sha256").update(JSON.stringify({ name, avatar, description, ...(defaultCwd ? { defaultCwd } : {}), ...(soul ? { soul } : {}), ...(memory ? { memory } : {}), ...(source ? { source } : {}), tools: [...tools].sort(), transports })).digest("hex");
+    const configHash = createHash("sha256").update(JSON.stringify({ name, avatar, description, ...(note ? { note } : {}), ...(defaultCwd ? { defaultCwd } : {}), ...(soul ? { soul } : {}), ...(memory ? { memory } : {}), ...(source ? { source } : {}), tools: [...tools].sort(), transports })).digest("hex");
     authority.reserveCreationFingerprint(reservation.botId, configHash);
     const store = await getBotStore();
     const identity = authority.publicStatus(reservation.botId);
@@ -124,7 +131,7 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
     else if (identity.ownerId !== context.ownerId || identity.homeDeviceId !== context.homeDeviceId || identity.name !== name) throw new Error("External bot request conflict");
     let bot = store.get(reservation.botId);
     if (!bot) {
-      bot = store.create({ botId: reservation.botId, ownerId: context.ownerId, homeDeviceId: context.homeDeviceId, name, avatar, description, defaultCwd, runtimeKind: "external", source });
+      bot = store.create({ botId: reservation.botId, ownerId: context.ownerId, homeDeviceId: context.homeDeviceId, name, avatar, description, note, defaultCwd, runtimeKind: "external", source });
       if (soul) store.writeDocument(bot.botId, "SOUL.md", soul);
       if (memory) store.writeDocument(bot.botId, "MEMORY.md", memory);
     } else if (bot.runtimeKind !== "external" || bot.ownerId !== context.ownerId || bot.homeDeviceId !== context.homeDeviceId || bot.name !== name) {
@@ -486,5 +493,5 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
   function close() { closed = true; clearInterval(retryTimer); clearInterval(inboxRetryTimer); for (const id of inFlight.keys()) cancel(id); }
   const guard = (fn) => (...args) => { if (closed) throw new Error("Private bot adapter is closed"); return fn(...args); };
   const legacyGuard = (fn) => guard((...args) => { if (!enableLegacy) throw new Error("Legacy external delivery is disabled"); return fn(...args); });
-  return { isAuthorityReady: () => !closed, capabilities: guard(capabilities), signalCount: guard(signalCount), checkInbox: guard(checkInbox), createEnrollment: legacyGuard(createEnrollment), createReferenceEnrollment: guard(createReferenceEnrollment), reset: legacyGuard(reset), resetReference: guard(resetReference), challenge: legacyGuard(challenge), enroll: guard(enroll), revoke: guard(revoke), getBot: guard(getBot), status: guard(status), setPermissions: guard(setPermissions), listBots: guard(listBots), contactTransports: guard(contactTransports), latestInboxStates: guard(latestInboxStates), listBotsWithInbox: guard(listBotsWithInbox), setMember: guard(setMember), ensureDirectMember: guard(ensureDirectMember), wakeInbox: guard(wakeInbox), recoverInboxWakes: guard(recoverInboxWakes), reapExpiredInbox: guard((opts) => authority.reapExpiredInbox?.(opts) || []), inboxStatus: guard((botId, deliveryId) => authority.inboxStatus(botId, deliveryId)), findInboxDelivery: guard(findInboxDelivery), listDirectInbox: guard(listDirectInbox), authenticatesEnrollment: guard(authenticatesEnrollment), authenticatesEvent: legacyGuard(authenticatesEvent), getRatePolicy: legacyGuard(getRatePolicy), setRatePolicy: legacyGuard(setRatePolicy), deliver: legacyGuard(deliver), acceptEvent: legacyGuard(acceptEvent), reconcileEvents: legacyGuard(reconcileEvents), close };
+  return { isAuthorityReady: () => !closed, capabilities: guard(capabilities), signalCount: guard(signalCount), checkInbox: guard(checkInbox), createEnrollment: legacyGuard(createEnrollment), createReferenceEnrollment: guard(createReferenceEnrollment), reset: legacyGuard(reset), resetReference: guard(resetReference), challenge: legacyGuard(challenge), enroll: guard(enroll), revoke: guard(revoke), getBot: guard(getBot), updateIdentityProfile: guard((botId, profile) => authority.updateIdentityProfile(botId, profile)), status: guard(status), setPermissions: guard(setPermissions), listBots: guard(listBots), contactTransports: guard(contactTransports), latestInboxStates: guard(latestInboxStates), listBotsWithInbox: guard(listBotsWithInbox), setMember: guard(setMember), ensureDirectMember: guard(ensureDirectMember), wakeInbox: guard(wakeInbox), recoverInboxWakes: guard(recoverInboxWakes), reapExpiredInbox: guard((opts) => authority.reapExpiredInbox?.(opts) || []), inboxStatus: guard((botId, deliveryId) => authority.inboxStatus(botId, deliveryId)), findInboxDelivery: guard(findInboxDelivery), listDirectInbox: guard(listDirectInbox), authenticatesEnrollment: guard(authenticatesEnrollment), authenticatesEvent: legacyGuard(authenticatesEvent), getRatePolicy: legacyGuard(getRatePolicy), setRatePolicy: legacyGuard(setRatePolicy), deliver: legacyGuard(deliver), acceptEvent: legacyGuard(acceptEvent), reconcileEvents: legacyGuard(reconcileEvents), close };
 }
