@@ -707,6 +707,30 @@ test("resolveRunningPhaseInfo infers accurate DSH-style phase labels across tool
   assert.match(barHtml, /执行命令中…/);
   assert.match(barHtml, /powershell/);
   assert.equal(renderTimelineRunningBarMarkup({ status: "ready", timeline: [] }, { UI_COPY: zhCopy }), "");
+
+  // Suppress duplicate bottom generating bar when trailing non-stage assistant already has text (inline cursor owns status)
+  assert.equal(
+    renderTimelineRunningBarMarkup(
+      { status: "running", timeline: [{ kind: "assistant", text: "Working on it", isStageReply: false }] },
+      { UI_COPY: zhCopy }
+    ),
+    ""
+  );
+  // Keep running bar when assistant text is empty or when it is a stage reply
+  assert.match(
+    renderTimelineRunningBarMarkup(
+      { status: "running", timeline: [{ kind: "assistant", text: "   ", isStageReply: false }] },
+      { UI_COPY: zhCopy }
+    ),
+    /data-phase="generating"/
+  );
+  assert.match(
+    renderTimelineRunningBarMarkup(
+      { status: "running", timeline: [{ kind: "assistant", text: "Working on it", isStageReply: true }] },
+      { UI_COPY: zhCopy }
+    ),
+    /data-phase="generating"/
+  );
 });
 
 test("UI contract: single-slot mutually-exclusive stop/send button switches on draft/attachments", () => {
@@ -720,6 +744,12 @@ test("UI contract: single-slot mutually-exclusive stop/send button switches on d
     "Single-slot stop button must activate when running/waiting, stoppable, and composer has no payload"
   );
   assert.match(cssSrc, /\.timeline-running-bar\s*\{/);
+  assert.match(cssSrc, /\.turn-assistant\.is-streaming\s+\.md-prose\s*>\s*p:last-child::after/);
+  assert.match(
+    appSrc,
+    /const nextBarHtml = info \? renderTimelineRunningBarMarkup\(detail, \{ UI_COPY, localizeToolMeta \}\) : "";[\s\S]*?if \(!info \|\| !nextBarHtml\)/,
+    "syncTimelineRunningBar must hide/remove the standalone running bar whenever markup is suppressed"
+  );
   assert.match(cssSrc, /\.composer-send-btn\.is-stop\s*\{/);
   assert.match(cssSrc, /\.composer-mode-hint\s*\{/);
 
