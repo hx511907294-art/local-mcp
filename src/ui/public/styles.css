@@ -2535,11 +2535,13 @@ html.dark .turn-user-toggle {
 .msg-action-btn {
   border: 0;
   background: transparent;
-  padding: 2px 6px;
+  min-height: 26px;
+  padding: 3px 8px;
   border-radius: 2px;
   color: var(--muted);
   font-family: var(--font-sans);
   font-size: 13px;
+  line-height: 1.25;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -5848,6 +5850,12 @@ html.dark .md-img-fallback {
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
+}
+
+@media (max-width: 639px) {
+  .right-tabs {
+    max-width: calc(100% - 34px);
+  }
 }
 
 .right-tabs::-webkit-scrollbar {
@@ -19054,12 +19062,17 @@ html.dark [data-member-tone="5"] {
   padding: 10px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--elevated);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .share-kicker {
   font-family: var(--font-mono);
   font-size: 13px;
   color: var(--gold);
+  flex-shrink: 0;
 }
 
 .share-unavailable-body {
@@ -20845,6 +20858,10 @@ html[data-embed-shell="desktop"] .filter-bar {
   font-family: var(--font-mono);
   font-size: 13px;
   color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .file-share-landing-body {
@@ -22221,13 +22238,22 @@ html[data-embed-shell="desktop"] .filter-bar {
     min-width: 0;
   }
 
+  .bot-tpl-cats {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+
   .bot-tpl-split {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(180px, 46%) minmax(0, 1fr);
+    grid-template-rows: minmax(160px, 44%) minmax(0, 1fr);
+  }
+
+  .bot-tpl-list {
+    padding-bottom: 8px;
   }
 
   .bot-tpl-detail {
-    padding: 12px;
+    padding: 12px 12px 18px;
   }
 }
 
@@ -22242,15 +22268,23 @@ html[data-embed-shell="desktop"] .filter-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px;
   min-height: 30px;
-  padding: 0 10px 0 16px;
+  padding: 0 8px 0 10px;
+}
+
+.room-list-sec-head .room-section-tag {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pinned-bots-head-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .pinned-bots-head-actions > .btn {
@@ -22259,6 +22293,14 @@ html[data-embed-shell="desktop"] .filter-bar {
   height: var(--btn-h);
   padding: 0;
   justify-content: center;
+}
+
+@media (max-width: 1180px) {
+  .pinned-bots-head-actions > .btn {
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+  }
 }
 
 .bot-folder-group {

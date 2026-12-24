@@ -98,10 +98,6 @@ test("Static user-select contract covers workbench, desktop, Android connect, SS
   assert.match(desktopCss, /user-select:\s*none;\s*\n\s*-webkit-user-select:\s*none;/);
   assert.match(desktopCss, /textarea,\s*\n\s*\[contenteditable="true"\]/);
 
-  const groupModal = readFileSync(path.join(REPO_ROOT, "desktop/renderer-src/GroupMeshModal.jsx"), "utf8");
-  assert.match(groupModal, /policy\?\.policyAckToken/);
-  assert.match(groupModal, /select-all/);
-
   const appJsx = readFileSync(path.join(REPO_ROOT, "desktop/renderer-src/App.jsx"), "utf8");
   assert.match(appJsx, /select-text"\s*\n\s*data-release-notes-scroll="true"/);
 

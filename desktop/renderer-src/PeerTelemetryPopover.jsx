@@ -245,14 +245,26 @@ export function PeerTelemetryPopover({
   const estHeight = peers.length > 1 ? 396 : 352;
   const vw = typeof window !== "undefined" ? window.innerWidth : 1060;
   const vh = typeof window !== "undefined" ? window.innerHeight : 740;
-  const left = Math.max(12, Math.min(anchorRect.right - popWidth, vw - popWidth - 12));
+  const bottomSafe = 84;
   const rawTop = anchorRect.bottom + 6;
-  const top =
-    rawTop + estHeight <= vh - 12
-      ? Math.max(12, rawTop)
-      : anchorRect.top - estHeight - 6 >= 12
-      ? anchorRect.top - estHeight - 6
-      : Math.max(12, vh - estHeight - 12);
+  const fitsBelow = rawTop + estHeight <= vh - bottomSafe;
+  const fitsAbove = anchorRect.top - estHeight - 6 >= 48;
+  const fitsLeft = anchorRect.left - popWidth - 10 >= 12;
+  let left;
+  let top;
+  if (fitsBelow) {
+    left = Math.max(12, Math.min(anchorRect.right - popWidth, vw - popWidth - 12));
+    top = Math.max(48, rawTop);
+  } else if (fitsAbove) {
+    left = Math.max(12, Math.min(anchorRect.right - popWidth, vw - popWidth - 12));
+    top = anchorRect.top - estHeight - 6;
+  } else if (fitsLeft) {
+    left = Math.max(12, anchorRect.left - popWidth - 10);
+    top = Math.max(48, Math.min(anchorRect.top, vh - estHeight - bottomSafe));
+  } else {
+    left = Math.max(12, Math.min(anchorRect.right - popWidth, vw - popWidth - 12));
+    top = Math.max(48, vh - estHeight - bottomSafe);
+  }
 
   const handleProbe = async () => {
     if (!onPingPeer || probingId) return;

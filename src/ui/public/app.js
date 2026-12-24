@@ -37052,18 +37052,6 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  if (action === "room-open-bind-modal") {
-    state.roomModal = "bind-member";
-    render();
-    return;
-  }
-
-  if (action === "room-open-template-member-modal") {
-    state.roomModal = "template-member";
-    render();
-    return;
-  }
-
   if (action === "room-open-trigger-modal") {
     state.roomModal = "create-trigger";
     render();
@@ -45221,61 +45209,6 @@ document.addEventListener("submit", async (e) => {
       render();
     } else {
       pushToast(res.data?.error || "Failed to save template", true);
-    }
-    return;
-  }
-
-  if (e.target.id === "room-bind-member-form" && state.activeRoomId) {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    const sessionKey = String(fd.get("sessionKey") || "").trim();
-    const sess = state.sessions.find((s) => s.id === sessionKey) || null;
-    const payload = {
-      mode: "bind",
-      deviceId: String(fd.get("deviceId") || "").trim(),
-      sessionKey,
-      engine: sess?.engine || "",
-      sessionId: sess?.sessionId || "",
-      cwd: sess?.cwd || "",
-      alias: String(fd.get("alias") || "").trim(),
-      role: String(fd.get("role") || "worker").trim(),
-    };
-    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(state.activeRoomId)}/members`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) {
-      state.roomModal = "";
-      pushToast((roomCopy().memberAddedToast || "Added node @{alias}").replace("{alias}", res.data?.member?.alias || payload.alias));
-      await loadRoomDetailById(state.activeRoomId);
-      render();
-    } else {
-      pushToast(res.data?.error || "Failed to bind member", true);
-    }
-    return;
-  }
-
-  if (e.target.id === "room-tpl-member-form" && state.activeRoomId) {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    const payload = {
-      mode: "template",
-      templateId: String(fd.get("templateId") || "").trim(),
-      alias: String(fd.get("alias") || "").trim(),
-      role: String(fd.get("role") || "worker").trim(),
-      instantiateNow: fd.get("instantiateNow") === "on",
-    };
-    const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(state.activeRoomId)}/members`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) {
-      state.roomModal = "";
-      pushToast((roomCopy().memberAddedToast || "Added node @{alias}").replace("{alias}", res.data?.member?.alias || payload.alias || "bot"));
-      await loadRoomDetailById(state.activeRoomId);
-      render();
-    } else {
-      pushToast(res.data?.error || "Failed to add template node", true);
     }
     return;
   }

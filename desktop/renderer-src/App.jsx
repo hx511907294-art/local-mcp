@@ -72,9 +72,6 @@ const PeerManagerModal = lazy(() =>
 const DeviceDetailModal = lazy(() =>
   import("./DeviceDetailModal.jsx").then((m) => ({ default: m.DeviceDetailModal }))
 );
-const GroupMeshModal = lazy(() =>
-  import("./GroupMeshModal.jsx").then((m) => ({ default: m.GroupMeshModal }))
-);
 import {
   dispatchProtocolJoinRequest,
   installProtocolPasteInterceptor,
@@ -1260,7 +1257,7 @@ function LibraryPage({
             </h3>
           </div>
           <div className="hg-panel shrink-0 overflow-hidden rounded-[3px]">
-            <div className="hg-hatch grid h-9 grid-cols-[172px_84px_minmax(0,1fr)_56px_124px_60px] items-center gap-2 border-b border-border px-3.5 font-mono text-[13px] text-muted-foreground">
+            <div className="hg-hatch grid h-9 grid-cols-[216px_84px_minmax(0,1fr)_56px_124px_60px] items-center gap-2 border-b border-border px-3.5 font-mono text-[13px] text-muted-foreground">
               <span className="truncate whitespace-nowrap">{libCopy.colName}</span>
               <span className="truncate whitespace-nowrap">{libCopy.colProgram || "程序"}</span>
               <span className="min-w-0 truncate whitespace-nowrap">{libCopy.colSkillDir || libCopy.colLocation}</span>
@@ -1274,7 +1271,7 @@ function LibraryPage({
                   {[0, 1, 2, 3].map((idx) => (
                     <div
                       key={`agent-skel-${idx}`}
-                      className="grid min-h-11 grid-cols-[172px_84px_minmax(0,1fr)_56px_124px_60px] items-center gap-2 px-3.5 py-2"
+                      className="grid min-h-11 grid-cols-[216px_84px_minmax(0,1fr)_56px_124px_60px] items-center gap-2 px-3.5 py-2"
                     >
                       <div className="h-4 w-32 animate-pulse rounded-[2px] bg-muted/40" />
                       <div className="h-4 w-16 animate-pulse rounded-[2px] bg-muted/35" />
@@ -1333,7 +1330,7 @@ function LibraryPage({
                   <div
                     key={row.id}
                     onClick={() => row.skillDir && onJumpToSkills?.(row.id)}
-                    className={`grid min-h-11 grid-cols-[172px_84px_minmax(0,1fr)_56px_124px_60px] items-center gap-2 px-3.5 py-2 text-[14px] transition-colors hover:bg-muted/30 ${
+                    className={`grid min-h-11 grid-cols-[216px_84px_minmax(0,1fr)_56px_124px_60px] items-center gap-2 px-3.5 py-2 text-[14px] transition-colors hover:bg-muted/30 ${
                       row.skillDir ? "cursor-pointer" : ""
                     }`}
                   >
@@ -2292,8 +2289,6 @@ export default function App() {
   });
   const [holdingOriginalColor, setHoldingOriginalColor] = useState(false);
   const [themeDrawerOpen, setThemeDrawerOpen] = useState(false);
-  const lastAccessCategoryRef = useRef("access");
-  const lastSystemCategoryRef = useRef("settings");
   const lastMainViewRef = useRef("connect");
   const accessEntryOriginRef = useRef("connect");
   const [collabPrefs, setCollabPrefs] = useState({
@@ -2476,8 +2471,6 @@ export default function App() {
   const [peerTelemetryTargetId, setPeerTelemetryTargetId] = useState("");
   const [peerTriggerRect, setPeerTriggerRect] = useState(null);
   const peerTelemetryCloseTimerRef = useRef(null);
-  const [groupMeshModalOpen, setGroupMeshModalOpen] = useState(false);
-  const [groupMeshTab, setGroupMeshTab] = useState("ask");
   const [peersState, setPeersState] = useState({
     ok: true,
     self: null,
@@ -2542,9 +2535,6 @@ export default function App() {
     }, 140);
   }, []);
   useEffect(() => {
-    if (peerModalOpen) setPeerTelemetryOpen(false);
-  }, [peerModalOpen]);
-  useEffect(() => {
     return () => {
       if (peerTelemetryCloseTimerRef.current) clearTimeout(peerTelemetryCloseTimerRef.current);
     };
@@ -2556,6 +2546,35 @@ export default function App() {
   const [wechatGroupExpired, setWechatGroupExpired] = useState(false);
   const [downloadFrom, setDownloadFrom] = useState("");
   const [remoteQrOpen, setRemoteQrOpen] = useState(false);
+  useEffect(() => {
+    if (
+      peerModalOpen ||
+      detailDeviceId ||
+      copySecurityOpen ||
+      remoteQrOpen ||
+      manualGuideOpen ||
+      downloadFrom ||
+      protocolJoinState ||
+      providerOpen ||
+      themeDrawerOpen ||
+      manualCommunityOpen ||
+      manualStarOpen
+    ) {
+      setPeerTelemetryOpen(false);
+    }
+  }, [
+    peerModalOpen,
+    detailDeviceId,
+    copySecurityOpen,
+    remoteQrOpen,
+    manualGuideOpen,
+    downloadFrom,
+    protocolJoinState,
+    providerOpen,
+    themeDrawerOpen,
+    manualCommunityOpen,
+    manualStarOpen,
+  ]);
   const [remoteEndpointKey, setRemoteEndpointKey] = useState("public");
   const [copiedEndpointKey, setCopiedEndpointKey] = useState("");
   const [agentsOnly, setAgentsOnly] = useState(false);
@@ -3194,10 +3213,6 @@ export default function App() {
   useEffect(() => {
     if (["connect", "messages", "contacts"].includes(view)) {
       lastMainViewRef.current = view;
-    } else if (["access", "perms", "dirs", "agents", "guide", "skills", "packs"].includes(view)) {
-      lastAccessCategoryRef.current = view;
-    } else if (["settings", "logs", "about"].includes(view)) {
-      lastSystemCategoryRef.current = view;
     }
   }, [view]);
 
@@ -3717,7 +3732,6 @@ export default function App() {
           themeDrawerOpen ||
             peerModalOpen ||
             peerTelemetryOpen ||
-            groupMeshModalOpen ||
             remoteQrOpen ||
             resetConfirmOpen ||
             uninstallConfirmOpen ||
@@ -3783,7 +3797,6 @@ export default function App() {
     themeDrawerOpen,
     peerModalOpen,
     peerTelemetryOpen,
-    groupMeshModalOpen,
     remoteQrOpen,
     resetConfirmOpen,
     uninstallConfirmOpen,
@@ -3809,7 +3822,6 @@ export default function App() {
       themeDrawerOpen ||
       peerModalOpen ||
       peerTelemetryOpen ||
-      groupMeshModalOpen ||
       remoteQrOpen ||
       resetConfirmOpen ||
       uninstallConfirmOpen ||
@@ -3831,7 +3843,6 @@ export default function App() {
     themeDrawerOpen,
     peerModalOpen,
     peerTelemetryOpen,
-    groupMeshModalOpen,
     remoteQrOpen,
     resetConfirmOpen,
     uninstallConfirmOpen,
@@ -4014,6 +4025,39 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [restartConfirmModal]);
+
+  useEffect(() => {
+    const anyEscModal =
+      (remoteQrOpen && !downloadFrom) ||
+      manualCommunityOpen ||
+      providerOpen ||
+      Boolean(protocolJoinState?.parsed && !protocolJoinState.busy) ||
+      tsDownloadModalOpen;
+    if (!anyEscModal) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key !== "Escape") return;
+      if (protocolJoinState?.parsed && !protocolJoinState.busy) {
+        e.preventDefault();
+        setProtocolJoinState(null);
+      } else if (manualCommunityOpen) {
+        e.preventDefault();
+        setManualCommunityOpen(false);
+      } else if (remoteQrOpen && !downloadFrom) {
+        e.preventDefault();
+        setRemoteQrOpen(false);
+      } else if (providerOpen) {
+        e.preventDefault();
+        setProviderOpen(false);
+      } else if (tsDownloadModalOpen) {
+        e.preventDefault();
+        tsAutoConnectRef.current = false;
+        setTsDownloadError("");
+        setTsDownloadModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [remoteQrOpen, downloadFrom, manualCommunityOpen, providerOpen, protocolJoinState, tsDownloadModalOpen]);
 
   useEffect(() => {
     return () => {
@@ -5241,7 +5285,6 @@ export default function App() {
     "access-home",
     "access",
     "perms",
-    "dirs",
     "agents",
     "guide",
     "skills",
@@ -6979,7 +7022,18 @@ export default function App() {
                           )}
                         </div>
                         <PeerTelemetryPopover
-                          open={peerTelemetryOpen && !peerModalOpen && linkedPeers.length > 0}
+                          open={
+                            peerTelemetryOpen &&
+                            !peerModalOpen &&
+                            !detailDeviceId &&
+                            !copySecurityOpen &&
+                            !remoteQrOpen &&
+                            !manualGuideOpen &&
+                            !downloadFrom &&
+                            !protocolJoinState &&
+                            !providerOpen &&
+                            linkedPeers.length > 0
+                          }
                           anchorRect={peerTriggerRect}
                           initialSelectedId={peerTelemetryTargetId}
                           peers={linkedPeers}
@@ -7023,7 +7077,7 @@ export default function App() {
                 </section>
               )}
 
-              {(view === "perms" || view === "dirs") && (
+              {view === "perms" && (
                 <section
                   key="perms"
                   className="hg-view-enter hg-page-flow flex h-full flex-col gap-4 overflow-y-auto"
@@ -8256,8 +8310,8 @@ export default function App() {
                     <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
                       <div className="flex min-w-0 items-baseline gap-2.5">
                         <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">[ 02 // CLOUDFLARE ]</span>
-                        <span className="truncate whitespace-nowrap text-[14px] font-semibold text-foreground">{dCopy.settings.secCloudflare}</span>
-                        <span className="hidden shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground min-[940px]:inline">
+                        <span className="shrink-0 whitespace-nowrap text-[14px] font-semibold text-foreground">{dCopy.settings.secCloudflare}</span>
+                        <span className="hidden min-w-0 truncate whitespace-nowrap font-mono text-[13px] text-muted-foreground min-[1240px]:inline">
                           {state.settings.cfAuthAuthorized
                             ? state.settings.cfAuthZoneName
                               ? `${dCopy.settings.cfAuthorized} · ${state.settings.cfAuthZoneName}`
@@ -9073,7 +9127,9 @@ export default function App() {
                         </span>
                         <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[13px] text-muted-foreground">
                           <span>
-                            {collabPolicy.defaultRestrictedSandbox ? "默认只读沙箱" : "放行全部权限"}
+                            {collabPolicy.defaultRestrictedSandbox
+                              ? roomsCopy.meRestrictedSandboxTag || "Read-only"
+                              : roomsCopy.meFullCapabilityTag || "Full Access"}
                           </span>
                           <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                         </span>
@@ -11143,20 +11199,6 @@ export default function App() {
           </Suspense>
         );
       })()}
-
-      {groupMeshModalOpen && (
-        <Suspense fallback={null}>
-          <GroupMeshModal
-            open={true}
-            initialTab={groupMeshTab}
-            onClose={() => setGroupMeshModalOpen(false)}
-            api={api}
-            rCopy={UI_COPY.workbench?.rooms || {}}
-            hasConnectorUrl={Boolean(state?.hasConnectorUrl)}
-            pushToast={pushToast}
-          />
-        </Suspense>
-      )}
 
       {protocolJoinState?.parsed && (
         <div
