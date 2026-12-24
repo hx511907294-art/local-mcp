@@ -31931,15 +31931,18 @@ async function refreshExternalBotDetail(detail) {
       }
       if (!detail.profileDirty) {
         const listBot = state.botList.find((item) => item.botId === detail.id) || null;
-        const nextName = String(listBot?.name || status.data.bot?.name || detail.name || detail.id);
-        const nextSource = String(listBot?.source || status.data.bot?.source || "");
-        const nextDesc = String(listBot?.description || "");
-        const nextNote = String(listBot?.note || "");
+        const apiBot = status.data.bot || {};
+        const nextName = String(apiBot.name ?? listBot?.name ?? detail.name ?? detail.id) || detail.id;
+        const nextSource = String(apiBot.source ?? listBot?.source ?? "");
+        const nextDesc = String(apiBot.description ?? listBot?.description ?? "");
+        const nextNote = String(apiBot.note ?? listBot?.note ?? "");
+        const nextAvatar = apiBot.avatar !== undefined ? apiBot.avatar : listBot?.avatar;
         if (detail.name !== nextName || detail.source !== nextSource || detail.description !== nextDesc || detail.note !== nextNote) {
           detail.name = nextName;
           detail.source = nextSource;
           detail.description = nextDesc;
           detail.note = nextNote;
+          if (nextAvatar !== undefined) detail.avatar = nextAvatar;
           changed = true;
         }
       }
@@ -36572,15 +36575,6 @@ document.addEventListener("click", async (e) => {
     state.externalBotDetail = detail;
     state.botManagerOpen = true;
     render({ skipHistorySync: true });
-    void apiFetch(`/api/ui/bots/${encodeURIComponent(id)}`).then((botRes) => {
-      if (state.externalBotDetail !== detail || detail.profileDirty || !botRes?.ok || !botRes.data?.bot) return;
-      const fetched = botRes.data.bot;
-      detail.name = String(fetched.name || detail.name);
-      detail.source = String(fetched.source || "");
-      detail.description = String(fetched.description || "");
-      detail.note = String(fetched.note || "");
-      render({ skipHistorySync: true });
-    }).catch(() => {});
     await refreshExternalBotDetail(detail);
     scheduleExternalBotDetailPoll();
     return;

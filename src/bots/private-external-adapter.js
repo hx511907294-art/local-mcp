@@ -209,7 +209,22 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
     const bot = authority.publicStatus(botId);
     if (!bot) throw new Error("External bot not found");
     const online = config?.state?.allowAgents !== false && bot.online;
-    return { ok: true, bot: { ...bot, online }, external: { status: bot.status, online, tools: authority.getBotScopes(botId), transports: authority.wakeSettings(botId).map(({ type }) => type) } };
+    let stored = null;
+    if (typeof getBotStore === "function") {
+      try { stored = (await getBotStore())?.get?.(botId) || null; } catch {}
+    }
+    const mergedBot = {
+      ...bot,
+      ...(stored?.name ? { name: stored.name } : {}),
+      ...(stored ? {
+        source: String(stored.source || ""),
+        description: String(stored.description || ""),
+        note: String(stored.note || ""),
+        avatar: stored.avatar ?? "",
+      } : {}),
+      online,
+    };
+    return { ok: true, bot: mergedBot, external: { status: bot.status, online, tools: authority.getBotScopes(botId), transports: authority.wakeSettings(botId).map(({ type }) => type) } };
   }
   async function setPermissions(botId, input = {}) {
     if (!authority.publicStatus(botId)) throw new Error("External bot not found");

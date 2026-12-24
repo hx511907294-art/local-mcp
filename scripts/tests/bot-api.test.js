@@ -588,6 +588,13 @@ test("bot_heartbeat updates own profile in place, syncs authority identity, obey
     const listRes = await (await fetch(`${base}/api/ui/bots`, { headers: owner })).json();
     assert.equal(listRes.bots[0].source, "Grok Bot");
     assert.equal(listRes.bots[0].note, "From owner UI");
+    const extStatusRes = await (await fetch(`${base}/api/ui/bots/${encodeURIComponent(botId)}/external`, { headers: owner })).json();
+    assert.equal(extStatusRes.ok, true);
+    assert.equal(extStatusRes.bot.name, "Owner Renamed");
+    assert.equal(extStatusRes.bot.source, "Grok Bot");
+    assert.equal(extStatusRes.bot.description, "Automated research partner");
+    assert.equal(extStatusRes.bot.note, "From owner UI");
+    assert.equal(extStatusRes.bot.avatar, "https://example.com/custom.png");
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));
     router?.close();
