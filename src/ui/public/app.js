@@ -36978,7 +36978,9 @@ document.addEventListener("click", async (e) => {
 
   if (action === "open-external-bot-details") {
     const id = String(actionEl.dataset.botId || "");
-    const bot = state.botList.find((item) => item.botId === id && item.runtimeKind === "external");
+    const bot =
+      state.botList.find((item) => item.botId === id && item.runtimeKind === "external") ||
+      (state.botProfile?.bot?.botId === id && state.botProfile.bot.runtimeKind === "external" ? state.botProfile.bot : null);
     if (!bot || isRemoteDeviceSelected()) return;
     if (!state.externalBotCaps) {
       try {
@@ -36988,10 +36990,7 @@ document.addEventListener("click", async (e) => {
         state.externalBotCaps = null;
       }
     }
-    if (!state.externalBotCaps || isRemoteDeviceSelected()) {
-      pushToast(roomCopy().externalBotError || "Action failed", true);
-      return;
-    }
+    if (isRemoteDeviceSelected()) return;
     stopExternalBotDetailPoll();
     const detail = {
       id,
@@ -37264,14 +37263,16 @@ document.addEventListener("click", async (e) => {
   if (action === "bot-profile-edit") {
     const id = String(actionEl.dataset.botId || state.botProfile?.botId || "").trim();
     if (!id || isRemoteDeviceSelected()) return;
-    state.botProfile = null;
+    const isExternal = (state.botProfile?.bot?.botId === id ? state.botProfile.bot : findBotById(id))?.runtimeKind === "external";
+    if (!isExternal) state.botProfile = null;
     const trigger = document.createElement("button");
-    trigger.dataset.action = "edit-bot";
+    trigger.dataset.action = isExternal ? "open-external-bot-details" : "edit-bot";
     trigger.dataset.botId = id;
     trigger.style.display = "none";
     document.body.appendChild(trigger);
     trigger.click();
     trigger.remove();
+    if (isExternal) state.botProfile = null;
     return;
   }
 
