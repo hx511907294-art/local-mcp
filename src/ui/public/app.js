@@ -764,14 +764,16 @@ const ALIGNED_RIGHT_DEFAULT = MOD_BTN_W * 3 + MOD_GRID_GAP * 2 + 16;
 function getPaneTierBounds() {
   const vw = window.innerWidth || 1440;
   if (vw >= 1920) {
+    const rightMin = MOD_BTN_W * 2 + MOD_GRID_GAP + 24;
+    const minCenter = 320;
     return {
       leftDefault: 360,
       leftMin: 240,
       leftMax: Math.min(520, Math.floor(vw * 0.28)),
       rightDefault: MOD_BTN_W * 3 + MOD_GRID_GAP * 2 + 24,
-      rightMin: MOD_BTN_W * 2 + MOD_GRID_GAP + 24,
-      rightMax: Math.min(920, Math.floor(vw * 0.44)),
-      minCenter: 540,
+      rightMin,
+      rightMax: Math.max(rightMin, vw - PANE_RESIZER_W - minCenter),
+      minCenter,
       rightIsOverlay: false,
     };
   }
@@ -787,14 +789,16 @@ function getPaneTierBounds() {
       rightIsOverlay: true,
     };
   }
+  const rightMin = MOD_BTN_W * 2 + MOD_GRID_GAP + 16;
+  const minCenter = 320;
   return {
     leftDefault: 308,
     leftMin: 220,
     leftMax: 440,
     rightDefault: ALIGNED_RIGHT_DEFAULT,
-    rightMin: MOD_BTN_W * 2 + MOD_GRID_GAP + 16,
-    rightMax: 696,
-    minCenter: 480,
+    rightMin,
+    rightMax: Math.max(rightMin, vw - PANE_RESIZER_W - minCenter),
+    minCenter,
     rightIsOverlay: vw < 1280,
   };
 }
@@ -847,10 +851,12 @@ function syncPaneDensityClasses(bodyEl, left, right, bounds) {
   const usedRight = rightInline ? right + PANE_RESIZER_W : 0;
   const centerW = vw - usedLeft - usedRight;
   const centerCompact = isDesktopGrid && centerW < 560;
+  const centerTight = isDesktopGrid && centerW < 460;
   bodyEl.classList.toggle("is-left-compact", leftCompact);
   bodyEl.classList.toggle("is-left-tight", leftTight);
   bodyEl.classList.toggle("is-right-compact", rightCompact);
   bodyEl.classList.toggle("is-center-compact", centerCompact);
+  bodyEl.classList.toggle("is-center-tight", centerTight);
 }
 
 function applyEffectivePaneWidths() {
@@ -28812,6 +28818,7 @@ function bindPaneResizers() {
       e.preventDefault();
       handle.setPointerCapture?.(e.pointerId);
       handle.classList.add("is-dragging");
+      bodyEl.classList.add("is-pane-resizing");
       const startX = e.clientX;
       const { left: effLeft, right: effRight, bounds } = getEffectivePaneWidths();
       const startW = side === "left" ? effLeft : effRight;
@@ -28861,6 +28868,7 @@ function bindPaneResizers() {
 
       const cleanup = (ev) => {
         handle.classList.remove("is-dragging", "is-snapped");
+        bodyEl.classList.remove("is-pane-resizing");
         if (oppositeHandle) oppositeHandle.classList.remove("is-sync-match");
         hidePaneSnapGuide();
         try {

@@ -11446,6 +11446,140 @@ html.dark .toast-item.is-error {
   display: none;
 }
 
+.cockpit-body.is-pane-resizing .wb-html-iframe {
+  pointer-events: none;
+}
+
+.cockpit-body.is-center-tight .detail-header {
+  padding-left: 10px;
+  gap: 6px;
+}
+
+.cockpit-body.is-center-tight .detail-header-left {
+  gap: 6px;
+}
+
+.cockpit-body.is-center-tight .detail-title-btn-desktop-only {
+  display: none;
+}
+
+.cockpit-body.is-center-tight .detail-sub {
+  gap: 5px;
+}
+
+.cockpit-body.is-center-tight .detail-sub > .detail-sub-engine {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.cockpit-body.is-center-tight .detail-sub .engine-name-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cockpit-body.is-center-tight .detail-sub .desktop-only-rtt {
+  display: none;
+}
+
+.cockpit-body.is-center-tight .detail-header-actions {
+  gap: 4px;
+}
+
+.cockpit-body.is-center-tight .detail-header-actions .btn:not(.btn-icon) {
+  width: auto;
+  min-width: 0;
+  padding: 0 8px;
+}
+
+.cockpit-body.is-center-tight .detail-subagents-label {
+  display: none;
+}
+
+.cockpit-body.is-center-tight .timeline-scroll {
+  padding: 14px 12px 48px;
+}
+
+.cockpit-body.is-center-tight .turn-user {
+  max-width: 92%;
+}
+
+.cockpit-body.is-center-tight .process-steps {
+  margin-left: 4px;
+  padding-left: 8px;
+}
+
+.cockpit-body.is-center-tight .tool-details,
+.cockpit-body.is-center-tight .thinking-body {
+  margin-left: 4px;
+}
+
+.cockpit-body.is-center-tight .composer-wrap {
+  padding: 8px 10px calc(10px + var(--safe-area-bottom));
+}
+
+.cockpit-body.is-center-tight .composer-card {
+  padding: 7px 8px;
+}
+
+.cockpit-body.is-center-tight .composer-bar {
+  gap: 5px;
+}
+
+.cockpit-body.is-center-tight .composer-bar:not(.room-composer-bar) .composer-bar-spacer {
+  display: none;
+}
+
+.cockpit-body.is-center-tight .composer-bar-right {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.cockpit-body.is-center-tight .room-composer-bar .composer-bar-right {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.cockpit-body.is-center-tight .composer-ag-perm-btn,
+.cockpit-body.is-center-tight .composer-engine-btn {
+  width: var(--btn-h-composer);
+  height: var(--btn-h-composer);
+  min-width: var(--btn-h-composer);
+  max-width: var(--btn-h-composer);
+  flex: 0 0 var(--btn-h-composer);
+  padding: 0;
+  justify-content: center;
+}
+
+.cockpit-body.is-center-tight .composer-ag-perm-btn-text,
+.cockpit-body.is-center-tight .composer-engine-btn-text,
+.cockpit-body.is-center-tight .composer-ag-perm-btn .composer-btn-caret,
+.cockpit-body.is-center-tight .composer-engine-btn .composer-btn-caret {
+  display: none;
+}
+
+.cockpit-body.is-center-tight .composer-model-btn {
+  flex: 0 1 auto;
+  min-width: 64px;
+  max-width: 240px;
+  padding: 0 8px;
+  gap: 5px;
+  justify-content: flex-start;
+}
+
+.cockpit-body.is-center-tight .composer-model-btn .composer-model-btn-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+}
+
+.cockpit-body.is-center-tight .composer-model-btn .composer-btn-caret {
+  margin-left: auto;
+}
+
 @media (min-width: 960px) {
   .cockpit-body .session-pane {
     border-right: 0;

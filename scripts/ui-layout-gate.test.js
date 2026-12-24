@@ -131,8 +131,16 @@ test("Web UI gate enforces modular 64px grid tokens, >=13px font floor, <=3px bo
     "window",
     `${fnMatch[0]}; return getPaneTierBounds();`
   );
-  assert.equal(evalBounds({ innerWidth: 1440 }).rightDefault, 416);
-  assert.equal(evalBounds({ innerWidth: 2560 }).rightDefault, 424);
+  const b1440 = evalBounds({ innerWidth: 1440 });
+  const b1850 = evalBounds({ innerWidth: 1850 });
+  const b2560 = evalBounds({ innerWidth: 2560 });
+  assert.equal(b1440.rightDefault, 416);
+  assert.equal(b1440.minCenter, 320);
+  assert.equal(b1440.rightMax, 1112);
+  assert.equal(b1850.rightMax, 1522);
+  assert.equal(b2560.rightDefault, 424);
+  assert.equal(b2560.minCenter, 320);
+  assert.equal(b2560.rightMax, 2232);
   assert.equal(evalBounds({ innerWidth: 1180 }).rightIsOverlay, true);
 });
 
