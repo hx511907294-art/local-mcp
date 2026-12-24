@@ -639,3 +639,39 @@ test("renderMarkdown supports LaTeX math (display, inline, currency-safe), ==hig
   assert.ok(!mathXss.includes("<script>alert(1)</script>"));
   assert.ok(mathXss.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
 });
+
+test("renderMarkdown closes unclosed raw HTML tags so formatting cannot leak into later blocks or turns", () => {
+  const unclosedCode = renderMarkdown("前面讨论过 <code> 标签\n\n我建议不要抄的：\n\n1. 第一条\n\n裁决回复后继续。");
+  assert.equal(
+    unclosedCode,
+    '<div class="md-prose"><p class="md-p">前面讨论过 <code class="md-inline-code"> 标签</code></p><p class="md-p">我建议不要抄的：</p><ol class="md-list"><li>第一条</li></ol><p class="md-p">裁决回复后继续。</p></div>'
+  );
+
+  const selfClosedNonVoid = renderMarkdown("不要用 <code/> 占位\n\n下一段正常");
+  assert.equal(
+    selfClosedNonVoid,
+    '<div class="md-prose"><p class="md-p">不要用 <code class="md-inline-code"></code> 占位</p><p class="md-p">下一段正常</p></div>'
+  );
+
+  const nestedUnclosed = renderMarkdown("<div>\n\n<b><i>交叉\n\n下一段\n\n</div></b></code>");
+  assert.ok(nestedUnclosed.includes('<p class="md-p"><b><i>交叉</i></b></p>'), nestedUnclosed);
+  assert.ok(nestedUnclosed.includes('<p class="md-p">下一段</p>'), nestedUnclosed);
+  assert.ok(nestedUnclosed.endsWith("</div></div>"), nestedUnclosed);
+  assert.ok(!nestedUnclosed.includes("</b></div>"), nestedUnclosed);
+  assert.ok(!nestedUnclosed.includes("</code>"), nestedUnclosed);
+
+  const strayClose = renderMarkdown("普通文本 </div></article></code> 结尾");
+  assert.equal(strayClose, '<div class="md-prose"><p class="md-p">普通文本 &lt;/article&gt; 结尾</p></div>');
+
+  const unclosedContainer = renderMarkdown('<details open><summary>标题</summary>\n\n正文');
+  assert.ok(unclosedContainer.endsWith("</details></div>"), unclosedContainer);
+
+  const bodyBeforeFootnote = renderMarkdown("<div>\n\n正文引用[^fn1] 与 <code> 未闭合\n\n[^fn1]: 脚注里 <code> 未闭合");
+  assert.ok(bodyBeforeFootnote.includes('</code></p></div><section class="md-footnotes"'), bodyBeforeFootnote);
+  assert.ok(bodyBeforeFootnote.includes('<code class="md-inline-code"> 未闭合</code><a class="md-fn-back"'), bodyBeforeFootnote);
+
+  const containerInFootnote = renderMarkdown("引用[^fn2]\n\n[^fn2]: <div>脚注容器");
+  const fnSection = containerInFootnote.slice(containerInFootnote.indexOf('<section class="md-footnotes"'));
+  assert.ok(fnSection.includes('</div><a class="md-fn-back"'), fnSection);
+  assert.ok(fnSection.endsWith('</li></ol></section></div>'), fnSection);
+});

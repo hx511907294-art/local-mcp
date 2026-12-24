@@ -338,7 +338,9 @@ function renderParagraph(node, ctx) {
       }
     }
   }
-  return `<p class="md-p">${renderChildren(node.children, { ...ctx, inInline: true })}</p>`;
+  const mark = markHtmlTagDepth(ctx);
+  const inner = renderChildren(node.children, { ...ctx, inInline: true });
+  return `<p class="md-p">${inner}${closeOpenHtmlTagsSince(ctx, mark, { inlineOnly: true })}</p>`;
 }
 
 function extractBlockquoteAlert(node) {
@@ -407,7 +409,8 @@ function renderListItem(item, loose, ctx) {
   for (let i = 0; i < children.length; i += 1) {
     const child = children[i];
     if (child.type === "paragraph") {
-      const inner = renderChildren(child.children, ctx);
+      const mark = markHtmlTagDepth(ctx);
+      const inner = renderChildren(child.children, ctx) + closeOpenHtmlTagsSince(ctx, mark, { inlineOnly: true });
       parts.push(loose ? `<p class="md-p">${inner}</p>` : i === 0 ? inner : `<p class="md-p">${inner}</p>`);
     } else {
       parts.push(renderNode(child, ctx));
@@ -436,7 +439,8 @@ function renderTable(node, ctx) {
       const cell = rowCells[idx];
       const cellAlign = align?.[idx];
       const alignStyle = cellAlign ? ` style="text-align:${escHtml(cellAlign)}"` : "";
-      const inner = cell ? renderChildren(cell.children, ctx) : "";
+      const mark = markHtmlTagDepth(ctx);
+      const inner = cell ? renderChildren(cell.children, ctx) + closeOpenHtmlTagsSince(ctx, mark, { inlineOnly: true }) : "";
       cellsHtml.push(`<${cellTag}${alignStyle}>${inner}</${cellTag}>`);
     }
     return `<tr>${cellsHtml.join("")}</tr>`;
@@ -625,10 +629,78 @@ function sanitizeHtmlDimension(rawVal) {
   return "";
 }
 
+const INLINE_BALANCED_HTML_TAGS = new Set([
+  "a",
+  "b",
+  "strong",
+  "i",
+  "em",
+  "u",
+  "s",
+  "del",
+  "ins",
+  "small",
+  "code",
+  "kbd",
+  "mark",
+  "sup",
+  "sub",
+  "span",
+  "abbr",
+]);
+
+function markHtmlTagDepth(ctx) {
+  return Array.isArray(ctx?.openHtmlTags) ? ctx.openHtmlTags.length : 0;
+}
+
+function trackOpenHtmlTag(ctx, key, openHtml, closeHtml, isSelfClose) {
+  if (isSelfClose) return `${openHtml}${closeHtml}`;
+  if (Array.isArray(ctx?.openHtmlTags)) {
+    ctx.openHtmlTags.push({ key, close: closeHtml });
+  }
+  return openHtml;
+}
+
+function closeHtmlTag(ctx, key) {
+  const stack = ctx?.openHtmlTags;
+  if (!Array.isArray(stack) || stack.length === 0) return "";
+  let foundIdx = -1;
+  for (let i = stack.length - 1; i >= 0; i -= 1) {
+    if (stack[i].key === key) {
+      foundIdx = i;
+      break;
+    }
+  }
+  if (foundIdx < 0) return "";
+  let out = "";
+  while (stack.length > foundIdx) {
+    out += stack.pop().close;
+  }
+  return out;
+}
+
+function closeOpenHtmlTagsSince(ctx, startLen = 0, { inlineOnly = false } = {}) {
+  const stack = ctx?.openHtmlTags;
+  if (!Array.isArray(stack) || stack.length <= startLen) return "";
+  let out = "";
+  while (stack.length > startLen) {
+    const top = stack[stack.length - 1];
+    if (inlineOnly && !INLINE_BALANCED_HTML_TAGS.has(top.key)) break;
+    out += stack.pop().close;
+  }
+  return out;
+}
+
+function emitBalancedHtmlTag(ctx, key, openHtml, closeHtml, isClose, isSelfClose) {
+  if (isClose) return closeHtmlTag(ctx, key);
+  return trackOpenHtmlTag(ctx, key, openHtml, closeHtml, isSelfClose);
+}
+
 function sanitizeGitHubHtmlTag(rawTag, ctx) {
   const m = rawTag.match(/^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9-]*)\b([\s\S]*?)(\/?)\s*>$/);
   if (!m) return escHtml(rawTag);
   const isClose = m[1] === "/";
+  const isSelfClose = m[4] === "/";
   const tag = m[2].toLowerCase();
   const attrStr = m[3] || "";
   const attrs = isClose ? new Map() : parseHtmlTagAttributes(attrStr);
@@ -676,46 +748,47 @@ function sanitizeGitHubHtmlTag(rawTag, ctx) {
     return `<source media="${escHtml(media)}" srcset="${escHtml(safeSrcset)}" />`;
   }
 
-  if (tag === "picture") return isClose ? "</picture>" : '<picture class="md-picture">';
+  if (tag === "picture") return emitBalancedHtmlTag(ctx, tag, '<picture class="md-picture">', "</picture>", isClose, isSelfClose);
   if (tag === "details") {
-    if (isClose) return "</details>";
-    return `<details class="md-details"${attrs.has("open") ? " open" : ""}>`;
+    const openHtml = `<details class="md-details"${attrs.has("open") ? " open" : ""}>`;
+    return emitBalancedHtmlTag(ctx, tag, openHtml, "</details>", isClose, isSelfClose);
   }
-  if (tag === "summary") return isClose ? "</summary>" : '<summary class="md-summary">';
-  if (tag === "center") return isClose ? "</div>" : '<div class="md-html-div" data-align="center">';
+  if (tag === "summary") return emitBalancedHtmlTag(ctx, tag, '<summary class="md-summary">', "</summary>", isClose, isSelfClose);
+  if (tag === "center") return emitBalancedHtmlTag(ctx, tag, '<div class="md-html-div" data-align="center">', "</div>", isClose, isSelfClose);
 
   if (tag === "div" || tag === "p") {
-    if (isClose) return `</${tag}>`;
     const align = String(attrs.get("align") || "").trim().toLowerCase();
     const alignAttr = SAFE_HTML_ALIGN_VALUES.has(align) ? ` data-align="${align}"` : "";
     const cls = tag === "div" ? "md-html-div" : "md-p";
-    return `<${tag} class="${cls}"${alignAttr}>`;
+    return emitBalancedHtmlTag(ctx, tag, `<${tag} class="${cls}"${alignAttr}>`, `</${tag}>`, isClose, isSelfClose);
   }
 
   if (/^h[1-6]$/.test(tag)) {
-    if (isClose) return `</${tag}>`;
     const align = String(attrs.get("align") || "").trim().toLowerCase();
     const alignAttr = SAFE_HTML_ALIGN_VALUES.has(align) ? ` data-align="${align}"` : "";
-    return `<${tag} class="md-h md-${tag}"${alignAttr}>`;
+    return emitBalancedHtmlTag(ctx, tag, `<${tag} class="md-h md-${tag}"${alignAttr}>`, `</${tag}>`, isClose, isSelfClose);
   }
 
   if (tag === "a") {
-    if (isClose) return "</a>";
+    if (isClose) return closeHtmlTag(ctx, tag);
     const href = String(attrs.get("href") || "").trim();
     if (href.startsWith("#") && href.length > 1) {
       const targetSlug = slugifyHeading(decodeFragmentSafe(href.slice(1)));
-      return `<a class="md-link md-anchor-link" href="#md-h-${escHtml(targetSlug)}" data-md-target="${escHtml(targetSlug)}">`;
+      const openHtml = `<a class="md-link md-anchor-link" href="#md-h-${escHtml(targetSlug)}" data-md-target="${escHtml(targetSlug)}">`;
+      return trackOpenHtmlTag(ctx, tag, openHtml, "</a>", isSelfClose);
     }
     const safeHref = sanitizeExternalUrl(href);
-    if (!safeHref) return '<a class="md-link">';
-    return `<a class="md-link" href="${escHtml(safeHref)}" target="_blank" rel="noopener noreferrer">`;
+    const openHtml = safeHref
+      ? `<a class="md-link" href="${escHtml(safeHref)}" target="_blank" rel="noopener noreferrer">`
+      : '<a class="md-link">';
+    return trackOpenHtmlTag(ctx, tag, openHtml, "</a>", isSelfClose);
   }
 
   if (tag === "table") {
-    return isClose ? "</table></div>" : '<div class="md-table-wrap"><table class="md-table">';
+    return emitBalancedHtmlTag(ctx, tag, '<div class="md-table-wrap"><table class="md-table">', "</table></div>", isClose, isSelfClose);
   }
   if (tag === "th" || tag === "td") {
-    if (isClose) return `</${tag}>`;
+    if (isClose) return closeHtmlTag(ctx, tag);
     const out = [];
     const styleParts = [];
     const align = String(attrs.get("align") || "").trim().toLowerCase();
@@ -733,27 +806,25 @@ function sanitizeGitHubHtmlTag(rawTag, ctx) {
     if (Number.isFinite(colspan) && colspan >= 2 && colspan <= 50) out.push(`colspan="${colspan}"`);
     const rowspan = Number.parseInt(attrs.get("rowspan") || "", 10);
     if (Number.isFinite(rowspan) && rowspan >= 2 && rowspan <= 50) out.push(`rowspan="${rowspan}"`);
-    return `<${tag}${out.length ? ` ${out.join(" ")}` : ""}>`;
+    return trackOpenHtmlTag(ctx, tag, `<${tag}${out.length ? ` ${out.join(" ")}` : ""}>`, `</${tag}>`, isSelfClose);
   }
 
-  if (tag === "blockquote") return isClose ? "</blockquote>" : '<blockquote class="md-quote">';
-  if (tag === "ul") return isClose ? "</ul>" : '<ul class="md-list">';
+  if (tag === "blockquote") return emitBalancedHtmlTag(ctx, tag, '<blockquote class="md-quote">', "</blockquote>", isClose, isSelfClose);
+  if (tag === "ul") return emitBalancedHtmlTag(ctx, tag, '<ul class="md-list">', "</ul>", isClose, isSelfClose);
   if (tag === "ol") {
-    if (isClose) return "</ol>";
     const startNum = Number.parseInt(attrs.get("start") || "", 10);
     const startAttr = Number.isFinite(startNum) && startNum > 1 ? ` start="${startNum}"` : "";
-    return `<ol class="md-list"${startAttr}>`;
+    return emitBalancedHtmlTag(ctx, tag, `<ol class="md-list"${startAttr}>`, "</ol>", isClose, isSelfClose);
   }
-  if (tag === "pre") return isClose ? "</pre>" : '<pre class="md-pre">';
-  if (tag === "code") return isClose ? "</code>" : '<code class="md-inline-code">';
-  if (tag === "kbd") return isClose ? "</kbd>" : '<kbd class="md-kbd">';
-  if (tag === "mark") return isClose ? "</mark>" : '<mark class="md-mark">';
+  if (tag === "pre") return emitBalancedHtmlTag(ctx, tag, '<pre class="md-pre">', "</pre>", isClose, isSelfClose);
+  if (tag === "code") return emitBalancedHtmlTag(ctx, tag, '<code class="md-inline-code">', "</code>", isClose, isSelfClose);
+  if (tag === "kbd") return emitBalancedHtmlTag(ctx, tag, '<kbd class="md-kbd">', "</kbd>", isClose, isSelfClose);
+  if (tag === "mark") return emitBalancedHtmlTag(ctx, tag, '<mark class="md-mark">', "</mark>", isClose, isSelfClose);
 
   if (SAFE_HTML_INLINE_OR_CONTAINER_TAGS.has(tag)) {
-    if (isClose) return `</${tag}>`;
     const title = attrs.get("title");
     const titleAttr = (tag === "abbr" || tag === "span") && title ? ` title="${escHtml(title)}"` : "";
-    return `<${tag}${titleAttr}>`;
+    return emitBalancedHtmlTag(ctx, tag, `<${tag}${titleAttr}>`, `</${tag}>`, isClose, isSelfClose);
   }
 
   return escHtml(rawTag);
@@ -816,7 +887,9 @@ function renderNode(node, ctx) {
     case "heading": {
       const depth = Math.min(6, Math.max(1, Number(node.depth) || 1));
       const slug = allocateHeadingSlug(plainTextFromNodes(node.children), ctx);
-      return `<h${depth} id="md-h-${escHtml(slug)}" data-md-anchor="${escHtml(slug)}" class="md-h md-h${depth}">${renderChildren(node.children, ctx)}</h${depth}>`;
+      const mark = markHtmlTagDepth(ctx);
+      const inner = renderChildren(node.children, ctx) + closeOpenHtmlTagsSince(ctx, mark, { inlineOnly: true });
+      return `<h${depth} id="md-h-${escHtml(slug)}" data-md-anchor="${escHtml(slug)}" class="md-h md-h${depth}">${inner}</h${depth}>`;
     }
     case "blockquote":
       return renderBlockquote(node, ctx);
@@ -890,7 +963,8 @@ function renderFootnoteSection(ctx) {
     const def = ctx.targets.footnotes.get(id);
     if (!def) continue;
     const num = i + 1;
-    const bodyHtml = renderChildren(def.children, ctx);
+    const fnMark = markHtmlTagDepth(ctx);
+    const bodyHtml = renderChildren(def.children, ctx) + closeOpenHtmlTagsSince(ctx, fnMark);
     const backIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>';
     const backLink = `<a class="md-fn-back" href="#md-fnref-${ctx.docHash}-${num}" aria-label="back">${backIcon}</a>`;
     const mergedBody = bodyHtml.endsWith("</p>")
@@ -1075,23 +1149,27 @@ function renderMarkdownInner(
     footnoteOrder: [],
     footnoteCounts: new Map(),
     headingSlugCounts: new Map(),
+    openHtmlTags: [],
   };
 
-  const bodyHtml = (ast.children || [])
-    .map((node) => {
-      if (node.type === "paragraph") {
-        return renderParagraph(node, ctx);
-      }
-      if (node.type === "heading") {
-        const depth = Math.min(6, Math.max(1, Number(node.depth) || 1));
-        const slug = allocateHeadingSlug(plainTextFromNodes(node.children), ctx);
-        return `<h${depth} id="md-h-${escHtml(slug)}" data-md-anchor="${escHtml(slug)}" class="md-h md-h${depth}">${renderChildren(node.children, { ...ctx, inInline: true })}</h${depth}>`;
-      }
-      return renderNode(node, ctx);
-    })
-    .join("");
+  const bodyHtml =
+    (ast.children || [])
+      .map((node) => {
+        if (node.type === "paragraph") {
+          return renderParagraph(node, ctx);
+        }
+        if (node.type === "heading") {
+          const depth = Math.min(6, Math.max(1, Number(node.depth) || 1));
+          const slug = allocateHeadingSlug(plainTextFromNodes(node.children), ctx);
+          const mark = markHtmlTagDepth(ctx);
+          const inner = renderChildren(node.children, { ...ctx, inInline: true }) + closeOpenHtmlTagsSince(ctx, mark, { inlineOnly: true });
+          return `<h${depth} id="md-h-${escHtml(slug)}" data-md-anchor="${escHtml(slug)}" class="md-h md-h${depth}">${inner}</h${depth}>`;
+        }
+        return renderNode(node, ctx);
+      })
+      .join("") + closeOpenHtmlTagsSince(ctx, 0);
 
-  const footnotesHtml = renderFootnoteSection(ctx);
+  const footnotesHtml = renderFootnoteSection(ctx) + closeOpenHtmlTagsSince(ctx, 0);
   const combined = `${frontmatterHtml}${bodyHtml}${footnotesHtml}`;
   return restoreMathPlaceholders(combined, mathExtracted.items, mathExtracted.tokenPrefix);
 }
