@@ -115,6 +115,7 @@ export function createSessionController({
   const MAX_SESSION_RUN_PREFS = 500;
   let runningSendModePref = normalizeRunningSendMode(config?.state?.runningSendMode || "steer");
   let agentIdleStopMinutesPref = normalizeAgentIdleStopMinutesPref(config?.state?.agentIdleStopMinutes ?? 0);
+  let botMemoryEnabledPref = config?.state?.botMemoryEnabled !== undefined ? Boolean(config.state.botMemoryEnabled) : true;
 
   function normalizeAgentIdleStopMinutesPref(raw) {
     const n = Number(raw);
@@ -168,6 +169,10 @@ export function createSessionController({
         if (parsed.agentIdleStopMinutes !== undefined && parsed.agentIdleStopMinutes !== null) {
           agentIdleStopMinutesPref = normalizeAgentIdleStopMinutesPref(parsed.agentIdleStopMinutes);
           if (config?.state) config.state.agentIdleStopMinutes = agentIdleStopMinutesPref;
+        }
+        if (typeof parsed.botMemoryEnabled === "boolean") {
+          botMemoryEnabledPref = parsed.botMemoryEnabled;
+          if (config?.state) config.state.botMemoryEnabled = botMemoryEnabledPref;
         }
         if (parsed.enginePermissionModes && typeof parsed.enginePermissionModes === "object" && !Array.isArray(parsed.enginePermissionModes)) {
           for (const [engKey, modeVal] of Object.entries(parsed.enginePermissionModes)) {
@@ -226,6 +231,7 @@ export function createSessionController({
         archived: Object.fromEntries(archivedSessions.entries()),
         runningSendMode: runningSendModePref,
         agentIdleStopMinutes: agentIdleStopMinutesPref,
+        botMemoryEnabled: botMemoryEnabledPref,
         enginePermissionModes: Object.fromEntries(enginePermissionModes.entries()),
         sessionRunPrefs: Object.fromEntries(sessionRunPrefs.entries()),
       };
@@ -243,6 +249,10 @@ export function createSessionController({
     return normalizeAgentIdleStopMinutesPref(agentIdleStopMinutesPref ?? config?.state?.agentIdleStopMinutes ?? 0);
   }
 
+  function getBotMemoryEnabled() {
+    return botMemoryEnabledPref !== false;
+  }
+
   function setRunningSendMode(mode) {
     const clean = String(mode || "").trim().toLowerCase();
     if (clean !== "steer" && clean !== "queue") {
@@ -257,6 +267,7 @@ export function createSessionController({
       type: "ui_preferences_updated",
       runningSendMode: clean,
       agentIdleStopMinutes: getAgentIdleStopMinutes(),
+      botMemoryEnabled: getBotMemoryEnabled(),
       time: new Date().toISOString(),
     });
     return { ok: true, runningSendMode: clean };
@@ -274,9 +285,34 @@ export function createSessionController({
       type: "ui_preferences_updated",
       runningSendMode: getRunningSendMode(),
       agentIdleStopMinutes: clean,
+      botMemoryEnabled: getBotMemoryEnabled(),
       time: new Date().toISOString(),
     });
     return { ok: true, runningSendMode: getRunningSendMode(), agentIdleStopMinutes: clean };
+  }
+
+  function setBotMemoryEnabled(enabled) {
+    if (typeof enabled !== "boolean") {
+      throw new Error("botMemoryEnabled must be a boolean");
+    }
+    botMemoryEnabledPref = enabled;
+    if (config?.state) {
+      config.state.botMemoryEnabled = enabled;
+    }
+    persistSessionPrefs();
+    events.emit("change", {
+      type: "ui_preferences_updated",
+      runningSendMode: getRunningSendMode(),
+      agentIdleStopMinutes: getAgentIdleStopMinutes(),
+      botMemoryEnabled: enabled,
+      time: new Date().toISOString(),
+    });
+    return {
+      ok: true,
+      runningSendMode: getRunningSendMode(),
+      agentIdleStopMinutes: getAgentIdleStopMinutes(),
+      botMemoryEnabled: enabled,
+    };
   }
 
   function applyCustomTitle(session) {
@@ -3578,6 +3614,8 @@ export function createSessionController({
     setRunningSendMode,
     getAgentIdleStopMinutes,
     setAgentIdleStopMinutes,
+    getBotMemoryEnabled,
+    setBotMemoryEnabled,
     renameSession,
     setSessionPinned,
     setSessionArchived,

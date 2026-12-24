@@ -1422,6 +1422,13 @@ const state = {
       return 0;
     }
   })(),
+  botMemoryEnabled: (() => {
+    try {
+      return localStorage.getItem("lmcp_ui_bot_memory_enabled") !== "false";
+    } catch {
+      return true;
+    }
+  })(),
   mobileNotifMode: readStoredMobileNotifMode(),
   serverName: "",
   deviceId: "",
@@ -2156,6 +2163,9 @@ function applyBootSnapshotToState(snap, { routeDeviceId = "", hasPendingRoute = 
   if (snap.agentIdleStopMinutes !== undefined && snap.agentIdleStopMinutes !== null) {
     state.agentIdleStopMinutes = normalizeAgentIdleStopMinutesUi(snap.agentIdleStopMinutes);
   }
+  if (typeof snap.botMemoryEnabled === "boolean") {
+    state.botMemoryEnabled = snap.botMemoryEnabled;
+  }
   if (Array.isArray(snap.allowedRoots)) state.allowedRoots = snap.allowedRoots;
   if (typeof snap.tempSessionsRoot === "string") state.tempSessionsRoot = snap.tempSessionsRoot;
   if (snap.capabilities && typeof snap.capabilities === "object") state.capabilities = snap.capabilities;
@@ -2275,6 +2285,7 @@ function persistBootSnapshotNow() {
     serverLanguage: state.serverLanguage,
     runningSendMode: normalizeRunningSendMode(state.runningSendMode),
     agentIdleStopMinutes: normalizeAgentIdleStopMinutesUi(state.agentIdleStopMinutes),
+    botMemoryEnabled: state.botMemoryEnabled !== false,
     allowedRoots: state.allowedRoots,
     capabilities: state.capabilities,
     engines: state.engines,
@@ -3877,6 +3888,11 @@ function bindThemeSyncEngine() {
     if (ev.key === "lmcp_ui_agent_idle_stop_minutes") {
       state.agentIdleStopMinutes = normalizeAgentIdleStopMinutesUi(ev.newValue);
       if (state.showPermsModal || state.mobileTab === "me" || state.mobileTab === "contacts") render();
+      return;
+    }
+    if (ev.key === "lmcp_ui_bot_memory_enabled") {
+      state.botMemoryEnabled = ev.newValue !== "false";
+      if (state.mobileTab === "me") render();
       return;
     }
     if (ev.key === MOBILE_NOTIF_MODE_KEY) {
@@ -12011,6 +12027,12 @@ function bindDesktopEmbedBridge() {
           } catch {}
         }
       }
+      if (typeof msg.botMemoryEnabled === "boolean" && msg.botMemoryEnabled !== state.botMemoryEnabled) {
+        state.botMemoryEnabled = msg.botMemoryEnabled;
+        try {
+          localStorage.setItem("lmcp_ui_bot_memory_enabled", String(msg.botMemoryEnabled));
+        } catch {}
+      }
       if (needsRender) {
         render();
       }
@@ -12974,6 +12996,12 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     state.agentIdleStopMinutes = normalizeAgentIdleStopMinutesUi(boot.data.agentIdleStopMinutes);
     try {
       localStorage.setItem("lmcp_ui_agent_idle_stop_minutes", String(state.agentIdleStopMinutes));
+    } catch {}
+  }
+  if (typeof boot.data.botMemoryEnabled === "boolean") {
+    state.botMemoryEnabled = boot.data.botMemoryEnabled;
+    try {
+      localStorage.setItem("lmcp_ui_bot_memory_enabled", String(state.botMemoryEnabled));
     } catch {}
   }
   if (initial) {
@@ -20240,6 +20268,13 @@ async function handleLiveServerMessage(msg) {
       } catch {}
       prefChanged = true;
     }
+    if (typeof msg.botMemoryEnabled === "boolean") {
+      state.botMemoryEnabled = msg.botMemoryEnabled;
+      try {
+        localStorage.setItem("lmcp_ui_bot_memory_enabled", String(state.botMemoryEnabled));
+      } catch {}
+      prefChanged = true;
+    }
     if (prefChanged) {
       patchLiveRegions();
       if (state.showPermsModal) render();
@@ -22700,6 +22735,7 @@ function renderSessionListMarkup() {
         resolvedLang: resolveUiLocale(activeLangPref()),
         runningSendMode: normalizeRunningSendMode(state.runningSendMode),
         agentIdleStopMinutes: normalizeAgentIdleStopMinutesUi(state.agentIdleStopMinutes),
+        botMemoryEnabled: state.botMemoryEnabled !== false,
         mobileNotifMode: normalizeMobileNotifMode(state.mobileNotifMode),
         meSubView: state.meSubView || "",
         meParentView: state.meParentView || "",
@@ -38904,6 +38940,31 @@ document.addEventListener("click", async (e) => {
       } catch {}
       if (state.showPermsModal) render();
       if (state.mobileTab === "me" || state.mobileTab === "contacts") patchSessionListOnly({ force: true });
+      pushToast(res.data?.error || UI_COPY.session.sendFailed || "Save failed", true);
+    }
+    return;
+  }
+
+  if (action === "set-bot-memory-enabled") {
+    const nextEnabled = String(actionEl.dataset.enabled || "").toLowerCase() !== "false";
+    const prevEnabled = state.botMemoryEnabled !== false;
+    if (nextEnabled === prevEnabled) return;
+    state.botMemoryEnabled = nextEnabled;
+    try {
+      localStorage.setItem("lmcp_ui_bot_memory_enabled", String(nextEnabled));
+    } catch {}
+    schedulePersistBootSnapshot();
+    if (state.mobileTab === "me") patchSessionListOnly({ force: true });
+    const res = await apiFetch("/api/ui/preferences", {
+      method: "POST",
+      body: JSON.stringify({ botMemoryEnabled: nextEnabled }),
+    });
+    if (!res.ok) {
+      state.botMemoryEnabled = prevEnabled;
+      try {
+        localStorage.setItem("lmcp_ui_bot_memory_enabled", String(prevEnabled));
+      } catch {}
+      if (state.mobileTab === "me") patchSessionListOnly({ force: true });
       pushToast(res.data?.error || UI_COPY.session.sendFailed || "Save failed", true);
     }
     return;

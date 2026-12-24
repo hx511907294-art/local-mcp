@@ -66,8 +66,15 @@ test("Bot home folder structure stores SOUL/MEMORY/CLAUDE/memory/automations cle
     assert.equal(bot.templateId, "ci-failures");
     assert.equal(bot.firstRun, true);
     const autos = store.readAutomations(bot.botId);
-    assert.ok(autos.length >= 2);
-    assert.ok(autos.every((a) => a.enabled === false));
+    assert.ok(autos.length >= 3);
+    const nonSystem = autos.filter((a) => !a.system);
+    assert.ok(nonSystem.length >= 2);
+    assert.ok(nonSystem.every((a) => a.enabled === false));
+    const sysConsolidate = autos.find((a) => a.id === "memory-consolidate");
+    assert.ok(sysConsolidate);
+    assert.equal(sysConsolidate.system, true);
+    assert.equal(sysConsolidate.enabled, true);
+    assert.equal(sysConsolidate.cron, "0 4 * * *");
     assert.ok(store.readDocument(bot.botId, "SOUL.md").includes("CI Watcher"));
     assert.equal(store.writeMemoryTopic(bot.botId, "flaky.md", "# Flaky\n- test-a\n"), true);
     assert.deepEqual(store.listMemoryTopics(bot.botId), ["flaky.md"]);
@@ -104,7 +111,8 @@ test("Bot router serves GET /api/ui/bots/templates and automations CRUD", async 
     );
     assert.equal(resCreate.status, 201);
     assert.equal(resCreate.data.bot.templateId, "pr-review");
-    assert.ok(resCreate.data.automations.every((a) => a.enabled === false));
+    assert.ok(resCreate.data.automations.filter((a) => !a.system).every((a) => a.enabled === false));
+    assert.equal(resCreate.data.automations.find((a) => a.id === "memory-consolidate")?.enabled, true);
 
     const resPut = {};
     const nextAutos = resCreate.data.automations.map((a) => ({ ...a, enabled: true }));

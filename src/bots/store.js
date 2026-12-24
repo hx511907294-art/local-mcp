@@ -18,6 +18,8 @@ import { normalizeBotMcpServers } from "./cli-inject.js";
 import { isResultVerificationOnlyTask } from "../agents/store.js";
 
 export const BOT_MEMORY_LIMIT = 8000;
+export const MEMORY_CONSOLIDATE_AUTOMATION_ID = "memory-consolidate";
+export const MEMORY_CONSOLIDATE_CRON = "0 4 * * *";
 export const BOT_DELIVERY_TERMINAL_STATUSES = Object.freeze([
   "completed",
   "failed",
@@ -25,6 +27,33 @@ export const BOT_DELIVERY_TERMINAL_STATUSES = Object.freeze([
   "unverified",
   "expired",
 ]);
+
+export function buildSystemMemoryConsolidateAutomation() {
+  return {
+    id: MEMORY_CONSOLIDATE_AUTOMATION_ID,
+    kind: "schedule",
+    name: "整理记忆",
+    cron: MEMORY_CONSOLIDATE_CRON,
+    enabled: true,
+    system: true,
+  };
+}
+
+function normalizeMemoryState(raw) {
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const toNonNegInt = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+  };
+  return {
+    lastConsolidatedAt: toNonNegInt(src.lastConsolidatedAt),
+    lastStatus: String(src.lastStatus || "").trim().slice(0, 40),
+    lastRunAt: toNonNegInt(src.lastRunAt),
+    lastUserInteractionAt: toNonNegInt(src.lastUserInteractionAt),
+    lastUserInteractionCwd: String(src.lastUserInteractionCwd || "").trim().slice(0, 1024),
+    memoryConsolidateBootstrapped: Boolean(src.memoryConsolidateBootstrapped),
+  };
+}
 const ACTIVE_SESSION_STATUSES = new Set(["running", "waiting", "queued", "busy", "working"]);
 export const DEFAULT_MISSING_TASK_GRACE_MS = 60_000;
 
@@ -159,6 +188,26 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
   const workers = createBotWorkerRegistry({ db, dataDir, now });
   const connectors = createBotConnectorStore({ dataDir, now });
   const file = (id, name) => path.join(dir(id), name);
+  const memoryStateFile = (id) => path.join(dir(id), "memory", ".state.json");
+  const globalMemoryDir = path.join(dataDir, "memory");
+  const globalMemoryFile = path.join(globalMemoryDir, "MEMORY.md");
+  const readMemoryStateRaw = (id) => {
+    const raw = readOptional(memoryStateFile(id));
+    if (!raw) return normalizeMemoryState(null);
+    try {
+      return normalizeMemoryState(JSON.parse(raw));
+    } catch {
+      return normalizeMemoryState(null);
+    }
+  };
+  const writeMemoryStateRaw = (id, patch = {}) => {
+    const memDir = path.join(dir(id), "memory");
+    mkdirSync(memDir, { recursive: true });
+    const prev = readMemoryStateRaw(id);
+    const next = normalizeMemoryState({ ...prev, ...patch });
+    atomicWrite(memoryStateFile(id), `${JSON.stringify(next, null, 2)}\n`);
+    return next;
+  };
   const get = (id) => {
     const raw = readOptional(file(id, "bot.json"));
     return raw === null ? null : JSON.parse(raw);
@@ -196,6 +245,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
         base.source = String(item.source || "").trim().slice(0, 64);
         base.event = String(item.event || "").trim().slice(0, 64);
       }
+      if (item.system === true) base.system = true;
       if (item.sourceTemplateId) base.sourceTemplateId = String(item.sourceTemplateId).trim().slice(0, 80);
       if (item.sourceApp) base.sourceApp = String(item.sourceApp).trim().slice(0, 64);
       if (item.lastRunAt) base.lastRunAt = Number(item.lastRunAt) || 0;
@@ -278,7 +328,9 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     atomicWrite(file(id, "MEMORY.md"), tpl ? BOT_MEMORY_SEED : "");
     atomicWrite(file(id, "CLAUDE.md"), "@AGENTS.md\n");
     const seedAutomations = tpl ? buildTemplateAutomations(tpl).map((item) => ({ ...item, enabled: false })) : [];
+    seedAutomations.push(buildSystemMemoryConsolidateAutomation());
     atomicWrite(file(id, "automations.json"), `${JSON.stringify(seedAutomations, null, 2)}\n`);
+    writeMemoryStateRaw(id, { memoryConsolidateBootstrapped: true });
     db.prepare("INSERT INTO bot_runtime (bot_id) VALUES (?)").run(id);
     if (requestId) {
       db.prepare("INSERT OR IGNORE INTO bot_create_requests (request_id, bot_id, config_hash, created_at) VALUES (?, ?, ?, ?)").run(requestId, id, configHash, createdAt);
@@ -313,6 +365,25 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       if (changed) db.prepare("UPDATE bot_runtime SET context_generation = context_generation + 1 WHERE bot_id = ?").run(id);
       return true;
     });
+  }
+  function globalMemoryPath() {
+    return path.resolve(globalMemoryFile);
+  }
+  function readGlobalMemory() {
+    return (readOptional(globalMemoryFile) || "").slice(0, BOT_MEMORY_LIMIT);
+  }
+  function compareAndSetGlobalMemory(expected, content) {
+    return withWriteLock(() => {
+      if (typeof expected !== "string" || typeof content !== "string") throw new Error("Invalid memory content");
+      mkdirSync(globalMemoryDir, { recursive: true });
+      if ((readOptional(globalMemoryFile) || "") !== expected) return false;
+      const changed = atomicWrite(globalMemoryFile, content.slice(0, BOT_MEMORY_LIMIT));
+      if (changed) db.prepare("UPDATE bot_runtime SET context_generation = context_generation + 1").run();
+      return true;
+    });
+  }
+  function bumpAllContextGenerations() {
+    return withWriteLock(() => db.prepare("UPDATE bot_runtime SET context_generation = context_generation + 1").run().changes);
   }
   function update(id, changes) {
     return withWriteLock(() => {
@@ -370,6 +441,26 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     return withWriteLock(() => {
       requireHome(get(id));
       return db.prepare("UPDATE bot_runtime SET last_interaction = ? WHERE bot_id = ?").run(now(), id).changes === 1;
+    });
+  }
+  function readMemoryState(id) {
+    if (!get(id)) throw new Error("Bot not found");
+    return readMemoryStateRaw(id);
+  }
+  function writeMemoryState(id, patch = {}) {
+    return withWriteLock(() => {
+      requireHome(get(id));
+      return writeMemoryStateRaw(id, patch);
+    });
+  }
+  function recordUserInteraction(id, { cwd = "" } = {}) {
+    return withWriteLock(() => {
+      requireHome(get(id));
+      const cleanCwd = String(cwd || "").trim().slice(0, 1024);
+      return writeMemoryStateRaw(id, {
+        lastUserInteractionAt: now(),
+        lastUserInteractionCwd: cleanCwd,
+      });
     });
   }
   function recordMemoryStatus(id, status, { privacyPending } = {}) {
@@ -755,7 +846,8 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     });
   }
   return {
-    create, findByRequestId, get, update, remove, writeDocument, compareAndSetMemory, migrateHomeDevice, createShare, verifyShare, listShares, revokeShare, cacheSnapshot, queueMemoryProposal, listMemoryProposals, mergeMemoryProposal, runtime, switchPointer, markContextInjected, recordInteraction, recordMemoryStatus, beginPrivateMemory, recordPrivateSession, attachPrivateTask, resolvePrivateTask, beginDelivery, bindCreatedTask, completeDeliveryByTask, reconcileOpenDeliveries, enqueueDelivery, getDelivery, claimDelivery, reserveNextDelivery, attachDeliveryTask, completeDelivery, failUnsentDelivery,
+    dataDir,
+    create, findByRequestId, get, update, remove, writeDocument, compareAndSetMemory, globalMemoryPath, readGlobalMemory, compareAndSetGlobalMemory, bumpAllContextGenerations, migrateHomeDevice, createShare, verifyShare, listShares, revokeShare, cacheSnapshot, queueMemoryProposal, listMemoryProposals, mergeMemoryProposal, runtime, switchPointer, markContextInjected, recordInteraction, readMemoryState, writeMemoryState, recordUserInteraction, recordMemoryStatus, beginPrivateMemory, recordPrivateSession, attachPrivateTask, resolvePrivateTask, beginDelivery, bindCreatedTask, completeDeliveryByTask, reconcileOpenDeliveries, enqueueDelivery, getDelivery, claimDelivery, reserveNextDelivery, attachDeliveryTask, completeDelivery, failUnsentDelivery,
     listPendingPrivateTasks() { return db.prepare("SELECT id, bot_id, task_id, created_at FROM bot_private_pending ORDER BY created_at, id").all(); },
     hasPendingMemoryPrivacy() { return Boolean(db.prepare("SELECT 1 FROM bot_private_pending LIMIT 1").get()); },
     isPrivateSession(key) {
@@ -767,24 +859,56 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
         db.prepare("SELECT 1 FROM bot_runtime WHERE engine = ? AND session_id = ? LIMIT 1").get(engine, sessionId));
     },
     listOpenDeliveries(id) { validId(id); return db.prepare("SELECT * FROM bot_deliveries WHERE bot_id = ? AND status IN ('queued', 'running') ORDER BY created_at, rowid").all(id); },
+    listRecentDeliveries(id, { since = 0, limit = 40 } = {}) {
+      validId(id);
+      const safeSince = Number.isFinite(Number(since)) && Number(since) > 0 ? Math.trunc(Number(since)) : 0;
+      const safeLimit = Math.max(1, Math.min(200, Math.trunc(Number(limit) || 40)));
+      return db.prepare("SELECT * FROM bot_deliveries WHERE bot_id = ? AND updated_at >= ? ORDER BY updated_at DESC, rowid DESC LIMIT ?").all(id, safeSince, safeLimit);
+    },
     latestDelivery(id) { validId(id); return db.prepare("SELECT * FROM bot_deliveries WHERE bot_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT 1").get(id) || null; },
     avatarDir: path.join(dataDir, "bot-avatars"),
     readAutomations(id) {
-      if (!get(id)) throw new Error("Bot not found");
-      const raw = readOptional(file(id, "automations.json"));
-      if (!raw) return [];
-      try {
-        const parsed = JSON.parse(raw);
-        return Array.isArray(parsed) ? parsed : [];
-      } catch {
-        return [];
+      const bot = get(id);
+      if (!bot) throw new Error("Bot not found");
+      const parseList = () => {
+        const raw = readOptional(file(id, "automations.json"));
+        if (!raw) return [];
+        try {
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      };
+      const initial = parseList();
+      if (bot.homeDeviceId === deviceId) {
+        const memState = readMemoryStateRaw(id);
+        if (!memState.memoryConsolidateBootstrapped) {
+          return withWriteLock(() => {
+            const lockedState = readMemoryStateRaw(id);
+            const current = parseList();
+            if (!lockedState.memoryConsolidateBootstrapped) {
+              const next = current.some((a) => a && a.id === MEMORY_CONSOLIDATE_AUTOMATION_ID)
+                ? current
+                : [...current, buildSystemMemoryConsolidateAutomation()];
+              if (next !== current) {
+                atomicWrite(file(id, "automations.json"), `${JSON.stringify(next, null, 2)}\n`);
+              }
+              writeMemoryStateRaw(id, { memoryConsolidateBootstrapped: true });
+              return next;
+            }
+            return current;
+          });
+        }
       }
+      return initial;
     },
     writeAutomations(id, items) {
       return withWriteLock(() => {
         requireHome(get(id));
         const clean = sanitizeAutomations(items);
         atomicWrite(file(id, "automations.json"), `${JSON.stringify(clean, null, 2)}\n`);
+        writeMemoryStateRaw(id, { memoryConsolidateBootstrapped: true });
         return clean;
       });
     },

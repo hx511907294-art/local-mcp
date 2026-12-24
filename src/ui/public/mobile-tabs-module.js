@@ -2407,6 +2407,7 @@ export function renderMobileMeTabMarkup({
   resolvedLang = "",
   runningSendMode = "steer",
   agentIdleStopMinutes = 0,
+  botMemoryEnabled = true,
   mobileNotifMode = "action_only",
   meSubView = "",
   meParentView = "",
@@ -2675,6 +2676,17 @@ export function renderMobileMeTabMarkup({
                       `<button type="button" class="lang-seg-btn${Number(agentIdleStopMinutes || 0) === mins ? " is-active" : ""}" data-action="set-agent-idle-stop" data-minutes="${mins}">${esc(lbl)}</button>`
                   )
                   .join("")}
+              </div>
+            </div>
+
+            <div class="me-control-block">
+              <div class="me-control-head">
+                <span class="me-control-title">${esc(c.meBotMemoryTag || "Bot Memory")}</span>
+                <span class="me-control-hint">${esc(c.meBotMemoryHint || "Injection & periodic consolidation")}</span>
+              </div>
+              <div class="me-seg-control is-cols-2 me-bot-memory-seg" role="group" aria-label="${esc(c.meBotMemoryTag || "Bot Memory")}">
+                <button type="button" class="lang-seg-btn${botMemoryEnabled !== false ? " is-active" : ""}" data-action="set-bot-memory-enabled" data-enabled="true">${esc(c.meBotMemoryOn || "On")}</button>
+                <button type="button" class="lang-seg-btn${botMemoryEnabled === false ? " is-active" : ""}" data-action="set-bot-memory-enabled" data-enabled="false">${esc(c.meBotMemoryOff || "Off")}</button>
               </div>
             </div>
           </div>

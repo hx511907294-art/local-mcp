@@ -5,6 +5,7 @@ import { createReplyTicketStore, REPLY_TICKET_SIGNATURE_HEADER } from "../core/r
 import { isHandoffAnchorRef, readHandoffSnapshot, resolveDefaultHandoffDir } from "../ui/handoff.js";
 import { resolveAndReadSession } from "../agents/session-read.js";
 import { readBotCatalog, resolveBotDataDir } from "../bots/catalog.js";
+import { renderBotContext } from "../bots/cli-inject.js";
 import { createBotStore, resolveTerminalDeliveryStatusFromTask } from "../bots/store.js";
 import { readExternalDirectResult, sendExternalDirectMessage } from "../bots/direct-inbox.js";
 
@@ -391,13 +392,11 @@ export function createAgentTools({ config, auth, audit = null, agentHub, getAgen
               if (!targetEngine) throw new Error("Bot has no default engine configured.");
               const needsContext = !hasSession || runtime.contextRevision !== runtime.pointerRevision || runtime.injectedGeneration !== runtime.contextGeneration;
               const botContext = needsContext
-                ? [["SOUL.md", "SOUL"], ["MEMORY.md", "MEMORY"], ["AGENTS.md", "AGENTS"]]
-                    .map(([file, label]) => {
-                      const doc = store.readDocument(bot.botId, file);
-                      return doc ? `[Bot ${label}]\n${doc}` : "";
-                    })
-                    .filter(Boolean)
-                    .join("\n\n")
+                ? renderBotContext(store, bot.botId, {
+                    engine: targetEngine,
+                    config,
+                    getTask: (taskId) => hub?.store?.getTask?.(taskId) || null,
+                  })
                 : "";
               const deliveryId = `mcp_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
               const contentHash = createHash("sha256").update(String(args.prompt || ""), "utf8").digest("hex");
