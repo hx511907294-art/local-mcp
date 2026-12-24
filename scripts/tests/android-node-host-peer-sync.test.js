@@ -1102,8 +1102,9 @@ test("gateway aggregates 6 phone_* descriptors only when mobile-node paired, rou
 
   try {
     const config = createRuntimeConfig({
+      cwd: tmpDir,
       env: {
-        LOCALMCP_ARTIFACT_DIR: tmpDir,
+        LOCALMCP_RUNTIME_DIR: tmpDir,
         LOCALMCP_SECRET_KEY: "desktop-secret",
         SECRET_KEY: "desktop-secret",
         CONNECTION_MODE: "tunnel",
