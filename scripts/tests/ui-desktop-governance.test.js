@@ -371,7 +371,7 @@ test("unified tool catalog auto-injects mesh skill, cleans up on disable, and pi
     const cursorRow = discovered.catalogRows.find((r) => r.id === "cursor");
     assert.ok(cursorRow);
     assert.equal(cursorRow.hasMesh, true);
-    assert.equal(cursorRow.skillCount, 2);
+    assert.equal(cursorRow.skillCount, 5);
 
     const afterOff = await manager.setAutoInjectMesh(false, { homedir: home });
     assert.equal(afterOff.autoInjectMesh, false);

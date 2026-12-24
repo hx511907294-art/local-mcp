@@ -222,7 +222,7 @@ if (process.platform === "win32") {
   }
 }
 
-const { buildMeshSkillFiles } = await import("../src/core/mesh.js");
+const { buildMeshSkillFiles, buildCoreSplitSkillFiles } = await import("../src/core/mesh.js");
 const { BUILTIN_SKILL_PACKS } = await import("../src/core/skill-packs.js");
 const { createToolRegistry } = await import("../src/tools/registry.js");
 // Check 9-locale copy/i18n coverage (SUPPORTED_UI_LOCALES imported at top)
@@ -334,6 +334,14 @@ for (const locale of SUPPORTED_UI_LOCALES) {
     runtimeSummary: { version: ver, localPort: 20549, platform: "linux", permissions: { ALLOW_GUI: false, ALLOW_WRITES: false, ALLOW_SHELL: false } },
   });
   assertValidSkillMd("localmcp-mesh", restrictedFiles["SKILL.md"], `localmcp-mesh[${locale},restricted]`);
+
+  const splitFiles = buildCoreSplitSkillFiles(locale, {
+    meshDir: "/tmp/localmcp-mesh",
+    runtimeSummary: { version: ver, localPort: 20549, platform: "win32", permissions: { ALLOW_GUI: true, ALLOW_WRITES: true, ALLOW_SHELL: true } },
+  });
+  for (const [splitName, files] of Object.entries(splitFiles)) {
+    assertValidSkillMd(splitName, files["SKILL.md"], `${splitName}[${locale}]`);
+  }
 
   for (const pack of BUILTIN_SKILL_PACKS) {
     const packFiles = pack.buildFiles(locale);
