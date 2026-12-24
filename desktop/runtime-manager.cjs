@@ -1182,6 +1182,7 @@ class RuntimeManager extends EventEmitter {
     };
     this._tailscaleDownloadPromise = null;
     this._tailscaleRecheckWaiters = new Set();
+    this._tailscaleGuideDismissed = false;
     this.sseRequest = null;
     this.sseResponse = null;
     this.sseReadline = null;
@@ -9127,6 +9128,7 @@ class RuntimeManager extends EventEmitter {
   }
 
   resetTailscaleStateForUi() {
+    this._tailscaleGuideDismissed = false;
     this._wakeTailscaleRecheckWaiters();
     this.tailscaleState = {
       step: "idle",
@@ -9154,6 +9156,17 @@ class RuntimeManager extends EventEmitter {
       };
       this.phaseDetail = "正在自动签发 HTTPS 证书，首次约 15–30 秒…";
     }
+    this._wakeTailscaleRecheckWaiters();
+    this.emitState();
+    return { ok: true, snapshot: this.getSnapshot() };
+  }
+
+  dismissTailscaleFunnelGuide() {
+    this._tailscaleGuideDismissed = true;
+    this.tailscaleState = {
+      ...this.tailscaleState,
+      guidanceActive: false,
+    };
     this._wakeTailscaleRecheckWaiters();
     this.emitState();
     return { ok: true, snapshot: this.getSnapshot() };
@@ -9524,6 +9537,7 @@ class RuntimeManager extends EventEmitter {
         if (!interactiveGuide) {
           throw new Error(`Tailscale Funnel 公网域名或 HTTPS 证书尚未就绪 (${lastDetail || nextStep})`);
         }
+        const showGuide = !this._tailscaleGuideDismissed;
         this.tailscaleState = {
           ...this.tailscaleState,
           step: "cert_pending",
@@ -9532,12 +9546,16 @@ class RuntimeManager extends EventEmitter {
           errorMessage: lastDetail,
           probeAttempt: attempt,
           lastProbeAt: new Date().toISOString(),
-          guidanceActive: true,
+          guidanceActive: showGuide,
           coldStartNote: true,
         };
         this.phaseDetail = "域名/证书仍在生效中";
         this.emitState();
-        await waitManualRecheck();
+        if (showGuide) {
+          await waitManualRecheck();
+        } else {
+          await waitNextPollOrRecheck(pollMs);
+        }
         if (this.generation !== gen || this.disposed) return false;
         windowDeadline = Date.now() + Math.min(initialWindowMs, 35000);
         continue;
@@ -9551,7 +9569,7 @@ class RuntimeManager extends EventEmitter {
         errorMessage: "",
         probeAttempt: attempt,
         lastProbeAt: new Date().toISOString(),
-        guidanceActive: Boolean(interactiveGuide),
+        guidanceActive: Boolean(interactiveGuide) && !this._tailscaleGuideDismissed,
         coldStartNote: true,
       };
       this.phaseDetail =
@@ -9592,6 +9610,7 @@ class RuntimeManager extends EventEmitter {
     await this.reapStaleConfigProcesses(this.tsfunnelStateDir).catch(() => {});
     if (this.generation !== gen) return "";
 
+    this._tailscaleGuideDismissed = false;
     this.tailscaleState = {
       step: "idle",
       authUrl: "",
@@ -9680,7 +9699,7 @@ class RuntimeManager extends EventEmitter {
             authUrl: String(ev.url).trim(),
             errorCode: "",
             errorMessage: "",
-            guidanceActive: true,
+            guidanceActive: !this._tailscaleGuideDismissed,
           };
           this.phaseDetail = "请在浏览器登录 Tailscale 账号";
           this.emitState();
@@ -9727,7 +9746,7 @@ class RuntimeManager extends EventEmitter {
               errorMessage: msg,
               probeAttempt: (Number(this.tailscaleState?.probeAttempt) || 0) + 1,
               lastProbeAt: new Date().toISOString(),
-              guidanceActive: true,
+              guidanceActive: !this._tailscaleGuideDismissed,
             };
             this.phaseDetail =
               code === "https_disabled"

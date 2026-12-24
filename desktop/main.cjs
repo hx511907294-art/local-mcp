@@ -5716,6 +5716,8 @@ async function doOpenDir(){
           return await this.runtime.removeTailscaleFunnelExtension(payload || {});
         case "recheckTailscaleFunnel":
           return this.runtime.recheckTailscaleFunnel();
+        case "dismissTailscaleFunnelGuide":
+          return this.runtime.dismissTailscaleFunnelGuide();
         case "cancelTailscaleFunnelSetup":
           return await this.runtime.stopSession();
         case "copyConnectorUrl": {
