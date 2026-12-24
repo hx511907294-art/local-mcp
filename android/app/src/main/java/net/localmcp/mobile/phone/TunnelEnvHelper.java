@@ -6,8 +6,11 @@ import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.os.Build;
+import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.security.SecureRandom;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -80,8 +83,54 @@ final class TunnelEnvHelper {
             hex.append(String.format("%02x", b));
         }
         String secret = hex.toString();
-        sp.edit().putString(KEY_NODE_SECRET, secret).apply();
+        sp.edit().putString(KEY_NODE_SECRET, secret).commit();
         return secret;
+    }
+
+    static String rotateNodeSecret(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        byte[] bytes = new byte[24];
+        RNG.nextBytes(bytes);
+        StringBuilder hex = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            hex.append(String.format("%02x", b));
+        }
+        String secret = hex.toString();
+        sp.edit().putString(KEY_NODE_SECRET, secret).commit();
+        return secret;
+    }
+
+    static String getLanIpv4() {
+        String fallback = "";
+        try {
+            List<NetworkInterface> ifaces = Collections.list(NetworkInterface.getNetworkInterfaces());
+            for (NetworkInterface nif : ifaces) {
+                if (nif == null || nif.isLoopback() || !nif.isUp()) {
+                    continue;
+                }
+                String name = nif.getName() == null ? "" : nif.getName().toLowerCase();
+                if (name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("dummy")) {
+                    continue;
+                }
+                for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
+                    if (!(addr instanceof Inet4Address) || addr.isLoopbackAddress() || addr.isLinkLocalAddress()) {
+                        continue;
+                    }
+                    String ip = addr.getHostAddress();
+                    if (ip == null || ip.isEmpty() || ip.startsWith("0.") || ip.startsWith("127.") || ip.startsWith("169.254.")) {
+                        continue;
+                    }
+                    if (addr.isSiteLocalAddress() && (name.startsWith("wlan") || name.startsWith("eth") || name.startsWith("ap"))) {
+                        return ip;
+                    }
+                    if (fallback.isEmpty() && addr.isSiteLocalAddress()) {
+                        fallback = ip;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return fallback;
     }
 
     static String newEphemeralToken() {

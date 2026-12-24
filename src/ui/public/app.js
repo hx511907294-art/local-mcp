@@ -64,9 +64,11 @@ import {
   readAndroidNodeCapabilities,
   readMobileClipboardText,
   readMobileLanPeers,
+  readStandaloneNodeSecret,
   readStandaloneNodeStatus,
   releaseNativeShareBatch,
   removeSavedMobileDevice,
+  rotateStandaloneNodeSecret,
   saveAndConnectMobileDevice,
   savePendingMobileRoute,
   selectMobileDeviceEndpoint,
@@ -78,8 +80,149 @@ import {
   stopMobileLanDiscovery,
   syncMobileTheme,
   triggerMobileHapticTick,
+  upsertLocalNodeDeviceRecord,
   writeMobileClipboardText,
 } from "/assets/mobile-bridge.js";
+
+let standaloneNodePollTimer = null;
+let standaloneNodePollStep = 0;
+let lastLocalNodeSyncSig = "";
+const STANDALONE_NODE_POLL_DELAYS_MS = [250, 700, 1400, 2600, 4500];
+
+function wipeStandaloneNodeSecretFromState() {
+  state.standaloneNodeSecretText = "";
+  state.standaloneNodeSecretVisible = false;
+  state.standaloneNodeSecretCopied = false;
+}
+
+function isStandaloneNodeLanMode(mode) {
+  const clean = String(mode || "none").trim().toLowerCase();
+  return !clean || clean === "none" || clean === "local" || clean === "off";
+}
+
+function syncLocalStandaloneNodeDeviceRecord(nodeStatus) {
+  if (!isEmbeddedAndroidShell() || !nodeStatus || typeof nodeStatus !== "object") return false;
+  const devId = String(nodeStatus.deviceId || "").trim();
+  if (!devId || !devId.startsWith("and_") || !nodeStatus.enabled) return false;
+  const publicUrl = String(nodeStatus.mcpUrl || "").trim();
+  const lanUrl = String(nodeStatus.lanUrl || "").trim();
+  const origin = publicUrl || lanUrl;
+  if (!origin) return false;
+  const alias = String(nodeStatus.deviceName || "LocalMCP (Android)").trim();
+  const sig = `${devId}|${alias}|${origin}|${publicUrl}|${lanUrl}`;
+  if (sig === lastLocalNodeSyncSig) return true;
+  const ok = upsertLocalNodeDeviceRecord({
+    deviceId: devId,
+    alias,
+    origin,
+    publicUrl,
+    lanCandidates: lanUrl ? [lanUrl] : [],
+    lastWorkingOrigin: origin,
+  });
+  if (ok) lastLocalNodeSyncSig = sig;
+  return ok;
+}
+
+function resolveEffectiveStandaloneNodeStatus() {
+  if (!isEmbeddedAndroidShell()) return null;
+  const live = readStandaloneNodeStatus();
+  const draft = state.standaloneNodeDraft;
+  if (live) {
+    syncLocalStandaloneNodeDeviceRecord(live);
+    if (draft) {
+      const ageMs = Date.now() - Number(state.standaloneNodeDraftAt || 0);
+      const settled =
+        Boolean(live.lastError) ||
+        ageMs > 6000 ||
+        (Boolean(live.enabled) === Boolean(draft.enabled) &&
+          String(live.tunnelMode || "none") === String(draft.tunnelMode || "none") &&
+          String(live.permission || "readonly") === String(draft.permission || "readonly") &&
+          (!live.enabled || live.running));
+      if (settled) {
+        state.standaloneNodeDraft = null;
+        state.standaloneNodeDraftAt = 0;
+        return live;
+      }
+      return {
+        ...live,
+        enabled: draft.enabled,
+        tunnelMode: draft.tunnelMode,
+        permission: draft.permission,
+        running: Boolean(draft.enabled && live.running && String(live.tunnelMode || "none") === String(draft.tunnelMode || "none")),
+        mcpUrl: draft.enabled ? live.mcpUrl : "",
+        lanUrl: draft.enabled ? live.lanUrl : "",
+        lastError: live.lastError || draft.lastError || "",
+      };
+    }
+    return live;
+  }
+  return draft || null;
+}
+
+function stopStandaloneNodePoll() {
+  if (standaloneNodePollTimer) {
+    clearTimeout(standaloneNodePollTimer);
+    standaloneNodePollTimer = null;
+  }
+  standaloneNodePollStep = 0;
+}
+
+function scheduleStandaloneNodePoll() {
+  stopStandaloneNodePoll();
+  if (!isEmbeddedAndroidShell()) return;
+  const tick = () => {
+    standaloneNodePollTimer = null;
+    const live = readStandaloneNodeStatus();
+    if (live) {
+      syncLocalStandaloneNodeDeviceRecord(live);
+      const ageMs = Date.now() - Number(state.standaloneNodeDraftAt || 0);
+      const lanReady = isStandaloneNodeLanMode(live.tunnelMode) && live.running && Boolean(live.lanUrl);
+      const tunnelReady = !isStandaloneNodeLanMode(live.tunnelMode) && Boolean(live.mcpUrl || live.authUrl);
+      if (
+        live.lastError ||
+        !live.enabled ||
+        lanReady ||
+        tunnelReady ||
+        ageMs > 6000
+      ) {
+        state.standaloneNodeDraft = null;
+        state.standaloneNodeDraftAt = 0;
+      }
+    }
+    if (state.mobileTab === "connect") {
+      patchSessionListOnly({ force: true });
+    }
+    const stillTransitioning =
+      Boolean(state.standaloneNodeDraft) ||
+      Boolean(
+        live &&
+          live.enabled &&
+          !live.lastError &&
+          (!live.running ||
+            (isStandaloneNodeLanMode(live.tunnelMode) ? !live.lanUrl : !live.mcpUrl && !live.authUrl))
+      );
+    if (stillTransitioning && standaloneNodePollStep < STANDALONE_NODE_POLL_DELAYS_MS.length) {
+      const wait = STANDALONE_NODE_POLL_DELAYS_MS[standaloneNodePollStep++];
+      standaloneNodePollTimer = setTimeout(tick, wait);
+    }
+  };
+  const firstDelay = STANDALONE_NODE_POLL_DELAYS_MS[standaloneNodePollStep++];
+  standaloneNodePollTimer = setTimeout(tick, firstDelay);
+}
+
+function refreshStandaloneNodeStatus({ clearDraft = false, patch = true } = {}) {
+  if (!isEmbeddedAndroidShell()) return null;
+  if (clearDraft) {
+    state.standaloneNodeDraft = null;
+    state.standaloneNodeDraftAt = 0;
+  }
+  const live = readStandaloneNodeStatus();
+  if (live) syncLocalStandaloneNodeDeviceRecord(live);
+  if (patch && state.mobileTab === "connect") {
+    patchSessionListOnly({ force: true });
+  }
+  return live;
+}
 import {
   collectEndpointOriginCandidates,
   fetchWithOriginFallback,
@@ -9909,6 +10052,7 @@ if (typeof window !== "undefined") {
     }
     if (state.mobileTab === "connect" && state.connectNodeSubView) {
       state.connectNodeSubView = false;
+      wipeStandaloneNodeSecretFromState();
       patchSessionListOnly({ force: true });
       triggerMobileHapticTick();
       return true;
@@ -9934,6 +10078,7 @@ if (typeof window !== "undefined") {
       state.meSubView = "";
       state.connectDetailDeviceId = "";
       state.connectNodeSubView = false;
+      wipeStandaloneNodeSecretFromState();
       syncConnectLanDiscoveryLifecycle();
       render({ skipHistorySync: true });
       triggerMobileHapticTick();
@@ -17452,6 +17597,8 @@ function bindVisibilitySyncEngine() {
     const nextBg = detail.foreground === false;
     nativeAppInBackground = nextBg;
     if (nextBg) {
+      wipeStandaloneNodeSecretFromState();
+      stopStandaloneNodePoll();
       captureAndPersistActiveTimelineAnchor();
       persistActiveRightWorkspaceState();
       persistBootSnapshotNow();
@@ -17584,6 +17731,7 @@ function bindVisibilitySyncEngine() {
     liveP2p.resetRetries();
     scheduleLiveHeartbeat();
     if (isEmbeddedAndroidShell()) {
+      refreshStandaloneNodeStatus({ clearDraft: true, patch: state.mobileTab === "connect" });
       void probeAndSwitchMobileEndpoint({ reason: "app_resume", force: true });
     }
     if (!isLiveTransportOpen()) {
@@ -21508,9 +21656,13 @@ function renderSessionListMarkup() {
         keyDraft: state.connectKeyDraft || "",
         connectBusy: Boolean(state.connectBusy),
         connectError: state.connectError || "",
-        standaloneNode: isAndroid ? state.standaloneNodeDraft || readStandaloneNodeStatus() : null,
+        standaloneNode: isAndroid ? resolveEffectiveStandaloneNodeStatus() : null,
         nodeSubView: Boolean(state.connectNodeSubView),
         nodeUrlCopied: Boolean(state.standaloneNodeUrlCopied),
+        nodeIdCopied: Boolean(state.standaloneNodeIdCopied),
+        nodeSecretVisible: Boolean(state.standaloneNodeSecretVisible),
+        nodeSecretText: state.standaloneNodeSecretVisible ? String(state.standaloneNodeSecretText || "") : "",
+        nodeSecretCopied: Boolean(state.standaloneNodeSecretCopied),
         copy: roomCopy(),
         wbCopy: wbCopy(),
         icons: ICONS,
@@ -33923,7 +34075,7 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "node-toggle-enabled") {
-    const cur = state.standaloneNodeDraft || readStandaloneNodeStatus() || { enabled: false, tunnelMode: "auto", permission: "readonly" };
+    const cur = resolveEffectiveStandaloneNodeStatus() || { enabled: false, tunnelMode: "auto", permission: "readonly" };
     const nextEnabled = !cur.enabled;
     const nextMode = cur.tunnelMode ? cur.tunnelMode : "auto";
     state.standaloneNodeDraft = {
@@ -33932,39 +34084,78 @@ document.addEventListener("click", async (e) => {
       tunnelMode: nextMode,
       running: nextEnabled ? Boolean(cur.running) : false,
       mcpUrl: nextEnabled ? cur.mcpUrl || "" : "",
+      lanUrl: nextEnabled ? cur.lanUrl || "" : "",
       lastError: "",
     };
-    setStandaloneNodeEnabled(nextEnabled, nextMode);
+    state.standaloneNodeDraftAt = Date.now();
+    const ok = setStandaloneNodeEnabled(nextEnabled, nextMode);
+    if (!ok) {
+      const live = refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+      pushToast(live?.lastError || roomCopy().nodeStartFailedTip || "Failed to start node", true);
+      stopStandaloneNodePoll();
+    } else if (nextEnabled) {
+      scheduleStandaloneNodePoll();
+    } else {
+      stopStandaloneNodePoll();
+      refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+    }
     patchSessionListOnly({ force: true });
     return;
   }
 
   if (action === "node-select-tunnel") {
     const mode = String(actionEl.dataset.tunnelMode || "none").trim();
-    const cur = state.standaloneNodeDraft || readStandaloneNodeStatus() || { enabled: true, tunnelMode: "none", permission: "readonly" };
-    state.standaloneNodeDraft = { ...cur, tunnelMode: mode, mcpUrl: mode === cur.tunnelMode ? cur.mcpUrl || "" : "", lastError: "" };
-    setStandaloneNodeTunnelMode(mode);
+    const cur = resolveEffectiveStandaloneNodeStatus() || { enabled: true, tunnelMode: "none", permission: "readonly" };
+    state.standaloneNodeDraft = {
+      ...cur,
+      tunnelMode: mode,
+      mcpUrl: mode === cur.tunnelMode ? cur.mcpUrl || "" : "",
+      lanUrl: mode === cur.tunnelMode ? cur.lanUrl || "" : "",
+      lastError: "",
+    };
+    state.standaloneNodeDraftAt = Date.now();
+    const ok = setStandaloneNodeTunnelMode(mode);
+    if (!ok) {
+      const live = refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+      pushToast(live?.lastError || roomCopy().nodeStartFailedTip || "Failed to start node", true);
+      stopStandaloneNodePoll();
+    } else if (cur.enabled) {
+      scheduleStandaloneNodePoll();
+    } else {
+      refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+    }
     patchSessionListOnly({ force: true });
     return;
   }
 
   if (action === "node-toggle-permission") {
     const perm = actionEl.dataset.permission === "readwrite" ? "readwrite" : "readonly";
-    const cur = state.standaloneNodeDraft || readStandaloneNodeStatus() || { enabled: true, tunnelMode: "none", permission: "readonly" };
-    state.standaloneNodeDraft = { ...cur, permission: perm };
-    setStandaloneNodePermission(perm);
+    const cur = resolveEffectiveStandaloneNodeStatus() || { enabled: true, tunnelMode: "none", permission: "readonly" };
+    state.standaloneNodeDraft = { ...cur, permission: perm, lastError: "" };
+    state.standaloneNodeDraftAt = Date.now();
+    const ok = setStandaloneNodePermission(perm);
+    if (!ok) {
+      const live = refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+      pushToast(live?.lastError || roomCopy().nodeStartFailedTip || "Failed to start node", true);
+    } else if (cur.enabled) {
+      scheduleStandaloneNodePoll();
+    } else {
+      refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+    }
     patchSessionListOnly({ force: true });
     return;
   }
 
   if (action === "node-open-settings") {
     state.connectNodeSubView = true;
+    refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
     patchSessionListOnly({ force: true });
     return;
   }
 
   if (action === "node-settings-back") {
     state.connectNodeSubView = false;
+    wipeStandaloneNodeSecretFromState();
     patchSessionListOnly({ force: true });
     return;
   }
@@ -33986,6 +34177,71 @@ document.addEventListener("click", async (e) => {
         if (state.mobileTab === "connect") patchSessionListOnly({ force: true });
       }, 1600);
     }
+    return;
+  }
+
+  if (action === "node-copy-id") {
+    const nodeId = String(actionEl.dataset.url || "").trim();
+    if (nodeId) {
+      void copyTextWithFallback(nodeId, roomCopy().nodeCopiedTip || "Copied");
+      state.standaloneNodeIdCopied = true;
+      patchSessionListOnly({ force: true });
+      setTimeout(() => {
+        state.standaloneNodeIdCopied = false;
+        if (state.mobileTab === "connect") patchSessionListOnly({ force: true });
+      }, 1600);
+    }
+    return;
+  }
+
+  if (action === "node-toggle-secret") {
+    if (state.standaloneNodeSecretVisible) {
+      wipeStandaloneNodeSecretFromState();
+    } else {
+      const secret = readStandaloneNodeSecret();
+      if (!secret) {
+        pushToast(roomCopy().connectInfoUnavailable || "Unavailable", true);
+        return;
+      }
+      state.standaloneNodeSecretText = secret;
+      state.standaloneNodeSecretVisible = true;
+    }
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "node-copy-secret") {
+    const secret = readStandaloneNodeSecret();
+    if (!secret) {
+      pushToast(roomCopy().connectInfoUnavailable || "Unavailable", true);
+      return;
+    }
+    void copyTextWithFallback(secret, roomCopy().nodeCopiedTip || "Copied");
+    state.standaloneNodeSecretCopied = true;
+    patchSessionListOnly({ force: true });
+    setTimeout(() => {
+      state.standaloneNodeSecretCopied = false;
+      if (state.mobileTab === "connect") patchSessionListOnly({ force: true });
+    }, 1600);
+    return;
+  }
+
+  if (action === "node-rotate-secret") {
+    const ok = rotateStandaloneNodeSecret();
+    if (!ok) {
+      const live = refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+      pushToast(live?.lastError || roomCopy().nodeStartFailedTip || "Failed", true);
+      return;
+    }
+    if (state.standaloneNodeSecretVisible) {
+      state.standaloneNodeSecretText = readStandaloneNodeSecret();
+    } else {
+      state.standaloneNodeSecretText = "";
+    }
+    state.standaloneNodeSecretCopied = false;
+    pushToast(roomCopy().nodeSecretRotatedTip || "Key rotated and node restarted");
+    scheduleStandaloneNodePoll();
+    patchSessionListOnly({ force: true });
     return;
   }
 
@@ -34092,6 +34348,23 @@ document.addEventListener("click", async (e) => {
     }) || null;
     const expectedId = explicitExpectedId || String(matchedDev?.deviceId || id).trim();
     const copy = roomCopy();
+    if (isEmbeddedAndroidShell()) {
+      const localNode = resolveEffectiveStandaloneNodeStatus();
+      if (localNode?.deviceId && (id === localNode.deviceId || expectedId === localNode.deviceId)) {
+        const localUrl = String(localNode.mcpUrl || (isStandaloneNodeLanMode(localNode.tunnelMode) ? localNode.lanUrl : "") || "").trim();
+        const value = action === "connect-copy-device-key" ? readStandaloneNodeSecret() : localUrl;
+        if (!value) {
+          pushToast(copy.connectInfoUnavailable || "Unavailable", true);
+          return;
+        }
+        if (!(await copyPlainText(value))) {
+          pushToast("Failed", true);
+          return;
+        }
+        pushToast(copy.connectCopied || "Copied");
+        return;
+      }
+    }
     try {
       const saved = isEmbeddedAndroidShell() ? listSavedMobileDevices().find((d) => d.deviceId === id) : null;
       let data;
@@ -40147,9 +40420,25 @@ document.addEventListener("click", async (e) => {
 document.addEventListener("change", async (e) => {
   if (e.target instanceof HTMLSelectElement && e.target.dataset?.nodeTunnelSelect === "1") {
     const mode = String(e.target.value || "auto").trim();
-    const cur = state.standaloneNodeDraft || readStandaloneNodeStatus() || { enabled: false, tunnelMode: "auto", permission: "readonly" };
-    state.standaloneNodeDraft = { ...cur, tunnelMode: mode, mcpUrl: mode === cur.tunnelMode ? cur.mcpUrl || "" : "", lastError: "" };
-    setStandaloneNodeTunnelMode(mode);
+    const cur = resolveEffectiveStandaloneNodeStatus() || { enabled: false, tunnelMode: "auto", permission: "readonly" };
+    state.standaloneNodeDraft = {
+      ...cur,
+      tunnelMode: mode,
+      mcpUrl: mode === cur.tunnelMode ? cur.mcpUrl || "" : "",
+      lanUrl: mode === cur.tunnelMode ? cur.lanUrl || "" : "",
+      lastError: "",
+    };
+    state.standaloneNodeDraftAt = Date.now();
+    const ok = setStandaloneNodeTunnelMode(mode);
+    if (!ok) {
+      const live = refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+      pushToast(live?.lastError || roomCopy().nodeStartFailedTip || "Failed to start node", true);
+      stopStandaloneNodePoll();
+    } else if (cur.enabled) {
+      scheduleStandaloneNodePoll();
+    } else {
+      refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+    }
     patchSessionListOnly({ force: true });
     return;
   }

@@ -50,7 +50,18 @@ func main() {
 	}
 	_ = os.MkdirAll(artifactDir, 0o700)
 
-	addr := fmt.Sprintf("%s:%d", strings.TrimSpace(*hostFlag), *portFlag)
+	bindHost := strings.TrimSpace(*hostFlag)
+	secretKey := strings.TrimSpace(os.Getenv(strings.TrimSpace(*secretEnvFlag)))
+	if bindHost == "" {
+		bindHost = "127.0.0.1"
+	}
+	// Fail-closed: never expose a non-loopback listener without a configured secret key.
+	if !isLoopbackHost(bindHost) && secretKey == "" {
+		emitter.emit(nodeEvent{Event: "error", Code: "missing_secret", Message: "Refusing to bind non-loopback host without LOCALMCP_SECRET_KEY"})
+		os.Exit(1)
+	}
+
+	addr := fmt.Sprintf("%s:%d", bindHost, *portFlag)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		emitter.emit(nodeEvent{Event: "error", Code: "listen_failed", Message: err.Error()})
@@ -70,7 +81,7 @@ func main() {
 	srv := &nodeServer{
 		deviceID:   strings.TrimSpace(*deviceIDFlag),
 		deviceName: strings.TrimSpace(*deviceNameFlag),
-		secretKey:  strings.TrimSpace(os.Getenv(strings.TrimSpace(*secretEnvFlag))),
+		secretKey:  secretKey,
 		permission: normalizePermission(*permissionFlag),
 		rpc:        newRPCClient(*bridgeURLFlag, os.Getenv(strings.TrimSpace(*bridgeTokEnvFlag))),
 		tunnels:    tunnels,

@@ -39,6 +39,18 @@ public final class BridgeService {
         return MobileNodeManager.get().getStatusJson(ctx);
     }
 
+    public static String getAccessibilityStatus(Context ctx) {
+        return MobileNodeManager.get().getAccessibilityStatus(ctx);
+    }
+
+    public static String getStandaloneNodeSecret(Context ctx) {
+        return MobileNodeManager.get().getNodeSecret(ctx);
+    }
+
+    public static boolean rotateStandaloneNodeSecret(Context ctx) {
+        return MobileNodeManager.get().rotateNodeSecret(ctx);
+    }
+
     public static boolean setStandaloneNodeTunnelMode(Context ctx, String tunnelMode) {
         if (ctx == null) {
             return false;
