@@ -2133,8 +2133,59 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         }
     }
 
+    private fun isTrustedLocalWebView(): Boolean {
+        if (!::webView.isInitialized) return false
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var trusted = false
+        runOnUiThread {
+            try {
+                val rawUrl = webView.url.orEmpty()
+                val uri = Uri.parse(rawUrl)
+                trusted = "https".equals(uri.scheme, ignoreCase = true) &&
+                    EndpointPolicy.EMBEDDED_ASSET_HOST.equals(uri.host, ignoreCase = true)
+            } catch (_: Exception) {
+                trusted = false
+            } finally {
+                latch.countDown()
+            }
+        }
+        return try {
+            latch.await(250, java.util.concurrent.TimeUnit.MILLISECONDS) && trusted
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
+
     override fun getStandaloneNodeStatusJson(): String =
         net.localmcp.mobile.phone.BridgeService.getStandaloneNodeStatus(this).toString()
+
+    override fun getAccessibilityStatus(): String =
+        net.localmcp.mobile.phone.BridgeService.getAccessibilityStatus(this)
+
+    override fun getStandaloneNodeSecret(): String {
+        if (!isTrustedLocalWebView()) return ""
+        return net.localmcp.mobile.phone.BridgeService.getStandaloneNodeSecret(this)
+    }
+
+    override fun rotateStandaloneNodeSecret(): Boolean {
+        if (!isTrustedLocalWebView()) return false
+        return net.localmcp.mobile.phone.BridgeService.rotateStandaloneNodeSecret(this)
+    }
+
+    override fun upsertLocalNodeDevice(recordJson: String): Boolean {
+        if (!isTrustedLocalWebView()) return false
+        return try {
+            val obj = JSONObject(recordJson)
+            val record = DeviceRecord.fromJson(obj) ?: return false
+            if (!record.deviceId.startsWith("and_")) return false
+            val sanitized = record.copy(token = "", peerToken = "")
+            deviceStore.upsertDevice(sanitized, setActive = false, allowAutoActivate = false)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     override fun setStandaloneNodeEnabled(enabled: Boolean, tunnelMode: String): Boolean {
         return try {

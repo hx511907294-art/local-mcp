@@ -38,6 +38,10 @@ class MobileBridge(
         fun onActiveDeviceChanged()
         fun getNetworkProfileJson(): String
         fun getStandaloneNodeStatusJson(): String
+        fun getAccessibilityStatus(): String
+        fun getStandaloneNodeSecret(): String
+        fun rotateStandaloneNodeSecret(): Boolean
+        fun upsertLocalNodeDevice(recordJson: String): Boolean
         fun setStandaloneNodeEnabled(enabled: Boolean, tunnelMode: String): Boolean
         fun setStandaloneNodeTunnelMode(tunnelMode: String): Boolean
         fun setStandaloneNodePermission(permission: String): Boolean
@@ -250,6 +254,18 @@ class MobileBridge(
 
     @JavascriptInterface
     fun getStandaloneNodeStatusJson(): String = host.getStandaloneNodeStatusJson()
+
+    @JavascriptInterface
+    fun getAccessibilityStatus(): String = host.getAccessibilityStatus()
+
+    @JavascriptInterface
+    fun getStandaloneNodeSecret(): String = host.getStandaloneNodeSecret()
+
+    @JavascriptInterface
+    fun rotateStandaloneNodeSecret(): Boolean = host.rotateStandaloneNodeSecret()
+
+    @JavascriptInterface
+    fun upsertLocalNodeDevice(recordJson: String): Boolean = host.upsertLocalNodeDevice(recordJson)
 
     @JavascriptInterface
     fun setStandaloneNodeEnabled(enabled: Boolean, tunnelMode: String): Boolean =

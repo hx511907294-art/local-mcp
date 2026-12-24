@@ -147,7 +147,11 @@ class SecureDeviceStore(context: Context) {
             }
     }
 
-    fun upsertDevice(record: DeviceRecord, setActive: Boolean = true): DeviceRecord = synchronized(lock) {
+    fun upsertDevice(
+        record: DeviceRecord,
+        setActive: Boolean = true,
+        allowAutoActivate: Boolean = true
+    ): DeviceRecord = synchronized(lock) {
         val existing = devices[record.deviceId]
         val mergedLan = LinkedHashSet<String>().apply {
             existing?.lanCandidates?.forEach { add(it) }
@@ -180,7 +184,7 @@ class SecureDeviceStore(context: Context) {
             (!setActive || activeDeviceId == merged.deviceId) &&
             (now - existing.lastActiveAt) < 30_000L
         devices[merged.deviceId] = merged
-        if (setActive || activeDeviceId.isEmpty()) {
+        if (setActive || (allowAutoActivate && activeDeviceId.isEmpty())) {
             activeDeviceId = merged.deviceId
         }
         if (!sameAsExisting) {

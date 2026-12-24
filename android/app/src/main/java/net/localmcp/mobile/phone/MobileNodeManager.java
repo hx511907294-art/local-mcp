@@ -8,10 +8,14 @@ import android.provider.Settings;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 import org.json.JSONObject;
 
 /**
@@ -20,6 +24,9 @@ import org.json.JSONObject;
  */
 final class MobileNodeManager {
     private static final int DEFAULT_NODE_PORT = 8790;
+    private static final int MAX_CRASH_TAIL_LINES = 6;
+    private static final int MAX_CRASH_TAIL_CHARS = 360;
+    private static final Pattern BEARER_REDACT_RE = Pattern.compile("(?i)(bearer\\s+|secret[_-]?key[\"']?\\s*[:=]\\s*[\"']?|token[\"']?\\s*[:=]\\s*[\"']?)[A-Za-z0-9._~+/=-]{8,}");
     private static final MobileNodeManager INSTANCE = new MobileNodeManager();
 
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -27,6 +34,9 @@ final class MobileNodeManager {
     private volatile PhoneLocalRpcServer rpcServer;
     private volatile String lastError = "";
     private volatile int activePort = 0;
+    private volatile String activeHost = "127.0.0.1";
+    private volatile String activeBridgeToken = "";
+    private volatile String activeNodeSecret = "";
 
     private MobileNodeManager() {}
 
@@ -74,11 +84,21 @@ final class MobileNodeManager {
 
             String deviceId = TunnelEnvHelper.getOrCreateDeviceId(appCtx);
             String nodeSecret = TunnelEnvHelper.getOrCreateNodeSecret(appCtx);
+            boolean lanMode = isLanOnlyMode(mode);
+            if (lanMode && (nodeSecret == null || nodeSecret.trim().isEmpty())) {
+                lastError = "Cannot expose LAN node without a secret key";
+                stop(appCtx, false);
+                return false;
+            }
+            String bindHost = lanMode ? "0.0.0.0" : "127.0.0.1";
+            activeHost = bindHost;
+            activeBridgeToken = bridgeToken;
+            activeNodeSecret = nodeSecret;
 
             List<String> cmd = new ArrayList<>();
             cmd.add(nodeBin.getAbsolutePath());
             cmd.add("--port=" + DEFAULT_NODE_PORT);
-            cmd.add("--host=127.0.0.1");
+            cmd.add("--host=" + bindHost);
             cmd.add("--device-id=" + deviceId);
             cmd.add("--device-name=" + TunnelEnvHelper.defaultDeviceName());
             cmd.add("--bridge-url=http://127.0.0.1:" + bridgePort);
@@ -111,13 +131,19 @@ final class MobileNodeManager {
             st.serviceRunning = true;
             st.deviceId = deviceId;
             st.tunnelMode = mode;
+            st.authUrl = "";
+            if (lanMode) {
+                st.mcpUrl = "";
+                st.funnelReady = false;
+                st.tsOnline = false;
+            }
 
-            Thread reader = new Thread(() -> readEvents(proc), "lmcp-mobile-node-events");
+            Thread reader = new Thread(() -> readEvents(proc, bridgeToken, nodeSecret), "lmcp-mobile-node-events");
             reader.setDaemon(true);
             reader.start();
             return true;
         } catch (Exception e) {
-            lastError = String.valueOf(e.getMessage());
+            lastError = redactTail(String.valueOf(e.getMessage()), activeBridgeToken, activeNodeSecret);
             stop(appCtx, false);
             return false;
         }
@@ -134,6 +160,16 @@ final class MobileNodeManager {
         if (p != null) {
             try {
                 p.destroy();
+                if (!p.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                    p.destroyForcibly();
+                    p.waitFor(500, TimeUnit.MILLISECONDS);
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                try {
+                    p.destroyForcibly();
+                } catch (Exception ignored) {
+                }
             } catch (Exception ignored) {
             }
         }
@@ -142,19 +178,33 @@ final class MobileNodeManager {
         if (b != null) {
             b.stop();
         }
+        activeBridgeToken = "";
+        activeNodeSecret = "";
+        activeHost = "127.0.0.1";
         BridgeState st = BridgeState.get();
         st.funnelReady = false;
         st.tsOnline = false;
         st.mcpUrl = "";
+        st.authUrl = "";
         st.tunnelMode = "none";
     }
 
-    private void readEvents(Process proc) {
+    private void readEvents(Process proc, String bridgeToken, String nodeSecret) {
+        Deque<String> crashTail = new ArrayDeque<>();
+        boolean sawStructuredError = false;
         try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream()))) {
             String line;
             while ((line = br.readLine()) != null) {
                 String trimmed = line.trim();
+                if (trimmed.isEmpty()) {
+                    continue;
+                }
                 if (!trimmed.startsWith("{")) {
+                    String safeLine = redactTail(trimmed, bridgeToken, nodeSecret);
+                    if (crashTail.size() >= MAX_CRASH_TAIL_LINES) {
+                        crashTail.removeFirst();
+                    }
+                    crashTail.addLast(safeLine);
                     continue;
                 }
                 try {
@@ -185,7 +235,8 @@ final class MobileNodeManager {
                             break;
                         case "tunnel_error":
                         case "error":
-                            lastError = ev.optString("message", "");
+                            sawStructuredError = true;
+                            lastError = redactTail(ev.optString("message", ""), bridgeToken, nodeSecret);
                             break;
                         default:
                             break;
@@ -198,25 +249,79 @@ final class MobileNodeManager {
             if (nodeProcess == proc) {
                 running.set(false);
                 activePort = 0;
+                if (!sawStructuredError) {
+                    int exitCode = -1;
+                    try {
+                        exitCode = proc.waitFor();
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    } catch (Exception ignored) {
+                    }
+                    if (exitCode != 0 && lastError.isEmpty()) {
+                        String tail = joinTail(crashTail);
+                        lastError = tail.isEmpty()
+                            ? "node exited (" + exitCode + ")"
+                            : "node exited (" + exitCode + "): " + tail;
+                    }
+                }
             }
         }
+    }
+
+    String getNodeSecret(Context ctx) {
+        return TunnelEnvHelper.getOrCreateNodeSecret(ctx.getApplicationContext());
+    }
+
+    synchronized boolean rotateNodeSecret(Context ctx) {
+        Context appCtx = ctx.getApplicationContext();
+        TunnelEnvHelper.rotateNodeSecret(appCtx);
+        if (running.get() || TunnelEnvHelper.isNodeEnabled(appCtx)) {
+            String mode = TunnelEnvHelper.getTunnelMode(appCtx);
+            stop(appCtx, false);
+            return start(appCtx, mode);
+        }
+        return true;
+    }
+
+    String getAccessibilityStatus(Context ctx) {
+        if (PhoneAccessibilityService.instance != null) {
+            return "ready";
+        }
+        if (AccessibilityMonitor.configured(ctx)) {
+            return "unbound";
+        }
+        return "disabled";
     }
 
     JSONObject getStatusJson(Context ctx) {
         BridgeState st = BridgeState.get();
         JSONObject out = new JSONObject();
         try {
-            out.put("running", running.get());
+            boolean isRunning = running.get();
+            String mode = isRunning ? st.tunnelMode : TunnelEnvHelper.getTunnelMode(ctx);
+            int port = activePort;
+            String lanIp = TunnelEnvHelper.getLanIpv4();
+            String lanUrl = (isRunning && isLanOnlyMode(mode) && port > 0 && !lanIp.isEmpty())
+                ? "http://" + lanIp + ":" + port
+                : "";
+            String secret = TunnelEnvHelper.getOrCreateNodeSecret(ctx);
+            out.put("running", isRunning);
             out.put("enabled", TunnelEnvHelper.isNodeEnabled(ctx));
             out.put("deviceId", TunnelEnvHelper.getOrCreateDeviceId(ctx));
-            out.put("port", activePort);
-            out.put("tunnelMode", running.get() ? st.tunnelMode : TunnelEnvHelper.getTunnelMode(ctx));
+            out.put("deviceName", TunnelEnvHelper.defaultDeviceName());
+            out.put("port", port);
+            out.put("bindHost", activeHost);
+            out.put("lanIp", lanIp);
+            out.put("lanUrl", lanUrl);
+            out.put("tunnelMode", mode);
             out.put("permission", TunnelEnvHelper.getPermission(ctx));
             out.put("mcpUrl", st.mcpUrl);
             out.put("authUrl", st.authUrl);
             out.put("funnelReady", st.funnelReady);
             out.put("tsOnline", st.tsOnline);
+            out.put("secretSet", secret != null && secret.length() >= 32);
             out.put("accessibility", PhoneAccessibilityService.instance != null);
+            out.put("accessibilityConfigured", AccessibilityMonitor.configured(ctx));
             out.put("batteryIgnored", isBatteryOptimizationIgnored(ctx));
             out.put("notificationsEnabled", isNotificationListenerEnabled(ctx));
             out.put("shizukuInstalled", isPackageInstalled(ctx, "moe.shizuku.privileged.api"));
@@ -225,6 +330,40 @@ final class MobileNodeManager {
         } catch (Exception ignored) {
         }
         return out;
+    }
+
+    private static boolean isLanOnlyMode(String mode) {
+        if (mode == null) return true;
+        String clean = mode.trim().toLowerCase();
+        return clean.isEmpty() || "none".equals(clean) || "local".equals(clean) || "off".equals(clean);
+    }
+
+    private static String redactTail(String raw, String bridgeToken, String nodeSecret) {
+        if (raw == null) return "";
+        String clean = raw.replace('\r', ' ').replace('\n', ' ').trim();
+        if (bridgeToken != null && !bridgeToken.isEmpty()) {
+            clean = clean.replace(bridgeToken, "[REDACTED]");
+        }
+        if (nodeSecret != null && !nodeSecret.isEmpty()) {
+            clean = clean.replace(nodeSecret, "[REDACTED]");
+        }
+        clean = BEARER_REDACT_RE.matcher(clean).replaceAll("$1[REDACTED]");
+        if (clean.length() > MAX_CRASH_TAIL_CHARS) {
+            clean = clean.substring(clean.length() - MAX_CRASH_TAIL_CHARS);
+        }
+        return clean;
+    }
+
+    private static String joinTail(Deque<String> lines) {
+        StringBuilder sb = new StringBuilder();
+        for (String s : lines) {
+            if (sb.length() > 0) sb.append(" | ");
+            sb.append(s);
+        }
+        if (sb.length() > MAX_CRASH_TAIL_CHARS) {
+            return sb.substring(sb.length() - MAX_CRASH_TAIL_CHARS);
+        }
+        return sb.toString();
     }
 
     private static boolean isBatteryOptimizationIgnored(Context ctx) {

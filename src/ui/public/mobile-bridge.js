@@ -437,14 +437,20 @@ export function readStandaloneNodeStatus() {
       running: Boolean(parsed.running),
       enabled: Boolean(parsed.enabled),
       deviceId: String(parsed.deviceId || ""),
+      deviceName: String(parsed.deviceName || ""),
       port: Number(parsed.port || 0),
+      bindHost: String(parsed.bindHost || ""),
+      lanIp: String(parsed.lanIp || ""),
+      lanUrl: String(parsed.lanUrl || ""),
       tunnelMode: String(parsed.tunnelMode || "none"),
       permission: parsed.permission === "readwrite" ? "readwrite" : "readonly",
       mcpUrl: String(parsed.mcpUrl || ""),
       authUrl: String(parsed.authUrl || ""),
       funnelReady: Boolean(parsed.funnelReady),
       tsOnline: Boolean(parsed.tsOnline),
+      secretSet: Boolean(parsed.secretSet),
       accessibility: Boolean(parsed.accessibility),
+      accessibilityConfigured: Boolean(parsed.accessibilityConfigured),
       batteryIgnored: Boolean(parsed.batteryIgnored),
       notificationsEnabled: Boolean(parsed.notificationsEnabled),
       shizukuInstalled: Boolean(parsed.shizukuInstalled),
@@ -491,6 +497,38 @@ export function setStandaloneNodePermission(permission) {
   if (!bridge || typeof bridge.setStandaloneNodePermission !== "function") return false;
   try {
     return Boolean(bridge.setStandaloneNodePermission(permission === "readwrite" ? "readwrite" : "readonly"));
+  } catch {
+    return false;
+  }
+}
+
+export function readStandaloneNodeSecret() {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.getStandaloneNodeSecret !== "function") return "";
+  try {
+    return String(bridge.getStandaloneNodeSecret() || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function rotateStandaloneNodeSecret() {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.rotateStandaloneNodeSecret !== "function") return false;
+  try {
+    return Boolean(bridge.rotateStandaloneNodeSecret());
+  } catch {
+    return false;
+  }
+}
+
+export function upsertLocalNodeDeviceRecord(record) {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.upsertLocalNodeDevice !== "function" || !record || typeof record !== "object") {
+    return false;
+  }
+  try {
+    return Boolean(bridge.upsertLocalNodeDevice(JSON.stringify(record)));
   } catch {
     return false;
   }

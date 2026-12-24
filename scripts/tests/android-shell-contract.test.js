@@ -7,7 +7,20 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { registerHooks } from "node:module";
 import test from "node:test";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith("/assets/")) {
+      return {
+        shortCircuit: true,
+        url: new URL(`../../src/ui/public/${specifier.slice("/assets/".length)}`, import.meta.url).href,
+      };
+    }
+    return nextResolve(specifier, context);
+  },
+});
 import { fileURLToPath } from "node:url";
 
 import { createAgentHub } from "../../src/agents/hub.js";
@@ -819,4 +832,119 @@ test("tools/mobile-node Go unit tests pass when Go toolchain is installed", (t) 
     timeout: 120000,
   });
   assert.equal(run.status, 0, `go test failed:\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`);
+});
+
+test("Android standalone node enforces LAN fail-closed auth, a11y unbound status, secret gating, and device registration", async () => {
+  const manager = readRepoFile("android/app/src/main/java/net/localmcp/mobile/phone/MobileNodeManager.java");
+  assert.match(manager, /AccessibilityMonitor\.configured\(ctx\)/);
+  assert.match(manager, /accessibilityConfigured/);
+  assert.match(manager, /p\.waitFor\(1500,\s*TimeUnit\.MILLISECONDS\)/);
+  assert.match(manager, /p\.destroyForcibly\(\)/);
+  assert.match(manager, /redactTail\(/);
+  assert.match(manager, /isLanOnlyMode\(mode\)/);
+  assert.match(manager, /"0\.0\.0\.0"/);
+  assert.match(manager, /rotateNodeSecret\(/);
+  assert.match(manager, /getAccessibilityStatus\(/);
+  assert.doesNotMatch(manager, /out\.put\("nodeSecret"/);
+
+  const mainKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/MainActivity.kt");
+  assert.match(mainKt, /override fun getAccessibilityStatus\(\): String/);
+  assert.match(mainKt, /override fun getStandaloneNodeSecret\(\): String/);
+  assert.match(mainKt, /override fun rotateStandaloneNodeSecret\(\): Boolean/);
+  assert.match(mainKt, /override fun upsertLocalNodeDevice\(recordJson: String\): Boolean/);
+  assert.match(mainKt, /if \(!isTrustedLocalWebView\(\)\) return ""/);
+  assert.match(mainKt, /if \(!isTrustedLocalWebView\(\)\) return false/);
+  assert.match(mainKt, /EndpointPolicy\.EMBEDDED_ASSET_HOST\.equals\(uri\.host,\s*ignoreCase = true\)/);
+  assert.match(mainKt, /allowAutoActivate = false/);
+
+  const bridgeKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/MobileBridge.kt");
+  for (const sym of ["getAccessibilityStatus", "getStandaloneNodeSecret", "rotateStandaloneNodeSecret", "upsertLocalNodeDevice"]) {
+    assert.match(bridgeKt, new RegExp(`fun ${sym}\\(`));
+  }
+
+  const storeKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/SecureDeviceStore.kt");
+  assert.match(storeKt, /allowAutoActivate:\s*Boolean\s*=\s*true/);
+
+  const goMain = readRepoFile("tools/mobile-node/main.go");
+  assert.match(goMain, /!isLoopbackHost\(bindHost\)\s*&&\s*secretKey\s*==\s*""/);
+  const goAuth = readRepoFile("tools/mobile-node/auth.go");
+  assert.match(goAuth, /func isLoopbackHost\(/);
+
+  const appJs = readRepoFile("src/ui/public/app.js");
+  assert.match(appJs, /wipeStandaloneNodeSecretFromState\(\)/);
+  assert.match(appJs, /refreshStandaloneNodeStatus\(\{\s*clearDraft:\s*true/);
+  assert.match(appJs, /scheduleStandaloneNodePoll\(\)/);
+  assert.match(appJs, /upsertLocalNodeDeviceRecord\(/);
+
+  const { renderMobileConnectTabMarkup } = await import("../../src/ui/public/mobile-tabs-module.js");
+  const baseNode = {
+    enabled: true,
+    running: true,
+    deviceId: "and_yu79rzshytqn",
+    deviceName: "LocalMCP (V2359A)",
+    port: 8790,
+    tunnelMode: "none",
+    permission: "readwrite",
+    lanUrl: "http://192.168.18.55:8790",
+    mcpUrl: "",
+    accessibility: false,
+    accessibilityConfigured: true,
+    batteryIgnored: false,
+    notificationsEnabled: true,
+    lastError: "",
+  };
+  const cardHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    standaloneNode: baseNode,
+    savedDevices: [
+      { deviceId: "win_host1", alias: "My PC", origin: "http://192.168.18.10:35039", platform: "windows", online: true },
+      { deviceId: "and_yu79rzshytqn", alias: "V2359A", origin: "http://192.168.18.55:8790", platform: "android", online: true },
+    ],
+    activeDeviceId: "win_host1",
+    copy: {
+      nodeStateOnline: "已上线",
+      nodeCopyUrlBtn: "复制",
+      nodeStatusUnbound: "已开未绑定",
+      nodeStatusNeedSetup: "去开启",
+      nodeSecretShowBtn: "显示",
+      nodeSecretRotateBtn: "重置",
+    },
+  });
+  // LAN mode exposes copy button for real LAN URL
+  assert.match(cardHtml, /data-action="node-copy-url" data-url="http:\/\/192\.168\.18\.55:8790"/);
+  assert.match(cardHtml, /已上线/);
+  // Idempotent device list contains exactly one and_yu79rzshytqn entry
+  const idMatches = cardHtml.match(/data-device-id="and_yu79rzshytqn"/g) || [];
+  assert.equal(idMatches.length, 1);
+
+  const subViewHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    nodeSubView: true,
+    standaloneNode: baseNode,
+    nodeSecretVisible: false,
+    nodeSecretText: "should-not-leak-when-hidden",
+    copy: {
+      nodeStatusUnbound: "已开未绑定",
+      nodeStatusNeedSetup: "去开启",
+      nodeSecretShowBtn: "显示",
+      nodeSecretRotateBtn: "重置",
+    },
+  });
+  assert.match(subViewHtml, /已开未绑定/);
+  assert.doesNotMatch(subViewHtml, /should-not-leak-when-hidden/);
+  assert.match(subViewHtml, /data-action="node-toggle-secret"/);
+  assert.match(subViewHtml, /data-action="node-copy-secret"/);
+  assert.match(subViewHtml, /data-action="node-rotate-secret"/);
+
+  const localDetailHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    standaloneNode: baseNode,
+    savedDevices: [{ deviceId: "win_host1", alias: "My PC", origin: "http://192.168.18.10:35039", platform: "windows", online: true }],
+    activeDeviceId: "win_host1",
+    detailDeviceId: "and_yu79rzshytqn",
+    copy: { nodeSecretRotateBtn: "重置" },
+  });
+  assert.doesNotMatch(localDetailHtml, /data-action="connect-switch-saved-device"/);
+  assert.doesNotMatch(localDetailHtml, /data-action="connect-remove-saved-device"/);
+  assert.match(localDetailHtml, /data-action="node-rotate-secret"/);
 });

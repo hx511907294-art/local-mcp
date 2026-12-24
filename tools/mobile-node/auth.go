@@ -31,6 +31,16 @@ func extractRequestToken(r *http.Request) string {
 	return ""
 }
 
+func isLoopbackHost(rawHost string) bool {
+	h := strings.TrimSpace(rawHost)
+	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
 func isLoopbackRemote(r *http.Request) bool {
 	if r == nil {
 		return false

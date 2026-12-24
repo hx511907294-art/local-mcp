@@ -159,3 +159,71 @@ func TestTOFUHostKeyCallbackPinsAndRejectsChanges(t *testing.T) {
 		t.Fatalf("changed host key must be rejected")
 	}
 }
+
+func TestLoopbackHostAndNonLoopbackFailClosedAuth(t *testing.T) {
+	for _, host := range []string{"127.0.0.1", "::1", "[::1]", "localhost", "LOCALHOST"} {
+		if !isLoopbackHost(host) {
+			t.Fatalf("expected %q to be loopback", host)
+		}
+	}
+	for _, host := range []string{"", "0.0.0.0", "::", "192.168.18.55", "10.0.0.1"} {
+		if isLoopbackHost(host) {
+			t.Fatalf("expected %q to be non-loopback", host)
+		}
+	}
+
+	srv := &nodeServer{
+		deviceID:   "and_23456789abcd",
+		deviceName: "Test Phone",
+		secretKey:  "lan-secret-123",
+		permission: "readonly",
+		tunnels:    newTunnelManager(context.Background(), newEventEmitter(&bytes.Buffer{}), 0, t.TempDir(), "", "and_23456789abcd"),
+	}
+	h := srv.handler()
+
+	makeReq := func(method, target, remoteAddr, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		req.RemoteAddr = remoteAddr
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Non-loopback without secret or with wrong secret is rejected (401).
+	if code := makeReq(http.MethodPost, "/mcp", "192.168.18.20:54321", "").Code; code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for LAN /mcp without token, got %d", code)
+	}
+	if code := makeReq(http.MethodGet, "/api/peer/status", "192.168.18.20:54321", "wrong").Code; code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for LAN /api/peer/status with wrong token, got %d", code)
+	}
+	// Non-loopback control endpoint is ALWAYS forbidden (403), even with valid secret.
+	if code := makeReq(http.MethodPost, "/api/node/tunnel", "192.168.18.20:54321", "lan-secret-123").Code; code != http.StatusForbidden {
+		t.Fatalf("expected 403 for LAN /api/node/tunnel even with token, got %d", code)
+	}
+	// Non-loopback with valid secret succeeds on /api/peer/status and /mcp.
+	if code := makeReq(http.MethodGet, "/api/peer/status", "192.168.18.20:54321", "lan-secret-123").Code; code != http.StatusOK {
+		t.Fatalf("expected 200 for LAN /api/peer/status with valid token, got %d", code)
+	}
+	if code := makeReq(http.MethodPost, "/mcp", "192.168.18.20:54321", "lan-secret-123").Code; code != http.StatusOK {
+		t.Fatalf("expected 200 for LAN /mcp with valid token, got %d", code)
+	}
+	// Empty secret fails closed for non-loopback requests.
+	emptySrv := &nodeServer{
+		deviceID:   "and_23456789abcd",
+		deviceName: "Test Phone",
+		secretKey:  "",
+		permission: "readonly",
+		tunnels:    newTunnelManager(context.Background(), newEventEmitter(&bytes.Buffer{}), 0, t.TempDir(), "", "and_23456789abcd"),
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/peer/status", nil)
+	req.RemoteAddr = "192.168.18.20:54321"
+	rec := httptest.NewRecorder()
+	emptySrv.handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for non-loopback with empty secret, got %d", rec.Code)
+	}
+}
