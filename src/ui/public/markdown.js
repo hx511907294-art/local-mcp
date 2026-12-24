@@ -1,5 +1,7 @@
 // Standard CommonMark + GFM + CJK-friendly + file:/// renderer for LocalMCP Remote Chat (/remote/chat).
 import { isExplicitFilePath, normalizeUri, parseFileLink, parseMarkdown } from "./markdown-parser.js";
+import { extractMathPlaceholders, restoreMathPlaceholders } from "./math.js";
+import { renderMermaidDiagram } from "./mermaid.js";
 import { highlightCode } from "./syntax-highlight.js";
 import { isA2uiFenceLang, renderA2uiSurfaceHtml } from "./a2ui-renderer.js";
 import { escHtml } from "./html-escape.js";
@@ -336,7 +338,9 @@ function renderParagraph(node, ctx) {
       }
     }
   }
-  return `<p class="md-p">${renderChildren(node.children, { ...ctx, inInline: true })}</p>`;
+  const mark = markHtmlTagDepth(ctx);
+  const inner = renderChildren(node.children, { ...ctx, inInline: true });
+  return `<p class="md-p">${inner}${closeOpenHtmlTagsSince(ctx, mark, { inlineOnly: true })}</p>`;
 }
 
 function extractBlockquoteAlert(node) {
@@ -405,7 +409,8 @@ function renderListItem(item, loose, ctx) {
   for (let i = 0; i < children.length; i += 1) {
     const child = children[i];
     if (child.type === "paragraph") {
-      const inner = renderChildren(child.children, ctx);
+      const mark = markHtmlTagDepth(ctx);
+      const inner = renderChildren(child.children, ctx) + closeOpenHtmlTagsSince(ctx, mark, { inlineOnly: true });
       parts.push(loose ? `<p class="md-p">${inner}</p>` : i === 0 ? inner : `<p class="md-p">${inner}</p>`);
     } else {
       parts.push(renderNode(child, ctx));
@@ -434,7 +439,8 @@ function renderTable(node, ctx) {
       const cell = rowCells[idx];
       const cellAlign = align?.[idx];
       const alignStyle = cellAlign ? ` style="text-align:${escHtml(cellAlign)}"` : "";
-      const inner = cell ? renderChildren(cell.children, ctx) : "";
+      const mark = markHtmlTagDepth(ctx);
+      const inner = cell ? renderChildren(cell.children, ctx) + closeOpenHtmlTagsSince(ctx, mark, { inlineOnly: true }) : "";
       cellsHtml.push(`<${cellTag}${alignStyle}>${inner}</${cellTag}>`);
     }
     return `<tr>${cellsHtml.join("")}</tr>`;
@@ -459,6 +465,8 @@ function renderCarousel(rawBody, ctx) {
       const num = String(idx + 1).padStart(2, "0");
       const slideInner = renderMarkdownInner(slideMd, {
         copyCodeLabel: ctx.copyCodeLabel,
+        diagramViewLabel: ctx.diagramViewLabel,
+        sourceViewLabel: ctx.sourceViewLabel,
         resolveLocalImageUrl: ctx.resolveLocalImageUrl,
         inCarousel: true,
       });
@@ -521,6 +529,27 @@ function renderCode(node, ctx) {
 
   const copyLabel = ctx.copyCodeLabel || "Copy";
   const copyIconSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
+
+  if (lowerLang === "mermaid") {
+    const rendered = renderMermaidDiagram(codeText);
+    if (rendered?.svg) {
+      const diagramLbl = ctx.diagramViewLabel || "图形";
+      const sourceLbl = ctx.sourceViewLabel || "源码";
+      return `
+    <div class="md-code-card md-mermaid-card" data-mermaid-type="${escHtml(rendered.type)}">
+      <div class="md-code-bar">
+        <span class="md-code-lang">mermaid</span>
+        <div class="md-mermaid-actions">
+          <button type="button" class="md-mermaid-toggle" data-action="toggle-mermaid-view" data-diagram-label="${escHtml(diagramLbl)}" data-source-label="${escHtml(sourceLbl)}" aria-pressed="false" title="${escHtml(sourceLbl)}">${escHtml(sourceLbl)}</button>
+          <button type="button" class="md-copy-btn" data-action="copy-raw" data-copy="${escHtml(codeText)}" title="${escHtml(copyLabel)}" aria-label="${escHtml(copyLabel)}">${copyIconSvg}</button>
+        </div>
+      </div>
+      <div class="md-mermaid-stage">${rendered.svg}</div>
+      <pre class="md-pre md-mermaid-source"><code>${bodyHtml}</code></pre>
+    </div>
+  `;
+    }
+  }
 
   return `
     <div class="md-code-card">
@@ -600,10 +629,78 @@ function sanitizeHtmlDimension(rawVal) {
   return "";
 }
 
+const INLINE_BALANCED_HTML_TAGS = new Set([
+  "a",
+  "b",
+  "strong",
+  "i",
+  "em",
+  "u",
+  "s",
+  "del",
+  "ins",
+  "small",
+  "code",
+  "kbd",
+  "mark",
+  "sup",
+  "sub",
+  "span",
+  "abbr",
+]);
+
+function markHtmlTagDepth(ctx) {
+  return Array.isArray(ctx?.openHtmlTags) ? ctx.openHtmlTags.length : 0;
+}
+
+function trackOpenHtmlTag(ctx, key, openHtml, closeHtml, isSelfClose) {
+  if (isSelfClose) return `${openHtml}${closeHtml}`;
+  if (Array.isArray(ctx?.openHtmlTags)) {
+    ctx.openHtmlTags.push({ key, close: closeHtml });
+  }
+  return openHtml;
+}
+
+function closeHtmlTag(ctx, key) {
+  const stack = ctx?.openHtmlTags;
+  if (!Array.isArray(stack) || stack.length === 0) return "";
+  let foundIdx = -1;
+  for (let i = stack.length - 1; i >= 0; i -= 1) {
+    if (stack[i].key === key) {
+      foundIdx = i;
+      break;
+    }
+  }
+  if (foundIdx < 0) return "";
+  let out = "";
+  while (stack.length > foundIdx) {
+    out += stack.pop().close;
+  }
+  return out;
+}
+
+function closeOpenHtmlTagsSince(ctx, startLen = 0, { inlineOnly = false } = {}) {
+  const stack = ctx?.openHtmlTags;
+  if (!Array.isArray(stack) || stack.length <= startLen) return "";
+  let out = "";
+  while (stack.length > startLen) {
+    const top = stack[stack.length - 1];
+    if (inlineOnly && !INLINE_BALANCED_HTML_TAGS.has(top.key)) break;
+    out += stack.pop().close;
+  }
+  return out;
+}
+
+function emitBalancedHtmlTag(ctx, key, openHtml, closeHtml, isClose, isSelfClose) {
+  if (isClose) return closeHtmlTag(ctx, key);
+  return trackOpenHtmlTag(ctx, key, openHtml, closeHtml, isSelfClose);
+}
+
 function sanitizeGitHubHtmlTag(rawTag, ctx) {
   const m = rawTag.match(/^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9-]*)\b([\s\S]*?)(\/?)\s*>$/);
   if (!m) return escHtml(rawTag);
   const isClose = m[1] === "/";
+  const isSelfClose = m[4] === "/";
   const tag = m[2].toLowerCase();
   const attrStr = m[3] || "";
   const attrs = isClose ? new Map() : parseHtmlTagAttributes(attrStr);
@@ -651,46 +748,47 @@ function sanitizeGitHubHtmlTag(rawTag, ctx) {
     return `<source media="${escHtml(media)}" srcset="${escHtml(safeSrcset)}" />`;
   }
 
-  if (tag === "picture") return isClose ? "</picture>" : '<picture class="md-picture">';
+  if (tag === "picture") return emitBalancedHtmlTag(ctx, tag, '<picture class="md-picture">', "</picture>", isClose, isSelfClose);
   if (tag === "details") {
-    if (isClose) return "</details>";
-    return `<details class="md-details"${attrs.has("open") ? " open" : ""}>`;
+    const openHtml = `<details class="md-details"${attrs.has("open") ? " open" : ""}>`;
+    return emitBalancedHtmlTag(ctx, tag, openHtml, "</details>", isClose, isSelfClose);
   }
-  if (tag === "summary") return isClose ? "</summary>" : '<summary class="md-summary">';
-  if (tag === "center") return isClose ? "</div>" : '<div class="md-html-div" data-align="center">';
+  if (tag === "summary") return emitBalancedHtmlTag(ctx, tag, '<summary class="md-summary">', "</summary>", isClose, isSelfClose);
+  if (tag === "center") return emitBalancedHtmlTag(ctx, tag, '<div class="md-html-div" data-align="center">', "</div>", isClose, isSelfClose);
 
   if (tag === "div" || tag === "p") {
-    if (isClose) return `</${tag}>`;
     const align = String(attrs.get("align") || "").trim().toLowerCase();
     const alignAttr = SAFE_HTML_ALIGN_VALUES.has(align) ? ` data-align="${align}"` : "";
     const cls = tag === "div" ? "md-html-div" : "md-p";
-    return `<${tag} class="${cls}"${alignAttr}>`;
+    return emitBalancedHtmlTag(ctx, tag, `<${tag} class="${cls}"${alignAttr}>`, `</${tag}>`, isClose, isSelfClose);
   }
 
   if (/^h[1-6]$/.test(tag)) {
-    if (isClose) return `</${tag}>`;
     const align = String(attrs.get("align") || "").trim().toLowerCase();
     const alignAttr = SAFE_HTML_ALIGN_VALUES.has(align) ? ` data-align="${align}"` : "";
-    return `<${tag} class="md-h md-${tag}"${alignAttr}>`;
+    return emitBalancedHtmlTag(ctx, tag, `<${tag} class="md-h md-${tag}"${alignAttr}>`, `</${tag}>`, isClose, isSelfClose);
   }
 
   if (tag === "a") {
-    if (isClose) return "</a>";
+    if (isClose) return closeHtmlTag(ctx, tag);
     const href = String(attrs.get("href") || "").trim();
     if (href.startsWith("#") && href.length > 1) {
       const targetSlug = slugifyHeading(decodeFragmentSafe(href.slice(1)));
-      return `<a class="md-link md-anchor-link" href="#md-h-${escHtml(targetSlug)}" data-md-target="${escHtml(targetSlug)}">`;
+      const openHtml = `<a class="md-link md-anchor-link" href="#md-h-${escHtml(targetSlug)}" data-md-target="${escHtml(targetSlug)}">`;
+      return trackOpenHtmlTag(ctx, tag, openHtml, "</a>", isSelfClose);
     }
     const safeHref = sanitizeExternalUrl(href);
-    if (!safeHref) return '<a class="md-link">';
-    return `<a class="md-link" href="${escHtml(safeHref)}" target="_blank" rel="noopener noreferrer">`;
+    const openHtml = safeHref
+      ? `<a class="md-link" href="${escHtml(safeHref)}" target="_blank" rel="noopener noreferrer">`
+      : '<a class="md-link">';
+    return trackOpenHtmlTag(ctx, tag, openHtml, "</a>", isSelfClose);
   }
 
   if (tag === "table") {
-    return isClose ? "</table></div>" : '<div class="md-table-wrap"><table class="md-table">';
+    return emitBalancedHtmlTag(ctx, tag, '<div class="md-table-wrap"><table class="md-table">', "</table></div>", isClose, isSelfClose);
   }
   if (tag === "th" || tag === "td") {
-    if (isClose) return `</${tag}>`;
+    if (isClose) return closeHtmlTag(ctx, tag);
     const out = [];
     const styleParts = [];
     const align = String(attrs.get("align") || "").trim().toLowerCase();
@@ -708,27 +806,25 @@ function sanitizeGitHubHtmlTag(rawTag, ctx) {
     if (Number.isFinite(colspan) && colspan >= 2 && colspan <= 50) out.push(`colspan="${colspan}"`);
     const rowspan = Number.parseInt(attrs.get("rowspan") || "", 10);
     if (Number.isFinite(rowspan) && rowspan >= 2 && rowspan <= 50) out.push(`rowspan="${rowspan}"`);
-    return `<${tag}${out.length ? ` ${out.join(" ")}` : ""}>`;
+    return trackOpenHtmlTag(ctx, tag, `<${tag}${out.length ? ` ${out.join(" ")}` : ""}>`, `</${tag}>`, isSelfClose);
   }
 
-  if (tag === "blockquote") return isClose ? "</blockquote>" : '<blockquote class="md-quote">';
-  if (tag === "ul") return isClose ? "</ul>" : '<ul class="md-list">';
+  if (tag === "blockquote") return emitBalancedHtmlTag(ctx, tag, '<blockquote class="md-quote">', "</blockquote>", isClose, isSelfClose);
+  if (tag === "ul") return emitBalancedHtmlTag(ctx, tag, '<ul class="md-list">', "</ul>", isClose, isSelfClose);
   if (tag === "ol") {
-    if (isClose) return "</ol>";
     const startNum = Number.parseInt(attrs.get("start") || "", 10);
     const startAttr = Number.isFinite(startNum) && startNum > 1 ? ` start="${startNum}"` : "";
-    return `<ol class="md-list"${startAttr}>`;
+    return emitBalancedHtmlTag(ctx, tag, `<ol class="md-list"${startAttr}>`, "</ol>", isClose, isSelfClose);
   }
-  if (tag === "pre") return isClose ? "</pre>" : '<pre class="md-pre">';
-  if (tag === "code") return isClose ? "</code>" : '<code class="md-inline-code">';
-  if (tag === "kbd") return isClose ? "</kbd>" : '<kbd class="md-kbd">';
-  if (tag === "mark") return isClose ? "</mark>" : '<mark class="md-mark">';
+  if (tag === "pre") return emitBalancedHtmlTag(ctx, tag, '<pre class="md-pre">', "</pre>", isClose, isSelfClose);
+  if (tag === "code") return emitBalancedHtmlTag(ctx, tag, '<code class="md-inline-code">', "</code>", isClose, isSelfClose);
+  if (tag === "kbd") return emitBalancedHtmlTag(ctx, tag, '<kbd class="md-kbd">', "</kbd>", isClose, isSelfClose);
+  if (tag === "mark") return emitBalancedHtmlTag(ctx, tag, '<mark class="md-mark">', "</mark>", isClose, isSelfClose);
 
   if (SAFE_HTML_INLINE_OR_CONTAINER_TAGS.has(tag)) {
-    if (isClose) return `</${tag}>`;
     const title = attrs.get("title");
     const titleAttr = (tag === "abbr" || tag === "span") && title ? ` title="${escHtml(title)}"` : "";
-    return `<${tag}${titleAttr}>`;
+    return emitBalancedHtmlTag(ctx, tag, `<${tag}${titleAttr}>`, `</${tag}>`, isClose, isSelfClose);
   }
 
   return escHtml(rawTag);
@@ -754,17 +850,46 @@ function renderGitHubHtmlNode(rawValue, ctx) {
   return out;
 }
 
+function renderTextWithHighlights(rawText) {
+  const src = String(rawText ?? "");
+  if (!src.includes("==")) return escHtml(src);
+  const re = /(^|[^\w=])==([^\s=](?:[^=\n]|=(?!=))*?[^\s=]|[^\s=])==(?=$|[^\w=])/g;
+  let out = "";
+  let last = 0;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    out += escHtml(src.slice(last, m.index) + m[1]);
+    out += `<mark class="md-mark">${escHtml(m[2])}</mark>`;
+    last = m.index + m[0].length;
+  }
+  if (last === 0) return escHtml(src);
+  out += escHtml(src.slice(last));
+  return out;
+}
+
+function docHashHex(str) {
+  let h = 0x811c9dc5;
+  const s = String(str ?? "");
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
 function renderNode(node, ctx) {
   if (!node || typeof node !== "object") return "";
   switch (node.type) {
     case "text":
-      return escHtml(node.value);
+      return renderTextWithHighlights(node.value);
     case "paragraph":
       return renderParagraph(node, ctx);
     case "heading": {
       const depth = Math.min(6, Math.max(1, Number(node.depth) || 1));
       const slug = allocateHeadingSlug(plainTextFromNodes(node.children), ctx);
-      return `<h${depth} id="md-h-${escHtml(slug)}" data-md-anchor="${escHtml(slug)}" class="md-h md-h${depth}">${renderChildren(node.children, ctx)}</h${depth}>`;
+      const mark = markHtmlTagDepth(ctx);
+      const inner = renderChildren(node.children, ctx) + closeOpenHtmlTagsSince(ctx, mark, { inlineOnly: true });
+      return `<h${depth} id="md-h-${escHtml(slug)}" data-md-anchor="${escHtml(slug)}" class="md-h md-h${depth}">${inner}</h${depth}>`;
     }
     case "blockquote":
       return renderBlockquote(node, ctx);
@@ -818,7 +943,9 @@ function renderNode(node, ctx) {
       if (!ctx.footnoteCounts.has(id)) ctx.footnoteOrder.push(id);
       ctx.footnoteCounts.set(id, (ctx.footnoteCounts.get(id) || 0) + 1);
       const num = ctx.footnoteOrder.indexOf(id) + 1;
-      return `<sup class="md-fn-ref">[${num}]</sup>`;
+      const refId = `md-fnref-${ctx.docHash}-${num}`;
+      const targetId = `md-fn-${ctx.docHash}-${num}`;
+      return `<sup class="md-fn-ref"><a class="md-fn-link" id="${refId}" href="#${targetId}">[${num}]</a></sup>`;
     }
     case "definition":
     case "footnoteDefinition":
@@ -831,28 +958,189 @@ function renderNode(node, ctx) {
 function renderFootnoteSection(ctx) {
   if (ctx.footnoteOrder.length === 0) return "";
   const items = [];
-  for (const id of ctx.footnoteOrder) {
+  for (let i = 0; i < ctx.footnoteOrder.length; i += 1) {
+    const id = ctx.footnoteOrder[i];
     const def = ctx.targets.footnotes.get(id);
     if (!def) continue;
-    const bodyHtml = renderChildren(def.children, ctx);
-    items.push(`<li>${bodyHtml}</li>`);
+    const num = i + 1;
+    const fnMark = markHtmlTagDepth(ctx);
+    const bodyHtml = renderChildren(def.children, ctx) + closeOpenHtmlTagsSince(ctx, fnMark);
+    const backIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>';
+    const backLink = `<a class="md-fn-back" href="#md-fnref-${ctx.docHash}-${num}" aria-label="back">${backIcon}</a>`;
+    const mergedBody = bodyHtml.endsWith("</p>")
+      ? `${bodyHtml.slice(0, -4)}${backLink}</p>`
+      : `${bodyHtml}${backLink}`;
+    items.push(`<li id="md-fn-${ctx.docHash}-${num}">${mergedBody}</li>`);
   }
   if (items.length === 0) return "";
   return `<section class="md-footnotes" data-footnotes="1"><ol class="md-list">${items.join("")}</ol></section>`;
 }
 
-function renderMarkdownInner(source, { copyCodeLabel = "复制代码", resolveLocalImageUrl = null, inCarousel = false, a2uiLabels = null } = {}) {
+const FM_KEY_RE = /^([\p{L}_][\p{L}\p{N}_.-]*)[ \t]*:(?:[ \t]+(.*)|[ \t]*)$/u;
+
+function unquoteYamlScalar(raw) {
+  const s = String(raw ?? "").trim();
+  if (s.length >= 2) {
+    if (s.startsWith('"') && s.endsWith('"')) {
+      return s.slice(1, -1).replace(/\\(["\\])/g, "$1");
+    }
+    if (s.startsWith("'") && s.endsWith("'")) {
+      return s.slice(1, -1).replace(/''/g, "'");
+    }
+  }
+  return s;
+}
+
+function parseSimpleYamlFrontmatter(rawBody) {
+  const lines = String(rawBody ?? "").split("\n");
+  const entries = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim() || /^\s*#/.test(line)) {
+      i += 1;
+      continue;
+    }
+    const m = FM_KEY_RE.exec(line);
+    if (!m) return null;
+    const key = m[1];
+    const rest = (m[2] ?? "").trim();
+
+    if (/^[|>][+-]?$/.test(rest)) {
+      const folded = rest.startsWith(">");
+      const block = [];
+      let baseIndent = -1;
+      i += 1;
+      while (i < lines.length) {
+        const next = lines[i];
+        if (!next.trim()) {
+          block.push("");
+          i += 1;
+          continue;
+        }
+        const indent = next.match(/^[ \t]*/)[0].length;
+        if (indent === 0) break;
+        if (baseIndent === -1) baseIndent = indent;
+        block.push(next.slice(Math.min(indent, baseIndent)));
+        i += 1;
+      }
+      while (block.length && !block[block.length - 1].trim()) block.pop();
+      const val = folded
+        ? block.map((b) => b.trim()).join("\n").replace(/([^\n])\n([^\n])/g, "$1 $2")
+        : block.join("\n");
+      entries.push({ key, kind: "text", value: val });
+      continue;
+    }
+
+    if (!rest) {
+      const items = [];
+      let j = i + 1;
+      let hasNonBlank = false;
+      let isSimpleList = true;
+      while (j < lines.length) {
+        const next = lines[j];
+        if (!next.trim()) {
+          j += 1;
+          continue;
+        }
+        const indent = next.match(/^[ \t]*/)[0].length;
+        if (indent === 0) break;
+        hasNonBlank = true;
+        const itemMatch = next.match(/^[ \t]+-[ \t]+(.*)$/);
+        if (!itemMatch) {
+          isSimpleList = false;
+          break;
+        }
+        items.push(unquoteYamlScalar(itemMatch[1]));
+        j += 1;
+      }
+      if (!isSimpleList) return null;
+      if (hasNonBlank && items.length > 0) {
+        entries.push({ key, kind: "list", items });
+        i = j;
+        continue;
+      }
+      entries.push({ key, kind: "text", value: "" });
+      i += 1;
+      continue;
+    }
+
+    entries.push({ key, kind: "text", value: unquoteYamlScalar(rest) });
+    i += 1;
+  }
+  return entries.length > 0 ? entries : null;
+}
+
+function splitYamlFrontmatter(normalized) {
+  const clean = normalized.startsWith("\uFEFF") ? normalized.slice(1) : normalized;
+  if (!/^---[ \t]*\n/.test(clean)) return { frontmatter: "", body: normalized };
+  const firstNl = clean.indexOf("\n");
+  const rest = clean.slice(firstNl + 1);
+  const lines = rest.split("\n");
+  let closeIdx = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[i])) {
+      closeIdx = i;
+      break;
+    }
+  }
+  if (closeIdx <= 0) return { frontmatter: "", body: normalized };
+  const fmBody = lines.slice(0, closeIdx).join("\n");
+  if (!fmBody.trim()) return { frontmatter: "", body: normalized };
+  const hasYamlKey = fmBody.split("\n").some((line) => FM_KEY_RE.test(line));
+  if (!hasYamlKey) return { frontmatter: "", body: normalized };
+  const body = lines.slice(closeIdx + 1).join("\n");
+  return { frontmatter: fmBody, body };
+}
+
+function renderYamlFrontmatter(rawBody) {
+  const entries = parseSimpleYamlFrontmatter(rawBody);
+  if (!entries) {
+    return `<div class="md-frontmatter md-frontmatter-fallback" data-frontmatter="yaml"><pre class="md-frontmatter-raw"><code>${escHtml(rawBody.trim())}</code></pre></div>`;
+  }
+  const rows = entries
+    .map((entry) => {
+      const valHtml =
+        entry.kind === "list"
+          ? `<span class="md-fm-tags">${entry.items.map((item) => `<span class="md-fm-tag">${escHtml(item)}</span>`).join("")}</span>`
+          : escHtml(entry.value).replace(/\n/g, "<br />");
+      return `<div class="md-fm-row"><dt class="md-fm-key">${escHtml(entry.key)}</dt><dd class="md-fm-val">${valHtml}</dd></div>`;
+    })
+    .join("");
+  return `<div class="md-frontmatter" data-frontmatter="yaml"><dl class="md-fm-list">${rows}</dl></div>`;
+}
+
+function renderMarkdownInner(
+  source,
+  {
+    copyCodeLabel = "复制代码",
+    diagramViewLabel = "图形",
+    sourceViewLabel = "源码",
+    resolveLocalImageUrl = null,
+    inCarousel = false,
+    a2uiLabels = null,
+  } = {}
+) {
   const raw = String(source ?? "").replace(/\r\n?/g, "\n").trim();
   if (!raw) return "";
 
-  const ast = parseMarkdown(raw);
+  const split = inCarousel ? { frontmatter: "", body: raw } : splitYamlFrontmatter(raw);
+  const frontmatterHtml = split.frontmatter ? renderYamlFrontmatter(split.frontmatter) : "";
+  const bodySource = split.body.trim();
+  if (!bodySource) return frontmatterHtml;
+
+  const mathExtracted = extractMathPlaceholders(bodySource);
+  const ast = parseMarkdown(mathExtracted.text);
   const targets = { definitions: new Map(), footnotes: new Map() };
   collectReferenceTargets(ast.children, targets);
 
   const ctx = {
     copyCodeLabel,
+    diagramViewLabel,
+    sourceViewLabel,
     a2uiLabels: a2uiLabels && typeof a2uiLabels === "object" ? a2uiLabels : null,
     resolveLocalImageUrl: typeof resolveLocalImageUrl === "function" ? resolveLocalImageUrl : null,
+    docHash: docHashHex(bodySource),
     inBlockquote: false,
     inCarousel: Boolean(inCarousel),
     inLink: false,
@@ -861,32 +1149,43 @@ function renderMarkdownInner(source, { copyCodeLabel = "复制代码", resolveLo
     footnoteOrder: [],
     footnoteCounts: new Map(),
     headingSlugCounts: new Map(),
+    openHtmlTags: [],
   };
 
-  const bodyHtml = (ast.children || [])
-    .map((node) => {
-      if (node.type === "paragraph") {
-        return renderParagraph(node, ctx);
-      }
-      if (node.type === "heading") {
-        const depth = Math.min(6, Math.max(1, Number(node.depth) || 1));
-        const slug = allocateHeadingSlug(plainTextFromNodes(node.children), ctx);
-        return `<h${depth} id="md-h-${escHtml(slug)}" data-md-anchor="${escHtml(slug)}" class="md-h md-h${depth}">${renderChildren(node.children, { ...ctx, inInline: true })}</h${depth}>`;
-      }
-      return renderNode(node, ctx);
-    })
-    .join("");
+  const bodyHtml =
+    (ast.children || [])
+      .map((node) => {
+        if (node.type === "paragraph") {
+          return renderParagraph(node, ctx);
+        }
+        if (node.type === "heading") {
+          const depth = Math.min(6, Math.max(1, Number(node.depth) || 1));
+          const slug = allocateHeadingSlug(plainTextFromNodes(node.children), ctx);
+          const mark = markHtmlTagDepth(ctx);
+          const inner = renderChildren(node.children, { ...ctx, inInline: true }) + closeOpenHtmlTagsSince(ctx, mark, { inlineOnly: true });
+          return `<h${depth} id="md-h-${escHtml(slug)}" data-md-anchor="${escHtml(slug)}" class="md-h md-h${depth}">${inner}</h${depth}>`;
+        }
+        return renderNode(node, ctx);
+      })
+      .join("") + closeOpenHtmlTagsSince(ctx, 0);
 
-  const footnotesHtml = renderFootnoteSection(ctx);
-  return `${bodyHtml}${footnotesHtml}`;
+  const footnotesHtml = renderFootnoteSection(ctx) + closeOpenHtmlTagsSince(ctx, 0);
+  const combined = `${frontmatterHtml}${bodyHtml}${footnotesHtml}`;
+  return restoreMathPlaceholders(combined, mathExtracted.items, mathExtracted.tokenPrefix);
 }
 
-export function renderMarkdownInnerHtml(source, { copyCodeLabel = "复制代码", resolveLocalImageUrl = null, a2uiLabels = null } = {}) {
-  return renderMarkdownInner(source, { copyCodeLabel, resolveLocalImageUrl, inCarousel: false, a2uiLabels });
+export function renderMarkdownInnerHtml(
+  source,
+  { copyCodeLabel = "复制代码", diagramViewLabel = "图形", sourceViewLabel = "源码", resolveLocalImageUrl = null, a2uiLabels = null } = {}
+) {
+  return renderMarkdownInner(source, { copyCodeLabel, diagramViewLabel, sourceViewLabel, resolveLocalImageUrl, inCarousel: false, a2uiLabels });
 }
 
-export function renderMarkdown(source, { copyCodeLabel = "复制代码", resolveLocalImageUrl = null, a2uiLabels = null } = {}) {
-  const innerHtml = renderMarkdownInner(source, { copyCodeLabel, resolveLocalImageUrl, inCarousel: false, a2uiLabels });
+export function renderMarkdown(
+  source,
+  { copyCodeLabel = "复制代码", diagramViewLabel = "图形", sourceViewLabel = "源码", resolveLocalImageUrl = null, a2uiLabels = null } = {}
+) {
+  const innerHtml = renderMarkdownInner(source, { copyCodeLabel, diagramViewLabel, sourceViewLabel, resolveLocalImageUrl, inCarousel: false, a2uiLabels });
   if (!innerHtml) return "";
   return `<div class="md-prose">${innerHtml}</div>`;
 }
