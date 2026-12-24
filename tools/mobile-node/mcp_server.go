@@ -42,7 +42,7 @@ var phoneTools = []phoneToolSpec{
 	{Name: "phone_open_app", Action: "open_app", Description: "Launch an installed Android app by package or name.", ReadOnly: false, Properties: map[string]any{"app": map[string]any{"type": "string"}, "timeout_ms": map[string]any{"type": "integer"}}, Required: []string{"app"}},
 	{Name: "phone_open_url", Action: "open_url", Description: "Open an allowed URL on the Android device.", ReadOnly: false, Properties: map[string]any{"url": map[string]any{"type": "string"}}, Required: []string{"url"}},
 	{Name: "phone_clipboard", Action: "clipboard", Description: "Read or write the Android clipboard.", ReadOnly: false, Properties: map[string]any{"action": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}}, Required: []string{"action"}},
-	{Name: "phone_files", Action: "files", Description: "List, read, or write shared files on the Android node.", ReadOnly: false, Properties: map[string]any{"action": map[string]any{"type": "string"}, "path": map[string]any{"type": "string"}}, Required: []string{"action"}},
+	{Name: "phone_files", Action: "files", Description: "List, stat, read, write, mkdir, copy, or delete files in Android shared external storage (location='storage', requires All Files Access) or app-private inbox (location='inbox', default). Reads are capped at 2 MB.", ReadOnly: false, Properties: map[string]any{"action": map[string]any{"type": "string", "description": "Operation: list, get, read, stat, write, mkdir, delete, or copy."}, "location": map[string]any{"type": "string", "description": "Root location: 'inbox' (default app-private transfer inbox) or 'storage' (shared /sdcard storage, requires All Files Access)."}, "path": map[string]any{"type": "string", "description": "Relative path inside the selected root (forward slashes only, no '..')."}, "destination": map[string]any{"type": "string", "description": "Destination relative path for write, mkdir, or copy."}, "destination_location": map[string]any{"type": "string", "description": "Optional destination root for copy ('inbox' or 'storage')."}, "content": map[string]any{"type": "string", "description": "UTF-8 text or base64 payload for action=write."}, "encoding": map[string]any{"type": "string", "description": "Encoding for read/get/write: 'utf8' or 'base64'."}, "append": map[string]any{"type": "boolean", "description": "Append to existing file instead of overwriting on write."}, "overwrite": map[string]any{"type": "boolean", "description": "Whether write/copy may overwrite an existing file (default true)."}, "offset": map[string]any{"type": "integer", "description": "Byte offset for read/get (default 0)."}, "max_bytes": map[string]any{"type": "integer", "description": "Max bytes to read (capped at 2 MB)."}, "recursive": map[string]any{"type": "boolean", "description": "Recursive list or delete for directories."}, "limit": map[string]any{"type": "integer", "description": "Maximum directory entries returned by list (default 200, max 1000)."}, "file_id": map[string]any{"type": "string", "description": "Transient transfer file ID for inbox operations."}}, Required: []string{"action"}},
 	{Name: "phone_reply_notification", Action: "reply_notification", Description: "Reply to a replyable Android notification.", ReadOnly: false, Properties: map[string]any{"key": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}}, Required: []string{"key", "text"}},
 	{Name: "phone_read_list", Action: "read_list", Description: "Scroll and read items from an Android list view.", ReadOnly: false, Properties: map[string]any{"max_scrolls": map[string]any{"type": "integer"}}},
 	{Name: "phone_release", Action: "release", Description: "Release active screen hold lease on the Android node.", ReadOnly: false},
@@ -66,7 +66,7 @@ func isToolAllowedInReadonly(spec phoneToolSpec, args map[string]any) bool {
 	if spec.Name == "phone_clipboard" && op == "get" {
 		return true
 	}
-	if spec.Name == "phone_files" && (op == "list" || op == "get") {
+	if spec.Name == "phone_files" && (op == "list" || op == "get" || op == "read" || op == "stat") {
 		return true
 	}
 	return false
@@ -330,7 +330,7 @@ func (s *nodeServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 			"result": map[string]any{
 				"content":           []map[string]any{{"type": "text", "text": string(encoded)}},
 				"structuredContent": res,
-				"isError":           res["ok"] == false,
+				"isError":           res["ok"] == false || res["error_code"] != nil,
 			},
 		})
 	default:

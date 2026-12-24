@@ -18384,6 +18384,7 @@ function bindVisibilitySyncEngine() {
     startLiveWatchdog();
     scheduleLiveHeartbeat();
     if (isEmbeddedAndroidShell()) {
+      refreshStandaloneNodeStatus({ clearDraft: true, patch: state.mobileTab === "connect" });
       void probeAndSwitchMobileEndpoint({ reason: "visibility_resume" });
     }
     if (!isLiveTransportOpen()) {
@@ -22472,6 +22473,8 @@ function renderSessionListMarkup() {
         standaloneNode: isAndroid ? resolveEffectiveStandaloneNodeStatus() : null,
         nodeSubView: Boolean(state.connectNodeSubView),
         nodeUrlCopied: Boolean(state.standaloneNodeUrlCopied),
+        nodeMcpUrlCopied: Boolean(state.standaloneNodeMcpUrlCopied),
+        activeUrlCopied: Boolean(state.connectHeroUrlCopied),
         nodeIdCopied: Boolean(state.standaloneNodeIdCopied),
         nodeSecretVisible: Boolean(state.standaloneNodeSecretVisible),
         nodeSecretText: state.standaloneNodeSecretVisible ? String(state.standaloneNodeSecretText || "") : "",
@@ -35397,6 +35400,28 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "node-copy-mcp-url") {
+    const rawUrl = String(actionEl.dataset.url || "").trim().replace(/\/+$/, "");
+    if (rawUrl) {
+      const secret = readStandaloneNodeSecret();
+      const mcpBase = rawUrl.endsWith("/mcp") ? rawUrl : `${rawUrl}/mcp`;
+      const fullUrl = secret ? `${mcpBase}?secret-key=${encodeURIComponent(secret)}` : mcpBase;
+      const copied = await copyPlainText(fullUrl);
+      if (!copied) {
+        pushToast("Failed", true);
+        return;
+      }
+      pushToast(roomCopy().nodeCopiedTip || "Copied");
+      state.standaloneNodeMcpUrlCopied = true;
+      patchSessionListOnly({ force: true });
+      setTimeout(() => {
+        state.standaloneNodeMcpUrlCopied = false;
+        if (state.mobileTab === "connect") patchSessionListOnly({ force: true });
+      }, 1600);
+    }
+    return;
+  }
+
   if (action === "node-copy-id") {
     const nodeId = String(actionEl.dataset.url || "").trim();
     if (nodeId) {
@@ -35557,7 +35582,7 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  if (action === "connect-copy-device-url" || action === "connect-copy-device-key") {
+  if (action === "connect-copy-device-url" || action === "connect-copy-active-url" || action === "connect-copy-device-key") {
     const id = String(actionEl.dataset.deviceId || "").trim();
     const explicitExpectedId = String(actionEl.dataset.expectedDeviceId || "").trim();
     const matchedDev = getDeviceSwitcherDevices().find((d) => {
@@ -35623,6 +35648,14 @@ document.addEventListener("click", async (e) => {
       if (!value) throw new Error("empty-value");
       if (!(await copyPlainText(value))) throw new Error("clipboard-failed");
       pushToast(copy.connectCopied || "Copied");
+      if (action === "connect-copy-active-url") {
+        state.connectHeroUrlCopied = true;
+        patchSessionListOnly({ force: true });
+        setTimeout(() => {
+          state.connectHeroUrlCopied = false;
+          if (state.mobileTab === "connect") patchSessionListOnly({ force: true });
+        }, 1600);
+      }
     } catch (error) {
       const reason = String(error?.message || error || "unknown");
       if (reason !== "not-confirmed" && reason !== "upgrade") {

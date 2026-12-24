@@ -1,10 +1,13 @@
 package net.localmcp.mobile.phone;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Environment;
 import android.os.PowerManager;
 import android.provider.Settings;
+import androidx.core.content.ContextCompat;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
@@ -303,14 +306,38 @@ final class MobileNodeManager {
         return true;
     }
 
+    static boolean isStoragePermissionGranted(Context ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        try {
+            return Build.VERSION.SDK_INT >= 30
+                ? Environment.isExternalStorageManager()
+                : ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_EXTERNAL_STORAGE)
+                    == PackageManager.PERMISSION_GRANTED;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     String getAccessibilityStatus(Context ctx) {
+        String state;
         if (PhoneAccessibilityService.instance != null) {
-            return "ready";
+            state = "ready";
+        } else if (AccessibilityMonitor.configured(ctx)) {
+            state = "unbound";
+        } else {
+            state = "disabled";
         }
-        if (AccessibilityMonitor.configured(ctx)) {
-            return "unbound";
+        try {
+            JSONObject out = new JSONObject();
+            out.put("status", state);
+            out.put("accessibility", state);
+            out.put("storageGranted", isStoragePermissionGranted(ctx));
+            return out.toString();
+        } catch (Exception ignored) {
+            return state;
         }
-        return "disabled";
     }
 
     JSONObject getStatusJson(Context ctx) {
@@ -344,6 +371,7 @@ final class MobileNodeManager {
             out.put("accessibilityConfigured", AccessibilityMonitor.configured(ctx));
             out.put("batteryIgnored", isBatteryOptimizationIgnored(ctx));
             out.put("notificationsEnabled", isNotificationListenerEnabled(ctx));
+            out.put("storageGranted", isStoragePermissionGranted(ctx));
             out.put("shizukuInstalled", isPackageInstalled(ctx, "moe.shizuku.privileged.api"));
             out.put("paused", st.paused);
             out.put("lastError", lastError);

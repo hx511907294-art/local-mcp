@@ -274,3 +274,62 @@ func TestScanOutputHandlesTSFunnelAuthURLConnectedAndReady(t *testing.T) {
 		t.Fatalf("unexpected ready event: %+v", ev2)
 	}
 }
+
+func TestPhoneFilesReadonlyPolicyAndStructuredError(t *testing.T) {
+	spec, ok := findPhoneTool("phone_files")
+	if !ok {
+		t.Fatal("phone_files spec missing")
+	}
+	for _, prop := range []string{"action", "location", "path", "destination", "content", "encoding", "offset", "max_bytes", "recursive", "limit", "file_id", "overwrite"} {
+		if _, exists := spec.Properties[prop]; !exists {
+			t.Fatalf("phone_files missing schema property %q", prop)
+		}
+	}
+	for _, allowed := range []string{"list", "get", "read", "stat"} {
+		if !isToolAllowedInReadonly(spec, map[string]any{"action": allowed}) {
+			t.Fatalf("expected phone_files action %q allowed in readonly mode", allowed)
+		}
+	}
+	for _, blocked := range []string{"write", "put", "mkdir", "delete", "copy", ""} {
+		if isToolAllowedInReadonly(spec, map[string]any{"action": blocked}) {
+			t.Fatalf("expected phone_files action %q blocked in readonly mode", blocked)
+		}
+	}
+
+	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"outcome":    "not_sent",
+			"error_code": "STORAGE_PERMISSION_REQUIRED",
+			"error":      "All Files Access permission is required.",
+		})
+	}))
+	defer bridge.Close()
+
+	srv := &nodeServer{
+		deviceID:   "and_23456789abcd",
+		deviceName: "Test Phone",
+		secretKey:  "top-secret",
+		permission: "readonly",
+		rpc:        newRPCClient(bridge.URL, "bridge-tok"),
+		tunnels:    newTunnelManager(context.Background(), newEventEmitter(&bytes.Buffer{}), 0, t.TempDir(), "", "and_23456789abcd"),
+	}
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"phone_files","arguments":{"action":"list","location":"storage"}}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer top-secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	res := out["result"].(map[string]any)
+	if res["isError"] != true {
+		t.Fatalf("expected STORAGE_PERMISSION_REQUIRED to produce isError=true, got %v", res)
+	}
+}
