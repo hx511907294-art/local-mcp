@@ -499,7 +499,19 @@ test("HTTP public share routes enforce hard switch, read-only isolation, downloa
   }
   assert.match(JSON.stringify(apiJson), /REDACTED/);
   assert.match(fakeSession.timeline[0].text, new RegExp(cfg.state.secretKey));
-  assert.equal(apiJson.share.artifacts.length, 2);
+  // allowDownload=false must NOT leak artifacts, URLs, or full artifact content in public API
+  assert.equal(apiJson.share.allowDownload, false);
+  assert.equal(apiJson.share.artifactCount, 0);
+  assert.equal(apiJson.share.snapshotArtifactBytes, 0);
+  assert.deepEqual(apiJson.share.artifacts, []);
+  const serializedRestricted = JSON.stringify(apiJson);
+  assert.equal(serializedRestricted.includes("/artifacts/"), false);
+  assert.equal(serializedRestricted.includes("downloadUrl"), false);
+  assert.equal(serializedRestricted.includes("rawUrl"), false);
+  assert.equal(serializedRestricted.includes("previewUrl"), false);
+  assert.equal(serializedRestricted.includes("export const x = 42"), false);
+  assert.equal(serializedRestricted.includes("<h1>Safe</h1>"), false);
+  assert.equal(created.share.artifactCount, 2);
 
   // Older stored snapshots are sanitized at read time without rewriting them.
   const snapshotPath = path.join(tmp, "shares", created.share.shareId, "snapshot.json");
@@ -520,27 +532,66 @@ test("HTTP public share routes enforce hard switch, read-only isolation, downloa
   });
   assert.equal(sendUi.status, 401);
 
-  // 4. Artifact preview works by opaque ID only, download blocked when allowDownload=false, HTML raw is sandboxed
-  const htmlArt = apiJson.share.artifacts.find((a) => a.name === "preview.html");
-  const codeArt = apiJson.share.artifacts.find((a) => a.name === "hello.js");
+  // 4. Direct artifact/raw/download/preview requests return 403 when allowDownload=false
+  const blockedDesc = await fetch(`${base}/api/share/${shareToken}/artifact/a1`);
+  assert.equal(blockedDesc.status, 403);
+  assert.equal((await blockedDesc.json()).code, "DOWNLOAD_DISABLED");
+  assert.equal((await fetch(`${base}/api/share/${shareToken}/artifact/a1/raw`)).status, 403);
+  assert.equal((await fetch(`${base}/api/share/${shareToken}/artifact/a1/raw?mode=raw`)).status, 403);
+  assert.equal((await fetch(`${base}/api/share/${shareToken}/artifact/a1/raw?mode=preview&w=1600`)).status, 403);
+  assert.equal((await fetch(`${base}/api/share/${shareToken}/artifact/a1/raw?download=1`)).status, 403);
+  assert.equal((await fetch(`${base}/api/share/${shareToken}/artifact/a2`)).status, 403);
+  assert.equal((await fetch(`${base}/api/share/${shareToken}/artifact/a2/raw`)).status, 403);
 
-  const codeDescRes = await fetch(`${base}/api/share/${shareToken}/artifact/${codeArt.id}`);
+  const badId = await fetch(`${base}/api/share/${shareToken}/artifact/..%2F..%2F.env`);
+  assert.equal(badId.status, 404);
+
+  // 4b. allowDownload=true continues to work identically (artifacts listed, preview & download allowed, HTML sandboxed)
+  const dlCreateRes = await fetch(`${base}/api/ui/shares`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-secret-key": cfg.state.secretKey,
+    },
+    body: JSON.stringify({
+      sessionId: "codex:demo",
+      mode: "snapshot",
+      ttlKey: "7d",
+      allowDownload: true,
+    }),
+  });
+  assert.equal(dlCreateRes.status, 200);
+  const dlCreated = await dlCreateRes.json();
+  const dlToken = dlCreated.share.token;
+  const dlApiJson = await (await fetch(`${base}/api/share/${dlToken}`)).json();
+  assert.equal(dlApiJson.ok, true);
+  assert.equal(dlApiJson.share.allowDownload, true);
+  assert.equal(dlApiJson.share.artifacts.length, 2);
+  const htmlArt = dlApiJson.share.artifacts.find((a) => a.name === "preview.html");
+  const codeArt = dlApiJson.share.artifacts.find((a) => a.name === "hello.js");
+
+  const codeDescRes = await fetch(`${base}/api/share/${dlToken}/artifact/${codeArt.id}`);
   assert.equal(codeDescRes.status, 200);
   const codeDesc = await codeDescRes.json();
   assert.equal(codeDesc.kind, "text");
   assert.equal(codeDesc.content.includes("export const x = 42"), true);
-  assert.equal(codeDesc.downloadUrl, undefined);
+  assert.ok(codeDesc.downloadUrl);
 
-  const blockedDl = await fetch(`${base}/api/share/${shareToken}/artifact/${codeArt.id}/raw?download=1`);
-  assert.equal(blockedDl.status, 403);
+  const allowedDl = await fetch(`${base}/api/share/${dlToken}/artifact/${codeArt.id}/raw?download=1`);
+  assert.equal(allowedDl.status, 200);
+  assert.match(await allowedDl.text(), /export const x = 42/);
 
-  const htmlRaw = await fetch(`${base}/api/share/${shareToken}/artifact/${htmlArt.id}/raw`);
+  const htmlRaw = await fetch(`${base}/api/share/${dlToken}/artifact/${htmlArt.id}/raw`);
   assert.equal(htmlRaw.status, 200);
   assert.match(htmlRaw.headers.get("content-security-policy") || "", /sandbox/i);
   assert.match(htmlRaw.headers.get("content-disposition") || "", /attachment/i);
 
-  const badId = await fetch(`${base}/api/share/${shareToken}/artifact/..%2F..%2F.env`);
-  assert.equal(badId.status, 404);
+  // Clean up the temporary allowDownload=true share so subsequent assertions see clean state
+  await fetch(`${base}/api/ui/shares/revoke`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-secret-key": cfg.state.secretKey },
+    body: JSON.stringify({ shareId: dlCreated.share.shareId }),
+  });
 
   // 5. Offline HTML export works for owner
   const exportRes = await fetch(`${base}/api/ui/shares/export?shareId=${encodeURIComponent(created.share.shareId)}`, {
@@ -737,4 +788,16 @@ test("share topbar CSS prevents mobile .brand-title overflow:visible from overla
     /\.share-topbar\s+\.share-title\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s
   );
   assert.match(css, /\.share-badge-extra\s*\{\s*display:\s*none;\s*\}/s);
+});
+
+test("share.js hides artifact list, preview, and download controls when allowDownload is false", () => {
+  const shareJsPath = path.resolve(process.cwd(), "src", "ui", "public", "share.js");
+  const shareJs = fs.readFileSync(shareJsPath, "utf8");
+  assert.match(shareJs, /function canAccessArtifacts\(\)\s*\{\s*return state\.share\?\.allowDownload !== false;\s*\}/);
+  assert.match(shareJs, /if \(!state\.share \|\| !canAccessArtifacts\(\)\) return "";/);
+  assert.match(shareJs, /allowArtifacts && artifacts\.length > 0/);
+  assert.match(shareJs, /allowArtifacts && state\.rightOpen/);
+  assert.match(shareJs, /if \(!artifactId \|\| !token \|\| !canAccessArtifacts\(\)\) return;/);
+  assert.match(shareJs, /if \(!canAccessArtifacts\(\)\) return null;/);
+  assert.match(shareJs, /canAccessArtifacts\(\) && Array\.isArray\(item\.attachments\)/);
 });

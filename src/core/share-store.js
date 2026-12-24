@@ -168,6 +168,71 @@ function redactSharePayloadHomePaths(payload, secretKey = "") {
   };
 }
 
+function stripShareArtifactLinks(rawText) {
+  const src = String(rawText ?? "");
+  if (!src || !src.includes("/artifacts/")) return src;
+  return splitMarkdownCodeFences(src)
+    .map((seg) => {
+      if (seg.isCode) return seg.text;
+      return seg.text
+        .replace(/(!?)\[([^\]]*)\]\(\s*<?\/artifacts\/a\d+\/([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g, (_m, bang, label, tail) => {
+          const cleanLabel = String(label || "").trim();
+          if (cleanLabel) return cleanLabel;
+          const base = String(tail || "").split(/[?#]/)[0];
+          try {
+            return decodeURIComponent(base);
+          } catch {
+            return base || (bang ? "image" : "artifact");
+          }
+        })
+        .replace(/\/artifacts\/a\d+\/([^\s)\]"'<>#?]+)(?:[?#][^\s)\]"'<>]*)?/g, (_m, namePart) => {
+          try {
+            return decodeURIComponent(namePart);
+          } catch {
+            return namePart;
+          }
+        });
+    })
+    .join("\n");
+}
+
+function applyShareDownloadPolicy(payload) {
+  if (!payload || typeof payload !== "object") return payload;
+  if (payload.allowDownload !== false) return payload;
+  const nextTimeline = Array.isArray(payload.timeline)
+    ? payload.timeline.map((item) => {
+        if (!item || typeof item !== "object") return item;
+        if (item.kind === "user" || item.kind === "assistant") {
+          const nextItem = {
+            ...item,
+            text: stripShareArtifactLinks(item.text || ""),
+          };
+          delete nextItem.attachments;
+          return nextItem;
+        }
+        if (item.kind === "process_group" && Array.isArray(item.steps)) {
+          return {
+            ...item,
+            steps: item.steps.map((st) =>
+              st?.stepKind === "commentary"
+                ? { ...st, text: stripShareArtifactLinks(st.text || "") }
+                : st
+            ),
+          };
+        }
+        return item;
+      })
+    : [];
+  return {
+    ...payload,
+    allowDownload: false,
+    artifactCount: 0,
+    snapshotArtifactBytes: 0,
+    artifacts: [],
+    timeline: nextTimeline,
+  };
+}
+
 export function classifySafeToolAction(step) {
   if (!step || typeof step !== "object") return "tool";
   if (step.stepKind === "collab") return "agent";
@@ -1520,41 +1585,41 @@ export function createShareStore({
             });
             idx.shares[rec.shareId] = rec;
             writeIndex(idx);
-            return redactSharePayloadHomePaths(payload, config?.state?.secretKey);
+            return applyShareDownloadPolicy(redactSharePayloadHomePaths(payload, config?.state?.secretKey));
           }
-          return redactSharePayloadHomePaths({
+          return applyShareDownloadPolicy(redactSharePayloadHomePaths({
             ...cached,
             mode: rec.mode,
             allowDownload: rec.allowDownload !== false,
             expiresAt: rec.expiresAt,
             sourceArchived: false,
-          }, config?.state?.secretKey);
+          }, config?.state?.secretKey));
         }
       } catch {}
 
       const fallback = readShareSnapshot(rec.shareId);
       if (fallback) {
-        return redactSharePayloadHomePaths({
+        return applyShareDownloadPolicy(redactSharePayloadHomePaths({
           ...fallback,
           mode: rec.mode,
           allowDownload: rec.allowDownload !== false,
           expiresAt: rec.expiresAt,
           status: "archived",
           sourceArchived: true,
-        }, config?.state?.secretKey);
+        }, config?.state?.secretKey));
       }
       return null;
     }
 
     const snap = readShareSnapshot(rec.shareId);
     if (!snap) return null;
-    return redactSharePayloadHomePaths({
+    return applyShareDownloadPolicy(redactSharePayloadHomePaths({
       ...snap,
       mode: rec.mode,
       allowDownload: rec.allowDownload !== false,
       expiresAt: rec.expiresAt,
       sourceArchived: false,
-    }, config?.state?.secretKey);
+    }, config?.state?.secretKey));
   }
 
   async function resolvePublicArtifact(token, artifactId, { authorizeSession = null } = {}) {
@@ -1566,6 +1631,16 @@ export function createShareStore({
     const cleanArtId = String(artifactId || "").trim();
     if (!/^a\d+$/.test(cleanArtId)) {
       return { found: false, reason: "artifact_not_found" };
+    }
+
+    if (rec.allowDownload === false) {
+      return {
+        found: true,
+        forbidden: true,
+        available: false,
+        reason: "downloads_disabled",
+        allowDownload: false,
+      };
     }
 
     const privateMap = readPrivateArtifactMap(rec.shareId);
@@ -1796,13 +1871,20 @@ export async function inspectArtifactDescriptorForShare({
   rawBaseUrl,
   maxTextPreviewBytes = 512 * 1024,
 } = {}) {
+  if (!allowDownload) {
+    return {
+      ok: false,
+      code: "DOWNLOAD_DISABLED",
+      error: "Downloads are disabled for this share.",
+    };
+  }
   const st = statSync(filePath);
   const name = artifact.name;
   const ext = String(artifact.ext || path.extname(name)).toLowerCase();
   const sniff = await sniffWorkspaceFile(filePath, { size: st.size, maxBytes: 8192 });
   const rawUrl = `${rawBaseUrl}?mode=raw`;
   const previewUrl = `${rawBaseUrl}?mode=preview&w=1600`;
-  const downloadUrl = allowDownload ? `${rawBaseUrl}?mode=raw&download=1` : "";
+  const downloadUrl = `${rawBaseUrl}?mode=raw&download=1`;
 
   if (sniff.category === "image") {
     return {
