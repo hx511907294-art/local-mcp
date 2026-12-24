@@ -1,0 +1,414 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:markdown/markdown.dart' as md;
+
+import '../theme/lmcp_theme.dart';
+
+/// High-FPS cached Markdown renderer tailored to docs/DESIGN.md industrial prose:
+/// - Parses GFM Markdown AST once per text string into a bounded LRU cache.
+/// - Renders native Flutter widgets (selectable prose, sharp 3px code cards with copy,
+///   horizontally-scrollable GFM tables, warm gold blockquotes).
+class IndustrialMarkdownView extends StatelessWidget {
+  const IndustrialMarkdownView({
+    super.key,
+    required this.data,
+    this.copyCodeLabel = 'Copy',
+    this.copiedLabel = 'Copied',
+  });
+
+  final String data;
+  final String copyCodeLabel;
+  final String copiedLabel;
+
+  static final Map<String, List<md.Node>> _astCache = <String, List<md.Node>>{};
+  static const int _maxAstCache = 320;
+
+  static List<md.Node> _parseCached(String text) {
+    final key = '${text.length}:${text.hashCode}';
+    final hit = _astCache[key];
+    if (hit != null) return hit;
+    final doc = md.Document(
+      extensionSet: md.ExtensionSet.gitHubFlavored,
+      encodeHtml: false,
+    );
+    final nodes = doc.parseLines(text.replaceAll('\r\n', '\n').split('\n'));
+    _astCache[key] = nodes;
+    if (_astCache.length > _maxAstCache) {
+      _astCache.remove(_astCache.keys.first);
+    }
+    return nodes;
+  }
+
+  /// Incrementally pre-parses prefetched assistant Markdown strings across microtasks
+  /// so opening a heavy conversation never parses AST on the tap frame.
+  static void prewarmBatch(List<String> texts) {
+    var i = 0;
+    void step() {
+      if (i >= texts.length) return;
+      final t = texts[i++];
+      if (t.trim().isNotEmpty) {
+        _parseCached(t);
+      }
+      Future<void>.delayed(Duration.zero, step);
+    }
+    Future<void>.delayed(Duration.zero, step);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (data.trim().isEmpty) return const SizedBox.shrink();
+    final nodes = _parseCached(data);
+    final palette = context.lmcp;
+    final blocks = <Widget>[];
+    for (final node in nodes) {
+      final w = _buildBlock(context, palette, node);
+      if (w != null) {
+        if (blocks.isNotEmpty) blocks.add(const SizedBox(height: 8));
+        blocks.add(w);
+      }
+    }
+    // Note: SelectionArea is mounted ONCE around the outer CustomScrollView in SessionDetailScreen.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: blocks,
+    );
+  }
+
+  Widget? _buildBlock(BuildContext context, LmcpPalette p, md.Node node) {
+    if (node is md.Text) {
+      final txt = node.text.trim();
+      if (txt.isEmpty) return null;
+      return Text(txt, style: TextStyle(fontSize: 15, height: 1.6, color: p.fg));
+    }
+    if (node is! md.Element) return null;
+
+    switch (node.tag) {
+      case 'h1':
+      case 'h2':
+      case 'h3':
+      case 'h4':
+      case 'h5':
+      case 'h6':
+        final size = node.tag == 'h1'
+            ? 18.0
+            : node.tag == 'h2'
+                ? 16.5
+                : 15.0;
+        return Padding(
+          padding: const EdgeInsets.only(top: 4, bottom: 2),
+          child: Text.rich(
+            TextSpan(children: _buildInlines(p, node.children)),
+            style: TextStyle(
+              fontSize: size,
+              fontWeight: FontWeight.w700,
+              height: 1.35,
+              color: p.fg,
+            ),
+          ),
+        );
+
+      case 'p':
+        return Text.rich(
+          TextSpan(children: _buildInlines(p, node.children)),
+          style: TextStyle(fontSize: 15, height: 1.62, color: p.fg),
+        );
+
+      case 'pre':
+        return _buildCodeBlock(context, p, node);
+
+      case 'blockquote':
+        final inner = <Widget>[];
+        for (final child in node.children ?? const <md.Node>[]) {
+          final w = _buildBlock(context, p, child);
+          if (w != null) inner.add(w);
+        }
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+          decoration: BoxDecoration(
+            color: p.elevated,
+            border: Border(left: BorderSide(color: p.gold, width: 3)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: inner,
+          ),
+        );
+
+      case 'ul':
+      case 'ol':
+        final isOrdered = node.tag == 'ol';
+        final items = (node.children ?? const <md.Node>[])
+            .whereType<md.Element>()
+            .where((e) => e.tag == 'li')
+            .toList(growable: false);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (var i = 0; i < items.length; i++)
+              Padding(
+                padding: EdgeInsets.only(bottom: i == items.length - 1 ? 0 : 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: 22,
+                      child: Text(
+                        isOrdered ? '${i + 1}.' : '•',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: p.gold,
+                          height: 1.55,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: Text.rich(
+                        TextSpan(children: _buildInlines(p, items[i].children)),
+                        style: TextStyle(fontSize: 15, height: 1.55, color: p.fg),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        );
+
+      case 'table':
+        return _buildTable(p, node);
+
+      case 'hr':
+        return Divider(color: p.borderStrong, height: 14, thickness: 1);
+
+      default:
+        final text = node.textContent.trim();
+        if (text.isEmpty) return null;
+        return Text(text, style: TextStyle(fontSize: 15, height: 1.55, color: p.fg));
+    }
+  }
+
+  Widget _buildCodeBlock(BuildContext context, LmcpPalette p, md.Element preEl) {
+    String lang = '';
+    String code = preEl.textContent;
+    if (preEl.children != null && preEl.children!.isNotEmpty) {
+      final first = preEl.children!.first;
+      if (first is md.Element && first.tag == 'code') {
+        code = first.textContent;
+        final cls = first.attributes['class'] ?? '';
+        if (cls.startsWith('language-')) {
+          lang = cls.substring('language-'.length);
+        }
+      }
+    }
+    code = code.replaceFirst(RegExp(r'\n$'), '');
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: p.codeBg,
+        border: Border.all(color: p.borderStrong, width: 1),
+        borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            height: 32,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: p.elevated,
+              border: Border(bottom: BorderSide(color: p.border, width: 1)),
+            ),
+            child: Row(
+              children: [
+                Text(
+                  lang.isEmpty ? 'code' : lang,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontFamily: 'monospace',
+                    color: p.muted,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const Spacer(),
+                InkWell(
+                  onTap: () {
+                    Clipboard.setData(ClipboardData(text: code));
+                    ScaffoldMessenger.of(context)
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(
+                        SnackBar(
+                          content: Text(copiedLabel),
+                          duration: const Duration(milliseconds: 1400),
+                        ),
+                      );
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(LucideIcons.copy, size: 13, color: p.muted),
+                        const SizedBox(width: 4),
+                        Text(copyCodeLabel, style: TextStyle(fontSize: 13, color: p.muted)),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.all(10),
+            child: Text(
+              code,
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 13.5,
+                height: 1.5,
+                color: p.fg,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTable(LmcpPalette p, md.Element tableEl) {
+    final rows = <List<md.Element>>[];
+    bool hasHeader = false;
+
+    for (final section in (tableEl.children ?? const <md.Node>[]).whereType<md.Element>()) {
+      if (section.tag == 'thead') hasHeader = true;
+      for (final tr in (section.children ?? const <md.Node>[]).whereType<md.Element>()) {
+        if (tr.tag != 'tr') continue;
+        final cells = (tr.children ?? const <md.Node>[])
+            .whereType<md.Element>()
+            .where((c) => c.tag == 'th' || c.tag == 'td')
+            .toList(growable: false);
+        if (cells.isNotEmpty) rows.add(cells);
+      }
+    }
+    if (rows.isEmpty) return const SizedBox.shrink();
+
+    final colCount = rows.fold<int>(0, (m, r) => r.length > m ? r.length : m);
+    if (colCount == 0) return const SizedBox.shrink();
+
+    return Container(
+      decoration: BoxDecoration(
+        border: Border.all(color: p.borderStrong, width: 1),
+        borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Table(
+          defaultColumnWidth: const IntrinsicColumnWidth(),
+          border: TableBorder.symmetric(
+            inside: BorderSide(color: p.border, width: 1),
+          ),
+          children: [
+            for (var rIdx = 0; rIdx < rows.length; rIdx++)
+              TableRow(
+                decoration: BoxDecoration(
+                  color: (hasHeader && rIdx == 0)
+                      ? p.elevated
+                      : (rIdx.isEven ? p.surface : p.bg),
+                ),
+                children: [
+                  for (var cIdx = 0; cIdx < colCount; cIdx++)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(minWidth: 76, maxWidth: 220),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                        child: Text.rich(
+                          TextSpan(
+                            children: cIdx < rows[rIdx].length
+                                ? _buildInlines(p, rows[rIdx][cIdx].children)
+                                : const <InlineSpan>[],
+                          ),
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            height: 1.45,
+                            fontWeight: (hasHeader && rIdx == 0) ? FontWeight.w600 : FontWeight.w400,
+                            color: p.fg,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<InlineSpan> _buildInlines(LmcpPalette p, List<md.Node>? nodes) {
+    if (nodes == null || nodes.isEmpty) return const <InlineSpan>[];
+    final spans = <InlineSpan>[];
+    for (final n in nodes) {
+      if (n is md.Text) {
+        spans.add(TextSpan(text: n.text));
+      } else if (n is md.Element) {
+        switch (n.tag) {
+          case 'strong':
+          case 'b':
+            spans.add(TextSpan(
+              children: _buildInlines(p, n.children),
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ));
+            break;
+          case 'em':
+          case 'i':
+            spans.add(TextSpan(
+              children: _buildInlines(p, n.children),
+              style: const TextStyle(fontStyle: FontStyle.italic),
+            ));
+            break;
+          case 'del':
+            spans.add(TextSpan(
+              children: _buildInlines(p, n.children),
+              style: const TextStyle(decoration: TextDecoration.lineThrough),
+            ));
+            break;
+          case 'code':
+            spans.add(
+              TextSpan(
+                text: ' ${n.textContent} ',
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 13.5,
+                  backgroundColor: p.elevated,
+                  color: p.gold,
+                ),
+              ),
+            );
+            break;
+          case 'a':
+            spans.add(
+              TextSpan(
+                children: _buildInlines(p, n.children),
+                style: TextStyle(
+                  color: p.gold,
+                  decoration: TextDecoration.underline,
+                  decorationColor: p.gold,
+                ),
+              ),
+            );
+            break;
+          case 'br':
+            spans.add(const TextSpan(text: '\n'));
+            break;
+          default:
+            spans.addAll(_buildInlines(p, n.children));
+        }
+      }
+    }
+    return spans;
+  }
+}
