@@ -771,7 +771,7 @@ test("Cold right drawer open-tool-file image preview opens single file tab and i
     await browser.close();
   });
 
-  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-wb-tab-iso-"));
+  const tmpRoot = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "lmcp-wb-tab-iso-")));
   const home = path.join(tmpRoot, "home");
   const repo = path.join(tmpRoot, "repo");
   const runtimeMeta = path.join(tmpRoot, "runtime-meta");
@@ -914,24 +914,42 @@ test("Cold right drawer open-tool-file image preview opens single file tab and i
   assert.ok(!tabsAfterOpen.includes("panel:files"), `Unexpected panel:files tab: ${JSON.stringify(tabsAfterOpen)}`);
   assert.ok(String(tabsAfterOpen[0] || "").startsWith("file:"), `Expected file: tab id, got ${JSON.stringify(tabsAfterOpen)}`);
 
-  // Re-opening same path with flipped slashes / drive casing must still deduplicate to 1 tab
-  await page.evaluate(async (rawPath) => {
-    const alt = rawPath.includes("\\")
-      ? rawPath.replace(/\\/g, "/").replace(/^([A-Z]):/, (_, d) => `${d.toLowerCase()}:`)
-      : rawPath.replace(/\//g, "\\");
-    // Trigger via file link click handler path using existing DOM action if helper isn't global
-    const btn = document.createElement("button");
-    btn.dataset.action = "open-file-link";
-    btn.dataset.filePath = alt;
-    document.body.appendChild(btn);
-    btn.click();
-    btn.remove();
-  }, imgPath);
-  await page.waitForTimeout(300);
-  const tabsAfterAltPath = await page.evaluate(() =>
-    Array.from(document.querySelectorAll("#right-pane-region .right-tab-item")).map((el) => el.getAttribute("data-tab-id"))
-  );
-  assert.equal(tabsAfterAltPath.length, 1, `Expected alt path format to reuse single tab, got ${JSON.stringify(tabsAfterAltPath)}`);
+  // Re-opening same file via valid OS-appropriate alternate path formats must still deduplicate to 1 tab
+  // (avoid replacing '/' with '\' on POSIX where '\' is a literal filename character, not a path separator).
+  const altPaths = imgPath.includes("\\")
+    ? [
+        imgPath.replace(/\\/g, "/").replace(/^([A-Z]):/, (_, d) => `${d.toLowerCase()}:`),
+        imgPath.replace(/\\([^\\]+)$/, "\\.\\$1"),
+      ]
+    : [
+        imgPath.replace(/\/([^/]+)$/, "/./$1"),
+        imgPath.replace(/\/([^/]+)$/, "//$1"),
+      ];
+  for (const alt of altPaths) {
+    await page.evaluate((filePath) => {
+      const btn = document.createElement("button");
+      btn.dataset.action = "open-file-link";
+      btn.dataset.filePath = filePath;
+      document.body.appendChild(btn);
+      btn.click();
+      btn.remove();
+    }, alt);
+    await page.waitForSelector("#right-pane-region .wb-image-wrap img[src]", { timeout: 10000 });
+    await page.waitForTimeout(300);
+    const tabState = await page.evaluate(() => ({
+      tabs: Array.from(document.querySelectorAll("#right-pane-region .right-tab-item")).map((el) =>
+        el.getAttribute("data-tab-id")
+      ),
+      errorToast: document.querySelector(".toast.is-error")?.textContent || "",
+    }));
+    assert.equal(tabState.errorToast, "", `Expected alternate path ${alt} to open cleanly, got toast: ${tabState.errorToast}`);
+    assert.equal(
+      tabState.tabs.length,
+      1,
+      `Expected alt path format ${alt} to reuse single tab, got ${JSON.stringify(tabState.tabs)}`
+    );
+    assert.ok(!tabState.tabs.includes("panel:files"), `Unexpected panel:files tab for ${alt}: ${JSON.stringify(tabState.tabs)}`);
+  }
 
   // Regression 2: switching to New Session draft isolates right pane completely
   await page.click('[data-action="open-create"]');
