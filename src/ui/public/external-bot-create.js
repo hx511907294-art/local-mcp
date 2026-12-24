@@ -56,7 +56,10 @@ export function renderExternalBotCreate({
     const isDefaultChecked = hasSignalPoll ? item.type === "signal_poll" : index === 0;
     return `<div class="field-group"><label><input type="checkbox" name="transport" value="${esc(item.type)}" ${isDefaultChecked ? "checked" : ""} ${disabled} /> ${esc(names[item.type] || item.type)}</label><label class="field-label" for="external-bot-order-${esc(item.type)}">${esc(c.externalBotPriority)}</label><input id="external-bot-order-${esc(item.type)}" name="priority:${esc(item.type)}" class="field-input" type="number" min="1" max="${caps.transports.length}" value="${index + 1}" ${disabled} />${item.type === "webhook" ? `<label class="field-label" for="external-bot-webhook">${esc(c.externalBotWebhookUrl)}</label><input id="external-bot-webhook" name="webhookUrl" class="field-input" type="text" inputmode="url" autocomplete="off" ${disabled} /><label class="field-label" for="external-bot-bearer">${esc(c.externalBotBearer)}</label><input id="external-bot-bearer" name="bearer" class="field-input" type="password" autocomplete="off" ${disabled} /><span class="field-hint">${esc(c.externalBotBearerHint)}</span>` : item.type === "email" ? `<label class="field-label" for="external-bot-email">${esc(c.externalBotEmailAddress)}</label><input id="external-bot-email" name="email" class="field-input" type="text" inputmode="email" autocomplete="off" ${disabled} />` : ""}</div>`;
   }).join("");
-  const tools = caps.tools.map((item) => `<label class="field-group"><span><input type="checkbox" name="tool" value="${esc(item.name)}" ${item.defaultEnabled ? "checked" : ""} ${disabled} /> ${esc(item.name)}</span></label>`).join("");
+  const tools = caps.tools.map((item) => {
+    const label = item.name === "full_access" ? (c.externalBotFullAccess || "Full access mode") : item.name;
+    return `<label class="field-group"><span><input type="checkbox" name="tool" value="${esc(item.name)}" ${item.defaultEnabled ? "checked" : ""} ${disabled} /> ${esc(label)}</span></label>`;
+  }).join("");
   const allowUrlInput = Boolean(caps.avatar.maxLength && caps.avatar.schemes.some((value) => String(value).replace(/:$/, "").toLowerCase() === "https"));
   const pickerHtml = renderBotAvatarPickerMarkup({
     avatar: avatar || seedBotAvatar(defaultName),

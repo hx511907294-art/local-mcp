@@ -1,8 +1,11 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { Worker } from "node:worker_threads";
 
 import { scanAgentEcosystem } from "../../agents/ecosystem-discovery.js";
 import { discoverAgentProjects } from "../../agents/projects.js";
 import { sanitizeSensitiveText } from "../../agents/store.js";
+import { resolveBotDataDir } from "../../bots/catalog.js";
 import { buildSessionCollaborationContext } from "../collab-nodes.js";
 import { annotateSessionsWithProjects } from "../session-index.js";
 import { scanAccioSessions } from "./accio.js";
@@ -523,12 +526,42 @@ export function createSnapshotStore({
     return touched;
   }
 
+  let botCatalogCache = { at: 0, dir: "", bots: [] };
+  function readBotsForCollab() {
+    const dataDir = resolveBotDataDir({ config, homeDir, env: agentHub?.env || process.env });
+    const ts = now();
+    if (botCatalogCache.dir === dataDir && ts - botCatalogCache.at < 5_000) {
+      return botCatalogCache.bots;
+    }
+    const root = path.join(dataDir, "bots");
+    const bots = [];
+    try {
+      for (const entry of readdirSync(root, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !/^[a-zA-Z0-9_-]{1,100}$/.test(entry.name)) continue;
+        try {
+          const bot = JSON.parse(readFileSync(path.join(root, entry.name, "bot.json"), "utf8"));
+          if (!bot || bot.botId !== entry.name || typeof bot.name !== "string") continue;
+          bots.push({
+            botId: bot.botId,
+            name: bot.name,
+            runtimeKind: bot.runtimeKind === "external" ? "external" : "local",
+            engine: bot.runtimeKind === "external" ? "external" : String(bot.defaultEngine || ""),
+          });
+        } catch {}
+      }
+    } catch {}
+    botCatalogCache = { at: ts, dir: dataDir, bots };
+    return bots;
+  }
+
   function applyCollabSummariesToList(sortedList, registered) {
     const tasks = agentHub.store.listTasks({ limit: 120 }).reverse();
+    const bots = readBotsForCollab();
     const collabCtx = buildSessionCollaborationContext({
       sessions: sortedList,
       tasks,
       registered,
+      bots,
     });
     for (const s of sortedList) {
       const hubCollab = collabCtx.collabSummaryBySession.get(s.id) || null;

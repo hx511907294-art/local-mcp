@@ -204,6 +204,19 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
     const online = config?.state?.allowAgents !== false && bot.online;
     return { ok: true, bot: { ...bot, online }, external: { status: bot.status, online, tools: authority.getBotScopes(botId), transports: authority.wakeSettings(botId).map(({ type }) => type) } };
   }
+  async function setPermissions(botId, input = {}) {
+    if (!authority.publicStatus(botId)) throw new Error("External bot not found");
+    const tools = Array.isArray(input?.tools)
+      ? input.tools
+      : Array.isArray(input?.permissions?.tools)
+      ? input.permissions.tools
+      : null;
+    if (!Array.isArray(tools) || new Set(tools).size !== tools.length || tools.some((tool) => !BOT_ALLOWED_SCOPES.includes(tool))) {
+      throw new Error("Invalid bot permissions");
+    }
+    authority.setBotScopes(botId, tools);
+    return status(botId);
+  }
   async function listBots() { return authority.listIdentities(); }
   function contactTransports(botId) {
     try { return publicWakeTransports(authority.wakeSettings(botId)); }
@@ -252,8 +265,30 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
     if (!summary) return { status: 401 };
     return { status: 200, botId: bot.botId, ...summary };
   }
-  async function performInboxWake({ botId, roomId, memberId, deliveryId, content, displayContent = undefined }) {
-    const reservation = authority.queueInbox({ botId, roomId, memberId, deliveryId, content, displayContent });
+  async function performInboxWake({
+    botId,
+    roomId,
+    memberId,
+    deliveryId,
+    content,
+    displayContent = undefined,
+    fromBotId = "",
+    fromDisplayName = "",
+    senderType = "",
+    threadId = "",
+  }) {
+    const reservation = authority.queueInbox({
+      botId,
+      roomId,
+      memberId,
+      deliveryId,
+      content,
+      displayContent,
+      fromBotId,
+      fromDisplayName,
+      senderType,
+      threadId,
+    });
     if (!reservation.inserted && !["queued", "waking"].includes(reservation.state)) return { ok: true, deliveryId, status: reservation.state };
     const controller = new AbortController();
     const active = inFlight.get(botId) || new Set();
@@ -451,5 +486,5 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
   function close() { closed = true; clearInterval(retryTimer); clearInterval(inboxRetryTimer); for (const id of inFlight.keys()) cancel(id); }
   const guard = (fn) => (...args) => { if (closed) throw new Error("Private bot adapter is closed"); return fn(...args); };
   const legacyGuard = (fn) => guard((...args) => { if (!enableLegacy) throw new Error("Legacy external delivery is disabled"); return fn(...args); });
-  return { isAuthorityReady: () => !closed, capabilities: guard(capabilities), signalCount: guard(signalCount), checkInbox: guard(checkInbox), createEnrollment: legacyGuard(createEnrollment), createReferenceEnrollment: guard(createReferenceEnrollment), reset: legacyGuard(reset), resetReference: guard(resetReference), challenge: legacyGuard(challenge), enroll: guard(enroll), revoke: guard(revoke), getBot: guard(getBot), status: guard(status), listBots: guard(listBots), contactTransports: guard(contactTransports), latestInboxStates: guard(latestInboxStates), listBotsWithInbox: guard(listBotsWithInbox), setMember: guard(setMember), ensureDirectMember: guard(ensureDirectMember), wakeInbox: guard(wakeInbox), recoverInboxWakes: guard(recoverInboxWakes), reapExpiredInbox: guard((opts) => authority.reapExpiredInbox?.(opts) || []), inboxStatus: guard((botId, deliveryId) => authority.inboxStatus(botId, deliveryId)), findInboxDelivery: guard(findInboxDelivery), listDirectInbox: guard(listDirectInbox), authenticatesEnrollment: guard(authenticatesEnrollment), authenticatesEvent: legacyGuard(authenticatesEvent), getRatePolicy: legacyGuard(getRatePolicy), setRatePolicy: legacyGuard(setRatePolicy), deliver: legacyGuard(deliver), acceptEvent: legacyGuard(acceptEvent), reconcileEvents: legacyGuard(reconcileEvents), close };
+  return { isAuthorityReady: () => !closed, capabilities: guard(capabilities), signalCount: guard(signalCount), checkInbox: guard(checkInbox), createEnrollment: legacyGuard(createEnrollment), createReferenceEnrollment: guard(createReferenceEnrollment), reset: legacyGuard(reset), resetReference: guard(resetReference), challenge: legacyGuard(challenge), enroll: guard(enroll), revoke: guard(revoke), getBot: guard(getBot), status: guard(status), setPermissions: guard(setPermissions), listBots: guard(listBots), contactTransports: guard(contactTransports), latestInboxStates: guard(latestInboxStates), listBotsWithInbox: guard(listBotsWithInbox), setMember: guard(setMember), ensureDirectMember: guard(ensureDirectMember), wakeInbox: guard(wakeInbox), recoverInboxWakes: guard(recoverInboxWakes), reapExpiredInbox: guard((opts) => authority.reapExpiredInbox?.(opts) || []), inboxStatus: guard((botId, deliveryId) => authority.inboxStatus(botId, deliveryId)), findInboxDelivery: guard(findInboxDelivery), listDirectInbox: guard(listDirectInbox), authenticatesEnrollment: guard(authenticatesEnrollment), authenticatesEvent: legacyGuard(authenticatesEvent), getRatePolicy: legacyGuard(getRatePolicy), setRatePolicy: legacyGuard(setRatePolicy), deliver: legacyGuard(deliver), acceptEvent: legacyGuard(acceptEvent), reconcileEvents: legacyGuard(reconcileEvents), close };
 }

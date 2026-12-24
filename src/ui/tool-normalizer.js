@@ -1453,6 +1453,31 @@ function mergeCollabFromOutput(collab, rawObj, outputText, sanitize) {
  * - [from: antigravity:9dc | reply_to: ...] Message
  * - [FROM codex:abc] Message
  */
+const EXTERNAL_BOT_COLLAB_LINE_RE =
+  /^\[Collaboration message from external Bot[^\]]*\]\s*(?:\r?\n)+\s*/i;
+
+function parseInboundFromDetails(rawFrom) {
+  const fromRef = String(rawFrom || "").trim();
+  if (!fromRef) return { fromDisplayName: "", fromBotId: "" };
+  const botParen = fromRef.match(/^(.+?)\s*\(\s*bot:([a-zA-Z0-9_-]{1,100})\s*\)$/i);
+  if (botParen) {
+    return { fromDisplayName: botParen[1].trim(), fromBotId: botParen[2].trim() };
+  }
+  const botPrefix = fromRef.match(/^bot:([a-zA-Z0-9_-]{1,100})$/i);
+  if (botPrefix) {
+    return { fromDisplayName: "", fromBotId: botPrefix[1].trim() };
+  }
+  const sessParen = fromRef.match(/^(.+?)\s*\(\s*session:\s*[^)]+\s*\)$/i);
+  if (sessParen) {
+    return { fromDisplayName: sessParen[1].trim(), fromBotId: "" };
+  }
+  return { fromDisplayName: "", fromBotId: "" };
+}
+
+function stripExternalBotCollabPrefix(rawBody) {
+  return String(rawBody || "").replace(EXTERNAL_BOT_COLLAB_LINE_RE, "").trim();
+}
+
 export function parseInboundCollabHeader(rawText) {
   const text = String(rawText || "").trim();
   if (!text) return null;
@@ -1463,10 +1488,14 @@ export function parseInboundCollabHeader(rawText) {
     const meta = taskMatch[2] || "";
     const fromMatch = meta.match(/\bfrom:\s*([^|\]]+)/i);
     const replyMatch = meta.match(/\breply_to:\s*([^|\]]+)/i);
-    const bodyText = (taskMatch[3] || "").trim();
+    const bodyText = stripExternalBotCollabPrefix((taskMatch[3] || "").trim());
+    const fromRef = (fromMatch?.[1] || "").trim();
+    const { fromDisplayName, fromBotId } = parseInboundFromDetails(fromRef);
     return {
       taskId,
-      fromRef: (fromMatch?.[1] || "").trim(),
+      fromRef,
+      ...(fromDisplayName ? { fromDisplayName } : {}),
+      ...(fromBotId ? { fromBotId } : {}),
       replyTo: (replyMatch?.[1] || "").trim(),
       bodyText: bodyText || text,
       isApprovalNotice: false,
@@ -1475,10 +1504,14 @@ export function parseInboundCollabHeader(rawText) {
 
   const fromBracketMatch = text.match(/^\[(?:from|FROM)\s*:?\s*([^|\]]+)(?:\|\s*reply_to:\s*([^|\]]+))?\]\s*([\s\S]*)$/);
   if (fromBracketMatch) {
-    const bodyText = (fromBracketMatch[3] || "").trim();
+    const bodyText = stripExternalBotCollabPrefix((fromBracketMatch[3] || "").trim());
+    const fromRef = fromBracketMatch[1].trim();
+    const { fromDisplayName, fromBotId } = parseInboundFromDetails(fromRef);
     return {
       taskId: "",
-      fromRef: fromBracketMatch[1].trim(),
+      fromRef,
+      ...(fromDisplayName ? { fromDisplayName } : {}),
+      ...(fromBotId ? { fromBotId } : {}),
       replyTo: (fromBracketMatch[2] || "").trim(),
       bodyText: bodyText || text,
       isApprovalNotice: false,
@@ -1487,11 +1520,15 @@ export function parseInboundCollabHeader(rawText) {
 
   const replyOnlyMatch = text.match(/^\[reply_to:\s*([^\]]+)\]\s*([\s\S]*)$/i);
   if (replyOnlyMatch) {
-    const bodyText = (replyOnlyMatch[2] || "").trim();
+    const bodyText = stripExternalBotCollabPrefix((replyOnlyMatch[2] || "").trim());
+    const fromRef = replyOnlyMatch[1].trim();
+    const { fromDisplayName, fromBotId } = parseInboundFromDetails(fromRef);
     return {
       taskId: "",
-      fromRef: replyOnlyMatch[1].trim(),
-      replyTo: replyOnlyMatch[1].trim(),
+      fromRef,
+      ...(fromDisplayName ? { fromDisplayName } : {}),
+      ...(fromBotId ? { fromBotId } : {}),
+      replyTo: fromRef,
       bodyText: bodyText || text,
       isApprovalNotice: false,
     };

@@ -485,6 +485,13 @@ function renderStepDetailDrawer({
   return `<div class="tool-details">${toolDescHtml}${sections.join("")}</div>`;
 }
 
+function formatCollabEngineLabel(engine, engineLabel) {
+  const clean = String(engine || "").trim().toLowerCase();
+  if (!clean) return "";
+  if (clean === "bot") return "Bot";
+  return typeof engineLabel === "function" ? engineLabel(clean) || clean : clean;
+}
+
 export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
   const { UI_COPY, ICONS, engineLabel, formatDurationMs, expandedStepDetails, stepDetailCache, expandedCodeBlocks, renderAnsiHtml } = stateCtx;
   const sessCopy = UI_COPY?.session || {};
@@ -502,12 +509,16 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
   const inbound = c.direction === "inbound";
   const currentLabel = cCopy.currentSession || "Current session";
   const cleanCurrentTitle = normalizeCurrentSessionTitle(stateCtx.currentSessionTitle, detailId);
-  const local = inbound ? currentLabel : localEngineName;
+  const hasExplicitFrom = Boolean(!inbound && c.fromTitle);
+  const local = inbound ? currentLabel : hasExplicitFrom ? String(c.fromTitle).trim() : localEngineName;
   const localTooltip = inbound
     ? cleanCurrentTitle
       ? `${currentLabel} — ${cleanCurrentTitle} (${localEngineName})`
       : `${currentLabel} (${localEngineName})`
-    : localEngineName;
+    : hasExplicitFrom && c.fromRef && c.fromRef !== local
+    ? `${local} (${c.fromRef})`
+    : local;
+  const localBotAttr = !inbound && c.fromBotId ? ` data-from-bot-id="${esc(c.fromBotId)}"` : "";
   const peer = c.peerTitle || step.target || step.summary || "Agent";
   const peerIconHtml = resolveCollabEngineIconMarkup(c.peerEngine, stateCtx.renderEngineIcon, "", 14);
   const direction = inbound ? cCopy.inbound : cCopy.outbound;
@@ -528,7 +539,7 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
     : inbound ? "inbound" : "sent";
   const statusText = cCopy[statusKey] || statusKey;
   const route = `<span class="collab-route">
-    <span class="collab-local" title="${esc(localTooltip)}">${esc(local)}</span>
+    <span class="collab-local" title="${esc(localTooltip)}"${localBotAttr}>${esc(local)}</span>
     <span class="collab-path" role="img" aria-label="${esc(direction || "")}"></span>
     ${peerIconHtml ? `<span class="collab-peer-icon" aria-hidden="true">${peerIconHtml}</span>` : ""}
     <span class="collab-peer-title" title="${esc(peer)}">${esc(peer)}</span>
@@ -933,8 +944,10 @@ export function renderInboundCollabMarkup(
   const cCopy = UI_COPY?.session?.collab || {};
   const fromEng = String(inboundCollab.fromEngine || "").trim();
   const senderEngineIcon = resolveCollabEngineIconMarkup(fromEng, renderEngineIcon, "", 15);
-  const iconHtml = senderEngineIcon || ICONS.agent || "";
-  const eng = fromEng ? `<span class="collab-engine-badge">${esc(engineLabel(fromEng))}</span>` : "";
+  const iconHtml = senderEngineIcon || (fromEng.toLowerCase() === "bot" ? ICONS.bot || ICONS.agent : ICONS.agent) || "";
+  const engLabel = formatCollabEngineLabel(fromEng, engineLabel);
+  const eng = engLabel ? `<span class="collab-engine-badge">${esc(engLabel)}</span>` : "";
+  const botAttr = inboundCollab.fromBotId ? ` data-from-bot-id="${esc(inboundCollab.fromBotId)}"` : "";
   const peerLabel = String(inboundCollab.fromTitle || inboundCollab.fromRef || "Agent");
   const rawRef = String(inboundCollab.fromRef || inboundCollab.fromId || "").trim();
   const peerTooltip = rawRef && rawRef !== peerLabel ? `${peerLabel} (${rawRef})` : peerLabel;
@@ -951,7 +964,7 @@ export function renderInboundCollabMarkup(
       ? `<button type="button" class="collab-jump-btn" data-action="jump-session" data-session-id="${esc(inboundCollab.fromId)}"><span>${esc(cCopy.openSession || "Open")}</span><span aria-hidden="true">↗</span></button>`
       : "";
   return `
-    <div class="inbound-collab-bar">
+    <div class="inbound-collab-bar"${botAttr}>
       <span class="inbound-collab-icon${senderEngineIcon ? " is-engine-icon" : ""}" aria-hidden="true">${iconHtml}</span>
       <span class="collab-dir-label">${esc(cCopy.inbound || "From")}</span>
       <span class="collab-peer-title" title="${esc(peerTooltip)}">${esc(peerLabel)}</span>

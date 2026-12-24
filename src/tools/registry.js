@@ -17,8 +17,41 @@ import { createWindowsGuiTools } from "./gui-windows.js";
 import { createPortProxyTools } from "./port-proxy.js";
 import { createSystemTools } from "./system.js";
 import { createExternalBotTools, createOwnerBotTool } from "./external-bot.js";
-import { BOT_READ_TOOLS } from "../bots/scopes.js";
+import {
+  BOT_COLLAB_TOOLS,
+  BOT_FORBIDDEN_FULL_ACCESS_TOOLS,
+  BOT_FULL_ACCESS_SCOPE,
+  BOT_READ_TOOLS,
+} from "../bots/scopes.js";
 import { isSensitiveReadOnlyPath, stripWindowsVerbatimPrefix } from "../core/config.js";
+
+const BOT_BLOCKED_PATH_MARKERS = Object.freeze([
+  "localmcp-botauthority",
+  ".localmcp-bot-authority",
+  "authority.sqlite",
+  ".authority.key",
+  "bots.sqlite",
+  "secret-key.txt",
+  "quick-session.env",
+  "oauth-clients.json",
+  "peers.json",
+]);
+
+function isExternalBotBlockedPath(candidate) {
+  if (isSensitiveReadOnlyPath(candidate)) return true;
+  const normalized = String(candidate || "").replace(/\\/g, "/").toLowerCase();
+  if (!normalized) return false;
+  return BOT_BLOCKED_PATH_MARKERS.some((marker) => normalized.includes(marker));
+}
+
+const BOT_IDENTITY_ENFORCED_TOOLS = new Set([
+  "agent_dispatch",
+  "agent_notify",
+  "agent_result",
+  "agent_list",
+  "agent_project",
+  "agent_register",
+]);
 
 const AGENT_TOOLS = new Set([
   "agent_list",
@@ -100,19 +133,28 @@ export function createToolRegistry({
   const botReadConfig = { ...config,
     assertPublicPath(candidate) {
       config.assertPublicPath(candidate);
-      if (isSensitiveReadOnlyPath(candidate)) throw new Error("Sensitive path blocked for external bot.");
-      const real = stripWindowsVerbatimPrefix(realpathSync(candidate));
-      config.assertPublicPath(real);
-      if (isSensitiveReadOnlyPath(real)) throw new Error("Sensitive path blocked for external bot.");
+      if (isExternalBotBlockedPath(candidate)) throw new Error("Sensitive path blocked for external bot.");
+      let real = "";
+      try {
+        real = stripWindowsVerbatimPrefix(realpathSync(candidate));
+      } catch (err) {
+        if (err?.code !== "ENOENT") throw err;
+      }
+      if (real) {
+        config.assertPublicPath(real);
+        if (isExternalBotBlockedPath(real)) throw new Error("Sensitive path blocked for external bot.");
+      }
     },
     async resolveAllowedPath(...args) {
       const result = await config.resolveAllowedPath(...args);
       config.assertPublicPath(result);
-      if (isSensitiveReadOnlyPath(result)) throw new Error("Sensitive path blocked for external bot.");
+      if (isExternalBotBlockedPath(result)) throw new Error("Sensitive path blocked for external bot.");
       return result;
     },
   };
-  const botReadTools = createFilesystemTools({ config: botReadConfig, auth }).filter((tool) => BOT_READ_TOOLS.includes(tool.name));
+  const botFsTools = createFilesystemTools({ config: botReadConfig, auth });
+  const botFsByName = new Map(botFsTools.map((tool) => [tool.name, tool]));
+  const botReadTools = botFsTools.filter((tool) => BOT_READ_TOOLS.includes(tool.name));
   const botReadByName = new Map(botReadTools.map((tool) => [tool.name, tool]));
   const guiTools = createWindowsGuiTools({ config, auth });
   const cuaTools = createDesktopCuaTools({ config, auth });
@@ -194,10 +236,30 @@ export function createToolRegistry({
   function descriptorsFor(authContext) {
     if (authContext?.kind === "external-bot") {
       if (config.state.allowAgents === false) return [];
-      const lifecycle = botTools.filter((tool) => authContext.scopes?.includes(tool.name)).map(({ handler: _handler, ...descriptor }) => descriptor);
-      const readable = botReadTools.filter((tool) => authContext.scopes?.includes(tool.name))
+      const scopes = Array.isArray(authContext.scopes) ? authContext.scopes : [];
+      const hasFullAccess = scopes.includes(BOT_FULL_ACCESS_SCOPE);
+      const lifecycle = botTools
+        .filter((tool) => scopes.includes(tool.name))
+        .map(({ handler: _handler, ...descriptor }) => descriptor);
+      if (hasFullAccess) {
+        const seen = new Set(lifecycle.map((item) => item.name));
+        const fullTools = [];
+        for (const descriptor of descriptors) {
+          if (!isToolVisibleOnPlatform(descriptor.name, config.state.platform, true)) continue;
+          if (BOT_FORBIDDEN_FULL_ACCESS_TOOLS.includes(descriptor.name) || botToolNames.has(descriptor.name) || seen.has(descriptor.name)) continue;
+          const { _meta: _omitMeta, title: _omitTitle, ...clean } = descriptor;
+          fullTools.push({ ...clean, inputSchema: stripControlPinFromSchema(clean.inputSchema) });
+          seen.add(descriptor.name);
+        }
+        return [...lifecycle, ...fullTools];
+      }
+      const readable = botReadTools
+        .filter((tool) => scopes.includes(tool.name))
         .map(({ handler: _handler, _meta: _omitMeta, title: _omitTitle, ...descriptor }) => ({ ...descriptor, inputSchema: stripControlPinFromSchema(descriptor.inputSchema) }));
-      return [...lifecycle, ...readable];
+      const collab = descriptors
+        .filter((descriptor) => BOT_COLLAB_TOOLS.includes(descriptor.name) && scopes.includes(descriptor.name) && isToolVisibleOnPlatform(descriptor.name, config.state.platform, true))
+        .map(({ _meta: _omitMeta, title: _omitTitle, ...descriptor }) => ({ ...descriptor, inputSchema: stripControlPinFromSchema(descriptor.inputSchema) }));
+      return [...lifecycle, ...readable, ...collab];
     }
     const platform = config.state.platform;
     const allowAgents = config.state.allowAgents !== false;
@@ -254,7 +316,14 @@ export function createToolRegistry({
   }
 
   function getInstructions(authContext = null) {
-    if (authContext?.kind === "external-bot") return "Claim the referenced delivery, process it, then submit the final result with bot_reply.";
+    if (authContext?.kind === "external-bot") {
+      const scopes = Array.isArray(authContext.scopes) ? authContext.scopes : [];
+      const base = "Claim the referenced delivery, process it, then submit the final result with bot_reply.";
+      if (scopes.includes(BOT_FULL_ACCESS_SCOPE) || BOT_COLLAB_TOOLS.some((name) => scopes.includes(name))) {
+        return `${base} You may also use your authorized collaboration/host tools; outbound agent messages are always bound to your bot identity.`;
+      }
+      return base;
+    }
     const now = Date.now();
     let guideStamp = "0:0";
     try {
@@ -360,17 +429,65 @@ export function createToolRegistry({
   async function callTool(request, authContext) {
     const toolName = String(request.params?.name || "");
     const args = request.params?.arguments === undefined ? {} : request.params.arguments;
-    const tool = authContext?.kind === "external-bot" && BOT_READ_TOOLS.includes(toolName) ? botReadByName.get(toolName) : byName.get(toolName);
-    if (authContext?.kind === "external-bot" && config.state.allowAgents === false) return errorResult(new Error("Agent capability is disabled."));
-    if (toolName === "bot_create" && !["secret-key", "local"].includes(authContext?.kind)) return errorResult(new Error("Owner authorization required."));
-    if ((authContext?.kind === "external-bot" && ((!botToolNames.has(toolName) && !BOT_READ_TOOLS.includes(toolName)) || !authContext.scopes?.includes(toolName))) || (authContext?.kind !== "external-bot" && botToolNames.has(toolName))) {
-      return errorResult(new Error("Tool is not authorized."));
-    }
-    if (authContext?.kind === "external-bot" && BOT_READ_TOOLS.includes(toolName)) {
-      try {
-        if (typeof getExternalAuthority !== "function" || !(await getExternalAuthority()).isScopeAuthorized(authContext.botId, authContext.credentialHash, toolName)) throw new Error("Tool is not authorized.");
-      } catch { return errorResult(new Error("Tool is not authorized.")); }
-      authContext = { ...authContext, externalReadAuthorized: true };
+    let tool = byName.get(toolName);
+    let argsToValidate = args;
+    if (authContext?.kind === "external-bot") {
+      if (config.state.allowAgents === false) return errorResult(new Error("Agent capability is disabled."));
+      if (BOT_FORBIDDEN_FULL_ACCESS_TOOLS.includes(toolName)) return errorResult(new Error("Tool is not authorized."));
+      const isLifecycle = botToolNames.has(toolName);
+      if (isLifecycle) {
+        if (!authContext.scopes?.includes(toolName)) return errorResult(new Error("Tool is not authorized."));
+      } else {
+        if (!isToolVisibleOnPlatform(toolName, config.state.platform, true)) {
+          return errorResult(new Error("Tool is not authorized."));
+        }
+        const isScopedRead = BOT_READ_TOOLS.includes(toolName);
+        const isScopedCollab = BOT_COLLAB_TOOLS.includes(toolName);
+        let authority = null;
+        let hasFull = false;
+        let hasDirect = false;
+        try {
+          if (typeof getExternalAuthority !== "function") throw new Error("Tool is not authorized.");
+          authority = await getExternalAuthority();
+          hasFull = Boolean(authority.isScopeAuthorized(authContext.botId, authContext.credentialHash, BOT_FULL_ACCESS_SCOPE));
+          hasDirect = (isScopedRead || isScopedCollab) && Boolean(authority.isScopeAuthorized(authContext.botId, authContext.credentialHash, toolName));
+          if (!hasFull && !hasDirect) throw new Error("Tool is not authorized.");
+        } catch {
+          return errorResult(new Error("Tool is not authorized."));
+        }
+        if (botFsByName.has(toolName)) {
+          tool = botFsByName.get(toolName);
+        }
+        let botName = String(authContext.botName || "").trim();
+        try {
+          const pub = authority?.publicStatus?.(authContext.botId);
+          if (pub?.name) botName = String(pub.name).trim();
+        } catch {}
+        authContext = {
+          ...authContext,
+          botName: botName || authContext.botId,
+          externalReadAuthorized: true,
+          externalControlAuthorized: Boolean(hasFull || isScopedCollab),
+          caller: {
+            id: `bot:${authContext.botId}`,
+            clientName: botName || authContext.botId,
+            sessionId: "",
+            explicit: true,
+          },
+        };
+        if (argsToValidate && typeof argsToValidate === "object" && !Array.isArray(argsToValidate)) {
+          const nextArgs = { ...argsToValidate };
+          delete nextArgs.control_pin;
+          if (BOT_IDENTITY_ENFORCED_TOOLS.has(toolName)) {
+            nextArgs.from_agent = `bot:${authContext.botId}`;
+            delete nextArgs.from_session;
+          }
+          argsToValidate = nextArgs;
+        }
+      }
+    } else {
+      if (toolName === "bot_create" && !["secret-key", "local"].includes(authContext?.kind)) return errorResult(new Error("Owner authorization required."));
+      if (botToolNames.has(toolName)) return errorResult(new Error("Tool is not authorized."));
     }
     if (!tool) {
       return errorResult(new Error(`Unknown tool: ${toolName}`));
@@ -388,27 +505,29 @@ export function createToolRegistry({
 
     const peersActive = authContext?.kind !== "external-bot" && Boolean(peerGateway?.hasPeers?.());
     const isListDevicesCall =
+      authContext?.kind !== "external-bot" &&
       Boolean(peerGateway) &&
       toolName === "localmcp_info" &&
-      args &&
-      typeof args === "object" &&
-      typeof args.device === "string" &&
-      args.device.trim().toLowerCase() === "list";
+      argsToValidate &&
+      typeof argsToValidate === "object" &&
+      typeof argsToValidate.device === "string" &&
+      argsToValidate.device.trim().toLowerCase() === "list";
     const hasAtPrefixDispatch =
+      authContext?.kind !== "external-bot" &&
       Boolean(peerGateway) &&
       (toolName === "agent_dispatch" || toolName === "agent_notify") &&
-      args &&
-      typeof args === "object" &&
-      String((toolName === "agent_dispatch" ? args.target : args.to_agent) || "").startsWith("@");
+      argsToValidate &&
+      typeof argsToValidate === "object" &&
+      String((toolName === "agent_dispatch" ? argsToValidate.target : argsToValidate.to_agent) || "").startsWith("@");
     const hasDeepLinkTarget =
+      authContext?.kind !== "external-bot" &&
       Boolean(peerGateway) &&
       toolName === "agent_notify" &&
-      args &&
-      typeof args === "object" &&
-      (isSessionDeepLinkRef(args.to_agent) || isSessionDeepLinkRef(args.anchor));
+      argsToValidate &&
+      typeof argsToValidate === "object" &&
+      (isSessionDeepLinkRef(argsToValidate.to_agent) || isSessionDeepLinkRef(argsToValidate.anchor));
 
-    let argsToValidate = args;
-    const reqBytes = safeJsonByteLength(args);
+    const reqBytes = safeJsonByteLength(argsToValidate);
     if (peerGateway && (peersActive || isListDevicesCall || hasAtPrefixDispatch || hasDeepLinkTarget)) {
       const route = peerGateway.resolveCallRoute(toolName, args);
       if (route.mode === "error") {

@@ -50,6 +50,91 @@ function resolveReplyPublicOrigin(config) {
   return origin;
 }
 
+const KNOWN_ENGINE_TARGET_NAMES = new Set([
+  "auto", "antigravity", "ag", "codex", "claude", "cursor", "dsh", "opencode",
+  "mimo", "gemini", "workbuddy", "zcode", "openclaw", "hermes", "factory", "accio", "pi",
+]);
+
+function resolveTargetBot(rawTarget, store) {
+  const raw = String(rawTarget || "").trim();
+  if (!raw || !store) return null;
+  const candidateId = raw.replace(/^bot:/i, "").trim();
+  if (/^[a-zA-Z0-9_-]{1,100}$/.test(candidateId)) {
+    const direct = store.get?.(candidateId);
+    if (direct) return direct;
+  }
+  if (raw.includes(":") || KNOWN_ENGINE_TARGET_NAMES.has(raw.toLowerCase())) return null;
+  const wanted = raw.toLowerCase();
+  const matches = (typeof store.list === "function" ? store.list() : []).filter(
+    (item) => item && typeof item.name === "string" && item.name.trim().toLowerCase() === wanted
+  );
+  return matches.length === 1 ? matches[0] : null;
+}
+
+async function resolveCallerBotOrigin({ args, authContext, config, hub, getBotStore, getExternalAuthority }) {
+  let ownStore = null;
+  const openStore = async () => {
+    if (typeof getBotStore === "function") return await getBotStore();
+    if (!ownStore) {
+      ownStore = createBotStore({
+        dataDir: resolveBotDataDir({ config, homeDir: hub?.homeDir, env: hub?.env || process.env }),
+        deviceId: String(config?.state?.deviceId || "local"),
+      });
+    }
+    return ownStore;
+  };
+  try {
+    if (authContext?.kind === "external-bot" && authContext?.botId) {
+      const botId = String(authContext.botId).trim();
+      let name = String(authContext.botName || "").trim();
+      try {
+        const store = await openStore();
+        const rec = store?.get?.(botId);
+        if (rec?.name) name = String(rec.name).trim();
+      } catch {}
+      if (!name && typeof getExternalAuthority === "function") {
+        try {
+          const pub = (await getExternalAuthority())?.publicStatus?.(botId);
+          if (pub?.name) name = String(pub.name).trim();
+        } catch {}
+      }
+      return {
+        fromBotId: botId,
+        from_agent: `bot:${botId}`,
+        from_display_name: name || botId,
+        senderType: "external_bot",
+        enforced: true,
+      };
+    }
+    const rawFrom = String(args?.from_agent || "").trim();
+    if (!rawFrom) return null;
+    const store = await openStore();
+    const bot = resolveTargetBot(rawFrom, store);
+    if (!bot?.botId || !bot?.name) return null;
+    return {
+      fromBotId: bot.botId,
+      from_agent: `bot:${bot.botId}`,
+      from_display_name: String(bot.name).trim(),
+      senderType: bot.runtimeKind === "external" ? "external_bot" : "local_bot",
+      enforced: false,
+    };
+  } catch {
+    if (authContext?.kind === "external-bot" && authContext?.botId) {
+      const botId = String(authContext.botId).trim();
+      return {
+        fromBotId: botId,
+        from_agent: `bot:${botId}`,
+        from_display_name: String(authContext.botName || botId).trim(),
+        senderType: "external_bot",
+        enforced: true,
+      };
+    }
+    return null;
+  } finally {
+    ownStore?.close?.();
+  }
+}
+
 export function createAgentTools({ config, auth, audit = null, agentHub, getAgentHub = null, ensureRoomService = null, getSessionController = null, getExternalAuthority = null, getExternalBotAdapter = null, getBotStore = null, onBotsChanged = null, replyTicketStore = null, onReplyTicketsChanged = null }) {
   const ticketStore = replyTicketStore || createReplyTicketStore();
   const resolveHub = async () => (typeof getAgentHub === "function" ? getAgentHub() : agentHub);
@@ -256,109 +341,123 @@ export function createAgentTools({ config, auth, audit = null, agentHub, getAgen
         if (args?.room_id) {
           throw new Error("Group rooms are disabled in this preview.");
         }
-        if (args?.target && authContext?.kind !== "peer") {
-          const candidateId = String(args.target || "").trim().replace(/^bot:/i, "");
-          if (/^[a-zA-Z0-9_-]{1,100}$/.test(candidateId)) {
-            let ownStore = null;
-            let store = null;
-            try {
-              store = typeof getBotStore === "function"
-                ? await getBotStore()
-                : (ownStore = createBotStore({
-                    dataDir: resolveBotDataDir({ config, homeDir: hub?.homeDir, env: hub?.env || process.env }),
-                    deviceId: String(config?.state?.deviceId || "local"),
-                  }));
-              const bot = store.get(candidateId);
-              if (bot && bot.runtimeKind === "external") {
-                if (typeof getExternalBotAdapter !== "function") throw new Error("External bot service is unavailable.");
-                const adapter = await getExternalBotAdapter();
-                const dispatched = await sendExternalDirectMessage({
-                  adapter,
-                  store,
-                  botId: bot.botId,
-                  content: String(args.prompt || ""),
-                  waitSeconds: args.wait_seconds,
-                });
-                try { onBotsChanged?.(); } catch {}
-                const result = withTaskRemoteLinks(dispatched, { config, authContext, fallbackEngine: "external" });
-                return okResult(JSON.stringify(result), result);
-              }
-              if (bot && bot.runtimeKind !== "external") {
-                if (!bot.enabled) throw new Error("Bot is disabled.");
-                const runtime = store.runtime(bot.botId);
-                const hasSession = Boolean(runtime?.engine && runtime?.sessionId);
-                const targetEngine = hasSession ? runtime.engine : String(bot.defaultEngine || args.engine || "").trim().toLowerCase();
-                if (!targetEngine) throw new Error("Bot has no default engine configured.");
-                const needsContext = !hasSession || runtime.contextRevision !== runtime.pointerRevision || runtime.injectedGeneration !== runtime.contextGeneration;
-                const botContext = needsContext
-                  ? [["SOUL.md", "SOUL"], ["MEMORY.md", "MEMORY"], ["AGENTS.md", "AGENTS"]]
-                      .map(([file, label]) => {
-                        const doc = store.readDocument(bot.botId, file);
-                        return doc ? `[Bot ${label}]\n${doc}` : "";
-                      })
-                      .filter(Boolean)
-                      .join("\n\n")
-                  : "";
-                const deliveryId = `mcp_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
-                const contentHash = createHash("sha256").update(String(args.prompt || ""), "utf8").digest("hex");
-                store.reconcileOpenDeliveries?.(bot.botId, {
-                  getTask: (taskId) => hub?.store?.getTask?.(taskId) || null,
-                  peekTask: (taskId) => hub?.store?.peekTask?.(taskId) || null,
-                });
-                const reservation = store.beginDelivery(bot.botId, {
-                  deliveryId,
-                  contentHash,
-                  binding: {
-                    intent: hasSession ? "message" : "create",
-                    engine: targetEngine,
-                    contextGeneration: runtime.contextGeneration,
-                  },
-                });
-                const promptText = botContext ? `${botContext}\n\n${args.prompt}` : args.prompt;
-                const mode = bot.permissions?.engineModes?.[targetEngine] || "";
-                const raw = await hub.dispatchTask(
-                  {
-                    ...args,
-                    target: hasSession ? `${runtime.engine}:${runtime.sessionId}` : targetEngine,
-                    engine: targetEngine,
-                    cwd: args.cwd || bot.defaultCwd || "",
-                    model: args.model || bot.defaultModel || "",
-                    effort: args.effort || bot.defaultEffort || "",
-                    ...(mode ? { mode } : {}),
-                    new_session: !hasSession,
-                    prompt: promptText,
-                  },
-                  { caller: authContext?.caller }
-                );
-                const task = raw?.task || {};
-                if (task.taskId) {
-                  try { store.attachDeliveryTask(bot.botId, deliveryId, String(task.taskId)); } catch {}
-                  try { store.recordInteraction(bot.botId); } catch {}
-                  if (!hasSession && task.sessionId) {
-                    try { store.bindCreatedTask(task); } catch {}
-                  } else if (hasSession) {
-                    try { store.markContextInjected(bot.botId, runtime.pointerRevision, runtime.contextGeneration); } catch {}
-                  }
-                  const terminalDeliveryStatus = resolveTerminalDeliveryStatusFromTask(task);
-                  if (terminalDeliveryStatus) {
-                    try { store.completeDeliveryByTask(String(task.taskId), terminalDeliveryStatus); } catch {}
-                  }
-                } else if (reservation.inserted) {
-                  try { store.failUnsentDelivery(bot.botId, deliveryId); } catch {}
-                }
-                try { onBotsChanged?.(); } catch {}
-                const result = withTaskRemoteLinks(
-                  { ...raw, botId: bot.botId, deliveryId, runtime: store.runtime(bot.botId) },
-                  { config, authContext, fallbackEngine: targetEngine }
-                );
-                return okResult(JSON.stringify(result), result);
-              }
-            } finally {
-              ownStore?.close?.();
+        const callerBot = await resolveCallerBotOrigin({ args, authContext, config, hub, getBotStore, getExternalAuthority });
+        const enforcedCallerArgs = callerBot
+          ? {
+              ...args,
+              from_agent: callerBot.from_agent,
+              from_display_name: callerBot.from_display_name,
+              _sender_type: callerBot.senderType,
+              ...(callerBot.enforced ? { from_session: "" } : {}),
             }
+          : args;
+        if (args?.target && authContext?.kind !== "peer") {
+          let ownStore = null;
+          let store = null;
+          try {
+            store = typeof getBotStore === "function"
+              ? await getBotStore()
+              : (ownStore = createBotStore({
+                  dataDir: resolveBotDataDir({ config, homeDir: hub?.homeDir, env: hub?.env || process.env }),
+                  deviceId: String(config?.state?.deviceId || "local"),
+                }));
+            const bot = resolveTargetBot(args.target, store);
+            if (bot && bot.runtimeKind === "external") {
+              if (callerBot?.fromBotId && callerBot.fromBotId === bot.botId) {
+                throw new Error("A bot cannot send a direct message to itself.");
+              }
+              if (typeof getExternalBotAdapter !== "function") throw new Error("External bot service is unavailable.");
+              const adapter = await getExternalBotAdapter();
+              const dispatched = await sendExternalDirectMessage({
+                adapter,
+                store,
+                botId: bot.botId,
+                content: String(args.prompt || ""),
+                waitSeconds: args.wait_seconds,
+                fromBotId: callerBot?.fromBotId || "",
+                fromDisplayName: callerBot?.from_display_name || "",
+                senderType: callerBot?.senderType || "",
+                replyTo: args.reply_to || callerBot?.from_agent || "",
+              });
+              try { onBotsChanged?.(); } catch {}
+              const result = withTaskRemoteLinks(dispatched, { config, authContext, fallbackEngine: "external" });
+              return okResult(JSON.stringify(result), result);
+            }
+            if (bot && bot.runtimeKind !== "external") {
+              if (!bot.enabled) throw new Error("Bot is disabled.");
+              const runtime = store.runtime(bot.botId);
+              const hasSession = Boolean(runtime?.engine && runtime?.sessionId);
+              const targetEngine = hasSession ? runtime.engine : String(bot.defaultEngine || args.engine || "").trim().toLowerCase();
+              if (!targetEngine) throw new Error("Bot has no default engine configured.");
+              const needsContext = !hasSession || runtime.contextRevision !== runtime.pointerRevision || runtime.injectedGeneration !== runtime.contextGeneration;
+              const botContext = needsContext
+                ? [["SOUL.md", "SOUL"], ["MEMORY.md", "MEMORY"], ["AGENTS.md", "AGENTS"]]
+                    .map(([file, label]) => {
+                      const doc = store.readDocument(bot.botId, file);
+                      return doc ? `[Bot ${label}]\n${doc}` : "";
+                    })
+                    .filter(Boolean)
+                    .join("\n\n")
+                : "";
+              const deliveryId = `mcp_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+              const contentHash = createHash("sha256").update(String(args.prompt || ""), "utf8").digest("hex");
+              store.reconcileOpenDeliveries?.(bot.botId, {
+                getTask: (taskId) => hub?.store?.getTask?.(taskId) || null,
+                peekTask: (taskId) => hub?.store?.peekTask?.(taskId) || null,
+              });
+              const reservation = store.beginDelivery(bot.botId, {
+                deliveryId,
+                contentHash,
+                binding: {
+                  intent: hasSession ? "message" : "create",
+                  engine: targetEngine,
+                  contextGeneration: runtime.contextGeneration,
+                },
+              });
+              const promptText = botContext ? `${botContext}\n\n${args.prompt}` : args.prompt;
+              const mode = bot.permissions?.engineModes?.[targetEngine] || "";
+              const raw = await hub.dispatchTask(
+                {
+                  ...enforcedCallerArgs,
+                  target: hasSession ? `${runtime.engine}:${runtime.sessionId}` : targetEngine,
+                  engine: targetEngine,
+                  cwd: args.cwd || bot.defaultCwd || "",
+                  model: args.model || bot.defaultModel || "",
+                  effort: args.effort || bot.defaultEffort || "",
+                  ...(mode ? { mode } : {}),
+                  new_session: !hasSession,
+                  prompt: promptText,
+                },
+                { caller: authContext?.caller }
+              );
+              const task = raw?.task || {};
+              if (task.taskId) {
+                try { store.attachDeliveryTask(bot.botId, deliveryId, String(task.taskId)); } catch {}
+                try { store.recordInteraction(bot.botId); } catch {}
+                if (!hasSession && task.sessionId) {
+                  try { store.bindCreatedTask(task); } catch {}
+                } else if (hasSession) {
+                  try { store.markContextInjected(bot.botId, runtime.pointerRevision, runtime.contextGeneration); } catch {}
+                }
+                const terminalDeliveryStatus = resolveTerminalDeliveryStatusFromTask(task);
+                if (terminalDeliveryStatus) {
+                  try { store.completeDeliveryByTask(String(task.taskId), terminalDeliveryStatus); } catch {}
+                }
+              } else if (reservation.inserted) {
+                try { store.failUnsentDelivery(bot.botId, deliveryId); } catch {}
+              }
+              try { onBotsChanged?.(); } catch {}
+              const result = withTaskRemoteLinks(
+                { ...raw, botId: bot.botId, deliveryId, runtime: store.runtime(bot.botId) },
+                { config, authContext, fallbackEngine: targetEngine }
+              );
+              return okResult(JSON.stringify(result), result);
+            }
+          } finally {
+            ownStore?.close?.();
           }
         }
-        const raw = await hub.dispatchTask(args, { caller: authContext?.caller });
+        const raw = await hub.dispatchTask(enforcedCallerArgs, { caller: authContext?.caller });
         const result = withTaskRemoteLinks(raw, { config, authContext, fallbackEngine: args?.engine || "" });
         return okResult(JSON.stringify(result), result);
       },
@@ -635,39 +734,53 @@ export function createAgentTools({ config, auth, audit = null, agentHub, getAgen
           auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
         }
         const hub = await resolveHub();
+        const callerBot = await resolveCallerBotOrigin({ args, authContext, config, hub, getBotStore, getExternalAuthority });
+        const enforcedNotifyArgs = callerBot
+          ? {
+              ...args,
+              from_agent: callerBot.from_agent,
+              from_display_name: callerBot.from_display_name,
+              _sender_type: callerBot.senderType,
+              ...(callerBot.enforced ? { from_session: "" } : {}),
+            }
+          : args;
         const notifyAction = String(args?.action || "").trim().toLowerCase() || ((args?.to_agent || args?.task_id) && (args?.message || args?.interrupt) ? "send" : "inbox");
         if (notifyAction === "send" && args?.to_agent && authContext?.kind !== "peer") {
-          const candidateId = String(args.to_agent || "").trim().replace(/^bot:/i, "");
-          if (/^[a-zA-Z0-9_-]{1,100}$/.test(candidateId)) {
-            let ownStore = null;
-            try {
-              const store = typeof getBotStore === "function"
-                ? await getBotStore()
-                : (ownStore = createBotStore({
-                    dataDir: resolveBotDataDir({ config, homeDir: hub?.homeDir, env: hub?.env || process.env }),
-                    deviceId: String(config?.state?.deviceId || "local"),
-                  }));
-              const bot = store.get(candidateId);
-              if (bot?.runtimeKind === "external") {
-                if (typeof getExternalBotAdapter !== "function") throw new Error("External bot service is unavailable.");
-                const adapter = await getExternalBotAdapter();
-                const dispatched = await sendExternalDirectMessage({
-                  adapter,
-                  store,
-                  botId: bot.botId,
-                  content: String(args.message || ""),
-                  waitSeconds: 0,
-                });
-                try { onBotsChanged?.(); } catch {}
-                const result = { ...dispatched, action: "send" };
-                return okResult(JSON.stringify(result), result);
+          let ownStore = null;
+          try {
+            const store = typeof getBotStore === "function"
+              ? await getBotStore()
+              : (ownStore = createBotStore({
+                  dataDir: resolveBotDataDir({ config, homeDir: hub?.homeDir, env: hub?.env || process.env }),
+                  deviceId: String(config?.state?.deviceId || "local"),
+                }));
+            const bot = resolveTargetBot(args.to_agent, store);
+            if (bot?.runtimeKind === "external") {
+              if (callerBot?.fromBotId && callerBot.fromBotId === bot.botId) {
+                throw new Error("A bot cannot send a direct message to itself.");
               }
-            } finally {
-              ownStore?.close?.();
+              if (typeof getExternalBotAdapter !== "function") throw new Error("External bot service is unavailable.");
+              const adapter = await getExternalBotAdapter();
+              const dispatched = await sendExternalDirectMessage({
+                adapter,
+                store,
+                botId: bot.botId,
+                content: String(args.message || ""),
+                waitSeconds: 0,
+                fromBotId: callerBot?.fromBotId || "",
+                fromDisplayName: callerBot?.from_display_name || "",
+                senderType: callerBot?.senderType || "",
+                replyTo: args.reply_to || callerBot?.from_agent || "",
+              });
+              try { onBotsChanged?.(); } catch {}
+              const result = { ...dispatched, action: "send" };
+              return okResult(JSON.stringify(result), result);
             }
+          } finally {
+            ownStore?.close?.();
           }
         }
-        const result = await hub.notifyOrInbox(args, { caller: authContext?.caller });
+        const result = await hub.notifyOrInbox(enforcedNotifyArgs, { caller: authContext?.caller });
         return okResult(JSON.stringify(result), result);
       },
     },
