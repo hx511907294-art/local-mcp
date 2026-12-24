@@ -26,14 +26,73 @@ const (
 	tunnelModeFRPCustom    = "frp_custom"
 )
 
-var tryCloudflareURLRe = regexp.MustCompile(`https://[a-z0-9.-]+\.trycloudflare\.com`)
+var (
+	tryCloudflareURLRe    = regexp.MustCompile(`https://[a-z0-9.-]+\.trycloudflare\.com`)
+	tunnelTSKeyRe         = regexp.MustCompile(`tskey-[A-Za-z0-9_-]+`)
+	tunnelBearerRe        = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+`)
+	tunnelKeyValRe        = regexp.MustCompile(`(?i)\b((?:token|secret|password|authkey|api[_-]?key|csrf|key)[=:]\s*["']?)[^\s"',;&]+`)
+	tunnelJWTRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
+	tunnelPEMRe           = regexp.MustCompile(`-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----`)
+	tunnelControlSpaceRe  = regexp.MustCompile(`[\x00-\x1f\x7f]+|\s+`)
+)
+
+const (
+	maxTunnelStderrLines   = 20
+	maxTunnelStderrLineLen = 240
+)
+
+func sanitizeTunnelLogLine(raw string, extraSecrets ...string) string {
+	if raw == "" {
+		return ""
+	}
+	s := raw
+	for _, sec := range extraSecrets {
+		if trimmed := strings.TrimSpace(sec); trimmed != "" {
+			s = strings.ReplaceAll(s, trimmed, "[REDACTED]")
+		}
+	}
+	for _, envName := range []string{"LOCALMCP_SECRET_KEY", "LOCALMCP_BRIDGE_TOKEN", "TS_AUTHKEY", "LOCALMCP_CF_TUNNEL_TOKEN"} {
+		if val := strings.TrimSpace(os.Getenv(envName)); val != "" {
+			s = strings.ReplaceAll(s, val, "[REDACTED]")
+		}
+	}
+	s = tunnelPEMRe.ReplaceAllString(s, "[REDACTED]")
+	s = tunnelTSKeyRe.ReplaceAllString(s, "[REDACTED]")
+	s = tunnelJWTRe.ReplaceAllString(s, "[REDACTED]")
+	s = tunnelBearerRe.ReplaceAllString(s, "${1}[REDACTED]")
+	s = tunnelKeyValRe.ReplaceAllString(s, "${1}[REDACTED]")
+	s = strings.TrimSpace(tunnelControlSpaceRe.ReplaceAllString(s, " "))
+	runes := []rune(s)
+	if len(runes) > maxTunnelStderrLineLen {
+		return string(runes[:maxTunnelStderrLineLen]) + "..."
+	}
+	return s
+}
+
+func subprocessEnvForTunnel(baseEnv []string, extras ...string) []string {
+	out := make([]string, 0, len(baseEnv)+len(extras))
+	for _, entry := range baseEnv {
+		key := entry
+		if idx := strings.IndexByte(entry, '='); idx >= 0 {
+			key = entry[:idx]
+		}
+		if strings.EqualFold(key, "GOMEMLIMIT") || strings.EqualFold(key, "GOGC") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	out = append(out, extras...)
+	return out
+}
 
 type tunnelStatus struct {
-	Mode      string `json:"mode"`
-	State     string `json:"state"`
-	PublicURL string `json:"publicUrl,omitempty"`
-	AuthURL   string `json:"authUrl,omitempty"`
-	LastError string `json:"lastError,omitempty"`
+	Mode       string   `json:"mode"`
+	State      string   `json:"state"`
+	PublicURL  string   `json:"publicUrl,omitempty"`
+	AuthURL    string   `json:"authUrl,omitempty"`
+	LastError  string   `json:"lastError,omitempty"`
+	CertReady  bool     `json:"certReady"`
+	StderrTail []string `json:"stderrTail,omitempty"`
 }
 
 type nodeEvent struct {
@@ -143,7 +202,32 @@ func (m *tunnelManager) setTSAuthKey(k string)  { m.mu.Lock(); m.tsAuthKey = str
 func (m *tunnelManager) status() tunnelStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.st
+	cp := m.st
+	if len(m.st.StderrTail) > 0 {
+		cp.StderrTail = make([]string, len(m.st.StderrTail))
+		copy(cp.StderrTail, m.st.StderrTail)
+	}
+	return cp
+}
+
+func (m *tunnelManager) appendStderrLine(mode, raw string) {
+	m.mu.Lock()
+	authKey := m.tsAuthKey
+	cfToken := m.cfToken
+	clean := sanitizeTunnelLogLine(raw, authKey, cfToken)
+	if clean == "" {
+		m.mu.Unlock()
+		return
+	}
+	m.st.StderrTail = append(m.st.StderrTail, clean)
+	if len(m.st.StderrTail) > maxTunnelStderrLines {
+		excess := len(m.st.StderrTail) - maxTunnelStderrLines
+		trimmed := make([]string, maxTunnelStderrLines)
+		copy(trimmed, m.st.StderrTail[excess:])
+		m.st.StderrTail = trimmed
+	}
+	m.mu.Unlock()
+	fmt.Fprintf(os.Stderr, "[mobile-node][%s] %s\n", mode, clean)
 }
 
 func (m *tunnelManager) stop() {
@@ -209,6 +293,7 @@ func (m *tunnelManager) buildCommand(ctx context.Context, mode string) (*exec.Cm
 		args = append(args, "run", qt.ID)
 		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Dir = m.artifactDir
+		cmd.Env = subprocessEnvForTunnel(os.Environ())
 		return cmd, "https://" + qt.Hostname, nil
 
 	case tunnelModeCFAuth:
@@ -233,6 +318,7 @@ func (m *tunnelManager) buildCommand(ctx context.Context, mode string) (*exec.Cm
 		args = append(args, "run", "--token", token)
 		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Dir = m.artifactDir
+		cmd.Env = subprocessEnvForTunnel(os.Environ())
 		return cmd, "", nil
 
 	case tunnelModeFRPCustom:
@@ -248,6 +334,7 @@ func (m *tunnelManager) buildCommand(ctx context.Context, mode string) (*exec.Cm
 		}
 		cmd := exec.CommandContext(ctx, bin, "-c", cfg)
 		cmd.Dir = m.artifactDir
+		cmd.Env = subprocessEnvForTunnel(os.Environ())
 		return cmd, "", nil
 
 	case tunnelModeTSFunnel:
@@ -275,10 +362,11 @@ func (m *tunnelManager) buildCommand(ctx context.Context, mode string) (*exec.Cm
 		}
 		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Dir = m.artifactDir
-		cmd.Env = append(os.Environ(), "HOME="+m.artifactDir)
+		extras := []string{"HOME=" + m.artifactDir}
 		if authKey != "" {
-			cmd.Env = append(cmd.Env, "TS_AUTHKEY="+authKey)
+			extras = append(extras, "TS_AUTHKEY="+authKey)
 		}
+		cmd.Env = subprocessEnvForTunnel(os.Environ(), extras...)
 		return cmd, "", nil
 
 	default:
@@ -365,11 +453,11 @@ func (m *tunnelManager) runSingleAttempt(ctx context.Context, stateMode, provide
 	var wg sync.WaitGroup
 	if stdout != nil {
 		wg.Add(1)
-		go func() { defer wg.Done(); m.scanOutput(provider, stdout) }()
+		go func() { defer wg.Done(); m.scanOutput(provider, stdout, false) }()
 	}
 	if stderr != nil {
 		wg.Add(1)
-		go func() { defer wg.Done(); m.scanOutput(provider, stderr) }()
+		go func() { defer wg.Done(); m.scanOutput(provider, stderr, true) }()
 	}
 	waitErr := cmd.Wait()
 	wg.Wait()
@@ -384,15 +472,17 @@ func (m *tunnelManager) runSingleAttempt(ctx context.Context, stateMode, provide
 
 func (m *tunnelManager) setError(mode, msg string) {
 	m.mu.Lock()
+	clean := sanitizeTunnelLogLine(msg, m.tsAuthKey, m.cfToken)
 	if m.st.Mode == mode {
 		m.st.State = "error"
-		m.st.LastError = msg
+		m.st.CertReady = false
+		m.st.LastError = clean
 	}
 	m.mu.Unlock()
-	m.emitter.emit(nodeEvent{Event: "tunnel_error", Mode: mode, Message: msg})
+	m.emitter.emit(nodeEvent{Event: "tunnel_error", Mode: mode, Message: clean})
 }
 
-func (m *tunnelManager) scanOutput(mode string, r io.Reader) {
+func (m *tunnelManager) scanOutput(mode string, r io.Reader, isStderr bool) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 256*1024)
 	for sc.Scan() {
@@ -400,7 +490,10 @@ func (m *tunnelManager) scanOutput(mode string, r io.Reader) {
 		if line == "" {
 			continue
 		}
-		if mode == tunnelModeTSFunnel && strings.HasPrefix(line, "{") {
+		if isStderr {
+			m.appendStderrLine(mode, line)
+		}
+		if !isStderr && mode == tunnelModeTSFunnel && strings.HasPrefix(line, "{") {
 			var ev struct {
 				Event   string `json:"event"`
 				URL     string `json:"url"`
@@ -414,6 +507,7 @@ func (m *tunnelManager) scanOutput(mode string, r io.Reader) {
 					m.mu.Lock()
 					m.st.AuthURL = ev.URL
 					m.st.State = "needs_login"
+					m.st.CertReady = false
 					m.st.LastError = ""
 					m.mu.Unlock()
 					m.emitter.emit(nodeEvent{Event: "tunnel_auth_url", Mode: mode, AuthURL: ev.URL})
@@ -423,25 +517,56 @@ func (m *tunnelManager) scanOutput(mode string, r io.Reader) {
 						m.st.PublicURL = ev.URL
 					}
 					m.st.AuthURL = ""
-					m.st.State = "connected"
+					m.st.CertReady = false
+					m.st.State = "starting"
 					m.st.LastError = ""
 					m.mu.Unlock()
-					m.emitter.emit(nodeEvent{Event: "tunnel_ready", Mode: mode, URL: ev.URL, FQDN: ev.FQDN})
 				case "ready":
 					m.mu.Lock()
 					if ev.URL != "" {
 						m.st.PublicURL = ev.URL
 					}
 					m.st.AuthURL = ""
+					if !m.st.CertReady {
+						m.st.State = "starting"
+					}
+					m.st.LastError = ""
+					m.mu.Unlock()
+				case "cert_ready":
+					m.mu.Lock()
+					readyURL := m.st.PublicURL
+					if readyURL == "" && ev.FQDN != "" {
+						readyURL = "https://" + strings.TrimSuffix(strings.TrimSpace(ev.FQDN), ".")
+					}
+					m.st.PublicURL = readyURL
+					m.st.AuthURL = ""
+					m.st.CertReady = true
 					m.st.State = "connected"
 					m.st.LastError = ""
 					m.mu.Unlock()
-					m.emitter.emit(nodeEvent{Event: "tunnel_ready", Mode: mode, URL: ev.URL, FQDN: ev.FQDN})
+					m.emitter.emit(nodeEvent{Event: "tunnel_ready", Mode: mode, URL: readyURL, FQDN: ev.FQDN})
+				case "cert_error":
+					m.mu.Lock()
+					msg := sanitizeTunnelLogLine(ev.Message, m.tsAuthKey, m.cfToken)
+					if msg == "" {
+						msg = "TLS certificate provisioning failed"
+					}
+					m.st.CertReady = false
+					m.st.State = "error"
+					m.st.LastError = msg
+					m.mu.Unlock()
+					m.emitter.emit(nodeEvent{Event: "tunnel_error", Mode: mode, Code: "cert_error", Message: msg})
 				case "error":
 					m.mu.Lock()
-					m.st.LastError = ev.Message
+					msg := sanitizeTunnelLogLine(ev.Message, m.tsAuthKey, m.cfToken)
+					if msg == "" {
+						msg = "Tailscale Funnel error"
+					}
+					m.st.CertReady = false
+					m.st.State = "error"
+					m.st.LastError = msg
 					m.mu.Unlock()
-					m.emitter.emit(nodeEvent{Event: "tunnel_error", Mode: mode, Code: ev.Code, Message: ev.Message})
+					m.emitter.emit(nodeEvent{Event: "tunnel_error", Mode: mode, Code: ev.Code, Message: msg})
 				}
 				continue
 			}

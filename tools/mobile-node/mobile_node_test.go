@@ -240,11 +240,14 @@ func TestScanOutputHandlesTSFunnelAuthURLConnectedAndReady(t *testing.T) {
 		`{"event":"connected","fqdn":"phone.tailnet.ts.net"}`,
 		`{"event":"ready","url":"https://phone.tailnet.ts.net","funnel":true}`,
 	}, "\n")
-	m.scanOutput(tunnelModeTSFunnel, strings.NewReader(stream))
+	m.scanOutput(tunnelModeTSFunnel, strings.NewReader(stream), false)
 
 	st := m.status()
-	if st.State != "connected" {
-		t.Fatalf("expected state connected, got %q", st.State)
+	if st.State != "starting" {
+		t.Fatalf("expected state starting before cert_ready, got %q", st.State)
+	}
+	if st.CertReady {
+		t.Fatalf("expected certReady false before cert_ready")
 	}
 	if st.AuthURL != "" {
 		t.Fatalf("expected authUrl cleared after connected/ready, got %q", st.AuthURL)
@@ -256,21 +259,111 @@ func TestScanOutputHandlesTSFunnelAuthURLConnectedAndReady(t *testing.T) {
 		t.Fatalf("expected public URL populated from ready event, got %q", st.PublicURL)
 	}
 
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("expected 3 emitted events, got %d: %s", len(lines), out.String())
+	preLines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(preLines) != 1 {
+		t.Fatalf("expected only tunnel_auth_url emitted before cert_ready, got %d: %s", len(preLines), out.String())
 	}
-	var ev0, ev2 nodeEvent
+
+	m.scanOutput(tunnelModeTSFunnel, strings.NewReader(`{"event":"cert_ready","fqdn":"phone.tailnet.ts.net"}`+"\n"), false)
+	st = m.status()
+	if st.State != "connected" || !st.CertReady {
+		t.Fatalf("expected connected and certReady=true after cert_ready, got state=%q certReady=%v", st.State, st.CertReady)
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 emitted events after cert_ready, got %d: %s", len(lines), out.String())
+	}
+	var ev0, ev1 nodeEvent
 	if err := json.Unmarshal([]byte(lines[0]), &ev0); err != nil {
 		t.Fatal(err)
 	}
 	if ev0.Event != "tunnel_auth_url" || ev0.AuthURL != "https://login.tailscale.com/a/abc123" {
 		t.Fatalf("unexpected auth event: %+v", ev0)
 	}
-	if err := json.Unmarshal([]byte(lines[2]), &ev2); err != nil {
+	if err := json.Unmarshal([]byte(lines[1]), &ev1); err != nil {
 		t.Fatal(err)
 	}
-	if ev2.Event != "tunnel_ready" || ev2.URL != "https://phone.tailnet.ts.net" {
-		t.Fatalf("unexpected ready event: %+v", ev2)
+	if ev1.Event != "tunnel_ready" || ev1.URL != "https://phone.tailnet.ts.net" {
+		t.Fatalf("unexpected ready event: %+v", ev1)
+	}
+}
+
+func TestTSFunnelCertErrorAndFatalError(t *testing.T) {
+	var out bytes.Buffer
+	m := newTunnelManager(context.Background(), newEventEmitter(&out), 8790, t.TempDir(), "", "and_23456789abcd")
+	m.setTSAuthKey("super-secret-authkey")
+	m.mu.Lock()
+	m.st = tunnelStatus{Mode: tunnelModeTSFunnel, State: "starting"}
+	m.mu.Unlock()
+
+	stream := strings.Join([]string{
+		`{"event":"ready","url":"https://phone.tailnet.ts.net","funnel":true}`,
+		`{"event":"cert_error","fqdn":"phone.tailnet.ts.net","code":"cert_error","message":"ACME failed with super-secret-authkey Bearer abc.def.ghi"}`,
+	}, "\n")
+	m.scanOutput(tunnelModeTSFunnel, strings.NewReader(stream), false)
+	st := m.status()
+	if st.State != "error" || st.CertReady {
+		t.Fatalf("expected error state and certReady=false after cert_error, got state=%q certReady=%v", st.State, st.CertReady)
+	}
+	if strings.Contains(st.LastError, "super-secret-authkey") || strings.Contains(st.LastError, "abc.def.ghi") || !strings.Contains(st.LastError, "[REDACTED]") {
+		t.Fatalf("expected sanitized lastError, got %q", st.LastError)
+	}
+
+	m.scanOutput(tunnelModeTSFunnel, strings.NewReader(`{"event":"error","code":"other","message":"fatal token=my-token-123"}`+"\n"), false)
+	st = m.status()
+	if st.State != "error" || st.CertReady || strings.Contains(st.LastError, "my-token-123") {
+		t.Fatalf("expected fatal error state and redacted message, got %+v", st)
+	}
+
+	m.scanOutput(tunnelModeTSFunnel, strings.NewReader(`{"event":"cert_ready","fqdn":"phone.tailnet.ts.net"}`+"\n"), false)
+	st = m.status()
+	if st.State != "connected" || !st.CertReady || st.LastError != "" {
+		t.Fatalf("expected recovery to connected/certReady=true after cert_ready, got %+v", st)
+	}
+}
+
+func TestTunnelStderrTailBoundedAndRedacted(t *testing.T) {
+	var out bytes.Buffer
+	m := newTunnelManager(context.Background(), newEventEmitter(&out), 8790, t.TempDir(), "", "and_23456789abcd")
+	m.setTSAuthKey("custom-ts-key-999")
+	m.mu.Lock()
+	m.st = tunnelStatus{Mode: tunnelModeTSFunnel, State: "starting"}
+	m.mu.Unlock()
+
+	var lines []string
+	for i := 1; i <= 25; i++ {
+		lines = append(lines, "line-"+string(rune('a'+(i-1)%26))+" tskey-auth-secret999 Bearer tok123 token=xyz custom-ts-key-999")
+	}
+	m.scanOutput(tunnelModeTSFunnel, strings.NewReader(strings.Join(lines, "\n")), true)
+	st := m.status()
+	if len(st.StderrTail) != maxTunnelStderrLines {
+		t.Fatalf("expected stderrTail capped at %d, got %d", maxTunnelStderrLines, len(st.StderrTail))
+	}
+	for _, entry := range st.StderrTail {
+		if strings.Contains(entry, "tskey-auth-secret999") || strings.Contains(entry, "tok123") || strings.Contains(entry, "xyz") || strings.Contains(entry, "custom-ts-key-999") {
+			t.Fatalf("unredacted secret in stderrTail: %q", entry)
+		}
+	}
+	// Mutating returned slice must not affect manager state.
+	st.StderrTail[0] = "mutated"
+	st2 := m.status()
+	if st2.StderrTail[0] == "mutated" {
+		t.Fatalf("status() must return defensive copy of StderrTail")
+	}
+}
+
+func TestSubprocessEnvForTunnelStripsTinyGoMemLimit(t *testing.T) {
+	got := subprocessEnvForTunnel(
+		[]string{"PATH=/bin", "GOGC=20", "GOMEMLIMIT=4MiB", "HOME=/old"},
+		"HOME=/new",
+		"TS_AUTHKEY=k",
+	)
+	joined := strings.Join(got, "\n")
+	if strings.Contains(joined, "GOGC=") || strings.Contains(joined, "GOMEMLIMIT=") {
+		t.Fatalf("expected GOGC and GOMEMLIMIT stripped, got %v", got)
+	}
+	if !strings.Contains(joined, "PATH=/bin") || !strings.Contains(joined, "HOME=/new") || !strings.Contains(joined, "TS_AUTHKEY=k") {
+		t.Fatalf("expected PATH and extras preserved, got %v", got)
 	}
 }
