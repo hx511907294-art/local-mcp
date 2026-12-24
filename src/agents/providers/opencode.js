@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -33,7 +33,14 @@ import {
   formatCuaDispatchResult,
   spawnAsyncCli,
 } from "./cli-runner.js";
-import { buildOpenCodeAuthHeaders, createOpenCodeRpcRuntime, openCodeDirectoryHeaders } from "./opencode-rpc.js";
+import { childEnvironment } from "../../core/config.js";
+import { resolveCliInvocation } from "../process-utils.js";
+import {
+  buildOpenCodeAuthHeaders,
+  createOpenCodeRpcRuntime,
+  isHtmlResponse,
+  openCodeDirectoryHeaders,
+} from "./opencode-rpc.js";
 import {
   buildLocalMcpStdioServer,
   buildOpenCodeLaunchInjection,
@@ -167,6 +174,7 @@ export function createOpenCodeAdapter({
   spawnCli: spawnCliOverride,
   serverUrls: serverUrlsOverride,
   probeServer: probeServerOverride,
+  probeRunDirFlag: probeRunDirFlagOverride,
   manageServer: manageServerOption,
   sse: sseOption,
   spawnServer,
@@ -231,6 +239,110 @@ export function createOpenCodeAdapter({
 
   let cachedServerUrl = "";
   let cachedServerAt = 0;
+  const incompatibleServerUrls = new Map();
+  const managedApiBaseUrls = new Map();
+  const runDirFlagCache = new Map();
+  const INCOMPATIBLE_SERVER_TTL_MS = 60_000;
+
+  const isServerMarkedIncompatible = (url) => {
+    const clean = String(url || "").replace(/\/+$/, "");
+    if (!clean) return false;
+    const expiresAt = incompatibleServerUrls.get(clean);
+    if (!expiresAt) return false;
+    if (Date.now() >= expiresAt) {
+      incompatibleServerUrls.delete(clean);
+      return false;
+    }
+    return true;
+  };
+
+  const markServerIncompatible = (url) => {
+    const clean = String(url || "").replace(/\/+$/, "");
+    if (!clean) return;
+    incompatibleServerUrls.set(clean, Date.now() + INCOMPATIBLE_SERVER_TTL_MS);
+    managedApiBaseUrls.delete(clean);
+    const root = clean.replace(/\/api$/i, "");
+    if (root && root !== clean) {
+      incompatibleServerUrls.set(root, Date.now() + INCOMPATIBLE_SERVER_TTL_MS);
+      managedApiBaseUrls.delete(root);
+    }
+  };
+
+  const getActiveManagedUrl = (envOverrides = null) => {
+    const managed = String(rpcRuntime.getManagedUrl(envOverrides) || "").replace(/\/+$/, "");
+    if (!managed) return "";
+    const resolved = managedApiBaseUrls.get(managed) || managed;
+    if (isServerMarkedIncompatible(managed) || isServerMarkedIncompatible(resolved)) return "";
+    return resolved;
+  };
+
+  const buildRunDirCacheKey = (bin) => {
+    const clean = String(bin || "").trim();
+    if (!clean) return "";
+    try {
+      const st = statSync(clean);
+      return `${clean}|${st.mtimeMs}|${st.size}`;
+    } catch {
+      return clean;
+    }
+  };
+
+  const supportsRunDirFlag = async (bin, targetEnv = effectiveEnv) => {
+    const clean = String(bin || "").trim();
+    if (!clean) return false;
+    if (typeof probeRunDirFlagOverride === "function") {
+      const key = `${clean}|override`;
+      if (runDirFlagCache.has(key)) return runDirFlagCache.get(key);
+      const supported = Boolean(await probeRunDirFlagOverride(clean));
+      runDirFlagCache.set(key, supported);
+      return supported;
+    }
+    if (hasMockTransport && !existsSync(clean)) {
+      return true;
+    }
+    const key = buildRunDirCacheKey(clean);
+    if (runDirFlagCache.has(key)) return runDirFlagCache.get(key);
+    let supported = false;
+    try {
+      const resolved = resolveCliInvocation(clean, ["run", "--help"], childEnvironment(targetEnv));
+      const out = await execProbe(resolved.bin, resolved.args, {
+        encoding: "utf8",
+        timeout: 2500,
+        windowsHide: true,
+        maxBuffer: 512 * 1024,
+        env: resolved.env,
+      });
+      const combined = `${out?.stdout || ""}\n${out?.stderr || ""}`;
+      if (/\b(?:options|flags|usage|commands|description)\b/i.test(combined)) {
+        supported = /(?:^|[\s,])--dir(?:[\s=,]|$)/m.test(combined);
+      }
+    } catch (err) {
+      const combined = `${err?.stdout || ""}\n${err?.stderr || ""}`;
+      if (/\b(?:options|flags|usage|commands|description)\b/i.test(combined)) {
+        supported = /(?:^|[\s,])--dir(?:[\s=,]|$)/m.test(combined);
+      }
+    }
+    runDirFlagCache.set(key, supported);
+    return supported;
+  };
+
+  const bestEffortDeleteSession = async (baseUrl, sessionId, dirQuery, headers) => {
+    if (!baseUrl || !sessionId) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    timer.unref?.();
+    try {
+      await runFetch(`${baseUrl}/session/${encodeURIComponent(sessionId)}${dirQuery}`, {
+        method: "DELETE",
+        headers,
+        signal: controller.signal,
+      });
+    } catch {
+      // Best-effort cleanup only.
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   const buildOcAuthHeaders = (targetEnv = effectiveEnv) =>
     buildOpenCodeAuthHeaders(targetEnv, {
@@ -254,9 +366,8 @@ export function createOpenCodeAdapter({
           headers: { accept: "application/json", ...authHeaders },
         });
         if (!res.ok) continue;
-        const ct = String(res.headers?.get?.("content-type") || "").toLowerCase();
         // OpenCode 2.x serves its Web SPA HTML on /session while the real JSON API lives under /api/session.
-        if (ct.includes("html")) continue;
+        if (isHtmlResponse(res)) continue;
         const parsed = await res.json().catch(() => null);
         if (parsed && typeof parsed === "object") {
           return apiBase;
@@ -283,6 +394,8 @@ export function createOpenCodeAdapter({
     for (const base of await candidateUrls({ discoveredOnly })) {
       const matchedApiBase = await probeSessionApiBase(base, authHeaders);
       if (matchedApiBase) {
+        incompatibleServerUrls.delete(matchedApiBase);
+        incompatibleServerUrls.delete(String(base || "").replace(/\/+$/, ""));
         cachedServerUrl = matchedApiBase;
         cachedServerAt = Date.now();
         return cachedServerUrl;
@@ -355,7 +468,7 @@ export function createOpenCodeAdapter({
       const embeddedHosts = Array.from(embeddedHostsMap.values());
 
       const envUrl = String(effectiveEnv.OPENCODE_SERVER_URL || effectiveEnv.OPENCODE_URL || "").trim().replace(/\/+$/, "");
-      const managedUrl = rpcRuntime.getManagedUrl();
+      const managedUrl = getActiveManagedUrl();
       const activeUrl = managedUrl || cachedServerUrl || (cachedServerAt === 0 ? envUrl : "");
       const win = winState.get();
       const windowDetected = Boolean(win.detected);
@@ -455,23 +568,55 @@ export function createOpenCodeAdapter({
         allowNativeFallback: true,
       });
 
-      let activeUrl = rpcRuntime.getManagedUrl(hasEnvOverrides ? hostEnvOverrides : null) || (hasEnvOverrides ? "" : await probeServerUrl());
-      if (!foreground && !activeUrl && targetBin && (manageServerOption === true || profile === "rpc" || typeof spawnServer === "function" || (!hasMockTransport && typeof findBinOverride !== "function" && manageServerOption !== false))) {
+      const envKeyOverrides = hasEnvOverrides ? hostEnvOverrides : null;
+      const rawManagedUrl = String(rpcRuntime.getManagedUrl(envKeyOverrides) || "").replace(/\/+$/, "");
+      const managedIncompatible = Boolean(rawManagedUrl && isServerMarkedIncompatible(rawManagedUrl));
+      let activeUrl = getActiveManagedUrl(envKeyOverrides) || (hasEnvOverrides ? "" : await probeServerUrl());
+      if (
+        !foreground &&
+        !activeUrl &&
+        !managedIncompatible &&
+        targetBin &&
+        (manageServerOption === true ||
+          profile === "rpc" ||
+          typeof spawnServer === "function" ||
+          (!hasMockTransport && typeof findBinOverride !== "function" && manageServerOption !== false))
+      ) {
         try {
-          activeUrl = await rpcRuntime.ensureServer({
-            bin: targetBin,
-            cwd: targetCwd || effectiveHome,
-            env: hasEnvOverrides ? hostEnvOverrides : null,
-          });
-          if (!hasEnvOverrides) {
-            cachedServerUrl = activeUrl;
-            cachedServerAt = Date.now();
+          const servedUrl = String(
+            await rpcRuntime.ensureServer({
+              bin: targetBin,
+              cwd: targetCwd || effectiveHome,
+              env: envKeyOverrides,
+            })
+          ).replace(/\/+$/, "");
+          const apiBase =
+            typeof probeServerOverride === "function"
+              ? servedUrl
+              : await probeSessionApiBase(servedUrl, buildOcAuthHeaders(effectiveRunEnv));
+          if (apiBase) {
+            managedApiBaseUrls.set(servedUrl, apiBase);
+            activeUrl = apiBase;
+            if (!hasEnvOverrides) {
+              cachedServerUrl = apiBase;
+              cachedServerAt = Date.now();
+            }
+          } else {
+            markServerIncompatible(servedUrl);
+            if (!hasEnvOverrides) {
+              cachedServerUrl = "";
+              cachedServerAt = Date.now();
+            }
+            activeUrl = "";
           }
         } catch {
           activeUrl = "";
         }
       }
+      const strictRpc = manageServerOption === true || sseOption === true || profile === "rpc";
+      let rpcAttempted = false;
       if (!foreground && activeUrl && shouldUseRpcStream({ activeUrl, profile })) {
+        rpcAttempted = true;
         try {
           return await rpcRuntime.dispatchPrompt({
             baseUrl: activeUrl,
@@ -483,10 +628,18 @@ export function createOpenCodeAdapter({
             taskId,
             store,
             bin: targetBin,
+            deferFailure: !strictRpc,
           });
         } catch (err) {
-          if (manageServerOption === true || sseOption === true || profile === "rpc") {
+          if (strictRpc) {
             throw err;
+          }
+          if (err?.httpIncompatible) {
+            markServerIncompatible(activeUrl);
+            if (!hasEnvOverrides && cachedServerUrl === activeUrl) {
+              cachedServerUrl = "";
+              cachedServerAt = Date.now();
+            }
           }
         }
       }
@@ -494,7 +647,7 @@ export function createOpenCodeAdapter({
         effectiveModel && effectiveModel.includes("/")
           ? { providerID: effectiveModel.split("/")[0], modelID: effectiveModel.split("/").slice(1).join("/") }
           : undefined;
-      if (!foreground && activeUrl) {
+      if (!foreground && activeUrl && !rpcAttempted) {
         try {
           const dirQuery = targetCwd ? `?directory=${encodeURIComponent(targetCwd)}` : "";
           const ocHeaders = {
@@ -512,7 +665,7 @@ export function createOpenCodeAdapter({
             headers: ocHeaders,
             body: JSON.stringify(createBody),
           });
-          if (createRes.ok) {
+          if (createRes.ok && !isHtmlResponse(createRes)) {
             const created = await createRes.json().catch(() => ({}));
             const sessionId = String(created?.id || created?.sessionID || created?.data?.id || created?.data?.sessionID || "").trim();
             if (sessionId) {
@@ -525,7 +678,7 @@ export function createOpenCodeAdapter({
                   ...(cleanPermMode === "plan" ? { agent: "plan" } : {}),
                 }),
               });
-              if (msgRes.ok) {
+              if (msgRes.ok && !isHtmlResponse(msgRes)) {
                 return {
                   sessionId,
                   status: "working",
@@ -535,6 +688,20 @@ export function createOpenCodeAdapter({
                   foregroundVisible: true,
                 };
               }
+              await bestEffortDeleteSession(activeUrl, sessionId, dirQuery, ocHeaders);
+              if (isHtmlResponse(msgRes) || [401, 403, 404, 405].includes(Number(msgRes.status || 0))) {
+                markServerIncompatible(activeUrl);
+                if (!hasEnvOverrides && cachedServerUrl === activeUrl) {
+                  cachedServerUrl = "";
+                  cachedServerAt = Date.now();
+                }
+              }
+            }
+          } else if (isHtmlResponse(createRes) || [401, 403, 404, 405].includes(Number(createRes.status || 0))) {
+            markServerIncompatible(activeUrl);
+            if (!hasEnvOverrides && cachedServerUrl === activeUrl) {
+              cachedServerUrl = "";
+              cachedServerAt = Date.now();
             }
           }
         } catch {
@@ -552,7 +719,7 @@ export function createOpenCodeAdapter({
       }
       await guardMacAppQuarantine({ engine: "opencode", bin: targetBin, checkQuarantine, allowCuaFallback: false });
       const args = ["run", "--format", "json"];
-      if (targetCwd) args.push("--dir", targetCwd);
+      if (targetCwd && (await supportsRunDirFlag(targetBin, effectiveRunEnv))) args.push("--dir", targetCwd);
       if (title) args.push("--title", String(title).slice(0, 120));
       if (effectiveModel) args.push("-m", effectiveModel);
       if (cleanPermMode === "plan") args.push("--agent", "plan");
@@ -677,14 +844,14 @@ export function createOpenCodeAdapter({
           headers: ocHeaders,
           body,
         });
-        if (res.status === 404 || res.status === 405) {
+        if (res.status === 404 || res.status === 405 || (res.ok && isHtmlResponse(res))) {
           res = await runFetch(`${activeUrl}/session/${encodeURIComponent(cleanSid)}/message${dirQuery}`, {
             method: "POST",
             headers: ocHeaders,
             body,
           });
         }
-        if (res.ok) {
+        if (res.ok && !isHtmlResponse(res)) {
           const text = sanitizeSensitiveText(await res.text().catch(() => "")).slice(0, 400);
           return {
             delivered: true,
@@ -720,23 +887,55 @@ export function createOpenCodeAdapter({
       const hasEnvOverrides = Object.keys(hostEnvOverrides).length > 0;
       const effectiveRunEnv = hasEnvOverrides ? { ...effectiveEnv, ...hostEnvOverrides } : effectiveEnv;
 
-      let activeUrl = rpcRuntime.getManagedUrl(hasEnvOverrides ? hostEnvOverrides : null) || (hasEnvOverrides ? "" : await probeServerUrl());
-      if (!activeUrl && targetBin && targetId && (manageServerOption === true || profile === "rpc" || typeof spawnServer === "function" || (!hasMockTransport && typeof findBinOverride !== "function" && manageServerOption !== false))) {
+      const envKeyOverrides = hasEnvOverrides ? hostEnvOverrides : null;
+      const rawManagedUrl = String(rpcRuntime.getManagedUrl(envKeyOverrides) || "").replace(/\/+$/, "");
+      const managedIncompatible = Boolean(rawManagedUrl && isServerMarkedIncompatible(rawManagedUrl));
+      let activeUrl = getActiveManagedUrl(envKeyOverrides) || (hasEnvOverrides ? "" : await probeServerUrl());
+      if (
+        !activeUrl &&
+        !managedIncompatible &&
+        targetBin &&
+        targetId &&
+        (manageServerOption === true ||
+          profile === "rpc" ||
+          typeof spawnServer === "function" ||
+          (!hasMockTransport && typeof findBinOverride !== "function" && manageServerOption !== false))
+      ) {
         try {
-          activeUrl = await rpcRuntime.ensureServer({
-            bin: targetBin,
-            cwd: effectiveCwd || effectiveHome,
-            env: hasEnvOverrides ? hostEnvOverrides : null,
-          });
-          if (!hasEnvOverrides) {
-            cachedServerUrl = activeUrl;
-            cachedServerAt = Date.now();
+          const servedUrl = String(
+            await rpcRuntime.ensureServer({
+              bin: targetBin,
+              cwd: effectiveCwd || effectiveHome,
+              env: envKeyOverrides,
+            })
+          ).replace(/\/+$/, "");
+          const apiBase =
+            typeof probeServerOverride === "function"
+              ? servedUrl
+              : await probeSessionApiBase(servedUrl, buildOcAuthHeaders(effectiveRunEnv));
+          if (apiBase) {
+            managedApiBaseUrls.set(servedUrl, apiBase);
+            activeUrl = apiBase;
+            if (!hasEnvOverrides) {
+              cachedServerUrl = apiBase;
+              cachedServerAt = Date.now();
+            }
+          } else {
+            markServerIncompatible(servedUrl);
+            if (!hasEnvOverrides) {
+              cachedServerUrl = "";
+              cachedServerAt = Date.now();
+            }
+            activeUrl = "";
           }
         } catch {
           activeUrl = "";
         }
       }
+      const strictRpc = manageServerOption === true || sseOption === true || profile === "rpc";
+      let rpcAttempted = false;
       if (activeUrl && targetId && shouldUseRpcStream({ activeUrl, profile })) {
+        rpcAttempted = true;
         try {
           return await rpcRuntime.dispatchPrompt({
             baseUrl: activeUrl,
@@ -749,10 +948,18 @@ export function createOpenCodeAdapter({
             taskId,
             store,
             bin: targetBin,
+            deferFailure: !strictRpc,
           });
         } catch (err) {
-          if (manageServerOption === true || sseOption === true || profile === "rpc") {
+          if (strictRpc) {
             throw err;
+          }
+          if (err?.httpIncompatible) {
+            markServerIncompatible(activeUrl);
+            if (!hasEnvOverrides && cachedServerUrl === activeUrl) {
+              cachedServerUrl = "";
+              cachedServerAt = Date.now();
+            }
           }
         }
       }
@@ -760,7 +967,7 @@ export function createOpenCodeAdapter({
         model && model.includes("/")
           ? { providerID: model.split("/")[0], modelID: model.split("/").slice(1).join("/") }
           : undefined;
-      if (activeUrl && targetId) {
+      if (activeUrl && targetId && !rpcAttempted) {
         try {
           const dirQuery = effectiveCwd ? `?directory=${encodeURIComponent(effectiveCwd)}` : "";
           const ocHeaders = {
@@ -778,7 +985,7 @@ export function createOpenCodeAdapter({
               ...(cleanPermMode === "plan" ? { agent: "plan" } : {}),
             }),
           });
-          if (res.ok) {
+          if (res.ok && !isHtmlResponse(res)) {
             const text = sanitizeSensitiveText(await res.text().catch(() => "")).slice(0, 400);
             if (taskId && store) {
               store.updateTask(taskId, {
@@ -794,6 +1001,13 @@ export function createOpenCodeAdapter({
               remoteStopSupported: false,
               output: text || `Delivered to OpenCode session ${targetId}`,
             };
+          }
+          if (isHtmlResponse(res) || [401, 403, 404, 405].includes(Number(res.status || 0))) {
+            markServerIncompatible(activeUrl);
+            if (!hasEnvOverrides && cachedServerUrl === activeUrl) {
+              cachedServerUrl = "";
+              cachedServerAt = Date.now();
+            }
           }
         } catch {
           // Fall back to opencode run --session CLI.
@@ -818,7 +1032,7 @@ export function createOpenCodeAdapter({
       });
       if (guard.cuaResult) return guard.cuaResult;
       const args = ["run", "--session", targetId, "--format", "json"];
-      if (effectiveCwd) args.push("--dir", effectiveCwd);
+      if (effectiveCwd && (await supportsRunDirFlag(targetBin, effectiveRunEnv))) args.push("--dir", effectiveCwd);
       if (model) args.push("-m", model);
       if (cleanPermMode === "plan") args.push("--agent", "plan");
       if (cleanPermMode === "auto") args.push("--auto");
