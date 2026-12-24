@@ -636,9 +636,9 @@ with sync_playwright() as p:
     assert level1_rows["hasHatched"] == 0 and level1_rows["count"] <= 6, f"Expected clean WeChat-style Settings level 1: {level1_rows}"
     assert level1_rows["overflow"] <= 1, f"Horizontal overflow on Settings tab: {level1_rows}"
     page.click('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="about"]')
-    page.wait_for_selector('[data-tab-panel="me"] .connect-node-list .connect-node-cap', timeout=6000)
+    page.wait_for_selector('[data-tab-panel="me"] [data-about-feedback-card]', timeout=6000)
     about_nodes = page.evaluate("""() => document.querySelectorAll('[data-tab-panel="me"] .connect-node-list .connect-node-cap').length""")
-    assert about_nodes == 4, f"Expected 4 flat node capability rows in Settings -> About, got: {about_nodes}"
+    assert about_nodes == 0, f"Expected legacy Device Status rows removed from Settings -> About, got: {about_nodes}"
     page.click('[data-tab-panel="me"] [data-action="me-subview-back"]')
     page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="about"]', timeout=6000)
 
