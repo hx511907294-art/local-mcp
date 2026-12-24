@@ -1968,11 +1968,16 @@ export class AgentHub {
               ? provider.resolveSessionContext(spec.sessionId)
               : null;
           if (spec.useAcp) {
-            const acpModeCfg = resolveAcpDispatchModeAndPolicy({
-              engine: spec.engine,
-              mode: spec.mode || "",
-              profile: spec.profile || "",
-            });
+            const hasExplicitMode = Boolean(
+              String(spec.mode || "").trim() || (spec.profile && spec.profile !== "acp")
+            );
+            const acpModeCfg = hasExplicitMode
+              ? resolveAcpDispatchModeAndPolicy({
+                  engine: spec.engine,
+                  mode: spec.mode || "",
+                  profile: spec.profile || "",
+                })
+              : { modeId: "", policyMode: "" };
             task =
               (await this.acpManager.startTask({
                 task,
@@ -2367,9 +2372,27 @@ export class AgentHub {
         }
       }
 
-      const seenIds = new Set(collected.map((item) => item?.id).filter(Boolean));
+      const seenIds = new Set();
+      const acpAliasToCanonicalId = new Map();
+      for (const item of collected) {
+        if (item?.id) seenIds.add(item.id);
+        const acpSid = String(item?.acpSessionId || item?.extra?.acpSessionId || "").trim();
+        if (item?.engine && acpSid) {
+          const aliasId = `${item.engine}:${acpSid}`;
+          seenIds.add(aliasId);
+          if (item.id && aliasId !== item.id) {
+            acpAliasToCanonicalId.set(aliasId, item.id);
+          }
+        }
+      }
       const acpSessions = this.acpManager.listKnownSessions({ engine: filterEngine });
-      const acpById = new Map(acpSessions.filter((s) => s?.id).map((s) => [s.id, s]));
+      const acpById = new Map();
+      for (const s of acpSessions) {
+        if (!s?.id) continue;
+        acpById.set(s.id, s);
+        const canonicalId = acpAliasToCanonicalId.get(s.id);
+        if (canonicalId) acpById.set(canonicalId, s);
+      }
       for (const acpSess of acpSessions) {
         if (!wantEngine(acpSess.engine)) continue;
         if (!seenIds.has(acpSess.id)) {
@@ -3480,11 +3503,16 @@ export class AgentHub {
           task = this.store.updateTask(task.taskId, { interruptedTaskIds }) || task;
         }
         if (useAcpSession) {
-          const acpModeCfg = resolveAcpDispatchModeAndPolicy({
-            engine: chosenEngine,
-            mode,
-            profile,
-          });
+          const hasExplicitMode = Boolean(
+            String(mode || "").trim() || (profile && profile !== "acp")
+          );
+          const acpModeCfg = hasExplicitMode
+            ? resolveAcpDispatchModeAndPolicy({
+                engine: chosenEngine,
+                mode,
+                profile,
+              })
+            : { modeId: "", policyMode: "" };
           task =
             (await this.acpManager.startTask({
               task,

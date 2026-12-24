@@ -41435,10 +41435,21 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
   }
   if (!prompt && presets.length === 0 && atts.length === 0 && snips.length === 0) return false;
   const eng = detail.engine || "";
-  const model = overrideExtras?.model !== undefined ? overrideExtras.model : getComposerSavedModelPref(detail);
+  const model =
+    overrideExtras?.model !== undefined
+      ? overrideExtras.model
+      : String(getComposerSavedModelPref(detail) || detail?.model || detail?.usage?.model || "").trim();
   const effOpts = resolveEffortOptionsForEngine(eng, model || detail?.usage?.model || resolveEngineCatalog(eng)?.defaultModel || "");
   const rawEffort = overrideExtras?.effort !== undefined ? overrideExtras.effort : getComposerSavedEffortPref(detail);
   const effort = rawEffort && effOpts.includes(rawEffort) ? rawEffort : "";
+  const permState = getEffectivePermModeState(detail);
+  const requestMode = String(
+    overrideExtras?.mode !== undefined
+      ? overrideExtras.mode
+      : permState?.userSelected || permState?.live
+        ? permState.mode || ""
+        : ""
+  ).trim();
   if (isBotDraftSessionId(sid)) {
     return submitBotDraftChat(botIdFromDraftSessionId(sid), prompt);
   }
@@ -41774,6 +41785,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
         presets,
         model,
         effort,
+        ...(requestMode ? { mode: requestMode } : {}),
         ...(requestDeliveryMode === "steer" ? { deliveryMode: "steer", steer: true } : {}),
         ...(requestDeliveryMode === "queue" ? { deliveryMode: "queue", queue: true } : {}),
         attachments: rawSendPayload.attachments,
@@ -41799,10 +41811,14 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     if (eng) {
       if (lastUsedModel) {
         setSavedModelPref(eng, lastUsedModel);
+        setSessionModelPref(sid, lastUsedModel);
         const nextEffOpts = resolveEffortOptionsForEngine(eng, lastUsedModel);
-        setSavedEffortPref(eng, effort && nextEffOpts.includes(effort) ? effort : "");
+        const nextEff = effort && nextEffOpts.includes(effort) ? effort : "";
+        setSavedEffortPref(eng, nextEff);
+        if (nextEff) setSessionEffortPref(sid, nextEff);
       } else if (effort) {
         setSavedEffortPref(eng, effort);
+        setSessionEffortPref(sid, effort);
       }
     }
     if (includeComposerExtras && prevAtts) {

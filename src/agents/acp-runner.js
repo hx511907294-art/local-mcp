@@ -309,6 +309,7 @@ export class AcpTaskManager {
     this.startingTaskIds = new Set();
     this.sessionTimelines = new Map();
     this.knownSessions = new Map();
+    this.sessionPrefs = new Map();
     this.closing = false;
   }
 
@@ -578,35 +579,62 @@ export class AcpTaskManager {
       ? { ...(def?.env || {}), ...(this.env || {}), ...(spec.env || {}), ...(extraEnv || {}), ...folderContext.env, ...botIdentityEnv }
       : this.env;
 
-    const effectivePolicyMode = normalizeAcpPolicyMode(policyMode) || (policyMode && policyMode !== "default" ? String(policyMode) : "balanced");
+    const rawPolicyMode = String(policyMode || "").trim();
+    const explicitPolicyMode =
+      normalizeAcpPolicyMode(rawPolicyMode) || (rawPolicyMode && rawPolicyMode !== "default" ? rawPolicyMode : "");
+    const savedPrefs = cleanSid ? this._getSessionPrefs(spec.engine, cleanSid) : null;
+    const requestedModel = String(model || "").trim();
+    const requestedEffort = normalizeEffortToken(effort);
+    const requestedModeId = modeId && !isAcpPolicyMode(modeId) ? String(modeId).trim() : "";
 
     if (exactKey && this.clients.has(exactKey)) {
       const existing = this.clients.get(exactKey);
       if (!existing.client.closed && existing.client.initialized) {
         this._clearIdleTimer(existing);
         existing.lastUsedAt = Date.now();
-        if (isAcpPolicyMode(effectivePolicyMode)) {
-          existing.client.policyMode = effectivePolicyMode;
-          existing.policyMode = effectivePolicyMode;
+        const nextPolicyMode =
+          explicitPolicyMode || savedPrefs?.policyMode || existing.policyMode || "balanced";
+        if (isAcpPolicyMode(nextPolicyMode)) {
+          existing.client.policyMode = nextPolicyMode;
+          existing.policyMode = nextPolicyMode;
         }
-        if (modeId && !isAcpPolicyMode(modeId)) {
-          existing.modeId = modeId;
+        const nextModeId = requestedModeId || savedPrefs?.modeId || existing.modeId || "";
+        if (nextModeId && !isAcpPolicyMode(nextModeId)) {
+          existing.modeId = nextModeId;
           if (typeof existing.client.setMode === "function") {
             const curMode = existing.client.getSessionState?.(existing.acpSessionId)?.modes?.currentModeId || "";
-            if (curMode !== modeId) {
-              await existing.client.setMode(existing.acpSessionId, modeId).catch(() => {});
+            if (curMode !== nextModeId) {
+              await existing.client.setMode(existing.acpSessionId, nextModeId).catch(() => {});
             }
           }
         }
+        const nextModel = requestedModel || savedPrefs?.model || "";
+        const nextEffort = requestedEffort || savedPrefs?.effort || "";
         this._syncEntryMcpEnv(existing);
         await this._applySessionModelAndEffort(existing.client, existing.acpSessionId, {
           engine: spec.engine,
-          model,
-          effort,
+          model: nextModel,
+          effort: nextEffort,
           isNewSession: false,
           mergedEnv,
         });
-        return { entry: existing, reused: true, spec, sessionRebound: false, requestedSessionId: cleanSid };
+        this._recordSessionPrefs(spec.engine, existing.acpSessionId, {
+          model: nextModel,
+          effort: nextEffort,
+          modeId: nextModeId,
+          policyMode: nextPolicyMode,
+        });
+        return {
+          entry: existing,
+          reused: true,
+          spec,
+          sessionRebound: false,
+          requestedSessionId: cleanSid,
+          effectiveModel: nextModel,
+          effectiveEffort: nextEffort,
+          effectiveModeId: nextModeId,
+          effectivePolicyMode: nextPolicyMode,
+        };
       }
       this.clients.delete(exactKey);
     }
@@ -617,34 +645,59 @@ export class AcpTaskManager {
         if (existing.engine === spec.engine && existing.acpSessionId === cleanSid && !existing.client.closed) {
           this._clearIdleTimer(existing);
           existing.lastUsedAt = Date.now();
-          if (isAcpPolicyMode(effectivePolicyMode)) {
-            existing.client.policyMode = effectivePolicyMode;
-            existing.policyMode = effectivePolicyMode;
+          const nextPolicyMode =
+            explicitPolicyMode || savedPrefs?.policyMode || existing.policyMode || "balanced";
+          if (isAcpPolicyMode(nextPolicyMode)) {
+            existing.client.policyMode = nextPolicyMode;
+            existing.policyMode = nextPolicyMode;
           }
-          if (modeId && !isAcpPolicyMode(modeId)) {
-            existing.modeId = modeId;
+          const nextModeId = requestedModeId || savedPrefs?.modeId || existing.modeId || "";
+          if (nextModeId && !isAcpPolicyMode(nextModeId)) {
+            existing.modeId = nextModeId;
             if (typeof existing.client.setMode === "function") {
               const curMode = existing.client.getSessionState?.(existing.acpSessionId)?.modes?.currentModeId || "";
-              if (curMode !== modeId) {
-                await existing.client.setMode(existing.acpSessionId, modeId).catch(() => {});
+              if (curMode !== nextModeId) {
+                await existing.client.setMode(existing.acpSessionId, nextModeId).catch(() => {});
               }
             }
           }
+          const nextModel = requestedModel || savedPrefs?.model || "";
+          const nextEffort = requestedEffort || savedPrefs?.effort || "";
           this._syncEntryMcpEnv(existing);
           await this._applySessionModelAndEffort(existing.client, existing.acpSessionId, {
             engine: spec.engine,
-            model,
-            effort,
+            model: nextModel,
+            effort: nextEffort,
             isNewSession: false,
             mergedEnv,
           });
-          return { entry: existing, reused: true, spec, sessionRebound: false, requestedSessionId: cleanSid };
+          this._recordSessionPrefs(spec.engine, existing.acpSessionId, {
+            model: nextModel,
+            effort: nextEffort,
+            modeId: nextModeId,
+            policyMode: nextPolicyMode,
+          });
+          return {
+            entry: existing,
+            reused: true,
+            spec,
+            sessionRebound: false,
+            requestedSessionId: cleanSid,
+            effectiveModel: nextModel,
+            effectiveEffort: nextEffort,
+            effectiveModeId: nextModeId,
+            effectivePolicyMode: nextPolicyMode,
+          };
         }
         if (existing.client.closed) {
           this.clients.delete(k);
         }
       }
     }
+    const effectivePolicyMode = explicitPolicyMode || savedPrefs?.policyMode || "balanced";
+    const effectiveModeId = requestedModeId || savedPrefs?.modeId || "";
+    const effectiveModel = requestedModel || savedPrefs?.model || "";
+    const effectiveEffort = requestedEffort || savedPrefs?.effort || "";
     const client = this.clientFactory({
       command: spec.bin,
       args: spec.args,
@@ -754,9 +807,9 @@ export class AcpTaskManager {
       effectiveSessionId = created.sessionId;
     }
 
-    if (modeId && !isAcpPolicyMode(modeId) && typeof client.setMode === "function") {
+    if (effectiveModeId && !isAcpPolicyMode(effectiveModeId) && typeof client.setMode === "function") {
       try {
-        await client.setMode(effectiveSessionId, modeId);
+        await client.setMode(effectiveSessionId, effectiveModeId);
       } catch {
         // Not all ACP agents expose custom modes; ignore unsupported mode switches cleanly.
       }
@@ -764,15 +817,22 @@ export class AcpTaskManager {
 
     await this._applySessionModelAndEffort(client, effectiveSessionId, {
       engine: spec.engine,
-      model,
-      effort,
+      model: effectiveModel,
+      effort: effectiveEffort,
       isNewSession: !cleanSid,
       mergedEnv,
     });
 
     entry.acpSessionId = effectiveSessionId;
+    entry.modeId = effectiveModeId && !isAcpPolicyMode(effectiveModeId) ? effectiveModeId : "";
     entry.key = buildPoolKey({ engine: spec.engine, cwd, sessionId: effectiveSessionId });
     this.clients.set(entry.key, entry);
+    this._recordSessionPrefs(spec.engine, effectiveSessionId, {
+      model: effectiveModel,
+      effort: effectiveEffort,
+      modeId: effectiveModeId,
+      policyMode: effectivePolicyMode,
+    });
 
     return {
       entry,
@@ -780,6 +840,10 @@ export class AcpTaskManager {
       spec,
       sessionRebound: Boolean(cleanSid && effectiveSessionId && effectiveSessionId !== cleanSid),
       requestedSessionId: cleanSid,
+      effectiveModel,
+      effectiveEffort,
+      effectiveModeId,
+      effectivePolicyMode,
     };
   }
 
@@ -837,10 +901,17 @@ export class AcpTaskManager {
         return key === "thought_level" || key === "reasoning_effort" || key === "effort";
       });
       if (effOpt && typeof client.setConfigOption === "function") {
-        try {
-          await client.setConfigOption(sessionId, effOpt.id, cleanEffort);
-        } catch (err) {
-          console.warn(`[AcpManager] Failed to set effort '${cleanEffort}':`, err instanceof Error ? err.message : String(err));
+        const allowedVals = Array.isArray(effOpt.options)
+          ? effOpt.options.map((item) => String(item?.value ?? item?.id ?? "").trim().toLowerCase()).filter(Boolean)
+          : [];
+        if (allowedVals.length > 0 && !allowedVals.includes(cleanEffort.toLowerCase())) {
+          console.warn(`[AcpManager] Skipping unsupported effort '${cleanEffort}' for option '${effOpt.id}' (allowed: ${allowedVals.join(", ")})`);
+        } else {
+          try {
+            await client.setConfigOption(sessionId, effOpt.id, cleanEffort);
+          } catch (err) {
+            console.warn(`[AcpManager] Failed to set effort '${cleanEffort}':`, err instanceof Error ? err.message : String(err));
+          }
         }
       }
     }
@@ -889,16 +960,89 @@ export class AcpTaskManager {
     run.flushTimer.unref?.();
   }
 
+  _getSessionPrefs(engine, sessionId) {
+    const cleanEngine = String(engine || "").trim().toLowerCase();
+    const cleanSid = String(sessionId || "").trim();
+    if (!cleanEngine || !cleanSid) return null;
+    const key = `${cleanEngine}:${cleanSid}`;
+    if (this.sessionPrefs.has(key)) {
+      return this.sessionPrefs.get(key);
+    }
+    const seeded = { model: "", effort: "", modeId: "", policyMode: "" };
+    let found = false;
+    if (typeof this.hub?.store?.listTasks === "function") {
+      try {
+        const recent = this.hub.store.listTasks({ limit: 80 });
+        for (const t of recent) {
+          if (!t || String(t.engine || "").trim().toLowerCase() !== cleanEngine) continue;
+          if (String(t.sessionId || "").trim() !== cleanSid) continue;
+          if (!seeded.model && String(t.model || "").trim()) {
+            seeded.model = String(t.model).trim();
+            found = true;
+          }
+          if (!seeded.effort && normalizeEffortToken(t.effort)) {
+            seeded.effort = normalizeEffortToken(t.effort);
+            found = true;
+          }
+          if (!seeded.modeId && String(t.acpModeId || "").trim()) {
+            seeded.modeId = String(t.acpModeId).trim();
+            found = true;
+          }
+          if (!seeded.policyMode && normalizeAcpPolicyMode(t.acpPolicyMode || "")) {
+            seeded.policyMode = normalizeAcpPolicyMode(t.acpPolicyMode);
+            found = true;
+          }
+          if (seeded.model && seeded.effort && seeded.modeId && seeded.policyMode) break;
+        }
+      } catch {}
+    }
+    if (found) {
+      this.sessionPrefs.set(key, seeded);
+      return seeded;
+    }
+    return null;
+  }
+
+  _recordSessionPrefs(engine, sessionId, partial = {}) {
+    const cleanEngine = String(engine || "").trim().toLowerCase();
+    const cleanSid = String(sessionId || "").trim();
+    if (!cleanEngine || !cleanSid) return;
+    const key = `${cleanEngine}:${cleanSid}`;
+    const prev = this.sessionPrefs.get(key) || { model: "", effort: "", modeId: "", policyMode: "" };
+    const next = {
+      model: String(partial.model || "").trim() || prev.model || "",
+      effort: normalizeEffortToken(partial.effort) || prev.effort || "",
+      modeId:
+        partial.modeId && !isAcpPolicyMode(partial.modeId)
+          ? String(partial.modeId).trim()
+          : prev.modeId || "",
+      policyMode: normalizeAcpPolicyMode(partial.policyMode || "") || prev.policyMode || "",
+    };
+    if (next.model || next.effort || next.modeId || next.policyMode) {
+      this.sessionPrefs.set(key, next);
+      if (this.sessionPrefs.size > 500) {
+        const oldest = this.sessionPrefs.keys().next().value;
+        if (oldest) this.sessionPrefs.delete(oldest);
+      }
+    }
+  }
+
   _recordKnownSession({ engine, sessionId, cwd, title, preview, status }) {
     const key = `${engine}:${sessionId}`;
     const prev = this.knownSessions.get(key) || {};
+    const cleanTitle = String(title || "").trim();
+    const isGenericTitle = /^follow-up task$/i.test(cleanTitle);
+    const resolvedTitle =
+      cleanTitle && (!isGenericTitle || !prev.title)
+        ? cleanTitle
+        : prev.title || cleanTitle || "";
     this.knownSessions.set(key, {
       id: key,
       engine,
       sessionId,
       cwd: cwd || prev.cwd || "",
       projectName: cwd ? path.basename(cwd) : prev.projectName || "",
-      title: title || prev.title || "",
+      title: resolvedTitle,
       preview: preview !== undefined ? preview : prev.preview || "",
       status: status || prev.status || "idle",
       transport: "acp",
@@ -984,7 +1128,16 @@ export class AcpTaskManager {
       this.startingTaskIds.delete(taskId);
       throw err;
     }
-    const { entry, spec, sessionRebound = false, requestedSessionId = "" } = acquired;
+    const {
+      entry,
+      spec,
+      sessionRebound = false,
+      requestedSessionId = "",
+      effectiveModel = "",
+      effectiveEffort = "",
+      effectiveModeId = "",
+      effectivePolicyMode = "",
+    } = acquired;
 
     const acpSessionId = entry.acpSessionId;
     const effectiveTaskSessionId = acpSessionId || sessionId || task.sessionId;
@@ -1041,6 +1194,10 @@ export class AcpTaskManager {
       remoteStopSupported: true,
       transport: "acp",
       acpProtocolVersion: entry.protocolVersion,
+      ...(effectiveModel ? { model: effectiveModel } : {}),
+      ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+      ...(effectiveModeId ? { acpModeId: effectiveModeId } : {}),
+      ...(effectivePolicyMode ? { acpPolicyMode: effectivePolicyMode } : {}),
       status: "working",
       statusMessage: `ACP session active (protocol v${entry.protocolVersion})`,
       ...(sessionRebound ? { sessionRebound: true, requestedSessionId } : {}),
@@ -1490,15 +1647,19 @@ export class AcpTaskManager {
       if ((run.sessionId === cleanSid || run.acpSessionId === cleanSid) && run.client) {
         run.client.policyMode = cleanPolicy;
         if (run.entry) {
+          run.entry.policyMode = cleanPolicy;
           this._syncEntryMcpEnv(run.entry, { policyMode: cleanPolicy });
         }
+        this._recordSessionPrefs(run.engine, run.acpSessionId || run.sessionId, { policyMode: cleanPolicy });
         updated = true;
       }
     }
     for (const entry of this.clients.values()) {
       if (entry.acpSessionId === cleanSid && entry.client && !entry.client.closed) {
         entry.client.policyMode = cleanPolicy;
+        entry.policyMode = cleanPolicy;
         this._syncEntryMcpEnv(entry, { policyMode: cleanPolicy });
+        this._recordSessionPrefs(entry.engine, entry.acpSessionId, { policyMode: cleanPolicy });
         updated = true;
       }
     }
@@ -1520,8 +1681,10 @@ export class AcpTaskManager {
         if (typeof run.client?.setMode === "function") {
           await run.client.setMode(targetSid, cleanMode);
           if (run.entry) {
+            run.entry.modeId = cleanMode;
             this._syncEntryMcpEnv(run.entry, { modeId: cleanMode });
           }
+          this._recordSessionPrefs(run.engine, targetSid, { modeId: cleanMode });
           return { ok: true, sessionId: targetSid, mode: cleanMode };
         }
       }
@@ -1529,7 +1692,9 @@ export class AcpTaskManager {
     for (const entry of this.clients.values()) {
       if (entry.acpSessionId === cleanSid && !entry.client?.closed && typeof entry.client?.setMode === "function") {
         await entry.client.setMode(entry.acpSessionId, cleanMode);
+        entry.modeId = cleanMode;
         this._syncEntryMcpEnv(entry, { modeId: cleanMode });
+        this._recordSessionPrefs(entry.engine, entry.acpSessionId, { modeId: cleanMode });
         return { ok: true, sessionId: entry.acpSessionId, mode: cleanMode };
       }
     }

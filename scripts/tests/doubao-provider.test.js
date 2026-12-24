@@ -993,3 +993,302 @@ test("Issue #68: doubao_cli source tagging, >=30m anti-polling TTL, default acp:
   assert.ok(resumeCalls[1].args.includes("--resume"));
   assert.ok(resumeCalls[1].args.includes("7493829104123456791"));
 });
+
+test("Issue #112: Doubao ACP follow-up inherits model/effort/mode across reconnect and deduplicates numeric ID vs Follow-up task", async (t) => {
+  const root = await makeTempDir(t);
+  const home = path.join(root, "home");
+  const localAppData = path.join(root, "LocalAppData");
+  const workDir = path.join(root, "repo");
+  await mkdir(workDir, { recursive: true });
+  const env = { PATH: "", LOCALAPPDATA: localAppData };
+
+  const numericConvId = "7493829104999999999";
+  const acpUuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+  // Seed Doubao db_storage.json with acp:session:<uuid> -> conversationId mapping + acp:choices:<uuid>
+  const accDir = path.join(localAppData, "doubao_cli", "doubao-cli-pc-login", "uid-112");
+  await mkdir(accDir, { recursive: true });
+  await writeFile(path.join(localAppData, "doubao_cli", "doubao-cli-pc-login", "session"), "DCSW1-valid", "utf8");
+  await writeFile(
+    path.join(accDir, "db_storage.json"),
+    JSON.stringify({
+      [`acp:session:${acpUuid}`]: JSON.stringify({
+        id: acpUuid,
+        cwd: workDir,
+        conversationId: numericConvId,
+        title: "Real Doubao Session Title",
+        updatedAt: "2026-12-20T10:00:00Z",
+      }),
+      [`acp:choices:${acpUuid}`]: JSON.stringify({
+        mode: "bypass_permissions",
+        settings: {
+          modelId: "person-kimi-k3-2-flash",
+          effort: "high",
+          permission: "always_allow",
+        },
+      }),
+    }),
+    "utf8"
+  );
+
+  // Verify readDoubaoAcpChoices helper reads persisted choices from db_storage.json
+  const { readDoubaoAcpChoices, readDoubaoDbStorageAcpMeta } = await import("../../src/ui/sessions/doubao.js");
+  const { isFallbackSessionTitle } = await import("../../src/ui/ui-db.js");
+  assert.equal(isFallbackSessionTitle("Follow-up task"), true);
+  const acpMeta = readDoubaoDbStorageAcpMeta(home, { env, platform: "win32" });
+  assert.equal(acpMeta.acpToConv.get(acpUuid), numericConvId);
+  assert.equal(acpMeta.convToAcp.get(numericConvId), acpUuid);
+  assert.deepEqual(readDoubaoAcpChoices(home, numericConvId, { env, platform: "win32" }), {
+    model: "person-kimi-k3-2-flash",
+    effort: "high",
+    permissionMode: "bypass_permissions",
+  });
+
+  // 1. Test AcpTaskManager continuity, non-clobbering policyMode, effort validation, and Follow-up task title protection
+  const fakeAcpBin = path.join(localAppData, "doubao_cli", "app", "current", "doubao.exe");
+  await mkdir(path.dirname(fakeAcpBin), { recursive: true });
+  await writeFile(fakeAcpBin, "stub", "utf8");
+
+  const acpCalls = [];
+  let clientSeq = 0;
+  let activeFakeClient = null;
+  const fakeAcpAdapter = createDoubaoAdapter({
+    homeDir: home,
+    env,
+    platform: "win32",
+    findBin: () => fakeAcpBin,
+    execCli: async () => ({
+      stdout: JSON.stringify({
+        sessions: [
+          {
+            session_id: numericConvId,
+            title: "Real Doubao Session Title",
+            updated_at: "2026-12-20T10:05:00Z",
+            cwd: workDir,
+          },
+        ],
+      }),
+      stderr: "",
+    }),
+  });
+  await fakeAcpAdapter.refreshProbe({ force: true });
+
+  const hub = createAgentHub({
+    baseDir: path.join(root, "store-112"),
+    homeDir: home,
+    env,
+    defaultCwd: workDir,
+    getAllowedRoots: () => [workDir],
+    providers: new Map([["doubao", fakeAcpAdapter]]),
+    acpClientFactory: (opts) => {
+      const myClientId = ++clientSeq;
+      const emitter = new EventEmitter();
+      const sessionState = {
+        modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }, { id: "bypass_permissions", name: "Full Auto" }] },
+        configOptions: [
+          { id: "model", category: "model", options: [{ value: "person-kimi-k3-2-flash" }, { value: "default-model" }] },
+          { id: "effort", category: "effort", options: [{ value: "low" }, { value: "high" }] },
+        ],
+      };
+      const client = {
+        id: myClientId,
+        pid: 50000 + myClientId,
+        closed: false,
+        initialized: false,
+        policyMode: opts.policyMode,
+        _sessions: new Map([[acpUuid, sessionState]]),
+        onUpdate: null,
+        onPermissionRequest: null,
+        once: (...args) => emitter.once(...args),
+        getStderrTail: () => "",
+        getSessionState: (sid) => client._sessions.get(sid) || sessionState,
+        async start() {
+          acpCalls.push({ kind: "start", clientId: myClientId });
+        },
+        async initialize() {
+          client.initialized = true;
+          client.agentCapabilities = { loadSession: true };
+          return {
+            protocolVersion: 1,
+            agentInfo: { name: "mock-doubao-acp", version: "2.41.1" },
+            agentCapabilities: client.agentCapabilities,
+          };
+        },
+        async newSession() {
+          acpCalls.push({ kind: "newSession", clientId: myClientId });
+          return { sessionId: acpUuid, modes: sessionState.modes, configOptions: sessionState.configOptions };
+        },
+        async loadSession({ sessionId }) {
+          acpCalls.push({ kind: "loadSession", clientId: myClientId, sessionId });
+          return { sessionId, modes: sessionState.modes, configOptions: sessionState.configOptions };
+        },
+        async setMode(sessionId, modeId) {
+          acpCalls.push({ kind: "setMode", clientId: myClientId, sessionId, modeId });
+          sessionState.modes.currentModeId = modeId;
+        },
+        async setConfigOption(sessionId, configId, value) {
+          acpCalls.push({ kind: "setConfigOption", clientId: myClientId, sessionId, configId, value });
+          return { configOptions: sessionState.configOptions };
+        },
+        async prompt(params) {
+          acpCalls.push({ kind: "prompt", clientId: myClientId, sessionId: params.sessionId, policyMode: client.policyMode });
+          return { stopReason: "end_turn", text: "ok" };
+        },
+        cancel() {},
+        async close() {
+          client.closed = true;
+          emitter.emit("close", { code: 0, stderr: "" });
+        },
+      };
+      activeFakeClient = client;
+      return client;
+    },
+  });
+  t.after(async () => {
+    await hub.close();
+  });
+
+  const waitForTaskDone = async (taskId) => {
+    await hub.acpManager.taskRuns.get(taskId)?.donePromise;
+    for (let i = 0; i < 20; i += 1) {
+      const st = hub.store.getTask(taskId)?.status;
+      if (st === "completed" || st === "failed" || st === "cancelled") break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+
+  // First turn with explicit model, unsupported effort 'medium', and bypass_permissions
+  const turn1 = await hub.dispatchTask({
+    engine: "acp:doubao",
+    prompt: "First turn",
+    title: "Real Doubao Session Title",
+    model: "person-kimi-k3-2-flash",
+    effort: "medium",
+    mode: "bypass_permissions",
+    cwd: workDir,
+  });
+  assert.equal(turn1.ok, true);
+  assert.equal(turn1.task.sessionId, acpUuid);
+  await waitForTaskDone(turn1.task.taskId);
+  // Unsupported 'medium' must be skipped (allowed: low, high) instead of sending invalid setConfigOption
+  assert.equal(
+    acpCalls.some((c) => c.kind === "setConfigOption" && c.configId === "effort" && c.value === "medium"),
+    false
+  );
+  assert.equal(
+    acpCalls.some((c) => c.kind === "setConfigOption" && c.configId === "model" && c.value === "person-kimi-k3-2-flash"),
+    true
+  );
+
+  // Follow-up without explicit model/effort/mode MUST inherit model & auto_approve (not clobber to balanced)
+  const turn2 = await hub.dispatchTask({
+    target: `doubao:${acpUuid}`,
+    engine: "doubao",
+    profile: "acp",
+    prompt: "Second turn",
+    title: "Follow-up task",
+    cwd: workDir,
+  });
+  assert.equal(turn2.ok, true);
+  const turn2Meta = hub.store.getTask(turn2.task.taskId);
+  assert.equal(turn2Meta?.model, "person-kimi-k3-2-flash");
+  assert.equal(turn2Meta?.acpModeId, "bypass_permissions");
+  assert.equal(turn2Meta?.acpPolicyMode, "auto_approve");
+  assert.equal(activeFakeClient.policyMode, "auto_approve");
+  await waitForTaskDone(turn2.task.taskId);
+
+  // Title in knownSessions MUST NOT be overwritten by "Follow-up task"
+  const knownAfterTurn2 = hub.acpManager.listKnownSessions({ engine: "doubao" });
+  assert.equal(knownAfterTurn2.length, 1);
+  assert.equal(knownAfterTurn2[0].title, "Real Doubao Session Title");
+
+  // Re-create client (simulate process eviction/reconnect) and follow up with empty model/mode
+  await activeFakeClient.close();
+  const prevCallsCount = acpCalls.length;
+  const turn3 = await hub.dispatchTask({
+    target: `doubao:${acpUuid}`,
+    engine: "doubao",
+    profile: "acp",
+    prompt: "Third turn after reconnect",
+    title: "Follow-up task",
+    cwd: workDir,
+  });
+  assert.equal(turn3.ok, true);
+  assert.equal(hub.store.getTask(turn3.task.taskId)?.model, "person-kimi-k3-2-flash");
+  await waitForTaskDone(turn3.task.taskId);
+  const reconnectCalls = acpCalls.slice(prevCallsCount);
+  assert.ok(reconnectCalls.some((c) => c.kind === "loadSession" && c.sessionId === acpUuid));
+  assert.ok(reconnectCalls.some((c) => c.kind === "setMode" && c.modeId === "bypass_permissions"));
+  assert.ok(
+    reconnectCalls.some((c) => c.kind === "setConfigOption" && c.configId === "model" && c.value === "person-kimi-k3-2-flash")
+  );
+
+  // Deduplication check across provider.listSessions(), hub.listAgents(), and session controller listSessions()
+  const providerList = fakeAcpAdapter.listSessions();
+  assert.equal(providerList.length, 1);
+  assert.equal(providerList[0].sessionId, numericConvId);
+  assert.equal(providerList[0].acpSessionId, acpUuid);
+  assert.equal(providerList[0].title, "Real Doubao Session Title");
+
+  const agentList = await hub.listAgents({ engine: "doubao" });
+  const doubaoAgents = agentList.discoveredSessions.filter((a) => a.engine === "doubao");
+  assert.equal(doubaoAgents.length, 1);
+  assert.equal(doubaoAgents[0].sessionId, numericConvId);
+
+  const dbPath = path.join(root, "ui-cache.sqlite");
+  const config = createRuntimeConfig({
+    cwd: workDir,
+    env: { LOCAL_CONTROL_ROOTS: workDir, ALLOW_AGENTS: "1" },
+  });
+  const ctl1 = createSessionController({
+    config,
+    agentHub: hub,
+    homeDir: home,
+    env,
+    dbPath,
+    enableTurnIndexer: false,
+    enableBackgroundSync: false,
+  });
+  const snap1 = await ctl1.listSessions({ engine: "doubao" });
+  const doubaoRows = snap1.sessions.filter((s) => s.engine === "doubao");
+  assert.equal(doubaoRows.length, 1);
+  assert.equal(doubaoRows[0].id, `doubao:${numericConvId}`);
+  assert.equal(doubaoRows[0].acpSessionId, acpUuid);
+  assert.equal(doubaoRows[0].title, "Real Doubao Session Title");
+
+  // Native ACP mode switch persists in session-prefs.json across controller restart
+  const setRes = await ctl1.setPermissionMode({
+    id: `doubao:${numericConvId}`,
+    engine: "doubao",
+    mode: "bypass_permissions",
+  });
+  assert.equal(setRes.ok, true);
+  ctl1.close();
+
+  const ctl2 = createSessionController({
+    config,
+    agentHub: hub,
+    homeDir: home,
+    env,
+    dbPath,
+    enableTurnIndexer: false,
+    enableBackgroundSync: false,
+  });
+  t.after(() => ctl2.close());
+  // Even when ACP client has no live session modes, persisted session preference is returned
+  await activeFakeClient.close();
+  const permAfterRestart = await ctl2.getPermissionMode({ id: `doubao:${numericConvId}`, engine: "doubao" });
+  assert.equal(permAfterRestart.mode, "bypass_permissions");
+
+  // Sending follow-up via merged numeric row routes ACP resume to acpUuid without false sessionRebound
+  const followUpRes = await ctl2.sendToSession({
+    id: `doubao:${numericConvId}`,
+    prompt: "Continue from canonical numeric row",
+  });
+  assert.equal(followUpRes.ok, true);
+  assert.equal(followUpRes.transport, "acp");
+  assert.equal(Boolean(followUpRes.sessionRebound), false);
+  assert.equal(followUpRes.task.sessionId, acpUuid);
+  assert.equal(hub.store.getTask(followUpRes.task.taskId)?.model, "person-kimi-k3-2-flash");
+  await waitForTaskDone(followUpRes.task.taskId);
+});
