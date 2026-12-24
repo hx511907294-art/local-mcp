@@ -11,6 +11,11 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { openPrivateBotAuthorityTestSandbox } from "../../src/bots/private-store.js";
+import { createRuntimeConfig } from "../../src/core/config.js";
+import { createAuthService } from "../../src/core/auth.js";
+import { createAuditLogger } from "../../src/core/audit.js";
+import { createUiRouter } from "../../src/ui/api.js";
+import { createExternalBotHttpHandler } from "../../src/bots/external-router.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
@@ -163,4 +168,89 @@ test("isolated production server authenticates an external bot over MCP", { time
       console.error(`external-bot-server cleanup warning: ${cleanupError?.message || cleanupError}`);
     }
   }
+});
+
+test("owner capabilities 503 exposes sanitized reason and detail while external routes stay minimal", async (t) => {
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), "localmcp-ext-503-"));
+  const servers = [];
+  const routers = [];
+  t.after(async () => {
+    for (const s of servers) {
+      s.closeAllConnections?.();
+      await new Promise((resolve) => s.close(resolve));
+    }
+    for (const r of routers) r.close?.();
+    rmSync(tempRoot, { recursive: true, force: true });
+  });
+  const startRouter = async (getExternalAuthority) => {
+    const config = createRuntimeConfig({
+      cwd: tempRoot,
+      env: { HOME: tempRoot, USERPROFILE: tempRoot, LOCALMCP_RUNTIME_DIR: tempRoot, SECRET_KEY: "test-owner-secret", ALLOW_AGENTS: "1", LOCALMCP_INSTANCE_ID: "ext-503", LOCAL_MCP_DATA_DIR: path.join(tempRoot, "data"), SENSITIVE_PATH_GUARD: "0" },
+    });
+    const auth = createAuthService({ config });
+    const audit = createAuditLogger({ auditDir: config.state.auditDir });
+    const router = createUiRouter({ config, auth, audit, agentHub: {}, homeDir: tempRoot, dbPath: ":memory:", botDataDir: path.join(tempRoot, "bots"), enableRoomScheduleTimer: false, getExternalAuthority });
+    routers.push(router);
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      void router.handle(req, res, url).catch(() => { res.writeHead(500).end(); });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    servers.push(server);
+    return `http://127.0.0.1:${server.address().port}`;
+  };
+  const ownerHeaders = { "x-secret-key": "test-owner-secret" };
+
+  const baseAclFail = await startRouter(async () => {
+    const err = new Error("The local private Bot authority could not be verified.");
+    err.code = "BOT_PRIVATE_AUTHORITY_UNAVAILABLE";
+    err.reason = "unsafe_parent_permissions";
+    err.detail = "path=AppData\\Local|sid=S-1-5-21-1-2-3-9|mask=0x001301BF";
+    throw err;
+  });
+  const ownerFailRes = await fetch(`${baseAclFail}/api/ui/bots/external/capabilities`, { headers: ownerHeaders });
+  assert.equal(ownerFailRes.status, 503);
+  const ownerFailBody = await ownerFailRes.json();
+  assert.deepEqual(ownerFailBody, {
+    ok: false,
+    code: "EXTERNAL_BOT_AUTHORITY_UNAVAILABLE",
+    reason: "unsafe_parent_permissions",
+    detail: "path=AppData\\Local|sid=S-1-5-21-1-2-3-9|mask=0x001301BF",
+    error: "External bot authority is unavailable",
+  });
+  const extFailRes = await fetch(`${baseAclFail}/bot/check`);
+  assert.equal(extFailRes.status, 503);
+  const extFailBody = await extFailRes.json();
+  assert.deepEqual(extFailBody, { ok: false, error: "External bot authority is unavailable" });
+  assert.equal("reason" in extFailBody, false);
+  assert.equal("detail" in extFailBody, false);
+
+  const baseDisabled = await startRouter(null);
+  const disabledRes = await fetch(`${baseDisabled}/api/ui/bots/external/capabilities`, { headers: ownerHeaders });
+  assert.equal(disabledRes.status, 503);
+  const disabledBody = await disabledRes.json();
+  assert.equal(disabledBody.code, "EXTERNAL_BOT_AUTHORITY_UNAVAILABLE");
+  assert.equal(disabledBody.reason, "not_enabled");
+  assert.equal("detail" in disabledBody, false);
+
+  const handler = createExternalBotHttpHandler({
+    adapter: { isAuthorityReady: () => false },
+    readJsonBody: async () => ({}),
+    sendJson: (res, status, payload) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(payload)); },
+  });
+  const notReadySrv = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    void (async () => {
+      if (await handler.handleExternal(req, res, url)) return;
+      if (await handler.handleOwner(req, res, url, req.headers["x-secret-key"] === "test-owner-secret")) return;
+      res.writeHead(404).end();
+    })();
+  });
+  await new Promise((resolve) => notReadySrv.listen(0, "127.0.0.1", resolve));
+  servers.push(notReadySrv);
+  const baseNotReady = `http://127.0.0.1:${notReadySrv.address().port}`;
+  const nrOwner = await (await fetch(`${baseNotReady}/api/ui/bots/external/capabilities`, { headers: ownerHeaders })).json();
+  assert.equal(nrOwner.reason, "authority_not_ready");
+  const nrExt = await (await fetch(`${baseNotReady}/bot/check`)).json();
+  assert.equal("reason" in nrExt, false);
 });

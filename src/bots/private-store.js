@@ -7,11 +7,38 @@ import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 
 const ERROR_CODE = "BOT_PRIVATE_AUTHORITY_UNAVAILABLE";
+const SAFE_REASON_RE = /^[a-z0-9_]{1,64}$/;
 
-function unavailable() {
+function sanitizeDiagDetail(raw) {
+  return String(raw || "")
+    .replace(/[\x00-\x1f\x7f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+}
+
+function unavailable(meta = null) {
   const error = new Error("The local private Bot authority could not be verified.");
   error.code = ERROR_CODE;
+  if (meta && typeof meta === "object") {
+    const reason = String(meta.reason || "").trim();
+    if (SAFE_REASON_RE.test(reason)) error.reason = reason;
+    const detail = sanitizeDiagDetail(meta.detail);
+    if (detail) error.detail = detail;
+  }
   return error;
+}
+
+function parseBridgeError(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return null;
+  const sep = text.indexOf("|");
+  const reasonRaw = sep === -1 ? text : text.slice(0, sep);
+  const detailRaw = sep === -1 ? "" : text.slice(sep + 1);
+  const reason = SAFE_REASON_RE.test(reasonRaw) ? reasonRaw : "";
+  const detail = sanitizeDiagDetail(detailRaw);
+  if (!reason && !detail) return null;
+  return { ...(reason ? { reason } : {}), ...(detail ? { detail } : {}) };
 }
 
 // The PowerShell program is constant. The requested path or protected value is
@@ -29,6 +56,7 @@ $user = $identity.User
 $system = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
 $admin = 'S-1-5-32-544'
 $isAdmin = (New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$scriptRealProfile = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
 function Field($d, [string]$k) {
   if ($null -ne $d -and $d.ContainsKey($k) -and $null -ne $d[$k]) { return [string]$d[$k] }
   return ''
@@ -36,13 +64,148 @@ function Field($d, [string]$k) {
 function SamePath([string]$a, [string]$b) {
   return [string]::Equals([IO.Path]::GetFullPath($a).TrimEnd('\'), [IO.Path]::GetFullPath($b).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
 }
-function CheckParent([string]$p, [bool]$root) {
+function IsPathEqualOrAncestor([string]$candidate, [string]$target) {
+  if (-not $candidate -or -not $target) { return $false }
+  if (-not [IO.Path]::IsPathRooted($candidate) -or $candidate.StartsWith('\\')) { return $false }
+  $fullCand = [IO.Path]::GetFullPath($candidate).TrimEnd('\')
+  $fullTarget = [IO.Path]::GetFullPath($target).TrimEnd('\')
+  if ([string]::Equals($fullCand, $fullTarget, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+  $prefix = $fullCand + '\'
+  return $fullTarget.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+}
+function SafePathLabel([string]$p, [string]$realProfile) {
+  if (-not $p) { return '' }
+  try {
+    $full = [IO.Path]::GetFullPath($p).TrimEnd('\')
+    if ($realProfile) {
+      $prof = [IO.Path]::GetFullPath($realProfile).TrimEnd('\')
+      if ([string]::Equals($full, $prof, [StringComparison]::OrdinalIgnoreCase)) { return '%USERPROFILE%' }
+      $prefix = $prof + '\'
+      if ($full.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        return $full.Substring($prefix.Length)
+      }
+    }
+    $root = [IO.Path]::GetPathRoot($full).TrimEnd('\')
+    if ([string]::Equals($full, $root, [StringComparison]::OrdinalIgnoreCase)) { return ($root + '\') }
+    return [IO.Path]::GetFileName($full)
+  } catch {
+    return ''
+  }
+}
+function FormatVerifyError([string]$msg, [string]$exType, [string]$realProfile) {
+  $text = [string]$msg
+  if ($text -match '(?s)^([a-z0-9_]{1,64})(?:\|(.*))?$') {
+    $reason = $Matches[1]
+    $detail = [string]$Matches[2]
+    if ($detail -and $realProfile) {
+      try {
+        $candidates = @($realProfile.TrimEnd('\'), [IO.Path]::GetFullPath($realProfile).TrimEnd('\'))
+        foreach ($prof in $candidates) {
+          if ($prof) {
+            $detail = [regex]::Replace($detail, [regex]::Escape($prof), '%USERPROFILE%', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+          }
+        }
+      } catch {}
+    }
+    $detail = ([regex]::Replace($detail, '[\x00-\x1f\x7f]+', ' ')).Trim()
+    if ($detail.Length -gt 240) { $detail = $detail.Substring(0, 240) }
+    if ($detail) { return "ERR:$reason|$detail" }
+    return "ERR:$reason"
+  }
+  $safeType = if ($exType -match '^[A-Za-z0-9_]{1,48}$') { "type=$exType" } else { '' }
+  if ($safeType) { return "ERR:authority_verify_failed|$safeType" }
+  return 'ERR:authority_verify_failed'
+}
+function IsCodexParentPath([string]$p, [string]$realProfile) {
+  if (-not $p -or -not $realProfile) { return $false }
+  $appData = [IO.Path]::Combine($realProfile, 'AppData')
+  $appDataLocal = [IO.Path]::Combine($appData, 'Local')
+  return (SamePath $p $appData) -or (SamePath $p $appDataLocal)
+}
+function IsAllowedCodexCapSidFormat([string]$sid) {
+  return ($sid -match '^S-1-5-21-\d+-\d+-\d+-\d+$') -or ($sid -match '^S-1-15-3-\d+(?:-\d+)*$')
+}
+function LoadCodexCapSidMap([string]$realProfile, [string]$userSid, [string]$systemSid, [string]$adminSid) {
+  if (-not $realProfile) { return $null }
+  try {
+    $codexDir = [IO.Path]::Combine($realProfile, '.codex')
+    $capPath = [IO.Path]::Combine($codexDir, 'cap_sid')
+    if (-not [IO.Directory]::Exists($codexDir) -or -not [IO.File]::Exists($capPath)) { return $null }
+    $dirAttrs = [IO.File]::GetAttributes($codexDir)
+    if ((($dirAttrs -band [IO.FileAttributes]::Directory) -eq 0) -or (($dirAttrs -band [IO.FileAttributes]::ReparsePoint) -ne 0)) { return $null }
+    $dirOwner = [IO.Directory]::GetAccessControl($codexDir).GetOwner($sidType).Value
+    if ($dirOwner -ne $userSid -and $dirOwner -ne $systemSid -and $dirOwner -ne $adminSid) { return $null }
+    $fileAttrs = [IO.File]::GetAttributes($capPath)
+    if ((($fileAttrs -band [IO.FileAttributes]::Directory) -ne 0) -or (($fileAttrs -band [IO.FileAttributes]::ReparsePoint) -ne 0)) { return $null }
+    $fileOwner = [IO.File]::GetAccessControl($capPath).GetOwner($sidType).Value
+    if ($fileOwner -ne $userSid -and $fileOwner -ne $systemSid -and $fileOwner -ne $adminSid) { return $null }
+    $stream = [IO.File]::Open($capPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+      if ($stream.Length -gt 262144) { return $null }
+      $reader = New-Object IO.StreamReader($stream, (New-Object Text.UTF8Encoding($false)))
+      $raw = $reader.ReadToEnd()
+      if ($raw.Length -gt 262144) { return $null }
+    } finally {
+      $stream.Dispose()
+    }
+    $parsed = $jsonSer.DeserializeObject($raw)
+    if ($null -eq $parsed -or -not ($parsed -is [Collections.IDictionary])) { return $null }
+    return $parsed
+  } catch {
+    return $null
+  }
+}
+function GetCapSidEntriesForPath($capMap, [string]$targetPath, [bool]$isInherited) {
+  $result = @{}
+  if ($null -eq $capMap -or -not ($capMap -is [Collections.IDictionary])) { return $result }
+  foreach ($section in @('writable_root_by_path', 'workspace_by_cwd')) {
+    if (-not $capMap.ContainsKey($section)) { continue }
+    $map = $capMap[$section]
+    if ($null -eq $map -or -not ($map -is [Collections.IDictionary])) { continue }
+    foreach ($entry in $map.GetEnumerator()) {
+      $entryPath = [string]$entry.Key
+      $entrySid = [string]$entry.Value
+      if (-not $entryPath -or -not $entrySid) { continue }
+      try {
+        $matched = if ($isInherited) { IsPathEqualOrAncestor $entryPath $targetPath } else { SamePath $entryPath $targetPath }
+      } catch {
+        $matched = $false
+      }
+      if ($matched) { $result[$entrySid] = $true }
+    }
+  }
+  return $result
+}
+function TestCodexSandboxAce([string]$p, [string]$realProfile, [string]$sid, [uint32]$mask, [bool]$isInherited, [string]$userAccountDomainSid, [string]$ntAccount, [bool]$isUnmapped, $capMap) {
+  if (-not (IsCodexParentPath $p $realProfile)) { return $false }
+  if (($mask -band [uint32]0x500C0040) -ne 0) { return $false }
+  if (-not $sid) { return $false }
+  if (-not $isUnmapped -and $ntAccount -and $userAccountDomainSid) {
+    try {
+      $sidObj = New-Object Security.Principal.SecurityIdentifier($sid)
+      $dom = if ($null -ne $sidObj.AccountDomainSid) { $sidObj.AccountDomainSid.Value } else { '' }
+      if ($dom -and $dom -eq $userAccountDomainSid -and $ntAccount -match '^[^\\]+\\CodexSandbox(Users|Offline|Online)$') {
+        return $true
+      }
+    } catch {}
+  }
+  if ($isUnmapped -and (IsAllowedCodexCapSidFormat $sid)) {
+    $allowed = GetCapSidEntriesForPath $capMap $p $isInherited
+    if ($allowed.ContainsKey($sid)) { return $true }
+  }
+  return $false
+}
+function CheckParent([string]$p, [bool]$root, [string]$realProfile) {
+  $pathLabel = SafePathLabel $p $realProfile
   $attrs = [IO.File]::GetAttributes($p)
-  if ((($attrs -band [IO.FileAttributes]::Directory) -eq 0) -or (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0)) { throw 'unsafe directory' }
+  if ((($attrs -band [IO.FileAttributes]::Directory) -eq 0) -or (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0)) { throw "unsafe_directory|path=$pathLabel" }
   $acl = [IO.Directory]::GetAccessControl($p)
   $owner = $acl.GetOwner($sidType).Value
   $trustedInstaller = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
-  if ($owner -ne $user.Value -and $owner -ne $system.Value -and $owner -ne $admin -and $owner -ne $trustedInstaller) { throw 'unsafe parent owner' }
+  if ($owner -ne $user.Value -and $owner -ne $system.Value -and $owner -ne $admin -and $owner -ne $trustedInstaller) { throw "unsafe_parent_owner|path=$pathLabel|owner=$owner" }
+  $userAccountDomainSid = if ($null -ne $user.AccountDomainSid) { $user.AccountDomainSid.Value } else { '' }
+  $capMapLoaded = $false
+  $capMap = $null
   foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
     if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
     $sid = $rule.IdentityReference.Value
@@ -51,59 +214,81 @@ function CheckParent([string]$p, [bool]$root) {
     # The system drive root may allow creating new unrelated names, but must
     # not allow deletion/replacement of an existing child or changing its ACL.
     $danger = if ($root) { [uint32]0x500D0152 } else { [uint32]0x500D0156 }
-    if (($mask -band $danger) -ne 0) { throw 'unsafe parent permissions' }
+    if (($mask -band $danger) -ne 0) {
+      $allowedCodex = $false
+      if ((IsCodexParentPath $p $realProfile) -and (($mask -band [uint32]0x500C0040) -eq 0)) {
+        $ntAccount = ''
+        $isUnmapped = $false
+        try {
+          $ntAccount = $rule.IdentityReference.Translate([Security.Principal.NTAccount]).Value
+        } catch [Security.Principal.IdentityNotMappedException] {
+          $isUnmapped = $true
+        } catch {
+          $isUnmapped = $false
+        }
+        if ($isUnmapped -and -not $capMapLoaded) {
+          $capMapLoaded = $true
+          $capMap = LoadCodexCapSidMap $realProfile $user.Value $system.Value $admin
+        }
+        $allowedCodex = TestCodexSandboxAce $p $realProfile $sid $mask ([bool]$rule.IsInherited) $userAccountDomainSid $ntAccount $isUnmapped $capMap
+      }
+      if (-not $allowedCodex) {
+        throw "unsafe_parent_permissions|path=$pathLabel|sid=$sid|mask=0x$($mask.ToString('X8'))"
+      }
+    }
   }
 }
-function CheckPrivate([string]$p, [bool]$directory) {
+function CheckPrivate([string]$p, [bool]$directory, [string]$realProfile) {
+  $pathLabel = SafePathLabel $p $realProfile
   $attrs = [IO.File]::GetAttributes($p)
   $isDir = (($attrs -band [IO.FileAttributes]::Directory) -ne 0)
-  if ((($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or ($isDir -ne $directory)) { throw 'unsafe private entry' }
+  if ((($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or ($isDir -ne $directory)) { throw "unsafe_private_entry|path=$pathLabel" }
   $acl = if ($directory) { [IO.Directory]::GetAccessControl($p) } else { [IO.File]::GetAccessControl($p) }
-  if ($directory -and -not $acl.AreAccessRulesProtected) { throw 'unprotected private directory' }
+  if ($directory -and -not $acl.AreAccessRulesProtected) { throw "unprotected_private_directory|path=$pathLabel" }
   $owner = $acl.GetOwner($sidType).Value
-  if ($owner -ne $user.Value -and -not ($isAdmin -and $owner -eq $admin)) { throw 'wrong owner' }
+  if ($owner -ne $user.Value -and -not ($isAdmin -and $owner -eq $admin)) { throw "wrong_owner|path=$pathLabel|owner=$owner" }
   $seenUser = $false
   foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
     $sid = $rule.IdentityReference.Value
-    if ($sid -ne $user.Value -and $sid -ne $system.Value) { throw 'unexpected private principal' }
-    if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { throw 'unexpected private rule' }
+    if ($sid -ne $user.Value -and $sid -ne $system.Value) { throw "unexpected_private_principal|path=$pathLabel|sid=$sid" }
+    if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { throw "unexpected_private_rule|path=$pathLabel|sid=$sid" }
     if ($sid -eq $user.Value -and ($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl) { $seenUser = $true }
   }
-  if (-not $seenUser) { throw 'missing owner access' }
+  if (-not $seenUser) { throw "missing_owner_access|path=$pathLabel" }
 }
 function Verify([bool]$create, $req) {
   $realProfile = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
-  if (-not $realProfile) { throw 'invalid profile' }
+  if (-not $realProfile) { throw 'invalid_profile' }
   $sandboxRoot = Field $req 'testSandboxRoot'
   $testNs = Field $req 'testNamespace'
   $reqHome = Field $req 'home'
   $reqDir = Field $req 'directory'
   if ($sandboxRoot) {
-    if ($testNs -notmatch '^[a-f0-9]{32}$') { throw 'invalid test namespace' }
-    if ((SamePath $sandboxRoot $realProfile) -or (SamePath $sandboxRoot ([IO.Path]::Combine($realProfile, 'AppData\Local')))) { throw 'unsafe sandbox root' }
+    if ($testNs -notmatch '^[a-f0-9]{32}$') { throw 'invalid_test_namespace' }
+    if ((SamePath $sandboxRoot $realProfile) -or (SamePath $sandboxRoot ([IO.Path]::Combine($realProfile, 'AppData\Local')))) { throw 'unsafe_sandbox_root' }
     $realDot = ([IO.Path]::Combine($realProfile, '.local-mcp')).TrimEnd('\') + '\'
     $sandboxFull = [IO.Path]::GetFullPath($sandboxRoot).TrimEnd('\') + '\'
-    if ($sandboxFull.StartsWith($realDot, [StringComparison]::OrdinalIgnoreCase)) { throw 'unsafe sandbox root' }
+    if ($sandboxFull.StartsWith($realDot, [StringComparison]::OrdinalIgnoreCase)) { throw 'unsafe_sandbox_root' }
     $sandboxAttrs = [IO.File]::GetAttributes($sandboxRoot)
-    if ((($sandboxAttrs -band [IO.FileAttributes]::Directory) -eq 0) -or (($sandboxAttrs -band [IO.FileAttributes]::ReparsePoint) -ne 0)) { throw 'unsafe sandbox root' }
+    if ((($sandboxAttrs -band [IO.FileAttributes]::Directory) -eq 0) -or (($sandboxAttrs -band [IO.FileAttributes]::ReparsePoint) -ne 0)) { throw 'unsafe_sandbox_root' }
     $root = [IO.Path]::GetPathRoot($sandboxRoot)
     $drive = New-Object IO.DriveInfo($root)
-    if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $root.StartsWith('\\')) { throw 'non-local drive' }
+    if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $root.StartsWith('\\')) { throw 'non_local_drive' }
     $sandboxAcl = [IO.Directory]::GetAccessControl($sandboxRoot)
     $sandboxOwner = $sandboxAcl.GetOwner($sidType).Value
-    if ($sandboxOwner -ne $user.Value -and $sandboxOwner -ne $system.Value -and $sandboxOwner -ne $admin) { throw 'unsafe sandbox owner' }
+    if ($sandboxOwner -ne $user.Value -and $sandboxOwner -ne $system.Value -and $sandboxOwner -ne $admin) { throw 'unsafe_sandbox_owner' }
     $private = [IO.Path]::Combine($sandboxRoot, "LocalMCP-BotAuthority-Test-$testNs")
-    if (-not (SamePath $private $reqDir)) { throw 'invalid private path' }
+    if (-not (SamePath $private $reqDir)) { throw 'invalid_private_path' }
   } else {
-    if (-not (SamePath $realProfile $reqHome)) { throw 'invalid profile' }
+    if (-not (SamePath $realProfile $reqHome)) { throw 'invalid_profile' }
     $root = [IO.Path]::GetPathRoot($realProfile)
     $drive = New-Object IO.DriveInfo($root)
-    if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $root.StartsWith('\\')) { throw 'non-local drive' }
+    if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $root.StartsWith('\\')) { throw 'non_local_drive' }
     $local = [IO.Path]::Combine($realProfile, 'AppData\Local')
     $name = 'LocalMCP-BotAuthority'
-    if ($testNs) { throw 'unexpected test namespace' }
+    if ($testNs) { throw 'unexpected_test_namespace' }
     $private = [IO.Path]::Combine($local, $name)
-    if (-not (SamePath $private $reqDir)) { throw 'invalid private path' }
+    if (-not (SamePath $private $reqDir)) { throw 'invalid_private_path' }
     $parts = @()
     $cursor = $local
     while ($cursor) {
@@ -113,11 +298,10 @@ function Verify([bool]$create, $req) {
       $cursor = $parent.FullName
     }
     [array]::Reverse($parts)
-    foreach ($part in $parts) { CheckParent $part (SamePath $part $root) }
+    foreach ($part in $parts) { CheckParent $part (SamePath $part $root) $realProfile }
   }
   if (-not [IO.Directory]::Exists($private)) {
-    if (-not $create) { throw 'missing private directory' }
-    [void][IO.Directory]::CreateDirectory($private)
+    if (-not $create) { throw 'missing_private_directory' }
     $security = New-Object Security.AccessControl.DirectorySecurity
     $security.SetAccessRuleProtection($true, $false)
     $security.SetOwner($user)
@@ -126,13 +310,22 @@ function Verify([bool]$create, $req) {
       $rule = New-Object Security.AccessControl.FileSystemAccessRule($principal, [Security.AccessControl.FileSystemRights]::FullControl, $inherit, [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)
       $security.AddAccessRule($rule)
     }
+    try {
+      [void][IO.Directory]::CreateDirectory($private, $security)
+    } catch {
+      if ($_.Exception -is [MissingMethodException] -or $_.Exception -is [Management.Automation.MethodException]) {
+        [void][IO.Directory]::CreateDirectory($private)
+      } else {
+        throw
+      }
+    }
     [IO.Directory]::SetAccessControl($private, $security)
   }
-  CheckPrivate $private $true
+  CheckPrivate $private $true $realProfile
   foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($private)) {
     $entryName = [IO.Path]::GetFileName($entry)
-    if ($entryName -notin @('authority.sqlite', 'authority.sqlite-wal', 'authority.sqlite-shm', 'authority.sqlite-journal')) { throw 'unexpected private file' }
-    CheckPrivate $entry $false
+    if ($entryName -notin @('authority.sqlite', 'authority.sqlite-wal', 'authority.sqlite-shm', 'authority.sqlite-journal')) { throw "unexpected_private_file|name=$entryName" }
+    CheckPrivate $entry $false $realProfile
   }
 }
 $utf8 = New-Object Text.UTF8Encoding($false)
@@ -142,6 +335,7 @@ $stdout.AutoFlush = $true
 $stdout.WriteLine('READY')
 while ($null -ne ($line = $stdin.ReadLine())) {
   if (-not $line) { continue }
+  $op = ''
   try {
     $inputJson = $jsonSer.DeserializeObject($line)
     $op = Field $inputJson 'operation'
@@ -158,7 +352,12 @@ while ($null -ne ($line = $stdin.ReadLine())) {
       $stdout.WriteLine('ERR')
     }
   } catch {
-    $stdout.WriteLine('ERR')
+    if ($op -eq 'verify' -or $op -eq 'create') {
+      $exType = try { $_.Exception.GetType().Name } catch { '' }
+      $stdout.WriteLine((FormatVerifyError ([string]$_.Exception.Message) $exType $scriptRealProfile))
+    } else {
+      $stdout.WriteLine('ERR')
+    }
   }
 }
 `;
@@ -210,16 +409,16 @@ function buildWindowsDiagScript(baseScript) {
       "    $diagErr.WriteLine('DIAG:16')\n    [IO.Directory]::SetAccessControl($private, $security)\n    $diagErr.WriteLine('DIAG:17')"
     )
     .replace(
-      "  CheckPrivate $private $true",
-      "  $diagErr.WriteLine('DIAG:18')\n  CheckPrivate $private $true\n  $diagErr.WriteLine('DIAG:19')"
+      "  CheckPrivate $private $true $realProfile",
+      "  $diagErr.WriteLine('DIAG:18')\n  CheckPrivate $private $true $realProfile\n  $diagErr.WriteLine('DIAG:19')"
     )
     .replace(
       "      $stdout.WriteLine('OK:ok')",
       "      $diagErr.WriteLine('DIAG:20')\n      $stdout.WriteLine('OK:ok')"
     )
     .replace(
-      "    $stdout.WriteLine('ERR')",
-      "    $diagErr.WriteLine('DIAG:21')\n    $stdout.WriteLine('ERR')"
+      "    if ($op -eq 'verify' -or $op -eq 'create') {\n      $exType = try { $_.Exception.GetType().Name } catch { '' }",
+      "    $diagErr.WriteLine('DIAG:21')\n    if ($op -eq 'verify' -or $op -eq 'create') {\n      $exType = try { $_.Exception.GetType().Name } catch { '' }"
     );
 }
 
@@ -308,7 +507,17 @@ function createWindowsBridge() {
         if (diag) {
           console.error(`[win-ps-bridge] op=${input?.operation || "?"} wait=${waitResult} status=${statusVal} stage=${Atomics.load(ctrl, 2)} exit=${Atomics.load(ctrl, 3)}`);
         }
-        const err = unavailable();
+        let meta = null;
+        if (waitResult === "timed-out") {
+          meta = { reason: "bridge_timeout" };
+        } else if (statusVal === 3) {
+          const len = Atomics.load(ctrl, 1);
+          if (len > 0 && len <= Math.min(payload.byteLength, 2048)) {
+            const raw = Buffer.from(payload.subarray(0, len)).toString("utf8").trim();
+            meta = parseBridgeError(raw);
+          }
+        }
+        const err = unavailable(meta);
         if (waitResult === "timed-out") err.bridgeTimedOut = true;
         throw err;
       }
@@ -575,7 +784,9 @@ function openAuthority({
             }
           }
         }
-      } catch { throw unavailable(); }
+      } catch (err) {
+        throw err?.code === ERROR_CODE ? unavailable({ reason: err.reason, detail: err.detail }) : unavailable();
+      }
     };
     verify();
     if (["linux", "darwin"].includes(process.platform)) { fileKey = loadPrivateFileKey(directory); verify(); }
@@ -611,7 +822,9 @@ function openAuthority({
           decipher.setAAD(Buffer.from("LocalMCP external Bot authority v1", "utf8"));
           decipher.setAuthTag(bytes.subarray(12, 28));
           return Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString("utf8");
-        } catch { throw unavailable(); }
+        } catch (err) {
+        throw err?.code === ERROR_CODE ? unavailable({ reason: err.reason, detail: err.detail }) : unavailable();
+      }
       }
       if (!String(value).startsWith("dpapi:v1:")) throw unavailable();
       const encoded = runWindows({ operation: "unseal", value: String(value).slice(9) });
@@ -656,7 +869,7 @@ function openAuthority({
         }
       },
     };
-  } catch {
+  } catch (err) {
     authorityClosed = true;
     clearWinBridgeIdleTimer();
     const activeBridge = winBridge;
@@ -664,7 +877,7 @@ function openAuthority({
     try { db?.close(); } catch {}
     activeBridge?.close();
     fileKey?.fill(0);
-    throw unavailable();
+    throw err?.code === ERROR_CODE ? unavailable({ reason: err.reason, detail: err.detail }) : unavailable();
   }
 }
 
@@ -691,7 +904,16 @@ export async function openPrivateBotAuthorityAsync(options = {}) {
       candidate.close();
       // Only retry once on cold-start timeout; explicit ready-failed or worker exit fails closed.
       if (result?.reason !== "timed-out" || attempt === WINDOWS_READY_TIMEOUTS_MS.length - 1) {
-        throw unavailable();
+        const mapped = result?.reason === "timed-out"
+          ? "bridge_timeout"
+          : result?.reason === "ready-failed"
+            ? "bridge_ready_failed"
+            : result?.reason === "worker-error"
+              ? "bridge_worker_error"
+              : result?.reason === "worker-exit"
+                ? "bridge_worker_exit"
+                : "bridge_unavailable";
+        throw unavailable({ reason: mapped });
       }
     }
     if (!bridge) throw unavailable();

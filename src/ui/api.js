@@ -2328,9 +2328,20 @@ export function createUiRouter({
   let externalBotHandler = null;
   let externalBotPromise = null;
   let unsubExternalInbox = null;
+  let lastExternalAuthorityWarnKey = "";
+  function logExternalAuthorityUnavailable(reason, detail) {
+    const key = `${reason}|${detail}`;
+    if (key === lastExternalAuthorityWarnKey) return;
+    lastExternalAuthorityWarnKey = key;
+    console.warn("[external-bot-authority] unavailable:", reason, detail || "");
+  }
   async function getExternalBotAdapter() {
     if (externalBotAdapter) return externalBotAdapter;
-    if (typeof getExternalAuthority !== "function") throw new Error("External bot authority is unavailable");
+    if (typeof getExternalAuthority !== "function") {
+      const err = new Error("External bot authority is unavailable");
+      err.reason = "not_enabled";
+      throw err;
+    }
     if (!externalBotPromise) {
       externalBotPromise = Promise.all([getExternalAuthority(), import("../bots/private-external-adapter.js"), import("../bots/external-router.js")]).then(([authority, adapterModule, routerModule]) => {
         authority.bindRoomDb?.(roomService.uiDb);
@@ -2353,6 +2364,7 @@ export function createUiRouter({
         externalBotHandler = routerModule.createExternalBotHttpHandler({ adapter, readJsonBody,
           sendJson: (res, status, payload) => sendJson(res, status, payload, { ...SECURITY_HEADERS, "Cache-Control": "no-store" }), allowLegacyEvents: false });
         externalBotAdapter = adapter;
+        lastExternalAuthorityWarnKey = "";
         return adapter;
       }).catch((error) => { externalBotPromise = null; throw error; });
     }
@@ -3880,7 +3892,25 @@ export function createUiRouter({
     if (pathname.startsWith("/api/ui/bots/external/") || /^\/api\/ui\/bots\/[a-zA-Z0-9_-]{1,100}\/external(?:\/(?:revoke|reset|challenge|permissions|deliveries\/[a-zA-Z0-9_-]{1,128}\/cancel))?$/.test(pathname)) {
       if (!isOwner || peerContext || peerAuth) { sendJson(res, 403, { ok: false, error: "Owner authorization required" }, SECURITY_HEADERS); return true; }
       try { await getExternalBotAdapter(); if (await externalBotHandler.handleOwner(req, res, url, isOwner && !peerContext && !peerAuth)) return true; }
-      catch { sendJson(res, 503, { ok: false, error: "External bot authority is unavailable" }, SECURITY_HEADERS); return true; }
+      catch (err) {
+        const rawReason = String(err?.reason || "").trim();
+        const reason = /^[a-z0-9_]{1,64}$/.test(rawReason) ? rawReason : "authority_init_failed";
+        const detail = String(err?.detail || "").replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 240);
+        logExternalAuthorityUnavailable(reason, detail);
+        sendJson(
+          res,
+          503,
+          {
+            ok: false,
+            code: "EXTERNAL_BOT_AUTHORITY_UNAVAILABLE",
+            reason,
+            ...(detail ? { detail } : {}),
+            error: "External bot authority is unavailable",
+          },
+          SECURITY_HEADERS
+        );
+        return true;
+      }
     }
     if (pathname === "/api/ui/bots" || pathname.startsWith("/api/ui/bots/")) {
       return handleBotsRoute(req, res, url, { isOwner: isOwner && !peerContext && !peerAuth });

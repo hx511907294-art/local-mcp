@@ -112,7 +112,7 @@ export function createExternalBotHttpHandler({ adapter, readJsonBody, sendJson, 
     if (!enrollment && !capabilities && !grants && !policy && !match && !cancelDelivery) return false;
     res.setHeader("cache-control", "no-store");
     if (!isOwner) { sendJson(res, 403, { ok: false, error: "Owner authorization required" }); return true; }
-    if (!adapter.isAuthorityReady()) { sendJson(res, 503, { ok: false, code: "EXTERNAL_BOT_AUTHORITY_UNAVAILABLE", error: "External bot private authority is unavailable" }); return true; }
+    if (!adapter.isAuthorityReady()) { sendJson(res, 503, { ok: false, code: "EXTERNAL_BOT_AUTHORITY_UNAVAILABLE", reason: "authority_not_ready", error: "External bot private authority is unavailable" }); return true; }
     if (!allowLegacyEvents && (grants || policy || match?.[2] === "challenge")) { sendJson(res, 404, { ok: false, error: "Not found" }); return true; }
     try {
       if (capabilities && req.method === "GET") {

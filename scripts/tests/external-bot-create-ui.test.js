@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
+import path from "node:path";
 import test from "node:test";
-import { externalBotAvatarUrl, externalBotCapabilities, externalBotCreateOutcome, externalBotCreatePayload, renderExternalBotCreate } from "../../src/ui/public/external-bot-create.js";
+import { UI_LOCALES, SUPPORTED_UI_LOCALES } from "../../src/ui/copy.js";
+import { externalBotAvatarUrl, externalBotCapabilities, externalBotCreateOutcome, externalBotCreatePayload, formatExternalBotUnavailableHint, renderExternalBotCreate } from "../../src/ui/public/external-bot-create.js";
 
 registerHooks({ resolve(specifier, context, nextResolve) {
   if (specifier.startsWith("/assets/")) return { shortCircuit: true, url: new URL(`../../src/ui/public/${specifier.slice(8)}`, import.meta.url).href };
@@ -126,4 +129,33 @@ test("external Bot creation does not expose failed or expired one-time guides", 
   assert.deepEqual(externalBotCreateOutcome({ ok: true, data: { ok: true, bot: { botId: "bot-1" }, guide: secret, expiresAt: now - 1 } }, now), { kind: "uncertain" });
   assert.deepEqual(externalBotCreateOutcome({ ok: true, data: { ok: true, guide: secret, expiresAt: now + 1000 } }, now), { kind: "uncertain" });
   assert.deepEqual(externalBotCreateOutcome({ ok: true, data: { ok: true, bot: { botId: "bot-1" }, guide: secret, expiresAt: now + 1000 } }, now), { kind: "created", guide: secret, expiresAt: now + 1000 });
+});
+
+test("external Bot unavailable hint distinguishes init/ACL failure from disabled feature across all 9 locales", () => {
+  for (const locale of SUPPORTED_UI_LOCALES) {
+    const rooms = UI_LOCALES[locale]?.workbench?.rooms;
+    assert.ok(rooms, `missing rooms copy for ${locale}`);
+    assert.equal(typeof rooms.botImportRegHintExternalInitFailed, "string");
+    assert.ok(rooms.botImportRegHintExternalInitFailed.includes("{detail}"), `${locale} init failed hint missing {detail}`);
+    assert.equal(typeof rooms.botImportRegHintExternalInitFailedGeneric, "string");
+    assert.ok(rooms.botImportRegHintExternalInitFailedGeneric.trim().length > 0);
+  }
+  const zhCopy = UI_LOCALES.zh.workbench.rooms;
+  const aclDetail = "path=AppData\\Local|sid=S-1-5-21-1-2-3-9|mask=0x001301BF";
+  const aclMsg = formatExternalBotUnavailableHint(zhCopy, { reason: "unsafe_parent_permissions", detail: aclDetail });
+  assert.ok(aclMsg.includes(aclDetail));
+  assert.equal(aclMsg.includes(zhCopy.botImportRegHintExternalUnavailable), false);
+  const reasonOnlyMsg = formatExternalBotUnavailableHint(zhCopy, { reason: "authority_init_failed", detail: "" });
+  assert.ok(reasonOnlyMsg.includes("authority_init_failed"));
+  assert.equal(reasonOnlyMsg.includes(zhCopy.botImportRegHintExternalUnavailable), false);
+  assert.equal(formatExternalBotUnavailableHint(zhCopy, { reason: "not_enabled" }), zhCopy.botImportRegHintExternalUnavailable);
+  assert.equal(formatExternalBotUnavailableHint(zhCopy, null), zhCopy.botImportRegHintExternalUnavailable);
+
+  const appSource = readFileSync(path.resolve("src/ui/public/app.js"), "utf8");
+  assert.match(appSource, /externalBotCapsError:\s*null/);
+  assert.match(appSource, /function applyExternalBotCapsResponse\(capRes\)/);
+  assert.match(appSource, /formatExternalBotUnavailableHint\(c,\s*state\.externalBotCapsError\)/);
+  assert.match(appSource, /formatExternalBotUnavailableHint\(roomCopy\(\),\s*state\.externalBotCapsError\)/);
+  const matchCalls = appSource.match(/applyExternalBotCapsResponse\(/g) || [];
+  assert.ok(matchCalls.length >= 5, `expected all 5 capabilities fetch sites to call applyExternalBotCapsResponse, got ${matchCalls.length}`);
 });

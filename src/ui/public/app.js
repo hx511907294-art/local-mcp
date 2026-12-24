@@ -3,6 +3,7 @@ import {
   externalBotCapabilities,
   externalBotCreateOutcome,
   externalBotCreatePayload,
+  formatExternalBotUnavailableHint,
   renderExternalBotCreate,
   renderExternalBotSourcePickerMarkup,
 } from "/assets/external-bot-create.js";
@@ -1469,6 +1470,7 @@ const state = {
   botSaving: false,
   botPermissionState: null,
   externalBotCaps: null,
+  externalBotCapsError: null,
   externalBotCreate: null,
   externalBotDetail: null,
   addingExternalContact: false,
@@ -8004,6 +8006,7 @@ function closeActiveModal({ patch = true } = {}) {
   state.botChat = null;
   state.externalBotCreate = null;
   state.externalBotCaps = null;
+  state.externalBotCapsError = null;
   state.externalBotDetail = null;
   stopExternalBotDetailPoll();
   state.botPermissionState = null;
@@ -8932,6 +8935,7 @@ async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "", { hasPendi
   state.botPermissionState = null;
   state.externalBotCreate = null;
   state.externalBotCaps = null;
+  state.externalBotCapsError = null;
   state.externalBotDetail = null;
   stopExternalBotDetailPoll();
   state.selectedId = "";
@@ -20464,6 +20468,26 @@ window.__lmcpOnBrandHomeTap = handleBrandHomeTap;
 
 function roomCopy() {
   return wbCopy().rooms || {};
+}
+
+function applyExternalBotCapsResponse(capRes) {
+  if (capRes?.ok) {
+    state.externalBotCaps = externalBotCapabilities(capRes.data);
+    state.externalBotCapsError = null;
+    return state.externalBotCaps;
+  }
+  state.externalBotCaps = null;
+  if (capRes && typeof capRes === "object") {
+    state.externalBotCapsError = {
+      status: capRes.status,
+      code: capRes.data?.code || "",
+      reason: capRes.data?.reason || "authority_init_failed",
+      detail: capRes.data?.detail || "",
+    };
+  } else {
+    state.externalBotCapsError = { reason: "network_error", detail: "" };
+  }
+  return null;
 }
 
 async function refreshBotTemplates({ silent = false } = {}) {
@@ -32932,7 +32956,7 @@ function renderModalsMarkup() {
                   : registerMode === "external"
                     ? (canExternal
                       ? (c.botImportRegHintExternal || "Create a 15-minute pairing guide for an external agent")
-                      : (c.botImportRegHintExternalUnavailable || "Enable external Bots on this device first"))
+                      : formatExternalBotUnavailableHint(c, state.externalBotCapsError))
                     : (c.botImportRegHintBot || "Send to an agent on this device's LocalMCP network");
                 const footPrimaryHtml = registerMode === "external"
                   ? `<button type="button" class="btn btn-gold" data-action="bot-import-open-external"${canExternal ? "" : " disabled"}>${esc(c.botImportRegExternalBtn || "Create pairing")}</button>`
@@ -37045,13 +37069,18 @@ document.addEventListener("click", async (e) => {
     if (!state.externalBotCaps) {
       try {
         const capRes = await apiFetch("/api/ui/bots/external/capabilities", { timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS });
-        state.externalBotCaps = capRes?.ok ? externalBotCapabilities(capRes.data) : null;
+        applyExternalBotCapsResponse(capRes);
       } catch {
         state.externalBotCaps = null;
+        state.externalBotCapsError = { reason: "network_error", detail: "" };
       }
     }
     if (!state.externalBotCaps) {
-      pushToast(roomCopy().tplPresetUnavailable || "Configure a public HTTPS URL for external bots first", true);
+      const err = state.externalBotCapsError;
+      const msg = err && err.reason && err.reason !== "not_enabled"
+        ? formatExternalBotUnavailableHint(roomCopy(), err)
+        : (roomCopy().tplPresetUnavailable || "Configure a public HTTPS URL for external bots first");
+      pushToast(msg, true);
       return;
     }
     stopExternalBotDetailPoll();
@@ -37336,11 +37365,12 @@ document.addEventListener("click", async (e) => {
     state.externalBotCreate = null;
     state.externalBotDetail = null;
     state.externalBotCaps = null;
+    state.externalBotCapsError = null;
     state.botManagerOpen = true;
     render({ skipHistorySync: true });
     const capResult = await capabilities;
     if (state.botManagerOpen && !state.botEditor && !state.botChat && !isRemoteDeviceSelected() && (!deviceId || (state.activeDeviceId || state.deviceId || "") === deviceId)) {
-      state.externalBotCaps = capResult?.ok ? externalBotCapabilities(capResult.data) : null;
+      applyExternalBotCapsResponse(capResult);
       render({ skipHistorySync: true });
     }
     return;
@@ -37466,9 +37496,10 @@ document.addEventListener("click", async (e) => {
     if (!state.externalBotCaps) {
       try {
         const capRes = await apiFetch("/api/ui/bots/external/capabilities", { timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS });
-        state.externalBotCaps = capRes?.ok ? externalBotCapabilities(capRes.data) : null;
+        applyExternalBotCapsResponse(capRes);
       } catch {
         state.externalBotCaps = null;
+        state.externalBotCapsError = { reason: "network_error", detail: "" };
       }
     }
     if (isRemoteDeviceSelected()) return;
@@ -38191,13 +38222,14 @@ document.addEventListener("click", async (e) => {
       void (async () => {
         try {
           const capRes = await apiFetch("/api/ui/bots/external/capabilities", { timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS });
-          if (capRes?.ok) {
-            state.externalBotCaps = externalBotCapabilities(capRes.data);
-            if (state.botManagerOpen && state.botCreateView === "import" && state.botImportState?.registerMode === "external") {
-              render({ skipHistorySync: true });
-            }
-          }
-        } catch {}
+          applyExternalBotCapsResponse(capRes);
+        } catch {
+          state.externalBotCaps = null;
+          state.externalBotCapsError = { reason: "network_error", detail: "" };
+        }
+        if (state.botManagerOpen && state.botCreateView === "import" && state.botImportState?.registerMode === "external") {
+          render({ skipHistorySync: true });
+        }
       })();
     }
     return;
@@ -38222,13 +38254,14 @@ document.addEventListener("click", async (e) => {
     if (!state.externalBotCaps) {
       try {
         const capRes = await apiFetch("/api/ui/bots/external/capabilities", { timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS });
-        state.externalBotCaps = capRes?.ok ? externalBotCapabilities(capRes.data) : null;
+        applyExternalBotCapsResponse(capRes);
       } catch {
         state.externalBotCaps = null;
+        state.externalBotCapsError = { reason: "network_error", detail: "" };
       }
     }
     if (!state.externalBotCaps) {
-      pushToast(roomCopy().botImportRegHintExternalUnavailable || "Enable external Bots on this device first", true);
+      pushToast(formatExternalBotUnavailableHint(roomCopy(), state.externalBotCapsError), true);
       render({ skipHistorySync: true });
       return;
     }

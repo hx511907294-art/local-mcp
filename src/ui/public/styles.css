@@ -22601,6 +22601,7 @@ html[data-embed-shell="desktop"] .filter-bar {
   font-size: 13px;
   line-height: 1.45;
   color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 639px) {

@@ -8,13 +8,38 @@ const payload = new Uint8Array(sab, 32);
 
 Atomics.store(ctrl, 2, 1); // worker booted
 const executable = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-const child = spawn(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", scriptEncoded], {
+// Deliver the constant PowerShell program over stdin as a length-prefixed base64 payload
+// so it never hits the Windows CreateProcess 32,767-character command line limit.
+const BOOTSTRAP_SCRIPT = [
+  "$ErrorActionPreference='Stop'",
+  "$rawIn=[Console]::OpenStandardInput()",
+  "$hdr=New-Object IO.MemoryStream",
+  "while(($b=$rawIn.ReadByte()) -ge 0 -and $b -ne 10){if($b -ne 13){$hdr.WriteByte([byte]$b)}}",
+  "$len=0",
+  "if(-not [int]::TryParse([Text.Encoding]::ASCII.GetString($hdr.ToArray()),[ref]$len) -or $len -le 0 -or $len -gt 1048576){exit 2}",
+  "$buf=New-Object byte[] $len",
+  "$pos=0",
+  "while($pos -lt $len){$n=$rawIn.Read($buf,$pos,$len-$pos);if($n -le 0){exit 2};$pos+=$n}",
+  "$code=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String([Text.Encoding]::ASCII.GetString($buf)))",
+  "$hdr.Dispose()",
+  ". ([ScriptBlock]::Create($code))",
+].join(";");
+const BOOTSTRAP_ENCODED = Buffer.from(BOOTSTRAP_SCRIPT, "utf16le").toString("base64");
+const child = spawn(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", BOOTSTRAP_ENCODED], {
   stdio: ["pipe", "pipe", "pipe"],
   windowsHide: true,
   env: { ...process.env, PSModulePath: path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "Modules") },
 });
 if (child.pid > 0) Atomics.store(ctrl, 4, child.pid);
 Atomics.store(ctrl, 2, 2); // ps spawned
+child.stdin?.on("error", () => failPending(997));
+const scriptBuf = Buffer.from(String(scriptEncoded || ""), "ascii");
+if (scriptBuf.length === 0 || scriptBuf.length > 1048576) {
+  try { child.kill(); } catch {}
+} else {
+  child.stdin.write(`${scriptBuf.length}\n`, "ascii", (err) => { if (err) failPending(997); });
+  child.stdin.write(scriptBuf, (err) => { if (err) failPending(997); });
+}
 let stderrSaw = 0;
 let stderrBuf = "";
 child.stderr?.on("data", (chunk) => {
@@ -141,6 +166,9 @@ parentPort.on("message", async (message) => {
   });
   if (typeof line === "string" && line.startsWith("OK:")) {
     finish(2, line.slice(3));
+  } else if (typeof line === "string" && line.startsWith("ERR:")) {
+    const sanitized = line.slice(4, 516).replace(/[\x00-\x1f\x7f]/g, " ").trim();
+    finish(3, sanitized);
   } else {
     finish(3);
   }

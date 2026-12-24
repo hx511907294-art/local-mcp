@@ -67,6 +67,21 @@ export function externalBotCapabilities(value) {
   return { transports, tools, avatar: { maxLength, schemes: Array.isArray(value.avatar?.schemes) ? value.avatar.schemes : [] } };
 }
 
+export function formatExternalBotUnavailableHint(copy = {}, err = null) {
+  const c = copy && typeof copy === "object" ? copy : {};
+  const reason = typeof err?.reason === "string" ? err.reason.trim() : "";
+  const detail = typeof err?.detail === "string" ? err.detail.trim() : "";
+  if (reason && reason !== "not_enabled") {
+    const value = detail || reason;
+    if (value) {
+      const tpl = c.botImportRegHintExternalInitFailed || "External Bot private storage initialization or permission check failed: {detail}";
+      return tpl.replaceAll("{detail}", value);
+    }
+    return c.botImportRegHintExternalInitFailedGeneric || "External Bot private storage initialization or security check failed; check runtime logs";
+  }
+  return c.botImportRegHintExternalUnavailable || "Enable external Bots on this device first";
+}
+
 export function renderExternalBotCreate({
   copy: c,
   capabilities: caps,

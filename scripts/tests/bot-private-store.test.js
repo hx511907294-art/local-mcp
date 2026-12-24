@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, rmdirSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -310,4 +310,206 @@ test("openPrivateBotAuthorityAsync logs waitReady diagnostics and retries once o
   assert.equal(readyThenExit.summary.code, "BOT_PRIVATE_AUTHORITY_UNAVAILABLE");
   assert.equal(readyThenExit.summary.workerCount, 1);
   assert.equal(readyThenExit.summary.allTerminated, false);
+});
+
+function extractWindowsScriptSource() {
+  const src = readFileSync(new URL("../../src/bots/private-store.js", import.meta.url), "utf8");
+  const start = src.indexOf("const WINDOWS_SCRIPT = String.raw`");
+  assert.ok(start >= 0, "WINDOWS_SCRIPT declaration missing");
+  const bodyStart = src.indexOf("`", start) + 1;
+  const bodyEnd = src.indexOf("`;", bodyStart);
+  assert.ok(bodyEnd > bodyStart, "WINDOWS_SCRIPT closing backtick missing");
+  return src.slice(bodyStart, bodyEnd).replace(/\r\n/g, "\n");
+}
+
+test("Windows Codex sandbox ACL helper policy enforces strict path, SID, mapping, and right boundaries", (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows PowerShell ACL helper policy only runs on win32");
+    return;
+  }
+  const script = extractWindowsScriptSource();
+  const loopMarker = "$utf8 = New-Object Text.UTF8Encoding($false)";
+  const markerIdx = script.indexOf(loopMarker);
+  assert.ok(markerIdx > 0, "WINDOWS_SCRIPT preamble marker missing");
+  const helperSource = script.slice(0, markerIdx);
+  const sandboxTemp = mkdtempSync(path.join(os.tmpdir(), "localmcp-cap-sid-"));
+  t.after(() => rmSync(sandboxTemp, { recursive: true, force: true }));
+  const codexDir = path.join(sandboxTemp, ".codex");
+  mkdirSync(codexDir, { recursive: true });
+  const appDataPath = path.join(sandboxTemp, "AppData");
+  const localPath = path.join(appDataPath, "Local");
+  const validCapData = {
+    writable_root_by_path: {
+      [appDataPath]: "S-1-5-21-111111111-222222222-333333333-9901",
+    },
+    workspace_by_cwd: {
+      [localPath]: "S-1-15-3-1024-111-222-333-444",
+    },
+  };
+  writeFileSync(path.join(codexDir, "cap_sid"), JSON.stringify(validCapData), "utf8");
+
+  const psDriver = `${helperSource}
+$testProfile = '${sandboxTemp.replace(/'/g, "''")}'
+$appData = [IO.Path]::Combine($testProfile, 'AppData')
+$appDataLocal = [IO.Path]::Combine($appData, 'Local')
+$userDom = if ($null -ne $user.AccountDomainSid) { $user.AccountDomainSid.Value } else { 'S-1-5-21-777-888-999' }
+$sameDomSid = "$userDom-1003"
+$otherDomSid = 'S-1-5-21-111-222-333-1003'
+$capAppData = 'S-1-5-21-111111111-222222222-333333333-9901'
+$capLocal = 'S-1-15-3-1024-111-222-333-444'
+$loadedMap = LoadCodexCapSidMap $testProfile $user.Value $system.Value $admin
+$cases = @(
+  @{ name = 'codex_users_appdata_modify'; ok = (TestCodexSandboxAce $appData $testProfile $sameDomSid ([uint32]0x001301BF) $false $userDom 'HOST\\CodexSandboxUsers' $false $loadedMap); want = $true },
+  @{ name = 'codex_offline_local_modify'; ok = (TestCodexSandboxAce $appDataLocal $testProfile $sameDomSid ([uint32]0x001301BF) $false $userDom 'HOST\\CodexSandboxOffline' $false $loadedMap); want = $true },
+  @{ name = 'codex_online_local_modify'; ok = (TestCodexSandboxAce $appDataLocal $testProfile $sameDomSid ([uint32]0x001301BF) $false $userDom 'HOST\\CodexSandboxOnline' $false $loadedMap); want = $true },
+  @{ name = 'codex_other_domain_rejected'; ok = (TestCodexSandboxAce $appDataLocal $testProfile $otherDomSid ([uint32]0x001301BF) $false $userDom 'OTHER\\CodexSandboxUsers' $false $loadedMap); want = $false },
+  @{ name = 'cap_sid_appdata_exact'; ok = (TestCodexSandboxAce $appData $testProfile $capAppData ([uint32]0x001301BF) $false $userDom '' $true $loadedMap); want = $true },
+  @{ name = 'cap_sid_local_exact'; ok = (TestCodexSandboxAce $appDataLocal $testProfile $capLocal ([uint32]0x001301BF) $false $userDom '' $true $loadedMap); want = $true },
+  @{ name = 'cap_sid_appdata_inherited_to_local'; ok = (TestCodexSandboxAce $appDataLocal $testProfile $capAppData ([uint32]0x001301BF) $true $userDom '' $true $loadedMap); want = $true },
+  @{ name = 'cap_sid_appdata_not_explicit_on_local'; ok = (TestCodexSandboxAce $appDataLocal $testProfile $capAppData ([uint32]0x001301BF) $false $userDom '' $true $loadedMap); want = $false },
+  @{ name = 'cap_sid_local_not_on_appdata'; ok = (TestCodexSandboxAce $appData $testProfile $capLocal ([uint32]0x001301BF) $true $userDom '' $true $loadedMap); want = $false },
+  @{ name = 'cap_sid_mapped_real_user_rejected'; ok = (TestCodexSandboxAce $appData $testProfile $capAppData ([uint32]0x001301BF) $false $userDom 'HOST\\RealUser' $false $loadedMap); want = $false },
+  @{ name = 'arbitrary_user_rejected'; ok = (TestCodexSandboxAce $appDataLocal $testProfile $sameDomSid ([uint32]0x001301BF) $false $userDom 'HOST\\OtherUser' $false $loadedMap); want = $false },
+  @{ name = 'reject_write_dac'; ok = (TestCodexSandboxAce $appDataLocal $testProfile $sameDomSid ([uint32]0x001701BF) $false $userDom 'HOST\\CodexSandboxUsers' $false $loadedMap); want = $false },
+  @{ name = 'reject_write_owner'; ok = (TestCodexSandboxAce $appDataLocal $testProfile $sameDomSid ([uint32]0x001B01BF) $false $userDom 'HOST\\CodexSandboxUsers' $false $loadedMap); want = $false },
+  @{ name = 'reject_delete_child'; ok = (TestCodexSandboxAce $appDataLocal $testProfile $capLocal ([uint32]0x001301FF) $false $userDom '' $true $loadedMap); want = $false },
+  @{ name = 'reject_generic_all'; ok = (TestCodexSandboxAce $appDataLocal $testProfile $sameDomSid ([uint32]0x10000000) $false $userDom 'HOST\\CodexSandboxUsers' $false $loadedMap); want = $false },
+  @{ name = 'reject_generic_write'; ok = (TestCodexSandboxAce $appDataLocal $testProfile $capLocal ([uint32]0x40000000) $false $userDom '' $true $loadedMap); want = $false },
+  @{ name = 'reject_full_control'; ok = (TestCodexSandboxAce $appDataLocal $testProfile $sameDomSid ([uint32]0x001F01FF) $false $userDom 'HOST\\CodexSandboxUsers' $false $loadedMap); want = $false },
+  @{ name = 'reject_root_path'; ok = (TestCodexSandboxAce 'C:\\' $testProfile $sameDomSid ([uint32]0x001301BF) $false $userDom 'HOST\\CodexSandboxUsers' $false $loadedMap); want = $false },
+  @{ name = 'reject_users_path'; ok = (TestCodexSandboxAce 'C:\\Users' $testProfile $sameDomSid ([uint32]0x001301BF) $false $userDom 'HOST\\CodexSandboxUsers' $false $loadedMap); want = $false },
+  @{ name = 'reject_profile_path'; ok = (TestCodexSandboxAce $testProfile $testProfile $sameDomSid ([uint32]0x001301BF) $false $userDom 'HOST\\CodexSandboxUsers' $false $loadedMap); want = $false }
+)
+$failures = @()
+foreach ($c in $cases) {
+  if ([bool]$c.ok -ne [bool]$c.want) { $failures += "$($c.name):got=$($c.ok):want=$($c.want)" }
+}
+$labelLocal = SafePathLabel $appDataLocal $testProfile
+$labelProfile = SafePathLabel $testProfile $testProfile
+$redacted = FormatVerifyError ("unsafe_parent_permissions|path=" + $appDataLocal + "\\secret\`r\`nline") 'Exception' $testProfile
+$unexpected = FormatVerifyError ("raw exception with " + $testProfile + "\\private") 'IOException' $testProfile
+$bigDir = Join-Path $testProfile 'big'
+$bigCodex = Join-Path $bigDir '.codex'
+[void][IO.Directory]::CreateDirectory($bigCodex)
+[IO.File]::WriteAllText((Join-Path $bigCodex 'cap_sid'), ('{"a":"' + ('x' * 262200) + '"}'), (New-Object Text.UTF8Encoding($false)))
+$bigMap = LoadCodexCapSidMap $bigDir $user.Value $system.Value $admin
+@{
+  failures = $failures
+  mapLoaded = ($null -ne $loadedMap)
+  bigMapRejected = ($null -eq $bigMap)
+  labelLocal = $labelLocal
+  labelProfile = $labelProfile
+  redacted = $redacted
+  unexpected = $unexpected
+} | ConvertTo-Json -Compress
+`;
+  const bootstrapScript = [
+    "$ErrorActionPreference='Stop'",
+    "$rawIn=[Console]::OpenStandardInput()",
+    "$hdr=New-Object IO.MemoryStream",
+    "while(($b=$rawIn.ReadByte()) -ge 0 -and $b -ne 10){if($b -ne 13){$hdr.WriteByte([byte]$b)}}",
+    "$len=0",
+    "if(-not [int]::TryParse([Text.Encoding]::ASCII.GetString($hdr.ToArray()),[ref]$len) -or $len -le 0 -or $len -gt 1048576){exit 2}",
+    "$buf=New-Object byte[] $len",
+    "$pos=0",
+    "while($pos -lt $len){$n=$rawIn.Read($buf,$pos,$len-$pos);if($n -le 0){exit 2};$pos+=$n}",
+    "$code=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String([Text.Encoding]::ASCII.GetString($buf)))",
+    "$hdr.Dispose()",
+    ". ([ScriptBlock]::Create($code))",
+  ].join(";");
+  const bootstrapEncoded = Buffer.from(bootstrapScript, "utf16le").toString("base64");
+  const runPs = (source, extraInput = "") => {
+    const encoded = Buffer.from(source, "utf16le").toString("base64");
+    return spawnSync(psExe, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", bootstrapEncoded], {
+      input: `${encoded.length}\n${encoded}${extraInput}`,
+      encoding: "utf8",
+      timeout: 30000,
+      windowsHide: true,
+    });
+  };
+  const systemRoot = process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows";
+  const psExe = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const res = runPs(psDriver);
+  assert.equal(res.status, 0, `PowerShell ACL policy check failed: ${res.stderr}`);
+  const out = JSON.parse(res.stdout.trim());
+  assert.equal(out.mapLoaded, true);
+  assert.equal(out.bigMapRejected, true);
+  assert.deepEqual(out.failures, []);
+  assert.equal(out.labelLocal, "AppData\\Local");
+  assert.equal(out.labelProfile, "%USERPROFILE%");
+  assert.equal(out.redacted, "ERR:unsafe_parent_permissions|path=%USERPROFILE%\\AppData\\Local\\secret line");
+  assert.equal(out.unexpected, "ERR:authority_verify_failed|type=IOException");
+  assert.equal(out.unexpected.includes(sandboxTemp), false);
+
+  const diagAnchorSrc = readFileSync(new URL("../../src/bots/private-store.js", import.meta.url), "utf8");
+  const diagMatch = diagAnchorSrc.match(/function buildWindowsDiagScript\([\s\S]*?\n\}/);
+  assert.ok(diagMatch, "buildWindowsDiagScript missing");
+  const buildDiag = new Function(`${diagMatch[0]}; return buildWindowsDiagScript;`)();
+  const diagScript = buildDiag(script);
+  for (const id of ["8", "81", "82", "83", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"]) {
+    assert.ok(diagScript.includes(`DIAG:${id}`), `missing DIAG:${id} anchor in buildWindowsDiagScript output`);
+  }
+
+  const secretCanary = "SUPER_SECRET_BASE64_CANARY";
+  const psErrRes = runPs(
+    script,
+    [
+      JSON.stringify({ operation: "seal", value: `${secretCanary}!!!` }),
+      JSON.stringify({ operation: "unseal", value: `${secretCanary}!!!` }),
+    ].join("\n") + "\n"
+  );
+  assert.equal(psErrRes.status, 0, `PowerShell seal/unseal error check failed: ${psErrRes.stderr}`);
+  const lines = psErrRes.stdout.trim().split(/\r?\n/);
+  assert.deepEqual(lines, ["READY", "ERR", "ERR"]);
+  assert.equal(psErrRes.stdout.includes(secretCanary), false);
+});
+
+test("Windows bridge propagates sanitized ERR:<reason>|<detail> without overwriting it", (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows bridge payload propagation only runs on win32");
+    return;
+  }
+  const moduleUrl = new URL("../../src/bots/private-store.js", import.meta.url).href;
+  const payloadB64 = Buffer.from("unsafe_parent_permissions|path=AppData\\Local\u0007\nsid=S-1-5-21-1-2-3-9", "utf8").toString("base64");
+  const script = [
+    `import { registerHooks } from "node:module";`,
+    `const fakeSource = [`,
+    `  'import { EventEmitter } from "node:events";',`,
+    `  'export class Worker extends EventEmitter {',`,
+    `  '  constructor(_url, opts) {',`,
+    `  '    super();',`,
+    `  '    this.ctrl = new Int32Array(opts.workerData.sab, 0, 8);',`,
+    `  '    this.payload = new Uint8Array(opts.workerData.sab, 32);',`,
+    `  '    setTimeout(() => { Atomics.store(this.ctrl, 2, 9); this.emit("message", { type: "ready" }); }, 2);',`,
+    `  '  }',`,
+    `  '  unref() {}',`,
+    `  '  postMessage(msg) {',`,
+    `  '    if (msg === null) return;',`,
+    `  '    const raw = Buffer.from("${payloadB64}", "base64");',`,
+    `  '    this.payload.set(raw, 0);',`,
+    `  '    Atomics.store(this.ctrl, 1, raw.length);',`,
+    `  '    Atomics.store(this.ctrl, 0, 3);',`,
+    `  '    Atomics.notify(this.ctrl, 0, 1);',`,
+    `  '  }',`,
+    `  '  terminate() { return Promise.resolve(0); }',`,
+    `  '}',`,
+    `].join("\\n");`,
+    `const fakeUrl = "data:text/javascript;base64," + Buffer.from(fakeSource, "utf8").toString("base64");`,
+    `registerHooks({ resolve(specifier, context, nextResolve) { if (specifier === "node:worker_threads") return { url: fakeUrl, shortCircuit: true }; return nextResolve(specifier, context); } });`,
+    `const { openPrivateBotAuthorityAsync } = await import(${JSON.stringify(moduleUrl)});`,
+    `let out = {};`,
+    `try { await openPrivateBotAuthorityAsync(); } catch (err) { out = { code: err?.code, reason: err?.reason, detail: err?.detail }; }`,
+    `console.log(JSON.stringify(out));`,
+  ].join("\n");
+  const res = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8",
+    timeout: 15000,
+    windowsHide: true,
+  });
+  assert.equal(res.status, 0, `bridge error propagation failed: ${res.stderr}`);
+  const out = JSON.parse(res.stdout.trim());
+  assert.equal(out.code, "BOT_PRIVATE_AUTHORITY_UNAVAILABLE");
+  assert.equal(out.reason, "unsafe_parent_permissions");
+  assert.match(out.detail, /^path=AppData\\Local/);
+  assert.equal(/[\x00-\x1f\x7f]/.test(out.detail), false);
 });
