@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
@@ -217,5 +219,140 @@ func TestSelectAndroidInterfacesAvoidsNetlinkAndHandlesHandoff(t *testing.T) {
 	})
 	if offlineIf != "" || len(offlineIfaces) != 1 || offlineIfaces[0].Name != "lo" {
 		t.Fatalf("expected loopback-only offline fallback, got if=%q ifaces=%+v", offlineIf, offlineIfaces)
+	}
+}
+
+func TestSanitizeDiagTextRedactsSecrets(t *testing.T) {
+	raw := "failed\nwith tskey-auth-secret123 Bearer abc.def.ghi token=tok999 secret: \"s3cr3t\" eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature12345 -----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"
+	got := sanitizeDiagText(raw)
+	for _, leaked := range []string{"tskey-auth-secret123", "abc.def.ghi", "tok999", "s3cr3t", "signature12345", "BEGIN PRIVATE KEY"} {
+		if strings.Contains(got, leaked) {
+			t.Fatalf("expected %q redacted, got %q", leaked, got)
+		}
+	}
+	if !strings.Contains(got, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] placeholder, got %q", got)
+	}
+	long := sanitizeDiagText(strings.Repeat("x", 400))
+	if len([]rune(long)) != maxDiagTextRunes+3 || !strings.HasSuffix(long, "...") {
+		t.Fatalf("expected truncated string length %d with ..., got len=%d", maxDiagTextRunes+3, len([]rune(long)))
+	}
+}
+
+func TestProvisionCertWithRetrySucceedsAfterTransientFailure(t *testing.T) {
+	var buf bytes.Buffer
+	em := newEventEmitter(&buf)
+	calls := 0
+	var logs []string
+	err := provisionCertWithRetry(
+		context.Background(),
+		"phone.tail.ts.net",
+		func(_ context.Context, _ string) error {
+			calls++
+			if calls < 3 {
+				return errors.New("temporary network reset")
+			}
+			return nil
+		},
+		em,
+		func(format string, args ...any) {
+			logs = append(logs, fmt.Sprintf(format, args...))
+		},
+		certRetryOptions{
+			maxAttempts:       4,
+			perAttemptTimeout: time.Second,
+			backoffs:          []time.Duration{time.Millisecond, time.Millisecond},
+		},
+	)
+	if err != nil {
+		t.Fatalf("expected retry success, got %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("expected 3 attempts, got %d", calls)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 emitted event, got %d: %s", len(lines), buf.String())
+	}
+	var ev eventPayload
+	if err := json.Unmarshal([]byte(lines[0]), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.Event != "cert_ready" || ev.FQDN != "phone.tail.ts.net" {
+		t.Fatalf("unexpected event: %+v", ev)
+	}
+	if len(logs) != 3 {
+		t.Fatalf("expected 2 failure logs + 1 ready log, got %v", logs)
+	}
+}
+
+func TestProvisionCertWithRetryExhaustedEmitsSanitizedCertError(t *testing.T) {
+	var buf bytes.Buffer
+	em := newEventEmitter(&buf)
+	calls := 0
+	err := provisionCertWithRetry(
+		context.Background(),
+		"phone.tail.ts.net",
+		func(_ context.Context, _ string) error {
+			calls++
+			return errors.New("ACME order failed tskey-auth-leak123 token=badtok")
+		},
+		em,
+		nil,
+		certRetryOptions{
+			maxAttempts:       3,
+			perAttemptTimeout: time.Second,
+			backoffs:          []time.Duration{time.Millisecond},
+		},
+	)
+	if err == nil {
+		t.Fatalf("expected error after retries exhausted")
+	}
+	if calls != 3 {
+		t.Fatalf("expected 3 attempts, got %d", calls)
+	}
+	var ev eventPayload
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.Event != "cert_error" || ev.Code != "cert_error" || ev.FQDN != "phone.tail.ts.net" {
+		t.Fatalf("unexpected cert_error event: %+v", ev)
+	}
+	if strings.Contains(ev.Message, "tskey-auth-leak123") || strings.Contains(ev.Message, "badtok") {
+		t.Fatalf("expected secrets redacted in cert_error message, got %q", ev.Message)
+	}
+}
+
+func TestProvisionCertWithRetryStopsEarlyOnPermanentError(t *testing.T) {
+	var buf bytes.Buffer
+	em := newEventEmitter(&buf)
+	calls := 0
+	err := provisionCertWithRetry(
+		context.Background(),
+		"phone.tail.ts.net",
+		func(_ context.Context, _ string) error {
+			calls++
+			return errors.New("429 Too Many Requests: rate limit exceeded")
+		},
+		em,
+		nil,
+		certRetryOptions{
+			maxAttempts:       4,
+			perAttemptTimeout: time.Second,
+			backoffs:          []time.Duration{50 * time.Millisecond},
+		},
+	)
+	if err == nil {
+		t.Fatalf("expected permanent error returned")
+	}
+	if calls != 1 {
+		t.Fatalf("expected immediate stop after 1 attempt, got %d", calls)
+	}
+	var ev eventPayload
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.Event != "cert_error" {
+		t.Fatalf("expected cert_error event, got %+v", ev)
 	}
 }
