@@ -1048,6 +1048,13 @@ export function createPeerStore({
       deviceId: found.deviceId,
       alias: found.alias,
       permission: found.permission,
+      contactType: found.contactType === "contact" ? "contact" : "device",
+      ownerAccessGranted: Boolean(
+        found.contactType !== "contact" &&
+          found.permission === "full" &&
+          found.peerTokenHash &&
+          found.ownerAccessBinding === found.peerTokenHash
+      ),
       outboundToken: found.outboundToken || "",
       hasInboundAuth: Boolean(found.peerTokenHash),
       endpoints: { ...found.endpoints },

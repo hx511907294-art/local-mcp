@@ -6313,6 +6313,7 @@ async function syncOwnPeersForFailover(devices) {
       d.contactType !== "contact" &&
       (d.online || d.status === "online") &&
       d.permission !== "readonly" &&
+      d.directSessionReady === true &&
       d.deviceId
   );
   for (const peer of ownPeers) {
@@ -6321,43 +6322,12 @@ async function syncOwnPeersForFailover(devices) {
     if (now - lastSync < 20 * 60 * 1000) continue;
     failoverSyncAtByDevice.set(pid, now);
     try {
-      let res = await unifiedFetch(`/api/peers/${encodeURIComponent(pid)}/ui/direct-session`, {
+      const res = await unifiedFetch(`/api/peers/${encodeURIComponent(pid)}/ui/direct-session`, {
         method: "POST",
         headers: { Accept: "application/json" },
       });
-      let data = await res.json().catch(() => null);
-      if (res.status === 404) {
-        const infoRes = await unifiedFetch(`/api/peers/${encodeURIComponent(pid)}/ui/connection-info`, {
-          method: "GET",
-          headers: { Accept: "application/json" },
-        });
-        const infoData = await infoRes.json().catch(() => null);
-        if (infoRes.ok && infoData?.ok && infoData.secretKey) {
-          const fallbackOrigin = String(infoData.publicUrl || (infoData.lanCandidates || [])[0] || "").trim().replace(/\/+$/, "");
-          if (fallbackOrigin) {
-            const loginRes = await fetch(`${fallbackOrigin}/api/ui/login`, {
-              method: "POST",
-              credentials: "omit",
-              headers: { "Content-Type": "application/json", "X-LocalMCP-Client": "mobile-app" },
-              body: JSON.stringify({ key: infoData.secretKey }),
-            }).catch(() => null);
-            const loginData = loginRes ? await loginRes.json().catch(() => null) : null;
-            if (loginRes?.ok && loginData?.ok && loginData.token) {
-              data = {
-                ok: true,
-                deviceId: pid,
-                alias: peer.alias || peer.hostname || pid,
-                platform: peer.platform || "",
-                token: loginData.token,
-                expiresAt: loginData.expiresAt || 0,
-                origin: fallbackOrigin,
-                publicUrl: infoData.publicUrl || "",
-                lanCandidates: infoData.lanCandidates || [],
-              };
-            }
-          }
-        }
-      }
+      if (!res.ok) continue;
+      const data = await res.json().catch(() => null);
       if (!data?.ok || !data.token || !data.origin) continue;
       const record = {
         deviceId: pid,
@@ -31110,6 +31080,7 @@ function normalizePeerDevicesPayload(data) {
       status: isOnline ? "online" : "reconnecting",
       transportMode,
       permission: item.permission === "readonly" ? "readonly" : "full",
+      directSessionReady: Boolean(item.directSessionReady),
       isSelf: false,
     });
   }

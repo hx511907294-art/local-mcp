@@ -139,6 +139,7 @@ function buildTransportPeerConfig(cred) {
     peerToken: cred.outboundToken || "",
     outboundToken: cred.outboundToken || "",
     hasInboundAuth: Boolean(cred.hasInboundAuth),
+    ownerAccessGranted: Boolean(cred.ownerAccessGranted),
     relayUrl: ep.publicWsUrl || "",
     backupRelayUrls: Array.isArray(ep.backupWsUrls)
       ? ep.backupWsUrls

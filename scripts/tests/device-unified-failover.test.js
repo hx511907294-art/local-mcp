@@ -124,7 +124,18 @@ test("4. Backend direct-session endpoint and Android/Web failover wiring exist",
   const bridgeJs = readRepo("src/ui/public/mobile-bridge.js");
   assert.match(bridgeJs, /export function upsertStandbyMobileDevice/);
 
+  const transportJs = readRepo("src/peers/transport.js");
+  assert.match(transportJs, /directSessionReady:\s*Boolean\(peer\?\.config\?\.ownerAccessGranted\)/);
+
+  const gatewayJs = readRepo("src/peers/mcp-gateway.js");
+  assert.match(gatewayJs, /directSessionReady:\s*Boolean\(live\?\.directSessionReady\)/);
+
   const webApp = readRepo("src/ui/public/app.js");
   assert.match(webApp, /syncOwnPeersForFailover/);
+  assert.match(webApp, /d\.directSessionReady === true/);
+  const syncStart = webApp.indexOf("async function syncOwnPeersForFailover");
+  const syncEnd = webApp.indexOf("async function tryFailoverToOnlineDevice", syncStart);
+  assert.ok(syncStart >= 0 && syncEnd > syncStart);
+  assert.doesNotMatch(webApp.slice(syncStart, syncEnd), /\/ui\/connection-info/);
   assert.match(webApp, /tryFailoverToOnlineDevice/);
 });
