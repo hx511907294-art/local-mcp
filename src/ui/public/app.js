@@ -31239,7 +31239,9 @@ function normalizePeerDevicesPayload(data) {
         item.linkState === "online"
     );
     const transportMode =
-      item.transportMode === "direct" || (item.transportMode !== "relay" && Boolean(item.directLan))
+      !isOnline || item.transportMode === "offline"
+        ? "offline"
+        : item.transportMode === "direct" || (item.transportMode !== "relay" && Boolean(item.directLan))
         ? "direct"
         : "relay";
     list.push({
@@ -31251,6 +31253,7 @@ function normalizePeerDevicesPayload(data) {
       online: isOnline,
       status: isOnline ? "online" : "reconnecting",
       transportMode,
+      tier: item.tier || "",
       permission: item.permission === "readonly" ? "readonly" : "full",
       directSessionReady: Boolean(item.directSessionReady),
       isSelf: false,
@@ -31878,6 +31881,8 @@ function getPeerLinkLabel(dev, pCopy) {
     if (isEmbeddedAndroidShell()) return pCopy.currentDeviceTag || "Active";
     return pCopy.linkLocal || "Local";
   }
+  const isOnline = Boolean(dev.online || dev.status === "online");
+  if (!isOnline || dev.transportMode === "offline") return "";
   if (dev.transportMode === "direct" || dev.directLan) return pCopy.linkDirect || "Direct";
   return pCopy.linkRelay || "Relay";
 }
@@ -31956,7 +31961,7 @@ function renderFilterDevicesSectionMarkup() {
                       ? `<span class="device-switcher-status-txt">${esc(pCopy.statusOnline || "Online")}</span>`
                       : ""
                   }
-                  <span class="device-link-tag">${esc(linkLbl)}</span>
+                  ${linkLbl ? `<span class="device-link-tag">${esc(linkLbl)}</span>` : ""}
                   ${!dev.isSelf && dev.permission === "readonly" ? `<span class="device-link-tag">${esc(pCopy.readonlyTag || "Read-only")}</span>` : ""}
                 </span>
               </button>
@@ -32192,7 +32197,7 @@ function renderPeersModalMarkup() {
                       const typeLabel = getDeviceOsLabel(peer);
                       if (typeLabel && !showTypeHeaders && !peer.osLabel) metaParts.push(typeLabel);
                       if (isOnline) {
-                        metaParts.push(linkLbl);
+                        if (linkLbl) metaParts.push(linkLbl);
                         if (peer.remoteAddress) metaParts.push(peer.remoteAddress);
                         if (lossPct > 0) metaParts.push(`${lossPct.toFixed(1)}%`);
                       }
@@ -32235,7 +32240,7 @@ function renderPeersModalMarkup() {
                             </div>
                           </div>
                           ${peer.contactType !== "contact" && peer.permission !== "readonly" ? `<button type="button" class="btn btn-compact" data-action="peer-toggle-owner-access" data-device-id="${esc(devId)}" data-enabled="${peer.ownerAccess ? "1" : "0"}">${esc(peer.ownerAccess ? roomCopy().connectOwnerRevoke || "Revoke key access" : roomCopy().connectOwnerAllow || "Allow key access")}</button>` : ""}
-                          ${metaParts.length > 0 ? `<div class="peer-device-meta">${esc(metaParts.join(" · "))}</div>` : ""}
+                          ${metaParts.filter(Boolean).length > 0 ? `<div class="peer-device-meta">${esc(metaParts.filter(Boolean).join(" · "))}</div>` : ""}
                         </div>
                       `;
                     };

@@ -74,13 +74,45 @@ export function formatPeerUptime(connectedAt, nowMs = Date.now()) {
   return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
 }
 
+export function hasPeerPublicEndpoint(peer) {
+  if (!peer || typeof peer !== "object") return false;
+  const ep = peer.endpoints && typeof peer.endpoints === "object" ? peer.endpoints : {};
+  if (String(ep.publicWsUrl || "").trim()) return true;
+  if (String(ep.publicHttpUrl || "").trim()) return true;
+  if (Array.isArray(ep.backupHttpUrls) && ep.backupHttpUrls.some((u) => String(u || "").trim())) return true;
+  if (Array.isArray(ep.backupWsUrls) && ep.backupWsUrls.some((u) => String(u || "").trim())) return true;
+  if (String(peer.publicUrl || "").trim()) return true;
+  if (String(peer.tunnelUrl || "").trim()) return true;
+  return false;
+}
+
+export function hasPeerLanEndpoint(peer) {
+  if (!peer || typeof peer !== "object") return false;
+  if (Boolean(peer.directLan)) return true;
+  const ep = peer.endpoints && typeof peer.endpoints === "object" ? peer.endpoints : {};
+  for (const key of ["lanAddresses", "directLanAddresses", "ipv6Addresses", "directIpv6Addresses"]) {
+    if (Array.isArray(ep[key]) && ep[key].some((u) => String(u || "").trim())) return true;
+  }
+  return false;
+}
+
 export function formatPeerChannel(peer, copy = {}) {
   const tier = String(peer?.tier || "").trim().toLowerCase();
+  const isOnline = Boolean(peer?.online || peer?.status === "online");
+  if (!isOnline || peer?.transportMode === "offline") {
+    if (!hasPeerPublicEndpoint(peer) && (hasPeerLanEndpoint(peer) || tier === "lan" || tier === "ipv6")) {
+      return copy.telemetryChannelLanUnreachable || "LAN Unreachable";
+    }
+    return copy.telemetryChannelOffline || "Not Connected";
+  }
   if (tier === "lan") return copy.telemetryChannelLan || "Encrypted LAN Direct";
   if (tier === "ipv6") return copy.telemetryChannelIpv6 || "Encrypted IPv6 Direct";
   if (tier === "p2p_udp") return copy.telemetryChannelP2p || "Encrypted P2P Direct";
   if (tier === "relay") return copy.telemetryChannelRelay || "Encrypted Relay";
-  const isDirect = peer?.transportMode === "direct" || (peer?.transportMode !== "relay" && Boolean(peer?.directLan));
+  const isDirect =
+    peer?.transportMode === "direct" ||
+    (peer?.transportMode !== "relay" && Boolean(peer?.directLan)) ||
+    !hasPeerPublicEndpoint(peer);
   return isDirect ? copy.telemetryChannelLan || "Encrypted LAN Direct" : copy.telemetryChannelRelay || "Encrypted Relay";
 }
 

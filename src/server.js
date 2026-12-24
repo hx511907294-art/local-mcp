@@ -336,6 +336,7 @@ async function ensureUiRouter() {
               if (st?.connected) {
                 map.set(id, {
                   online: true,
+                  status: st.status || "online",
                   directLan: st.tier === "lan" || st.routeMode === "direct",
                   transportMode: st.routeMode || (st.tier === "relay" ? "relay" : "direct"),
                   tier: st.tier || "",
@@ -350,6 +351,17 @@ async function ensureUiRouter() {
                   version: st.version || "",
                   arch: st.arch || "",
                   osLabel: st.osLabel || "",
+                });
+              } else {
+                map.set(id, {
+                  online: false,
+                  status: st?.status || "offline",
+                  directLan: false,
+                  transportMode: st?.routeMode || "offline",
+                  tier: st?.tier || "",
+                  ...(st?.version ? { version: st.version } : {}),
+                  ...(st?.arch ? { arch: st.arch } : {}),
+                  ...(st?.osLabel ? { osLabel: st.osLabel } : {}),
                 });
               }
             }

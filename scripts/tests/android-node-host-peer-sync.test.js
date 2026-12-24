@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import { registerHooks } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { createAuditLogger } from "../../src/core/audit.js";
 import { createAuthService } from "../../src/core/auth.js";
 import { createRuntimeConfig } from "../../src/core/config.js";
@@ -34,6 +35,7 @@ registerHooks({
 
 const {
   renderMobileConnectTabMarkup,
+  renderPairedDevicesSectionMarkup,
   resolveEffectiveDeviceLatency: resolveTabsLatency,
 } = await import("../../src/ui/public/mobile-tabs-module.js");
 
@@ -729,4 +731,356 @@ test("resolveEffectiveDeviceLatency and connect-device-list never show Via host 
     assert.equal(offListMatch[1].includes("经主控"), false, `${locale} offline unmerged list must not contain 经主控`);
     assert.equal(offListMatch[1].includes(copy.contactsOfflineTag), true, `${locale} offline unmerged list should show offline label`);
   }
+});
+
+test("Issue #115: offline LAN-only mobile-node never reports relay across transport, router/store, gateway, and UI helpers", async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "localmcp-issue-115-"));
+  const transport = new PeerTransportManager({
+    localDeviceId: "hub_desktop_01",
+    enableDirectListener: false,
+    enableLanDiscovery: false,
+    enableIpv6: false,
+    enableUdpPunch: false,
+  });
+
+  try {
+    // Unknown peer returns offline routeMode and empty tier
+    const unknownState = transport.getPeerLinkState("does_not_exist");
+    assert.equal(unknownState.connected, false);
+    assert.equal(unknownState.routeMode, "offline");
+    assert.equal(unknownState.tier, "");
+
+    // Offline LAN-only mobile-node
+    transport.upsertPeer(
+      {
+        deviceId: "and_lan_only01",
+        role: "mobile-node",
+        outboundToken: "tok_test_115",
+        publicUrl: "",
+        relayUrl: "",
+        lanCandidates: ["10.0.0.2:8790"],
+      },
+      { autoConnect: false }
+    );
+    const lanOnlyState = transport.getPeerLinkState("and_lan_only01");
+    assert.equal(lanOnlyState.connected, false);
+    assert.equal(lanOnlyState.status, "offline");
+    assert.equal(lanOnlyState.routeMode, "offline");
+    assert.equal(lanOnlyState.tier, "lan");
+
+    // Offline IPv6-only mobile-node
+    transport.upsertPeer(
+      {
+        deviceId: "and_v6_only01",
+        role: "mobile-node",
+        outboundToken: "tok_test_115",
+        publicUrl: "",
+        relayUrl: "",
+        lanCandidates: [],
+        ipv6Candidates: ["[fd00::2]:8790"],
+      },
+      { autoConnect: false }
+    );
+    const v6OnlyState = transport.getPeerLinkState("and_v6_only01");
+    assert.equal(v6OnlyState.connected, false);
+    assert.equal(v6OnlyState.status, "offline");
+    assert.equal(v6OnlyState.routeMode, "offline");
+    assert.equal(v6OnlyState.tier, "ipv6");
+
+    // Offline mobile-node WITH publicUrl gets tier "relay" while routeMode stays "offline"
+    transport.upsertPeer(
+      {
+        deviceId: "and_public01",
+        role: "mobile-node",
+        outboundToken: "tok_test_115",
+        publicUrl: "https://phone.example.com",
+        lanCandidates: ["10.0.0.3:8790"],
+      },
+      { autoConnect: false }
+    );
+    const pubState = transport.getPeerLinkState("and_public01");
+    assert.equal(pubState.connected, false);
+    assert.equal(pubState.status, "offline");
+    assert.equal(pubState.routeMode, "offline");
+    assert.equal(pubState.tier, "relay");
+
+    // Clearing publicUrl on mobile-node must not stay stuck at tier "relay"
+    transport.peers.get("and_public01").lastTier = "relay";
+    transport.upsertPeer(
+      {
+        deviceId: "and_public01",
+        role: "mobile-node",
+        outboundToken: "tok_test_115",
+        publicUrl: "",
+        relayUrl: "",
+        lanCandidates: ["10.0.0.3:8790"],
+      },
+      { autoConnect: false }
+    );
+    const clearedState = transport.getPeerLinkState("and_public01");
+    assert.equal(clearedState.connected, false);
+    assert.equal(clearedState.status, "offline");
+    assert.equal(clearedState.routeMode, "offline");
+    assert.equal(clearedState.tier, "lan");
+
+    // Offline normal peer with LAN-only candidates never defaults to relay
+    transport.upsertPeer(
+      {
+        deviceId: "win_lan_only01",
+        peerToken: "tok_test_115",
+        publicUrl: "",
+        relayUrl: "",
+        lanCandidates: ["10.0.0.4:8790"],
+      },
+      { autoConnect: false }
+    );
+    const winOfflineState = transport.getPeerLinkState("win_lan_only01");
+    assert.equal(winOfflineState.connected, false);
+    assert.equal(winOfflineState.routeMode, "offline");
+    assert.equal(winOfflineState.tier, "lan");
+
+    // router.js + store.js preserve offline metadata AND do not clobber mDNS online: true
+    const config = createRuntimeConfig({
+      cwd: tmpDir,
+      env: {
+        SECRET_KEY: "gw_owner_secret_115",
+        CONNECTION_MODE: "tunnel",
+        LOCAL_CONTROL_ROOTS: tmpDir,
+      },
+    });
+    const peerStore = createPeerStore({
+      config,
+      artifactDir: config.state.artifactDir,
+      allowMemoryFallback: true,
+    });
+    peerStore.upsertPeer({
+      deviceId: "and_lan_only01",
+      alias: "LAN Phone",
+      platform: "android",
+      role: "mobile-node",
+      permission: "full",
+      endpoints: { publicWsUrl: "", lanAddresses: ["10.0.0.2:8790"] },
+    });
+    peerStore.upsertPeer({
+      deviceId: "and_mdns_live01",
+      alias: "mDNS Phone",
+      platform: "android",
+      role: "mobile-node",
+      permission: "full",
+      endpoints: { publicWsUrl: "", lanAddresses: ["10.0.0.5:8790"] },
+    });
+
+    const auth = createAuthService({ config, peerStore });
+    const audit = createAuditLogger({ auditDir: config.state.auditDir });
+    const fakeLanDiscovery = {
+      getNearbyPeers: () => [{ deviceId: "and_mdns_live01", online: true, directLan: true }],
+      getPendingRequests: () => [],
+      getStatus: () => ({ active: false }),
+      setOnChange: () => {},
+    };
+    const router = createPeersRouter({
+      config,
+      auth,
+      audit,
+      peerStore,
+      lanDiscovery: fakeLanDiscovery,
+      getPeerPresence: () =>
+        new Map([
+          [
+            "and_lan_only01",
+            { online: false, status: "offline", directLan: false, transportMode: "offline", tier: "lan" },
+          ],
+          [
+            "and_mdns_live01",
+            { online: false, status: "offline", directLan: false, transportMode: "offline", tier: "relay" },
+          ],
+        ]),
+    });
+
+    let statusCode = 0;
+    let bodyText = "";
+    const mockReq = {
+      method: "GET",
+      headers: { host: "127.0.0.1:8790", "x-secret-key": "gw_owner_secret_115" },
+      socket: { remoteAddress: "127.0.0.1" },
+    };
+    const mockRes = {
+      writeHead(code) {
+        statusCode = code;
+      },
+      end(chunk) {
+        bodyText = String(chunk || "");
+      },
+    };
+    const handled = await router.handle(mockReq, mockRes, new URL("http://127.0.0.1:8790/api/peers"));
+    assert.equal(handled, true);
+    assert.equal(statusCode, 200);
+    const payload = JSON.parse(bodyText);
+    const lanPeer = payload.peers.find((p) => p.deviceId === "and_lan_only01");
+    assert.equal(lanPeer.online, false);
+    assert.equal(lanPeer.status, "offline");
+    assert.equal(lanPeer.transportMode, "offline");
+    assert.equal(lanPeer.tier, "lan");
+    const mdnsPeer = payload.peers.find((p) => p.deviceId === "and_mdns_live01");
+    assert.equal(mdnsPeer.online, true);
+    assert.equal(mdnsPeer.status, "online");
+    assert.equal(mdnsPeer.directLan, true);
+    assert.notEqual(mdnsPeer.transportMode, "offline");
+    assert.notEqual(mdnsPeer.tier, "relay");
+
+    // mcp-gateway.normalizePeerRecord preserves offline + tier and never coerces to relay
+    const gw = createPeerMcpGateway({
+      config,
+      auth,
+      audit,
+      peerStore,
+      transportAdapter: transport,
+      getPeerPresence: () =>
+        new Map([
+          [
+            "and_lan_only01",
+            { online: false, status: "offline", directLan: false, transportMode: "offline", tier: "lan" },
+          ],
+        ]),
+    });
+    const gwPeer = gw.listPeers().find((p) => p.deviceId === "and_lan_only01");
+    assert.equal(gwPeer.online, false);
+    assert.equal(gwPeer.status, "offline");
+    assert.equal(gwPeer.transportMode, "offline");
+    assert.equal(gwPeer.tier, "lan");
+    assert.notEqual(gwPeer.transportMode, "relay");
+  } finally {
+    await transport.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Issue #115: PeerTelemetryPopover, web app.js, mobile-tabs, and 9-locale copy handle offline LAN-only peers", () => {
+  // All 9 locales have the new offline telemetry channel keys
+  for (const locale of ["zh", "zh-TW", "en", "ja", "es", "ko", "fr", "de", "pt"]) {
+    const pCopy = getUiCopy(locale).desktop.peers;
+    assert.ok(String(pCopy.telemetryChannelOffline || "").trim(), `${locale} missing telemetryChannelOffline`);
+    assert.ok(String(pCopy.telemetryChannelLanUnreachable || "").trim(), `${locale} missing telemetryChannelLanUnreachable`);
+  }
+
+  // Test real exported helper functions from PeerTelemetryPopover.jsx
+  const popoverSrc = readFileSync(path.resolve("desktop/renderer-src/PeerTelemetryPopover.jsx"), "utf8");
+  const startIdx = popoverSrc.indexOf("export function hasPeerPublicEndpoint(");
+  const endIdx = popoverSrc.indexOf("export function formatPeerBandwidth(");
+  assert.ok(startIdx >= 0 && endIdx > startIdx, "Missing channel helpers in PeerTelemetryPopover.jsx");
+  const helperCode = popoverSrc.slice(startIdx, endIdx).replaceAll("export function ", "function ");
+  const popoverBox = {};
+  runInNewContext(`${helperCode}\nthis.formatPeerChannel = formatPeerChannel;\nthis.hasPeerPublicEndpoint = hasPeerPublicEndpoint;\nthis.hasPeerLanEndpoint = hasPeerLanEndpoint;`, popoverBox);
+
+  const zhCopy = getUiCopy("zh").desktop.peers;
+  const enCopy = getUiCopy("en").desktop.peers;
+
+  const offlineLanMobile = {
+    deviceId: "and_lan_only01",
+    role: "mobile-node",
+    online: false,
+    status: "offline",
+    transportMode: "offline",
+    tier: "lan",
+    endpoints: { publicWsUrl: "", lanAddresses: ["10.0.0.2:8790"] },
+  };
+  assert.equal(popoverBox.hasPeerPublicEndpoint(offlineLanMobile), false);
+  assert.equal(popoverBox.hasPeerLanEndpoint(offlineLanMobile), true);
+  assert.equal(popoverBox.formatPeerChannel(offlineLanMobile, zhCopy), zhCopy.telemetryChannelLanUnreachable);
+  assert.equal(popoverBox.formatPeerChannel(offlineLanMobile, enCopy), enCopy.telemetryChannelLanUnreachable);
+  assert.notEqual(popoverBox.formatPeerChannel(offlineLanMobile, zhCopy), zhCopy.telemetryChannelRelay);
+
+  const offlineWithPublic = {
+    deviceId: "win_pub01",
+    online: false,
+    status: "offline",
+    transportMode: "offline",
+    tier: "relay",
+    endpoints: { publicWsUrl: "wss://hub.example.com/ws", lanAddresses: ["10.0.0.4:8790"] },
+  };
+  assert.equal(popoverBox.hasPeerPublicEndpoint(offlineWithPublic), true);
+  assert.equal(popoverBox.formatPeerChannel(offlineWithPublic, zhCopy), zhCopy.telemetryChannelOffline);
+  assert.equal(popoverBox.formatPeerChannel(offlineWithPublic, enCopy), enCopy.telemetryChannelOffline);
+  assert.notEqual(popoverBox.formatPeerChannel(offlineWithPublic, zhCopy), zhCopy.telemetryChannelRelay);
+
+  // Online channels remain unchanged
+  assert.equal(popoverBox.formatPeerChannel({ online: true, tier: "lan" }, zhCopy), zhCopy.telemetryChannelLan);
+  assert.equal(popoverBox.formatPeerChannel({ online: true, tier: "ipv6" }, zhCopy), zhCopy.telemetryChannelIpv6);
+  assert.equal(popoverBox.formatPeerChannel({ online: true, tier: "p2p_udp" }, zhCopy), zhCopy.telemetryChannelP2p);
+  assert.equal(popoverBox.formatPeerChannel({ online: true, tier: "relay" }, zhCopy), zhCopy.telemetryChannelRelay);
+  assert.equal(
+    popoverBox.formatPeerChannel({ online: true, endpoints: { publicWsUrl: "", lanAddresses: ["10.0.0.2:8790"] } }, zhCopy),
+    zhCopy.telemetryChannelLan
+  );
+  assert.equal(
+    popoverBox.formatPeerChannel({ online: true, endpoints: { publicWsUrl: "wss://hub.example.com/ws" } }, zhCopy),
+    zhCopy.telemetryChannelRelay
+  );
+
+  // Test real normalizePeerDevicesPayload and getPeerLinkLabel from src/ui/public/app.js
+  const appSrc = readFileSync(path.resolve("src/ui/public/app.js"), "utf8");
+  const normStart = appSrc.indexOf("function normalizePeerDevicesPayload(data) {");
+  const normEnd = appSrc.indexOf("async function refreshWebPeers(", normStart);
+  const lblStart = appSrc.indexOf("function getPeerLinkLabel(dev, pCopy) {");
+  const lblEnd = appSrc.indexOf("function renderFilterDevicesSectionMarkup()", lblStart);
+  assert.ok(normStart >= 0 && normEnd > normStart && lblStart >= 0 && lblEnd > lblStart);
+  const webBox = {
+    state: { hostDeviceId: "host_01", deviceId: "host_01", serverName: "Host" },
+    isEmbeddedAndroidShell: () => false,
+  };
+  runInNewContext(
+    `${appSrc.slice(normStart, normEnd)}\n${appSrc.slice(lblStart, lblEnd)}\nthis.normalize = normalizePeerDevicesPayload;\nthis.linkLabel = getPeerLinkLabel;`,
+    webBox
+  );
+
+  const normalized = webBox.normalize({
+    ok: true,
+    self: { deviceId: "host_01", name: "Host" },
+    devices: [
+      {
+        deviceId: "and_lan_only01",
+        alias: "LAN Phone",
+        online: false,
+        status: "offline",
+        transportMode: "relay",
+        tier: "lan",
+        endpoints: { publicWsUrl: "", lanAddresses: ["10.0.0.2:8790"] },
+      },
+      {
+        deviceId: "mac_direct01",
+        alias: "Mac Direct",
+        online: true,
+        status: "online",
+        directLan: true,
+        transportMode: "direct",
+        tier: "lan",
+      },
+      {
+        deviceId: "lnx_relay01",
+        alias: "Linux Relay",
+        online: true,
+        status: "online",
+        transportMode: "relay",
+        tier: "relay",
+      },
+    ],
+  });
+  const normOffline = normalized.devices.find((d) => d.deviceId === "and_lan_only01");
+  assert.equal(normOffline.online, false);
+  assert.equal(normOffline.transportMode, "offline");
+  assert.equal(normOffline.tier, "lan");
+  assert.equal(webBox.linkLabel(normOffline, zhCopy), "");
+  assert.equal(webBox.linkLabel(normalized.devices.find((d) => d.deviceId === "mac_direct01"), zhCopy), zhCopy.linkDirect);
+  assert.equal(webBox.linkLabel(normalized.devices.find((d) => d.deviceId === "lnx_relay01"), zhCopy), zhCopy.linkRelay);
+
+  // Mobile paired devices section hides Relay and empty device-link-tag when offline
+  const pairedHtml = renderPairedDevicesSectionMarkup({
+    isAndroid: true,
+    activeDeviceId: "host_01",
+    devices: [normOffline],
+    peersCopy: zhCopy,
+  });
+  assert.equal(pairedHtml.includes(zhCopy.linkRelay), false);
+  assert.equal(pairedHtml.includes('<span class="device-link-tag"></span>'), false);
+  assert.equal(pairedHtml.includes(zhCopy.statusReconnecting), true);
 });

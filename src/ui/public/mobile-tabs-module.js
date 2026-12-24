@@ -2270,6 +2270,8 @@ export function renderPairedDevicesSectionMarkup({
       if (isAndroid) return pCopy.currentDeviceTag || "Active";
       return pCopy.linkLocal || "Local";
     }
+    const isOnline = Boolean(dev.online || dev.status === "online");
+    if (!isOnline || dev.transportMode === "offline") return "";
     if (dev.transportMode === "direct" || dev.directLan) return pCopy.linkDirect || "Direct";
     return pCopy.linkRelay || "Relay";
   };
@@ -2337,7 +2339,7 @@ export function renderPairedDevicesSectionMarkup({
                       <span class="me-paired-device-meta">
                         ${typeText ? `<span class="me-paired-device-status">${esc(typeText)}</span>` : ""}
                         ${statusText ? `<span class="me-paired-device-status">${esc(statusText)}</span>` : ""}
-                        <span class="device-link-tag">${esc(linkLbl)}</span>
+                        ${linkLbl ? `<span class="device-link-tag">${esc(linkLbl)}</span>` : ""}
                         ${!dev.isSelf && dev.permission === "readonly" ? `<span class="device-link-tag">${esc(pCopy.readonlyTag || "Read-only")}</span>` : ""}
                       </span>
                     </span>

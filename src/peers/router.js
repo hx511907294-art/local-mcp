@@ -402,11 +402,14 @@ export function createPeersRouter({
         if (extra && typeof extra.entries === "function") {
           for (const [deviceId, info] of extra.entries()) {
             const prev = map.get(deviceId) || { online: false, directLan: false };
+            const online = Boolean(prev.online || info?.online);
+            const preservePrevOnlineMode = Boolean(prev.online && info?.transportMode === "offline");
             map.set(deviceId, {
-              online: Boolean(prev.online || info?.online),
+              online,
+              status: online ? "online" : (info?.status || "offline"),
               directLan: Boolean(prev.directLan || info?.directLan),
-              ...(info?.transportMode ? { transportMode: info.transportMode } : {}),
-              ...(info?.tier ? { tier: info.tier } : {}),
+              ...(!preservePrevOnlineMode && info?.transportMode ? { transportMode: info.transportMode } : {}),
+              ...(!preservePrevOnlineMode && info?.tier ? { tier: info.tier } : {}),
               ...(typeof info?.rttMs === "number" ? { rttMs: info.rttMs } : {}),
               ...(typeof info?.jitterMs === "number" ? { jitterMs: info.jitterMs } : {}),
               ...(typeof info?.bandwidthBps === "number" ? { bandwidthBps: info.bandwidthBps } : {}),

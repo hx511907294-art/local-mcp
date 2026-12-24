@@ -982,6 +982,35 @@ export class PeerTransportManager extends EventEmitter {
     return String(peer?.config?.role || peer?.role || "").trim().toLowerCase() === "mobile-node";
   }
 
+  _hasPeerPublicEndpoint(peer) {
+    return Boolean(
+      String(peer?.config?.publicUrl || "").trim() ||
+        String(peer?.config?.relayUrl || "").trim() ||
+        (Array.isArray(peer?.config?.backupRelayUrls) &&
+          peer.config.backupRelayUrls.some((u) => String(u || "").trim()))
+    );
+  }
+
+  _inferOfflinePeerTier(peer) {
+    if (this._hasPeerPublicEndpoint(peer)) return "relay";
+    const hasLan =
+      (Array.isArray(peer?.remoteLanCandidates) && peer.remoteLanCandidates.length > 0) ||
+      (Array.isArray(peer?.config?.lanCandidates) && peer.config.lanCandidates.length > 0);
+    const hasIpv6 =
+      (Array.isArray(peer?.remoteIpv6Candidates) && peer.remoteIpv6Candidates.length > 0) ||
+      (Array.isArray(peer?.config?.ipv6Candidates) && peer.config.ipv6Candidates.length > 0);
+    if (!hasLan && hasIpv6) return "ipv6";
+    return "lan";
+  }
+
+  _resolveOfflinePeerTier(peer) {
+    const hasPublic = this._hasPeerPublicEndpoint(peer);
+    if (peer?.lastTier && (peer.lastTier !== "relay" || hasPublic)) {
+      return peer.lastTier;
+    }
+    return this._inferOfflinePeerTier(peer);
+  }
+
   _listMobileNodeProbeTargets(peer) {
     const targets = [];
     const seen = new Set();
@@ -1020,7 +1049,7 @@ export class PeerTransportManager extends EventEmitter {
       peer.mobileHealth = {
         online: false,
         rttMs: null,
-        tier: peer.lastTier || "lan",
+        tier: this._resolveOfflinePeerTier(peer),
         routeMode: "offline",
         remoteAddress: "",
         checkedAt: Date.now(),
@@ -1095,7 +1124,7 @@ export class PeerTransportManager extends EventEmitter {
     peer.mobileHealth = {
       online: false,
       rttMs: null,
-      tier: peer.lastTier || "lan",
+      tier: this._resolveOfflinePeerTier(peer),
       routeMode: "offline",
       remoteAddress: "",
       checkedAt: Date.now(),
@@ -1133,7 +1162,7 @@ export class PeerTransportManager extends EventEmitter {
         rpcCount: 0,
         links: new Map(),
         activeLink: null,
-        lastTier: cfg.relayUrl ? "relay" : "lan",
+        lastTier: "",
         lastConnectedAt: null,
         lastError: null,
         reconnectAttempt: 0,
@@ -1330,8 +1359,8 @@ export class PeerTransportManager extends EventEmitter {
       return {
         connected: false,
         status: "reconnecting",
-        routeMode: "relay",
-        tier: "relay",
+        routeMode: "offline",
+        tier: "",
         rttMs: null,
         remoteAddress: "",
         lastConnectedAt: null,
@@ -1343,7 +1372,7 @@ export class PeerTransportManager extends EventEmitter {
     if (this._isMobileNodePeer(peer)) {
       const mh = peer.mobileHealth || null;
       const online = Boolean(mh?.online);
-      const tier = online ? mh.tier || "lan" : peer.lastTier || "lan";
+      const tier = online ? mh.tier || "lan" : this._resolveOfflinePeerTier(peer);
       const routeMode = online ? (mh.routeMode || (tier === "relay" ? "relay" : "direct")) : "offline";
       return {
         connected: online,
@@ -1374,8 +1403,8 @@ export class PeerTransportManager extends EventEmitter {
       };
     }
     const active = peer.activeLink && !peer.activeLink.closed ? peer.activeLink : null;
-    const tier = active ? active.tier : peer.lastTier || "relay";
-    const routeMode = tier === "relay" ? "relay" : "direct";
+    const tier = active ? active.tier : this._resolveOfflinePeerTier(peer);
+    const routeMode = active ? (tier === "relay" ? "relay" : "direct") : "offline";
     const now = Date.now();
     let packetLossPct = null;
     const hbWindow = Array.isArray(peer.hbWindow) ? peer.hbWindow : [];

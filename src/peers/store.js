@@ -1005,6 +1005,7 @@ export function createPeerStore({
       pairedAt: peer.pairedAt,
       lastSeenAt: peer.lastSeenAt,
       online: Boolean(presence?.online),
+      ...(presence?.status ? { status: String(presence.status) } : {}),
       directLan: Boolean(presence?.directLan),
       ...(presence?.transportMode ? { transportMode: String(presence.transportMode) } : {}),
       ...(presence?.tier ? { tier: String(presence.tier) } : {}),

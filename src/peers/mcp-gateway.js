@@ -1351,7 +1351,9 @@ export function createPeerMcpGateway({
         online: Boolean(st.connected),
         connected: Boolean(st.connected),
         status: st.connected ? "online" : st.status || "reconnecting",
-        transportMode: st.routeMode || (st.tier === "relay" ? "relay" : st.tier ? "direct" : "offline"),
+        transportMode: st.connected
+          ? st.routeMode || (st.tier === "relay" ? "relay" : st.tier ? "direct" : "offline")
+          : st.routeMode || "offline",
         tier: st.tier || "",
         rttMs: st.rttMs ?? null,
         lastOnlineAt: st.lastConnectedAt || null,
@@ -1460,8 +1462,6 @@ export function createPeerMcpGateway({
       } else {
         transportMode = "relay";
       }
-    } else if (rawMode === "direct" || rawMode === "relay") {
-      transportMode = rawMode;
     }
 
     const alias = String(raw.alias || raw.deviceName || raw.name || "").trim();
@@ -1483,7 +1483,9 @@ export function createPeerMcpGateway({
       online,
       status,
       transportMode,
-      ...(live?.tier ? { tier: live.tier } : {}),
+      ...(String(live?.tier || presence?.tier || raw.tier || "").trim()
+        ? { tier: String(live?.tier || presence?.tier || raw.tier || "").trim() }
+        : {}),
       ...(typeof live?.rttMs === "number" ? { rttMs: live.rttMs } : {}),
       permission: normalizePeerPermission(raw),
       contactType: raw.contactType === "contact" ? "contact" : "device",

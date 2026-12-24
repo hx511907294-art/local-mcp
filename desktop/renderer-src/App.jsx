@@ -6951,7 +6951,9 @@ export default function App() {
                                           : peerCopy.statusOnline || "Online"
                                         : peerCopy.statusReconnecting || "Waiting"
                                     );
-                                    subParts.push(linkTag);
+                                    if (isOnline) {
+                                      subParts.push(linkTag);
+                                    }
                                     if (dev.permission === "readonly") {
                                       subParts.push(peerCopy.permReadonly || "Read-only");
                                     }
