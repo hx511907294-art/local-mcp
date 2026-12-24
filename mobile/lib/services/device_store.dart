@@ -1,23 +1,32 @@
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/device_profile.dart';
 
-/// Persists device connections & UI preferences.
-/// Milestone 2 will back sensitive tokens with native SecureDeviceStore via MethodChannel
-/// while preserving seamless migration from existing Android installs.
+/// Persists device connections, UI preferences, and instant-boot disk snapshots
+/// (bootstrap list + top 5 session details) for zero-blank-frame cold starts.
 class DeviceStore {
   static const String _kDevices = 'lmcp_flutter_devices_v1';
   static const String _kActiveId = 'lmcp_flutter_active_device_v1';
   static const String _kTheme = 'lmcp_flutter_theme_v1';
   static const String _kLocale = 'lmcp_flutter_locale_v1';
   static const String _kSessionView = 'lmcp_flutter_session_view_v1';
+  static const int _maxDiskDetails = 5;
 
   SharedPreferences? _prefs;
+  Directory? _cacheDir;
 
   Future<void> init() async {
     _prefs ??= await SharedPreferences.getInstance();
+    try {
+      final support = await getApplicationSupportDirectory();
+      final dir = Directory('${support.path}/lmcp_cache');
+      if (!await dir.exists()) await dir.create(recursive: true);
+      _cacheDir = dir;
+    } catch (_) {}
   }
 
   List<DeviceProfile> listDevices() {
@@ -81,6 +90,63 @@ class DeviceStore {
     if (activeDeviceId == id) {
       await _prefs?.setString(_kActiveId, list.isNotEmpty ? list.first.id : '');
     }
+  }
+
+  String _safeKey(String raw) => raw.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+
+  Future<void> saveBootstrapSnapshot(String deviceId, String rawJson) async {
+    final dir = _cacheDir;
+    if (dir == null || rawJson.isEmpty) return;
+    try {
+      final f = File('${dir.path}/boot_${_safeKey(deviceId)}.json');
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString(rawJson, flush: true);
+      await tmp.rename(f.path);
+    } catch (_) {}
+  }
+
+  Future<String?> loadBootstrapSnapshot(String deviceId) async {
+    final dir = _cacheDir;
+    if (dir == null) return null;
+    try {
+      final f = File('${dir.path}/boot_${_safeKey(deviceId)}.json');
+      if (await f.exists()) return await f.readAsString();
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> saveDetailSnapshot(String deviceId, String sessionId, String rawJson) async {
+    final dir = _cacheDir;
+    if (dir == null || rawJson.isEmpty) return;
+    try {
+      final f = File('${dir.path}/det_${_safeKey(deviceId)}_${_safeKey(sessionId)}.json');
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString(rawJson, flush: true);
+      await tmp.rename(f.path);
+      // Evict oldest details beyond cap
+      final prefix = 'det_${_safeKey(deviceId)}_';
+      final files = await dir
+          .list()
+          .where((e) => e is File && e.path.split(Platform.pathSeparator).last.startsWith(prefix))
+          .cast<File>()
+          .toList();
+      if (files.length > _maxDiskDetails) {
+        files.sort((a, b) => a.lastModifiedSync().compareTo(b.lastModifiedSync()));
+        for (var i = 0; i < files.length - _maxDiskDetails; i++) {
+          await files[i].delete();
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<String?> loadDetailSnapshot(String deviceId, String sessionId) async {
+    final dir = _cacheDir;
+    if (dir == null) return null;
+    try {
+      final f = File('${dir.path}/det_${_safeKey(deviceId)}_${_safeKey(sessionId)}.json');
+      if (await f.exists()) return await f.readAsString();
+    } catch (_) {}
+    return null;
   }
 
   String get themeModePref => _prefs?.getString(_kTheme) ?? 'auto';

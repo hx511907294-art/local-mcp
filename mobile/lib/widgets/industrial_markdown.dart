@@ -40,6 +40,21 @@ class IndustrialMarkdownView extends StatelessWidget {
     return nodes;
   }
 
+  /// Incrementally pre-parses prefetched assistant Markdown strings across microtasks
+  /// so opening a heavy conversation never parses AST on the tap frame.
+  static void prewarmBatch(List<String> texts) {
+    var i = 0;
+    void step() {
+      if (i >= texts.length) return;
+      final t = texts[i++];
+      if (t.trim().isNotEmpty) {
+        _parseCached(t);
+      }
+      Future<void>.delayed(Duration.zero, step);
+    }
+    Future<void>.delayed(Duration.zero, step);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (data.trim().isEmpty) return const SizedBox.shrink();
@@ -53,12 +68,11 @@ class IndustrialMarkdownView extends StatelessWidget {
         blocks.add(w);
       }
     }
-    return SelectionArea(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: blocks,
-      ),
+    // Note: SelectionArea is mounted ONCE around the outer CustomScrollView in SessionDetailScreen.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: blocks,
     );
   }
 

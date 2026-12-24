@@ -29,6 +29,35 @@ class HomeShellScreen extends StatefulWidget {
 }
 
 class _HomeShellScreenState extends State<HomeShellScreen> {
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.pendingNavigationSession.addListener(_consumePendingNavigation);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _consumePendingNavigation());
+  }
+
+  @override
+  void dispose() {
+    widget.controller.pendingNavigationSession.removeListener(_consumePendingNavigation);
+    super.dispose();
+  }
+
+  void _consumePendingNavigation() {
+    final summary = widget.controller.pendingNavigationSession.value;
+    if (summary == null || !mounted) return;
+    widget.controller.pendingNavigationSession.value = null;
+    final nav = Navigator.of(context);
+    nav.popUntil((r) => r.isFirst);
+    nav.push(
+      CupertinoPageRoute<void>(
+        builder: (_) => SessionDetailScreen(
+          controller: widget.controller,
+          initialSummary: summary,
+        ),
+      ),
+    );
+  }
+
   void _showDeviceSwitcher() {
     final p = context.lmcp;
     showModalBottomSheet<void>(
@@ -40,56 +69,93 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
       builder: (ctx) {
         final saved = widget.controller.savedDevices.value;
         final activeId = widget.controller.activeDevice.value?.id ?? '';
+        final activePeerId = widget.controller.activeRemotePeerId.value;
+        final ownPeers = widget.controller.contactsState.value.peers
+            .where((d) => d.contactType != 'contact')
+            .toList(growable: false);
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-                  child: Row(
-                    children: [
-                      Text(
-                        'DEVICES',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontFamily: 'monospace',
-                          fontWeight: FontWeight.w600,
-                          color: p.muted,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+                    child: Row(
+                      children: [
+                        Text(
+                          'DEVICES',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontFamily: 'monospace',
+                            fontWeight: FontWeight.w600,
+                            color: p.muted,
+                          ),
                         ),
-                      ),
-                      const Spacer(),
-                      TextButton.icon(
-                        onPressed: () {
-                          Navigator.of(ctx).pop();
-                          _showAddComputerDialog();
-                        },
-                        icon: Icon(LucideIcons.plus, size: 15, color: p.gold),
-                        label: Text(
-                          widget.controller.copy.value.connectAddComputer,
-                          style: TextStyle(color: p.gold),
+                        const Spacer(),
+                        TextButton.icon(
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            _showAddComputerDialog();
+                          },
+                          icon: Icon(LucideIcons.plus, size: 15, color: p.gold),
+                          label: Text(
+                            widget.controller.copy.value.connectAddComputer,
+                            style: TextStyle(color: p.gold),
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                ),
-                Divider(color: p.border, height: 1),
-                for (final d in saved)
-                  ListTile(
-                    leading: StatusDot(status: d.id == activeId ? 'ok' : 'muted', size: 8),
-                    title: Text(d.alias, style: TextStyle(fontSize: 14.5, color: p.fg)),
-                    subtitle: Text(
-                      d.origin.replaceFirst(RegExp(r'^https?://'), ''),
-                      style: TextStyle(fontSize: 13, fontFamily: 'monospace', color: p.muted),
+                      ],
                     ),
-                    trailing: d.id == activeId ? Icon(LucideIcons.check, size: 16, color: p.gold) : null,
-                    onTap: () {
-                      Navigator.of(ctx).pop();
-                      widget.controller.activateDevice(d);
-                    },
                   ),
-              ],
+                  Divider(color: p.border, height: 1),
+                  for (final d in saved)
+                    ListTile(
+                      leading: StatusDot(status: d.id == activeId && activePeerId.isEmpty ? 'ok' : 'muted', size: 8),
+                      title: Text(d.alias, style: TextStyle(fontSize: 14.5, color: p.fg)),
+                      subtitle: Text(
+                        d.origin.replaceFirst(RegExp(r'^https?://'), ''),
+                        style: TextStyle(fontSize: 13, fontFamily: 'monospace', color: p.muted),
+                      ),
+                      trailing: (d.id == activeId && activePeerId.isEmpty)
+                          ? Icon(LucideIcons.check, size: 16, color: p.gold)
+                          : null,
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        widget.controller.activateDevice(d);
+                      },
+                    ),
+                  if (ownPeers.length > 1) ...[
+                    Divider(color: p.border, height: 1),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'PAIRED REMOTE PEERS',
+                          style: TextStyle(fontSize: 13, fontFamily: 'monospace', color: p.muted),
+                        ),
+                      ),
+                    ),
+                    for (final peer in ownPeers.where((p) => !p.isSelf))
+                      ListTile(
+                        leading: StatusDot(status: peer.online ? 'ok' : 'muted', size: 8),
+                        title: Text(peer.alias, style: TextStyle(fontSize: 14.5, color: p.fg)),
+                        subtitle: Text(
+                          peer.deviceId,
+                          style: TextStyle(fontSize: 13, fontFamily: 'monospace', color: p.muted),
+                        ),
+                        trailing: activePeerId == peer.deviceId
+                            ? Icon(LucideIcons.check, size: 16, color: p.gold)
+                            : null,
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          widget.controller.selectPeerDevice(peer);
+                        },
+                      ),
+                  ],
+                ],
+              ),
             ),
           ),
         );

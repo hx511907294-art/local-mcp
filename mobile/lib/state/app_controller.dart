@@ -1,7 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_copy.dart';
 import '../models/device_profile.dart';
@@ -9,6 +10,8 @@ import '../models/session_models.dart';
 import '../services/api_client.dart';
 import '../services/device_store.dart';
 import '../services/live_transport.dart';
+import '../services/media_pipeline.dart';
+import '../widgets/industrial_markdown.dart';
 
 class SessionsViewState {
   const SessionsViewState({
@@ -26,6 +29,7 @@ class SessionsViewState {
     this.sessionView = 'recent',
     this.searchQuery = '',
     this.error = '',
+    this.totalMatching = 0,
   });
 
   final bool loading;
@@ -42,6 +46,7 @@ class SessionsViewState {
   final String sessionView; // recent | projects
   final String searchQuery;
   final String error;
+  final int totalMatching;
 
   SessionsViewState copyWith({
     bool? loading,
@@ -58,6 +63,7 @@ class SessionsViewState {
     String? sessionView,
     String? searchQuery,
     String? error,
+    int? totalMatching,
   }) {
     return SessionsViewState(
       loading: loading ?? this.loading,
@@ -74,6 +80,7 @@ class SessionsViewState {
       sessionView: sessionView ?? this.sessionView,
       searchQuery: searchQuery ?? this.searchQuery,
       error: error ?? this.error,
+      totalMatching: totalMatching ?? this.totalMatching,
     );
   }
 }
@@ -117,7 +124,7 @@ class LinkStatusSnapshot {
 }
 
 /// Central controller using isolated ValueNotifiers per UI slice so updates in
-/// a chat timeline NEVER trigger rebuilds of the session list or bottom navigation bar.
+/// a chat timeline or media pipeline NEVER rebuild the session list or bottom bar.
 class AppController {
   AppController({
     DeviceStore? store,
@@ -140,6 +147,9 @@ class AppController {
   }
 
   static const MethodChannel _hostChannel = MethodChannel('net.localmcp.mobile/host');
+  static const bool perfLogEnabled =
+      String.fromEnvironment('LMCP_PERF_LOG', defaultValue: '') == 'true' ||
+          String.fromEnvironment('LMCP_PERF_LOG', defaultValue: '') == '1';
 
   final DeviceStore store;
   late final LocalMcpApiClient api;
@@ -154,6 +164,7 @@ class AppController {
   final ValueNotifier<AppCopy> copy = ValueNotifier<AppCopy>(AppCopy.empty());
   final ValueNotifier<int> activeTabIndex = ValueNotifier<int>(0);
   final ValueNotifier<DeviceProfile?> activeDevice = ValueNotifier<DeviceProfile?>(null);
+  final ValueNotifier<String> activeRemotePeerId = ValueNotifier<String>('');
   final ValueNotifier<List<DeviceProfile>> savedDevices = ValueNotifier<List<DeviceProfile>>(const []);
   final ValueNotifier<LinkStatusSnapshot> linkStatus =
       ValueNotifier<LinkStatusSnapshot>(const LinkStatusSnapshot());
@@ -164,14 +175,33 @@ class AppController {
   final ValueNotifier<SessionDetail?> activeDetail = ValueNotifier<SessionDetail?>(null);
   final ValueNotifier<bool> detailLoading = ValueNotifier<bool>(false);
   final ValueNotifier<bool> sending = ValueNotifier<bool>(false);
+  final ValueNotifier<SessionSummary?> pendingNavigationSession =
+      ValueNotifier<SessionSummary?>(null);
+  final ValueNotifier<List<PendingAttachment>> composerAttachments =
+      ValueNotifier<List<PendingAttachment>>(const <PendingAttachment>[]);
+  final ValueNotifier<String> runningSendMode = ValueNotifier<String>('steer'); // steer | queue
 
   // Bounded LRU in-memory detail cache for instant 1-frame cached session open.
   final Map<String, SessionDetail> _detailCache = <String, SessionDetail>{};
+  final Map<String, UploadCancelToken> _uploadTokens = <String, UploadCancelToken>{};
   static const int _maxDetailCacheEntries = 24;
   String _subscribedSessionId = '';
   int _detailRequestSeq = 0;
+  int _prefetchEpoch = 0;
+  int _appStartMs = 0;
+
+  bool get isWeakNetwork =>
+      linkStatus.value.rttMs >= 280 || linkStatus.value.state == LiveLinkState.reconnecting;
+
+  void _logPerf(String msg) {
+    if (perfLogEnabled) {
+      // ignore: avoid_print
+      print(msg);
+    }
+  }
 
   Future<void> init() async {
+    _appStartMs = DateTime.now().millisecondsSinceEpoch;
     await store.init();
     themePref.value = store.themeModePref;
     themeMode.value = _parseThemeMode(store.themeModePref);
@@ -182,7 +212,16 @@ class AppController {
 
     _bindHostChannel();
 
-    // Support --dart-define=LMCP_BENCH_URL=... or initial deep link for zero-friction emulator verification.
+    try {
+      final disp = await _hostChannel.invokeMapMethod<String, dynamic>('getDisplayInfo');
+      if (disp != null) {
+        _logPerf(
+          'LMCP_DISPLAY activeHz=${disp['activeRefreshRate']} maxHz=${disp['maxRefreshRate']} '
+          'size=${disp['width']}x${disp['height']}',
+        );
+      }
+    } catch (_) {}
+
     const benchUrl = String.fromEnvironment('LMCP_BENCH_URL', defaultValue: '');
     String initialLink = '';
     try {
@@ -211,12 +250,66 @@ class AppController {
   }
 
   Future<void> handleDeepLink(String rawUri) async {
+    final uri = Uri.tryParse(rawUri.trim());
+    if (uri != null &&
+        perfLogEnabled &&
+        uri.scheme.toLowerCase() == 'localmcp' &&
+        uri.host.toLowerCase() == 'bench-media') {
+      final rawOrigin = uri.queryParameters['origin'] ?? '';
+      final norm = EndpointPolicy.normalizeOrigin(rawOrigin);
+      if (norm != null && EndpointPolicy.isLoopbackHost(Uri.parse(norm).host)) {
+        await connectToServer(rawInput: norm);
+        final weak = uri.queryParameters['weakNet'] == '1';
+        unawaited(runAutomatedMediaBench(weakNet: weak));
+        return;
+      }
+    }
     final parsed = EndpointPolicy.parsePairInput(rawUri);
     if (parsed.origin != null && parsed.origin!.isNotEmpty) {
-      await connectToServer(
-        rawInput: parsed.origin!,
-        manualKey: parsed.secretOrToken,
-      );
+      final alreadySameOrigin = authenticated.value &&
+          activeDevice.value?.origin == parsed.origin &&
+          activeRemotePeerId.value.isEmpty &&
+          (parsed.secretOrToken.isEmpty || parsed.secretOrToken == activeDevice.value?.token);
+      if (!alreadySameOrigin) {
+        await connectToServer(
+          rawInput: parsed.origin!,
+          manualKey: parsed.secretOrToken,
+        );
+      }
+      final targetSid = parsed.sessionId.trim();
+      if (targetSid.isNotEmpty) {
+        final targetId = targetSid.contains(':')
+            ? targetSid
+            : (parsed.engine.isNotEmpty ? '${parsed.engine}:$targetSid' : targetSid);
+        final matched = sessionsState.value.sessions.where((s) => s.id == targetId).firstOrNull;
+        final eng = parsed.engine.isNotEmpty
+            ? parsed.engine
+            : (targetId.contains(':') ? targetId.split(':').first : 'antigravity');
+        final rawId = targetId.contains(':')
+            ? targetId.substring(targetId.indexOf(':') + 1)
+            : targetId;
+        final summary = matched ??
+            SessionSummary(
+              id: targetId,
+              engine: eng,
+              sessionId: rawId,
+              title: '',
+              status: 'idle',
+              preview: '',
+              cwd: '',
+              projectKey: '__ungrouped__',
+              projectName: '',
+              updatedAt: '',
+              canReply: true,
+              canStop: false,
+              queuedCount: 0,
+              pinned: false,
+              archived: false,
+              runningSubagentCount: 0,
+            );
+        unawaited(openSession(summary));
+        pendingNavigationSession.value = summary;
+      }
     }
   }
 
@@ -230,7 +323,6 @@ class AppController {
       return 'Invalid URL (public hosts require HTTPS; LAN/localhost allows HTTP)';
     }
 
-    // 1. Fast session check (loopback local mode or already-valid bearer token)
     final check = await api.sessionCheck(origin, token: parsed.secretOrToken);
     if (check.ok && check.data?['authenticated'] == true) {
       final tok = (check.data?['token'] ?? parsed.secretOrToken).toString();
@@ -253,7 +345,6 @@ class AppController {
       return null;
     }
 
-    // 2. Explicit login with secret key
     final loginRes = await api.login(origin: origin, key: parsed.secretOrToken);
     if (!loginRes.ok || loginRes.data == null) {
       return loginRes.error.isNotEmpty ? loginRes.error : 'Connection failed';
@@ -277,9 +368,11 @@ class AppController {
 
   Future<void> activateDevice(DeviceProfile device, {String remotePeerDeviceId = ''}) async {
     live.stop();
+    _prefetchEpoch += 1;
     _detailCache.clear();
     activeDetail.value = null;
     _subscribedSessionId = '';
+    activeRemotePeerId.value = remotePeerDeviceId.trim();
 
     await store.selectDevice(device.id);
     activeDevice.value = device;
@@ -290,14 +383,51 @@ class AppController {
     );
     authenticated.value = true;
 
-    sessionsState.value = sessionsState.value.copyWith(
-      loading: true,
-      serverName: device.alias,
-      deviceId: device.deviceId,
-      error: '',
-    );
+    // 1. Instant Cold Paint from disk snapshot BEFORE network round-trip
+    final snapKey = remotePeerDeviceId.isEmpty ? device.id : '${device.id}__$remotePeerDeviceId';
+    final cachedBootRaw = await store.loadBootstrapSnapshot(snapKey);
+    if (cachedBootRaw != null && cachedBootRaw.isNotEmpty) {
+      try {
+        final cached = await LocalMcpApiClient.decodeBootstrapOffThread(cachedBootRaw);
+        sessionsState.value = sessionsState.value.copyWith(
+          loading: false,
+          serverName: cached.serverName,
+          deviceId: cached.deviceId,
+          serverVersion: cached.version,
+          connectionMode: cached.connectionMode,
+          sessions: cached.sessions,
+          projectGroups: cached.projectGroups,
+          rooms: cached.rooms,
+          pendingQuestions: cached.pendingQuestions,
+          pendingQuestionCount: cached.pendingQuestionCount,
+          canDispatchAgents: cached.canDispatchAgents,
+          totalMatching: cached.totalMatching,
+          error: '',
+        );
+        contactsState.value = contactsState.value.copyWith(engines: cached.engines);
+        _logPerf(
+          'LMCP_LATENCY event=bootstrap_first_paint source=cache '
+          'ms=${DateTime.now().millisecondsSinceEpoch - _appStartMs} '
+          'sessions=${cached.sessions.length} totalMatching=${cached.totalMatching}',
+        );
+      } catch (_) {}
+    } else {
+      sessionsState.value = sessionsState.value.copyWith(
+        loading: true,
+        serverName: device.alias,
+        deviceId: device.deviceId,
+        error: '',
+      );
+    }
 
-    await refreshBootstrap(force: true);
+    // 2. SWR live refresh in background if cached, awaited if cold
+    final refreshFuture = refreshBootstrap(force: true, snapshotKey: snapKey);
+    if (cachedBootRaw == null) {
+      await refreshFuture;
+    } else {
+      unawaited(refreshFuture);
+    }
+
     live.start(
       baseUrl: device.origin,
       token: api.token,
@@ -305,6 +435,13 @@ class AppController {
       sessionId: _subscribedSessionId,
     );
     unawaited(refreshContacts());
+  }
+
+  Future<void> selectPeerDevice(PeerDeviceInfo peer) async {
+    final cur = activeDevice.value;
+    if (cur == null) return;
+    final target = peer.isSelf ? '' : peer.deviceId;
+    await activateDevice(cur, remotePeerDeviceId: target);
   }
 
   Future<void> disconnectCurrent() async {
@@ -319,15 +456,16 @@ class AppController {
       await activateDevice(next);
     } else {
       activeDevice.value = null;
+      activeRemotePeerId.value = '';
       authenticated.value = false;
       activeDetail.value = null;
       sessionsState.value = const SessionsViewState();
     }
   }
 
-  Future<void> refreshBootstrap({bool force = false}) async {
+  Future<void> refreshBootstrap({bool force = false, String snapshotKey = ''}) async {
     final view = sessionsState.value.sessionView;
-    final res = await api.bootstrap(view: view, limit: 80, force: force);
+    final res = await api.bootstrap(view: view, limit: 60, force: force);
     if (res.statusCode == 401) {
       authenticated.value = false;
       live.stop();
@@ -353,15 +491,63 @@ class AppController {
         pendingQuestions: b.pendingQuestions,
         pendingQuestionCount: b.pendingQuestionCount,
         canDispatchAgents: b.canDispatchAgents,
+        totalMatching: b.totalMatching,
         error: '',
       );
       contactsState.value = contactsState.value.copyWith(engines: b.engines);
+      _logPerf(
+        'LMCP_LATENCY event=bootstrap_first_paint source=network '
+        'ms=${DateTime.now().millisecondsSinceEpoch - _appStartMs} '
+        'netMs=${res.networkMs} decodeMs=${res.decodeMs} '
+        'kb=${(res.bytes / 1024).toStringAsFixed(1)} '
+        'sessions=${b.sessions.length} totalMatching=${b.totalMatching}',
+      );
+      final curDev = activeDevice.value;
+      if (curDev != null && res.rawJson.isNotEmpty) {
+        final key = snapshotKey.isNotEmpty
+            ? snapshotKey
+            : (activeRemotePeerId.value.isEmpty ? curDev.id : '${curDev.id}__${activeRemotePeerId.value}');
+        unawaited(store.saveBootstrapSnapshot(key, res.rawJson));
+      }
+      _scheduleTopSessionPrefetch(b.sessions);
     } else {
       sessionsState.value = sessionsState.value.copyWith(
         loading: false,
         error: res.error,
       );
     }
+  }
+
+  /// Silently prefetches the newest 4 sessions (`limit=15&prefetch=1`) after bootstrap
+  /// and pre-warms their Markdown ASTs so tapping them paints on Frame 1 (< 16ms).
+  void _scheduleTopSessionPrefetch(List<SessionSummary> sessions) {
+    final epoch = ++_prefetchEpoch;
+    final candidates = sessions.where((s) => !s.archived).take(4).toList(growable: false);
+    if (candidates.isEmpty) return;
+    unawaited(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+      for (final s in candidates) {
+        if (epoch != _prefetchEpoch || !authenticated.value) return;
+        if (_detailCache.containsKey(s.id)) continue;
+        final res = await api.fetchSessionDetail(s.id, limit: 15, prefetch: true);
+        if (epoch != _prefetchEpoch) return;
+        if (res.ok && res.data != null) {
+          _putDetailCache(res.data!);
+          IndustrialMarkdownView.prewarmBatch(
+            res.data!.timeline.where((t) => t.kind == 'assistant').map((t) => t.text).toList(growable: false),
+          );
+          final dev = activeDevice.value;
+          if (dev != null && res.rawJson.isNotEmpty) {
+            unawaited(store.saveDetailSnapshot(dev.id, s.id, res.rawJson));
+          }
+          _logPerf(
+            'LMCP_LATENCY event=prefetch_ready sid=${s.id} '
+            'netMs=${res.networkMs} decodeMs=${res.decodeMs} '
+            'kb=${(res.bytes / 1024).toStringAsFixed(1)} items=${res.data!.timeline.length}',
+          );
+        }
+      }
+    }());
   }
 
   Future<void> refreshContacts() async {
@@ -392,30 +578,62 @@ class AppController {
     await refreshBootstrap(force: true);
   }
 
-  /// Opens a session with instant Frame-1 cached display + background SWR refresh.
+  /// Opens a session with instant Frame-1 cached display + two-stage `limit=15` fetch.
   Future<void> openSession(SessionSummary summary) async {
+    final t0 = DateTime.now().millisecondsSinceEpoch;
     final reqSeq = ++_detailRequestSeq;
     _subscribedSessionId = summary.id;
     live.updateSubscription(sessionId: summary.id);
 
     final cached = _detailCache[summary.id];
     if (cached != null) {
-      // LRU touch
       _detailCache.remove(summary.id);
       _detailCache[summary.id] = cached;
       activeDetail.value = cached;
       detailLoading.value = false;
+      _logPerf(
+        'LMCP_LATENCY event=session_open sid=${summary.id} cacheHit=true '
+        'totalMs=${DateTime.now().millisecondsSinceEpoch - t0} items=${cached.timeline.length}',
+      );
     } else {
       activeDetail.value = SessionDetail.fromSummary(summary);
       detailLoading.value = true;
+      // Check disk snapshot for instant fallback before network finishes
+      final dev = activeDevice.value;
+      if (dev != null) {
+        final rawSnap = await store.loadDetailSnapshot(dev.id, summary.id);
+        if (rawSnap != null && reqSeq == _detailRequestSeq && activeDetail.value?.timeline.isEmpty == true) {
+          try {
+            final snapDetail = await LocalMcpApiClient.decodeSessionDetailOffThread(rawSnap);
+            _putDetailCache(snapDetail);
+            activeDetail.value = snapDetail;
+            detailLoading.value = false;
+            _logPerf(
+              'LMCP_LATENCY event=session_open sid=${summary.id} cacheHit=disk '
+              'totalMs=${DateTime.now().millisecondsSinceEpoch - t0} items=${snapDetail.timeline.length}',
+            );
+          } catch (_) {}
+        }
+      }
     }
 
-    final res = await api.fetchSessionDetail(summary.id, limit: 60);
+    final res = await api.fetchSessionDetail(summary.id, limit: 15);
     if (reqSeq != _detailRequestSeq) return;
     detailLoading.value = false;
     if (res.ok && res.data != null) {
       _putDetailCache(res.data!);
       activeDetail.value = res.data!;
+      final dev = activeDevice.value;
+      if (dev != null && res.rawJson.isNotEmpty) {
+        unawaited(store.saveDetailSnapshot(dev.id, summary.id, res.rawJson));
+      }
+      final stepCount = res.data!.timeline.fold<int>(0, (s, it) => s + it.steps.length);
+      _logPerf(
+        'LMCP_LATENCY event=session_open sid=${summary.id} cacheHit=${cached != null ? "swr" : "false"} '
+        'netMs=${res.networkMs} decodeMs=${res.decodeMs} '
+        'totalMs=${DateTime.now().millisecondsSinceEpoch - t0} '
+        'kb=${(res.bytes / 1024).toStringAsFixed(1)} items=${res.data!.timeline.length} steps=$stepCount',
+      );
     }
   }
 
@@ -427,7 +645,8 @@ class AppController {
   Future<void> loadOlderMessages() async {
     final cur = activeDetail.value;
     if (cur == null || !cur.hasOlder || cur.oldestSeq <= 1) return;
-    final res = await api.fetchSessionDetail(cur.id, limit: 40, before: cur.oldestSeq, force: true);
+    final t0 = DateTime.now().millisecondsSinceEpoch;
+    final res = await api.fetchSessionDetail(cur.id, limit: 25, before: cur.oldestSeq, force: true);
     if (!res.ok || res.data == null) return;
     final currentNow = activeDetail.value;
     if (currentNow == null || currentNow.id != cur.id) return;
@@ -451,12 +670,300 @@ class AppController {
     );
     _putDetailCache(updated);
     activeDetail.value = updated;
+    _logPerf(
+      'LMCP_LATENCY event=load_older sid=${cur.id} netMs=${res.networkMs} '
+      'decodeMs=${res.decodeMs} totalMs=${DateTime.now().millisecondsSinceEpoch - t0} '
+      'added=${older.length} totalItems=${merged.length}',
+    );
+  }
+
+  // ---- Media Compression & Streaming Chunked Upload Queue ----
+
+  Future<void> enqueueFilesForUpload(List<String> paths, {bool forcePdfCompress = false}) async {
+    final curDetail = activeDetail.value;
+    final sid = curDetail?.id ?? '';
+    final cwd = curDetail?.cwd ?? '';
+    final newItems = <PendingAttachment>[];
+    for (final rawPath in paths) {
+      final f = File(rawPath);
+      if (!await f.exists()) continue;
+      final size = await f.length();
+      final name = rawPath.split(RegExp(r'[/\\]')).last;
+      final id = 'att_${DateTime.now().microsecondsSinceEpoch}_${newItems.length}';
+      newItems.add(
+        PendingAttachment(
+          id: id,
+          name: name,
+          kind: MediaPipeline.classifyPath(rawPath),
+          localPath: rawPath,
+          originalBytes: size,
+          finalBytes: size,
+          stage: AttachmentStage.queued,
+        ),
+      );
+    }
+    if (newItems.isEmpty) return;
+    composerAttachments.value = <PendingAttachment>[...composerAttachments.value, ...newItems];
+
+    // Images compress concurrently (max 3 workers); video & PDF run sequentially to keep memory tight.
+    final images = newItems.where((e) => e.kind == AttachmentKind.image).toList(growable: false);
+    final others = newItems.where((e) => e.kind != AttachmentKind.image).toList(growable: false);
+
+    if (images.isNotEmpty) {
+      await MediaPipeline.runWithConcurrency<PendingAttachment, void>(images, 3, (item, _) async {
+        await _processAndUploadSingleAttachment(item, sid: sid, cwd: cwd, forcePdf: false);
+      });
+    }
+    for (final item in others) {
+      await _processAndUploadSingleAttachment(item, sid: sid, cwd: cwd, forcePdf: forcePdfCompress);
+    }
+  }
+
+  Future<void> _processAndUploadSingleAttachment(
+    PendingAttachment item, {
+    required String sid,
+    required String cwd,
+    required bool forcePdf,
+  }) async {
+    void updateItem(PendingAttachment Function(PendingAttachment cur) fn) {
+      final list = composerAttachments.value;
+      final idx = list.indexWhere((e) => e.id == item.id);
+      if (idx < 0) return;
+      final next = List<PendingAttachment>.from(list);
+      next[idx] = fn(list[idx]);
+      composerAttachments.value = next;
+    }
+
+    final token = UploadCancelToken();
+    _uploadTokens[item.id] = token;
+
+    try {
+      String uploadPath = item.localPath;
+      String mime = 'application/octet-stream';
+      int finalBytes = item.originalBytes;
+      bool compressed = false;
+      int compressMs = 0;
+
+      if (item.kind == AttachmentKind.image ||
+          item.kind == AttachmentKind.video ||
+          item.kind == AttachmentKind.pdf) {
+        updateItem((c) => c.copyWith(stage: AttachmentStage.compressing, progress: 0.0));
+        final MediaCompressResult cRes;
+        if (item.kind == AttachmentKind.image) {
+          cRes = await MediaPipeline.compressImage(item.localPath);
+        } else if (item.kind == AttachmentKind.video) {
+          cRes = await MediaPipeline.compressVideo(item.localPath, maxHeight: 720);
+        } else {
+          cRes = await MediaPipeline.compressPdf(item.localPath, force: forcePdf);
+        }
+        uploadPath = cRes.outputPath;
+        mime = cRes.mimeType;
+        finalBytes = cRes.finalBytes;
+        compressed = cRes.compressed;
+        compressMs = cRes.durationMs;
+      }
+
+      if (token.cancelled) return;
+      updateItem(
+        (c) => c.copyWith(
+          localPath: uploadPath,
+          finalBytes: finalBytes,
+          compressed: compressed,
+          durationMs: compressMs,
+          stage: AttachmentStage.uploading,
+          progress: 0.0,
+        ),
+      );
+
+      final swUp = Stopwatch()..start();
+      final upRes = await api.uploadAttachmentChunked(
+        file: File(uploadPath),
+        fileName: item.name,
+        mimeType: mime,
+        sessionId: sid,
+        cwd: cwd,
+        weakNet: isWeakNetwork,
+        cancelToken: token,
+        onProgress: (p, _, _) {
+          updateItem((c) => c.copyWith(progress: p));
+        },
+      );
+      swUp.stop();
+      if (upRes.ok && upRes.data != null) {
+        updateItem(
+          (c) => c.copyWith(
+            stage: AttachmentStage.ready,
+            progress: 1.0,
+            serverAttachment: upRes.data,
+          ),
+        );
+        _logPerf(
+          'LMCP_MEDIA kind=${item.kind.name} name=${item.name} '
+          'origBytes=${item.originalBytes} finalBytes=$finalBytes '
+          'compressed=$compressed compressMs=$compressMs uploadMs=${swUp.elapsedMilliseconds}',
+        );
+      } else {
+        updateItem(
+          (c) => c.copyWith(
+            stage: AttachmentStage.error,
+            error: upRes.error.isNotEmpty ? upRes.error : 'Upload failed',
+          ),
+        );
+      }
+    } catch (e) {
+      updateItem((c) => c.copyWith(stage: AttachmentStage.error, error: e.toString()));
+    } finally {
+      _uploadTokens.remove(item.id);
+    }
+  }
+
+  void removeAttachment(String id) {
+    final tok = _uploadTokens.remove(id);
+    tok?.cancel();
+    composerAttachments.value = composerAttachments.value.where((e) => e.id != id).toList(growable: false);
+  }
+
+  /// Loopback-only automated benchmark runner invoked via `localmcp://bench-media`
+  /// when built with `LMCP_PERF_LOG=true`. Runs real NativeMediaCompressor + real
+  /// chunked uploads directly from the app's external cache directory.
+  Future<void> runAutomatedMediaBench({bool weakNet = false}) async {
+    if (!perfLogEnabled) return;
+    final extDir = await MediaPipeline.getWorkTempDir();
+    final benchRoot = Directory('${Directory(extDir).parent.path}/lmcp_bench');
+    if (!await benchRoot.exists()) {
+      _logPerf('LMCP_BENCH_RESULT ok=false error=missing_bench_dir path=${benchRoot.path}');
+      return;
+    }
+
+    final report = <String, dynamic>{'weakNet': weakNet};
+
+    // 1. Multi-Image batch compression (all *.png/*.jpg in bench/images)
+    final imgDir = Directory('${benchRoot.path}/images');
+    if (await imgDir.exists()) {
+      final imgFiles = await imgDir
+          .list()
+          .where((e) => e is File && MediaPipeline.classifyPath(e.path) == AttachmentKind.image)
+          .cast<File>()
+          .toList();
+      imgFiles.sort((a, b) => a.path.compareTo(b.path));
+      final sw = Stopwatch()..start();
+      var origTotal = 0;
+      var finalTotal = 0;
+      var compressedCount = 0;
+      final outPaths = <String>[];
+      await MediaPipeline.runWithConcurrency<File, void>(imgFiles, 3, (f, _) async {
+        final r = await MediaPipeline.compressImage(f.path);
+        origTotal += r.originalBytes;
+        finalTotal += r.finalBytes;
+        if (r.compressed) compressedCount += 1;
+        outPaths.add(r.outputPath);
+      });
+      sw.stop();
+      final swUp = Stopwatch()..start();
+      var uploadOkCount = 0;
+      var imageUploadErr = '';
+      for (final p in outPaths.take(4)) {
+        final upRes = await api.uploadAttachmentChunked(
+          file: File(p),
+          fileName: p.split(Platform.pathSeparator).last,
+          mimeType: 'image/webp',
+          weakNet: weakNet,
+        );
+        if (upRes.ok) {
+          uploadOkCount += 1;
+        } else if (imageUploadErr.isEmpty) {
+          imageUploadErr = upRes.error;
+        }
+      }
+      swUp.stop();
+      report['images'] = <String, dynamic>{
+        'count': imgFiles.length,
+        'compressedCount': compressedCount,
+        'origMb': (origTotal / 1048576).toStringAsFixed(2),
+        'finalMb': (finalTotal / 1048576).toStringAsFixed(2),
+        'savedPct': origTotal > 0 ? (((origTotal - finalTotal) / origTotal) * 100).round() : 0,
+        'compressTotalMs': sw.elapsedMilliseconds,
+        'sampleUpload4Ms': swUp.elapsedMilliseconds,
+        'uploadOkCount': uploadOkCount,
+        'uploadErr': imageUploadErr,
+        'chunkSizeKb': MediaPipeline.pickChunkSize(weakNet: weakNet) ~/ 1024,
+        'chunkConcurrency': MediaPipeline.pickChunkConcurrency(weakNet: weakNet),
+      };
+      _logPerf('LMCP_BENCH_PART part=images data=${report['images']}');
+    }
+
+    // 2. Real 1080p MP4 hardware video compression + chunked upload
+    final vidFile = File('${benchRoot.path}/test_1080p.mp4');
+    if (await vidFile.exists()) {
+      final vRes = await MediaPipeline.compressVideo(vidFile.path, maxHeight: 720);
+      final swUp = Stopwatch()..start();
+      final upRes = await api.uploadAttachmentChunked(
+        file: File(vRes.outputPath),
+        fileName: 'bench_720p.mp4',
+        mimeType: 'video/mp4',
+        weakNet: weakNet,
+      );
+      swUp.stop();
+      report['video'] = <String, dynamic>{
+        'compressed': vRes.compressed,
+        'origMb': (vRes.originalBytes / 1048576).toStringAsFixed(2),
+        'finalMb': (vRes.finalBytes / 1048576).toStringAsFixed(2),
+        'savedPct': vRes.originalBytes > 0
+            ? (((vRes.originalBytes - vRes.finalBytes) / vRes.originalBytes) * 100).round()
+            : 0,
+        'compressMs': vRes.durationMs,
+        'uploadOk': upRes.ok,
+        'uploadMs': swUp.elapsedMilliseconds,
+        'uploadErr': upRes.error,
+        'compressErr': vRes.error,
+        'chunkSizeKb': MediaPipeline.pickChunkSize(weakNet: weakNet) ~/ 1024,
+        'chunkConcurrency': MediaPipeline.pickChunkConcurrency(weakNet: weakNet),
+      };
+      _logPerf('LMCP_BENCH_PART part=video data=${report['video']}');
+    }
+
+    // 3. Large scanned PDF streaming compression + chunked upload
+    final pdfFile = File('${benchRoot.path}/test_large.pdf');
+    if (await pdfFile.exists()) {
+      final pRes = await MediaPipeline.compressPdf(pdfFile.path, force: true);
+      final swUp = Stopwatch()..start();
+      final upRes = await api.uploadAttachmentChunked(
+        file: File(pRes.outputPath),
+        fileName: 'bench_compressed.pdf',
+        mimeType: 'application/pdf',
+        weakNet: weakNet,
+      );
+      swUp.stop();
+      report['pdf'] = <String, dynamic>{
+        'compressed': pRes.compressed,
+        'pageCount': pRes.pageCount,
+        'origMb': (pRes.originalBytes / 1048576).toStringAsFixed(2),
+        'finalMb': (pRes.finalBytes / 1048576).toStringAsFixed(2),
+        'savedPct': pRes.originalBytes > 0
+            ? (((pRes.originalBytes - pRes.finalBytes) / pRes.originalBytes) * 100).round()
+            : 0,
+        'compressMs': pRes.durationMs,
+        'uploadOk': upRes.ok,
+        'uploadMs': swUp.elapsedMilliseconds,
+        'uploadErr': upRes.error,
+        'skippedReason': pRes.skippedReason,
+        'chunkSizeKb': MediaPipeline.pickChunkSize(weakNet: weakNet) ~/ 1024,
+        'chunkConcurrency': MediaPipeline.pickChunkConcurrency(weakNet: weakNet),
+      };
+      _logPerf('LMCP_BENCH_PART part=pdf data=${report['pdf']}');
+    }
+
+    _logPerf('LMCP_BENCH_DONE ok=true');
   }
 
   Future<String?> sendPrompt(String rawPrompt) async {
     final cur = activeDetail.value;
     final text = rawPrompt.trim();
-    if (cur == null || text.isEmpty) return null;
+    final readyAtts = composerAttachments.value
+        .where((a) => a.stage == AttachmentStage.ready && a.serverAttachment != null)
+        .map((a) => a.serverAttachment!)
+        .toList(growable: false);
+    if (cur == null || (text.isEmpty && readyAtts.isEmpty)) return null;
 
     final clientMsgId = 'fl_${DateTime.now().millisecondsSinceEpoch}';
     final optimistic = TimelineItem(
@@ -482,11 +989,20 @@ class AppController {
       timeline: <TimelineItem>[...cur.timeline, optimistic],
     );
     sending.value = true;
+    composerAttachments.value = composerAttachments.value
+        .where((a) => a.stage != AttachmentStage.ready)
+        .toList(growable: false);
+
+    final isSteer = cur.status == 'running' && runningSendMode.value == 'steer';
+    final isQueue = cur.status == 'running' && runningSendMode.value == 'queue';
 
     final res = await api.sendToSession(
       id: cur.id,
       prompt: text,
       clientMsgId: clientMsgId,
+      steer: isSteer,
+      forceQueue: isQueue,
+      attachments: readyAtts,
     );
     sending.value = false;
     if (!res.ok) {
@@ -520,7 +1036,7 @@ class AppController {
       return res.error.isNotEmpty ? res.error : 'Send failed';
     }
     unawaited(
-      api.fetchSessionDetail(cur.id, limit: 60, force: true).then((detailRes) {
+      api.fetchSessionDetail(cur.id, limit: 15, force: true).then((detailRes) {
         if (detailRes.ok && detailRes.data != null && activeDetail.value?.id == cur.id) {
           _putDetailCache(detailRes.data!);
           activeDetail.value = detailRes.data!;
@@ -589,7 +1105,6 @@ class AppController {
     final sid = (delta['sessionId'] ?? '').toString().trim();
     if (sid.isEmpty) return;
 
-    // 1. Patch matching session summary in place (without rebuilding detail if unselected)
     final st = sessionsState.value;
     final idx = st.sessions.indexWhere((s) => s.id == sid);
     if (idx >= 0) {
@@ -613,7 +1128,6 @@ class AppController {
       }
     }
 
-    // 2. Patch active detail timeline incrementally
     final cur = activeDetail.value;
     if (cur == null || cur.id != sid) return;
     final rawTail = delta['tailItems'];
@@ -629,9 +1143,8 @@ class AppController {
       final firstSeq = tail.first.seq;
       final prevLastSeq = nextTimeline.isNotEmpty ? nextTimeline.last.seq : 0;
       if (firstSeq > 0 && prevLastSeq > 0 && firstSeq > prevLastSeq + 1) {
-        // Gap detected -> silent full refresh
         unawaited(
-          api.fetchSessionDetail(sid, limit: 60, force: true).then((r) {
+          api.fetchSessionDetail(sid, limit: 15, force: true).then((r) {
             if (r.ok && r.data != null && activeDetail.value?.id == sid) {
               _putDetailCache(r.data!);
               activeDetail.value = r.data!;
@@ -686,6 +1199,10 @@ class AppController {
   }
 
   void dispose() {
+    for (final tok in _uploadTokens.values) {
+      tok.cancel();
+    }
+    _uploadTokens.clear();
     live.dispose();
     api.dispose();
     initialized.dispose();
@@ -696,6 +1213,7 @@ class AppController {
     copy.dispose();
     activeTabIndex.dispose();
     activeDevice.dispose();
+    activeRemotePeerId.dispose();
     savedDevices.dispose();
     linkStatus.dispose();
     sessionsState.dispose();
@@ -703,5 +1221,8 @@ class AppController {
     activeDetail.dispose();
     detailLoading.dispose();
     sending.dispose();
+    pendingNavigationSession.dispose();
+    composerAttachments.dispose();
+    runningSendMode.dispose();
   }
 }

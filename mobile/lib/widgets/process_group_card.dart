@@ -1,5 +1,5 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_copy.dart';
 import '../models/session_models.dart';
@@ -13,6 +13,8 @@ class ProcessGroupCard extends StatefulWidget {
     required this.copy,
   });
 
+  static const int maxInitialSteps = 20;
+
   final TimelineItem item;
   final AppCopy copy;
 
@@ -22,6 +24,7 @@ class ProcessGroupCard extends StatefulWidget {
 
 class _ProcessGroupCardState extends State<ProcessGroupCard> {
   late bool _expanded;
+  bool _showAllSteps = false;
 
   @override
   void initState() {
@@ -54,6 +57,12 @@ class _ProcessGroupCardState extends State<ProcessGroupCard> {
         : (it.unrecoveredError && !it.hasFinalOutput)
             ? widget.copy.processFailed
             : '${widget.copy.processCompleted} · ${it.count}';
+
+    final allSteps = it.steps;
+    final omittedCount = (!_showAllSteps && allSteps.length > ProcessGroupCard.maxInitialSteps)
+        ? allSteps.length - ProcessGroupCard.maxInitialSteps
+        : 0;
+    final visibleSteps = omittedCount > 0 ? allSteps.sublist(omittedCount) : allSteps;
 
     return Container(
       decoration: BoxDecoration(
@@ -112,7 +121,7 @@ class _ProcessGroupCardState extends State<ProcessGroupCard> {
               ),
             ),
           ),
-          if (_expanded && it.steps.isNotEmpty)
+          if (_expanded && allSteps.isNotEmpty)
             Container(
               decoration: BoxDecoration(
                 border: Border(top: BorderSide(color: p.border, width: 1)),
@@ -121,7 +130,22 @@ class _ProcessGroupCardState extends State<ProcessGroupCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (final step in it.steps) _ToolStepRow(step: step, copy: widget.copy),
+                  if (omittedCount > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: InkWell(
+                        onTap: () => setState(() => _showAllSteps = true),
+                        child: Text(
+                          '+$omittedCount earlier steps',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: p.gold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  for (final step in visibleSteps) _ToolStepRow(step: step, copy: widget.copy),
                 ],
               ),
             ),

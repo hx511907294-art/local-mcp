@@ -1,25 +1,36 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
 
 import 'package:http/http.dart' as http;
 
 import '../models/device_profile.dart';
 import '../models/session_models.dart';
+import 'media_pipeline.dart';
 
 class ApiResult<T> {
   const ApiResult({
     required this.ok,
     required this.statusCode,
     this.data,
+    this.rawJson = '',
     this.error = '',
     this.notModified = false,
+    this.networkMs = 0,
+    this.decodeMs = 0,
+    this.bytes = 0,
   });
 
   final bool ok;
   final int statusCode;
   final T? data;
+  final String rawJson;
   final String error;
   final bool notModified;
+  final int networkMs;
+  final int decodeMs;
+  final int bytes;
 }
 
 class LoginResponse {
@@ -36,11 +47,30 @@ class LoginResponse {
   final String deviceId;
 }
 
+BootstrapData _parseBootstrapIsolate(String raw) {
+  final map = jsonDecode(raw) as Map<String, dynamic>;
+  return BootstrapData.fromJson(map);
+}
+
+SessionDetail _parseSessionDetailIsolate(String raw) {
+  final map = jsonDecode(raw) as Map<String, dynamic>;
+  final rawSess = map['session'];
+  final target = rawSess is Map ? Map<String, dynamic>.from(rawSess) : map;
+  return SessionDetail.fromJson(target);
+}
+
+class UploadCancelToken {
+  bool cancelled = false;
+  void cancel() => cancelled = true;
+}
+
 class LocalMcpApiClient {
   LocalMcpApiClient({
     http.Client? httpClient,
     this.onTokenRenewed,
   }) : _http = httpClient ?? http.Client();
+
+  static const int isolateDecodeThresholdBytes = 16 * 1024;
 
   final http.Client _http;
   final void Function(String token, int expiresAt)? onTokenRenewed;
@@ -74,16 +104,34 @@ class LocalMcpApiClient {
     _token = token.trim();
   }
 
+  /// Exposed for unit tests to verify background Isolate decoding path.
+  static Future<SessionDetail> decodeSessionDetailOffThread(String raw) {
+    if (raw.length >= isolateDecodeThresholdBytes) {
+      return Isolate.run(() => _parseSessionDetailIsolate(raw));
+    }
+    return Future<SessionDetail>.value(_parseSessionDetailIsolate(raw));
+  }
+
+  static Future<BootstrapData> decodeBootstrapOffThread(String raw) {
+    if (raw.length >= isolateDecodeThresholdBytes) {
+      return Isolate.run(() => _parseBootstrapIsolate(raw));
+    }
+    return Future<BootstrapData>.value(_parseBootstrapIsolate(raw));
+  }
+
   Map<String, String> _headers({
     String? etag,
     bool jsonBody = false,
     String? idempotencyKey,
+    String? contentType,
   }) {
     final h = <String, String>{
       'Accept': 'application/json',
       'X-LocalMCP-Client': 'android-flutter',
     };
-    if (jsonBody) {
+    if (contentType != null && contentType.isNotEmpty) {
+      h['Content-Type'] = contentType;
+    } else if (jsonBody) {
       h['Content-Type'] = 'application/json; charset=utf-8';
     }
     if (_token.isNotEmpty) {
@@ -201,6 +249,7 @@ class LocalMcpApiClient {
     if (_baseUrl.isEmpty) {
       return const ApiResult(ok: false, statusCode: 0, error: 'Not configured');
     }
+    final swNet = Stopwatch()..start();
     try {
       final res = await _http
           .get(
@@ -210,77 +259,267 @@ class LocalMcpApiClient {
             }),
             headers: _headers(etag: force ? null : _bootstrapEtag),
           )
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 18));
+      swNet.stop();
       _captureTokenRenewal(res);
       if (res.statusCode == 304) {
-        return const ApiResult(ok: true, statusCode: 304, notModified: true);
+        return ApiResult(ok: true, statusCode: 304, notModified: true, networkMs: swNet.elapsedMilliseconds);
       }
-      final body = _decodeJsonMap(res.body);
-      if (res.statusCode == 200 && body['ok'] == true) {
+      if (res.statusCode == 200) {
+        final swDec = Stopwatch()..start();
+        final parsed = await decodeBootstrapOffThread(res.body);
+        swDec.stop();
         final nextEtag = res.headers['etag']?.trim() ?? '';
         if (nextEtag.isNotEmpty) _bootstrapEtag = nextEtag;
         return ApiResult(
           ok: true,
           statusCode: 200,
-          data: BootstrapData.fromJson(body),
+          data: parsed,
+          rawJson: res.body,
+          networkMs: swNet.elapsedMilliseconds,
+          decodeMs: swDec.elapsedMilliseconds,
+          bytes: res.bodyBytes.length,
         );
       }
+      final body = _decodeJsonMap(res.body);
       return ApiResult(
         ok: false,
         statusCode: res.statusCode,
         error: (body['error'] ?? 'HTTP ${res.statusCode}').toString(),
+        networkMs: swNet.elapsedMilliseconds,
       );
     } catch (e) {
-      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+      return ApiResult(ok: false, statusCode: 0, error: e.toString(), networkMs: swNet.elapsedMilliseconds);
     }
   }
 
   Future<ApiResult<SessionDetail>> fetchSessionDetail(
     String id, {
-    int limit = 40,
+    int limit = 15,
     int before = 0,
     bool force = false,
+    bool prefetch = false,
   }) async {
     if (_baseUrl.isEmpty || id.isEmpty) {
       return const ApiResult(ok: false, statusCode: 0, error: 'Invalid session');
     }
+    final swNet = Stopwatch()..start();
     try {
       final query = <String, String>{
         'detail': id,
         'limit': '$limit',
         if (before > 0) 'before': '$before',
+        if (prefetch) 'prefetch': '1',
       };
       final etag = (!force && before == 0) ? _detailEtags[id] : null;
       final res = await _http
           .get(_uri('/api/ui/sessions', query), headers: _headers(etag: etag))
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 15));
+      swNet.stop();
       _captureTokenRenewal(res);
       if (res.statusCode == 304) {
-        return const ApiResult(ok: true, statusCode: 304, notModified: true);
+        return ApiResult(ok: true, statusCode: 304, notModified: true, networkMs: swNet.elapsedMilliseconds);
       }
-      final body = _decodeJsonMap(res.body);
-      if (res.statusCode == 200 && body['ok'] == true) {
-        if (body['unchanged'] == true) {
-          return const ApiResult(ok: true, statusCode: 304, notModified: true);
+      if (res.statusCode == 200) {
+        if (res.body.length < 256 && res.body.contains('"unchanged":true')) {
+          return ApiResult(ok: true, statusCode: 304, notModified: true, networkMs: swNet.elapsedMilliseconds);
         }
+        final swDec = Stopwatch()..start();
+        final detail = await decodeSessionDetailOffThread(res.body);
+        swDec.stop();
         final nextEtag = res.headers['etag']?.trim() ?? '';
         if (before == 0 && nextEtag.isNotEmpty) {
           _detailEtags[id] = nextEtag;
         }
-        final rawSess = body['session'];
-        final map = rawSess is Map
-            ? Map<String, dynamic>.from(rawSess)
-            : body;
         return ApiResult(
           ok: true,
           statusCode: 200,
-          data: SessionDetail.fromJson(map),
+          data: detail,
+          rawJson: before == 0 ? res.body : '',
+          networkMs: swNet.elapsedMilliseconds,
+          decodeMs: swDec.elapsedMilliseconds,
+          bytes: res.bodyBytes.length,
         );
       }
+      final body = _decodeJsonMap(res.body);
       return ApiResult(
         ok: false,
         statusCode: res.statusCode,
         error: (body['error'] ?? 'HTTP ${res.statusCode}').toString(),
+        networkMs: swNet.elapsedMilliseconds,
+      );
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString(), networkMs: swNet.elapsedMilliseconds);
+    }
+  }
+
+  /// Streams a file from disk in fixed-size chunks to /api/ui/attachments/upload/{init,chunk,complete}
+  /// WITHOUT loading the entire file into memory. Supports resumability & weak-net throttling.
+  Future<ApiResult<Map<String, dynamic>>> uploadAttachmentChunked({
+    required File file,
+    required String fileName,
+    required String mimeType,
+    String sessionId = '',
+    String cwd = '',
+    bool weakNet = false,
+    void Function(double progress, int uploadedBytes, int totalBytes)? onProgress,
+    UploadCancelToken? cancelToken,
+  }) async {
+    if (_baseUrl.isEmpty) {
+      return const ApiResult(ok: false, statusCode: 0, error: 'Not configured');
+    }
+    final totalSize = await file.length();
+    final stat = await file.stat();
+    final chunkSize = MediaPipeline.pickChunkSize(weakNet: weakNet);
+    final concurrency = MediaPipeline.pickChunkConcurrency(weakNet: weakNet);
+    final fingerprint = '$fileName:$totalSize:${stat.modified.millisecondsSinceEpoch}:$mimeType';
+
+    try {
+      final initRes = await _http
+          .post(
+            _uri('/api/ui/attachments/upload/init'),
+            headers: _headers(jsonBody: true),
+            body: jsonEncode(<String, dynamic>{
+              'sessionId': sessionId,
+              'cwd': cwd,
+              'name': fileName,
+              'mimeType': mimeType,
+              'totalSize': totalSize,
+              'chunkSize': chunkSize,
+              'fingerprint': fingerprint,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+      _captureTokenRenewal(initRes);
+      final initBody = _decodeJsonMap(initRes.body);
+      if (initRes.statusCode != 200 || initBody['ok'] != true || (initBody['uploadId'] ?? '').toString().isEmpty) {
+        return ApiResult(
+          ok: false,
+          statusCode: initRes.statusCode,
+          error: (initBody['error'] ?? 'Chunk init failed').toString(),
+        );
+      }
+
+      final uploadId = initBody['uploadId'].toString();
+      final effectiveChunkSize = (initBody['chunkSize'] as num?)?.toInt() ?? chunkSize;
+      final totalChunks = (initBody['totalChunks'] as num?)?.toInt() ??
+          (totalSize == 0 ? 1 : (totalSize / effectiveChunkSize).ceil());
+      final received = <int>{
+        if (initBody['receivedChunks'] is List)
+          ...(initBody['receivedChunks'] as List).whereType<num>().map((e) => e.toInt()),
+      };
+
+      var uploadedBytes = 0;
+      final missing = <int>[];
+      for (var i = 0; i < totalChunks; i++) {
+        final start = i * effectiveChunkSize;
+        final len = ((start + effectiveChunkSize) > totalSize ? totalSize - start : effectiveChunkSize).clamp(0, effectiveChunkSize);
+        if (received.contains(i)) {
+          uploadedBytes += len;
+        } else {
+          missing.add(i);
+        }
+      }
+      onProgress?.call(totalSize > 0 ? (uploadedBytes / totalSize).clamp(0, 0.99) : 0, uploadedBytes, totalSize);
+
+      String? chunkErr;
+      final raf = await file.open(mode: FileMode.read);
+      var readChain = Future<void>.value();
+      Future<List<int>> readSlice(int start, int len) {
+        final c = Completer<List<int>>();
+        readChain = readChain.then((_) async {
+          try {
+            await raf.setPosition(start);
+            c.complete(await raf.read(len));
+          } catch (e, st) {
+            c.completeError(e, st);
+          }
+        });
+        return c.future;
+      }
+
+      try {
+        // Serialized async slice reads prevent concurrent setPosition/read races.
+        await MediaPipeline.runWithConcurrency<int, void>(missing, concurrency, (idx, _) async {
+          if (chunkErr != null || (cancelToken?.cancelled ?? false)) return;
+          final start = idx * effectiveChunkSize;
+          final end = (start + effectiveChunkSize) > totalSize ? totalSize : (start + effectiveChunkSize);
+          final len = end - start;
+          final bytes = await readSlice(start, len);
+
+          for (var attempt = 0; attempt < 3; attempt++) {
+            if (cancelToken?.cancelled ?? false) {
+              chunkErr = 'Upload cancelled';
+              return;
+            }
+            try {
+              final chunkRes = await _http
+                  .post(
+                    _uri('/api/ui/attachments/upload/chunk', <String, String>{
+                      'uploadId': uploadId,
+                      'chunkIndex': '$idx',
+                    }),
+                    headers: _headers(contentType: 'application/octet-stream'),
+                    body: bytes,
+                  )
+                  .timeout(const Duration(seconds: 30));
+              _captureTokenRenewal(chunkRes);
+              if (chunkRes.statusCode == 200) {
+                uploadedBytes += len;
+                onProgress?.call(
+                  totalSize > 0 ? (uploadedBytes / totalSize).clamp(0, 0.99) : 0.99,
+                  uploadedBytes,
+                  totalSize,
+                );
+                return;
+              }
+              final cb = _decodeJsonMap(chunkRes.body);
+              if (chunkRes.statusCode == 400 || chunkRes.statusCode == 401 || chunkRes.statusCode == 403 || chunkRes.statusCode == 413) {
+                chunkErr = (cb['error'] ?? 'HTTP ${chunkRes.statusCode}').toString();
+                return;
+              }
+            } catch (e) {
+              if (attempt == 2) {
+                chunkErr = e.toString();
+                return;
+              }
+            }
+            await Future<void>.delayed(Duration(milliseconds: 350 * (1 << attempt)));
+          }
+        });
+      } finally {
+        await raf.close();
+      }
+
+      if (chunkErr != null) {
+        return ApiResult(ok: false, statusCode: 0, error: chunkErr!);
+      }
+
+      final completeRes = await _http
+          .post(
+            _uri('/api/ui/attachments/upload/complete'),
+            headers: _headers(jsonBody: true),
+            body: jsonEncode(<String, dynamic>{
+              'uploadId': uploadId,
+              'sessionId': sessionId,
+              'cwd': cwd,
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
+      _captureTokenRenewal(completeRes);
+      final compBody = _decodeJsonMap(completeRes.body);
+      if (completeRes.statusCode == 200 && compBody['ok'] == true && compBody['attachment'] is Map) {
+        onProgress?.call(1.0, totalSize, totalSize);
+        return ApiResult(
+          ok: true,
+          statusCode: 200,
+          data: Map<String, dynamic>.from(compBody['attachment'] as Map),
+        );
+      }
+      return ApiResult(
+        ok: false,
+        statusCode: completeRes.statusCode,
+        error: (compBody['error'] ?? 'Chunk complete failed').toString(),
       );
     } catch (e) {
       return ApiResult(ok: false, statusCode: 0, error: e.toString());
@@ -318,6 +557,7 @@ class LocalMcpApiClient {
     bool steer = false,
     bool interrupt = false,
     bool forceQueue = false,
+    List<Map<String, dynamic>>? attachments,
   }) async {
     try {
       final res = await _http
@@ -331,6 +571,7 @@ class LocalMcpApiClient {
               if (steer) 'steer': true,
               if (interrupt) 'interrupt': true,
               if (forceQueue) 'queue': true,
+              if (attachments != null && attachments.isNotEmpty) 'attachments': attachments,
             }),
           )
           .timeout(const Duration(seconds: 20));

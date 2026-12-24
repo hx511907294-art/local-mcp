@@ -1,10 +1,12 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/app_copy.dart';
 import '../../models/session_models.dart';
+import '../../services/media_pipeline.dart';
 import '../../state/app_controller.dart';
 import '../../theme/lmcp_theme.dart';
 import '../../widgets/industrial_markdown.dart';
@@ -12,11 +14,11 @@ import '../../widgets/process_group_card.dart';
 import '../../widgets/status_dot.dart';
 import 'workspace_webview_sheet.dart';
 
-/// 120fps native chat detail screen:
-/// - Bottom-anchored `CustomScrollView(reverse: true)` so Frame 1 ONLY lays out
-///   the ~3-5 newest turns visible on screen (zero 40-turn synchronous DOM freeze!).
-/// - Each timeline turn wrapped in `RepaintBoundary` + AST-cached Markdown.
-/// - Pure GPU-composited CupertinoPageRoute slide & interactive edge swipe-back.
+/// 120Hz/144Hz native chat detail screen:
+/// - Bottom-anchored `CustomScrollView(reverse: true)` wrapped ONCE in a single `SelectionArea`.
+/// - Automatic infinite scroll-up pagination (`limit=25`) with zero jank.
+/// - Integrated native attachment compression/upload queue (multi-image WebP, Media3 720p video,
+///   streaming page-by-page PDF) and remote Steer/Queue controls.
 class SessionDetailScreen extends StatefulWidget {
   const SessionDetailScreen({
     super.key,
@@ -37,7 +39,30 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
   bool _loadingOlder = false;
 
   @override
+  void initState() {
+    super.initState();
+    _scrollCtrl.addListener(_onScroll);
+  }
+
+  void _onScroll() {
+    if (_loadingOlder || !_scrollCtrl.hasClients) return;
+    final detail = widget.controller.activeDetail.value;
+    if (detail == null || !detail.hasOlder) return;
+    if (_scrollCtrl.position.pixels >= _scrollCtrl.position.maxScrollExtent - 600) {
+      _triggerLoadOlder();
+    }
+  }
+
+  Future<void> _triggerLoadOlder() async {
+    if (_loadingOlder) return;
+    setState(() => _loadingOlder = true);
+    await widget.controller.loadOlderMessages();
+    if (mounted) setState(() => _loadingOlder = false);
+  }
+
+  @override
   void dispose() {
+    _scrollCtrl.removeListener(_onScroll);
     widget.controller.closeSessionView();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
@@ -46,7 +71,9 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
 
   Future<void> _send() async {
     final text = _inputCtrl.text.trim();
-    if (text.isEmpty) return;
+    final hasReady = widget.controller.composerAttachments.value
+        .any((a) => a.stage == AttachmentStage.ready);
+    if (text.isEmpty && !hasReady) return;
     _inputCtrl.clear();
     if (_scrollCtrl.hasClients) {
       _scrollCtrl.animateTo(
@@ -60,6 +87,69 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(err)));
+  }
+
+  Future<void> _pickAttachments(FileType type, {List<String>? allowedExtensions, bool multi = true}) async {
+    final res = await FilePicker.platform.pickFiles(
+      type: type,
+      allowedExtensions: allowedExtensions,
+      allowMultiple: multi,
+      withData: false, // Streaming from path -> never load giant video/PDF into RAM!
+    );
+    if (res == null || res.files.isEmpty) return;
+    final paths = res.files.map((f) => f.path).whereType<String>().where((p) => p.isNotEmpty).toList();
+    if (paths.isEmpty) return;
+    await widget.controller.enqueueFilesForUpload(paths);
+  }
+
+  void _showAttachmentPickerSheet() {
+    final p = context.lmcp;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(LmcpTheme.radiusMd)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: Icon(LucideIcons.images, size: 18, color: p.gold),
+                title: Text('Photos (Batch Compress)', style: TextStyle(fontSize: 14.5, color: p.fg)),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  _pickAttachments(FileType.image, multi: true);
+                },
+              ),
+              Divider(color: p.border, height: 1),
+              ListTile(
+                leading: Icon(LucideIcons.video, size: 18, color: p.gold),
+                title: Text('Video (720p Hardware Compress)', style: TextStyle(fontSize: 14.5, color: p.fg)),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  _pickAttachments(FileType.video, multi: false);
+                },
+              ),
+              Divider(color: p.border, height: 1),
+              ListTile(
+                leading: Icon(LucideIcons.fileText, size: 18, color: p.gold),
+                title: Text('PDF / Large File (Smart Compress)', style: TextStyle(fontSize: 14.5, color: p.fg)),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  _pickAttachments(
+                    FileType.custom,
+                    allowedExtensions: const <String>['pdf', 'txt', 'md', 'json', 'zip', 'csv'],
+                    multi: true,
+                  );
+                },
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   void _openWorkspaceFallback(SessionDetail detail) {
@@ -112,15 +202,21 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: p.fg),
                     ),
-                    Row(
-                      children: [
-                        StatusDot(status: detail.status, size: 7),
-                        const SizedBox(width: 6),
-                        Text(
-                          EngineBadge.displayName(detail.engine),
-                          style: TextStyle(fontSize: 13, color: p.muted),
-                        ),
-                      ],
+                    ValueListenableBuilder<LinkStatusSnapshot>(
+                      valueListenable: widget.controller.linkStatus,
+                      builder: (context, link, _) {
+                        final rttPart = link.rttMs > 0 ? ' · ${link.rttMs}ms' : '';
+                        return Row(
+                          children: [
+                            StatusDot(status: detail.status, size: 7),
+                            const SizedBox(width: 6),
+                            Text(
+                              '${EngineBadge.displayName(detail.engine)}$rttPart',
+                              style: TextStyle(fontSize: 13, color: p.muted),
+                            ),
+                          ],
+                        );
+                      },
                     ),
                   ],
                 ),
@@ -160,48 +256,43 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                           );
                         }
                         final totalCount = items.length + (detail.hasOlder ? 1 : 0);
-                        return CustomScrollView(
-                          controller: _scrollCtrl,
-                          reverse: true,
-                          scrollCacheExtent: const ScrollCacheExtent.pixels(700),
-                          physics: const BouncingScrollPhysics(
-                            parent: AlwaysScrollableScrollPhysics(),
-                          ),
-                          slivers: [
-                            SliverPadding(
-                              padding: const EdgeInsets.fromLTRB(14, 14, 14, 18),
-                              sliver: SliverList.builder(
-                                itemCount: totalCount,
-                                itemBuilder: (context, revIdx) {
-                                  if (detail.hasOlder && revIdx == totalCount - 1) {
-                                    return Center(
-                                      child: Padding(
-                                        padding: const EdgeInsets.only(bottom: 12),
-                                        child: OutlinedButton(
-                                          onPressed: _loadingOlder
-                                              ? null
-                                              : () async {
-                                                  setState(() => _loadingOlder = true);
-                                                  await widget.controller.loadOlderMessages();
-                                                  if (mounted) setState(() => _loadingOlder = false);
-                                                },
-                                          child: Text(_loadingOlder ? '...' : copy.loadOlder),
+                        return SelectionArea(
+                          child: CustomScrollView(
+                            controller: _scrollCtrl,
+                            reverse: true,
+                            scrollCacheExtent: const ScrollCacheExtent.pixels(900),
+                            physics: const BouncingScrollPhysics(
+                              parent: AlwaysScrollableScrollPhysics(),
+                            ),
+                            slivers: [
+                              SliverPadding(
+                                padding: const EdgeInsets.fromLTRB(14, 14, 14, 18),
+                                sliver: SliverList.builder(
+                                  itemCount: totalCount,
+                                  itemBuilder: (context, revIdx) {
+                                    if (detail.hasOlder && revIdx == totalCount - 1) {
+                                      return Center(
+                                        child: Padding(
+                                          padding: const EdgeInsets.only(bottom: 12),
+                                          child: OutlinedButton(
+                                            onPressed: _loadingOlder ? null : _triggerLoadOlder,
+                                            child: Text(_loadingOlder ? '...' : copy.loadOlder),
+                                          ),
                                         ),
+                                      );
+                                    }
+                                    final item = items[items.length - 1 - revIdx];
+                                    return RepaintBoundary(
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(bottom: 14),
+                                        child: _TimelineTurnTile(item: item, copy: copy),
                                       ),
                                     );
-                                  }
-                                  // Map reverse index 0 -> newest item (items.length - 1)
-                                  final item = items[items.length - 1 - revIdx];
-                                  return RepaintBoundary(
-                                    child: Padding(
-                                      padding: const EdgeInsets.only(bottom: 14),
-                                      child: _TimelineTurnTile(item: item, copy: copy),
-                                    ),
-                                  );
-                                },
+                                  },
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         );
                       },
                     ),
@@ -210,7 +301,16 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                     controller: _inputCtrl,
                     copy: copy,
                     canReply: detail.canReply,
+                    isRunning: isRunning,
+                    attachmentsNotifier: widget.controller.composerAttachments,
+                    runningModeNotifier: widget.controller.runningSendMode,
                     sendingNotifier: widget.controller.sending,
+                    onPickAttachments: _showAttachmentPickerSheet,
+                    onRemoveAttachment: widget.controller.removeAttachment,
+                    onToggleRunningMode: () {
+                      widget.controller.runningSendMode.value =
+                          widget.controller.runningSendMode.value == 'steer' ? 'queue' : 'steer';
+                    },
                     onSend: _send,
                   ),
                 ],
@@ -287,11 +387,9 @@ class _TimelineTurnTile extends StatelessWidget {
                   ),
                   borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
                 ),
-                child: SelectionArea(
-                  child: Text(
-                    item.text,
-                    style: TextStyle(fontSize: 15, height: 1.58, color: p.fg),
-                  ),
+                child: Text(
+                  item.text,
+                  style: TextStyle(fontSize: 15, height: 1.58, color: p.fg),
                 ),
               ),
               if (item.optimisticError.isNotEmpty)
@@ -308,7 +406,6 @@ class _TimelineTurnTile extends StatelessWidget {
       );
     }
 
-    // Assistant message: flat DSH editorial Markdown prose
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -349,14 +446,26 @@ class _ComposerBar extends StatelessWidget {
     required this.controller,
     required this.copy,
     required this.canReply,
+    required this.isRunning,
+    required this.attachmentsNotifier,
+    required this.runningModeNotifier,
     required this.sendingNotifier,
+    required this.onPickAttachments,
+    required this.onRemoveAttachment,
+    required this.onToggleRunningMode,
     required this.onSend,
   });
 
   final TextEditingController controller;
   final AppCopy copy;
   final bool canReply;
+  final bool isRunning;
+  final ValueNotifier<List<PendingAttachment>> attachmentsNotifier;
+  final ValueNotifier<String> runningModeNotifier;
   final ValueNotifier<bool> sendingNotifier;
+  final VoidCallback onPickAttachments;
+  final ValueChanged<String> onRemoveAttachment;
+  final VoidCallback onToggleRunningMode;
   final VoidCallback onSend;
 
   @override
@@ -369,47 +478,147 @@ class _ComposerBar extends StatelessWidget {
       ),
       child: SafeArea(
         top: false,
-        minimum: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
+        minimum: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(
-              child: TextField(
-                controller: controller,
-                enabled: canReply,
-                minLines: 1,
-                maxLines: 5,
-                style: TextStyle(fontSize: 15, color: p.fg),
-                textInputAction: TextInputAction.newline,
-                decoration: InputDecoration(
-                  hintText: copy.sendPlaceholder,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            ValueListenableBuilder<bool>(
-              valueListenable: sendingNotifier,
-              builder: (context, isSending, _) {
+            ValueListenableBuilder<List<PendingAttachment>>(
+              valueListenable: attachmentsNotifier,
+              builder: (context, items, _) {
+                if (items.isEmpty) return const SizedBox.shrink();
                 return SizedBox(
-                  height: 40,
-                  width: 44,
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      padding: EdgeInsets.zero,
-                      minimumSize: const Size(44, 40),
-                    ),
-                    onPressed: (canReply && !isSending) ? onSend : null,
-                    child: isSending
-                        ? SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: p.goldFg),
-                          )
-                        : Icon(LucideIcons.arrowUp, size: 18, color: p.goldFg),
+                  height: 44,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.only(bottom: 6),
+                    itemCount: items.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 6),
+                    itemBuilder: (context, i) {
+                      final a = items[i];
+                      final stageText = a.stage == AttachmentStage.compressing
+                          ? 'Compressing...'
+                          : a.stage == AttachmentStage.uploading
+                              ? '${(a.progress * 100).round()}%'
+                              : a.stage == AttachmentStage.error
+                                  ? a.error
+                                  : a.ratioLabel;
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: p.surface,
+                          border: Border.all(
+                            color: a.stage == AttachmentStage.error
+                                ? p.err
+                                : (a.stage == AttachmentStage.ready ? p.gold : p.borderStrong),
+                          ),
+                          borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              a.name,
+                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: p.fg),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              stageText,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontFamily: 'monospace',
+                                color: a.stage == AttachmentStage.error ? p.err : p.muted,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            InkWell(
+                              onTap: () => onRemoveAttachment(a.id),
+                              child: Icon(LucideIcons.x, size: 13, color: p.muted),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
                   ),
                 );
               },
+            ),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                SizedBox(
+                  height: 40,
+                  width: 38,
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    tooltip: 'Attach',
+                    onPressed: canReply ? onPickAttachments : null,
+                    icon: Icon(LucideIcons.plus, size: 19, color: p.muted),
+                  ),
+                ),
+                if (isRunning)
+                  ValueListenableBuilder<String>(
+                    valueListenable: runningModeNotifier,
+                    builder: (context, mode, _) {
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 6, bottom: 2),
+                        child: OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 36),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            side: BorderSide(color: mode == 'steer' ? p.gold : p.borderStrong),
+                          ),
+                          onPressed: onToggleRunningMode,
+                          child: Text(
+                            mode == 'steer' ? 'Steer' : 'Queue',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: mode == 'steer' ? p.gold : p.muted,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                Expanded(
+                  child: TextField(
+                    controller: controller,
+                    enabled: canReply,
+                    minLines: 1,
+                    maxLines: 5,
+                    style: TextStyle(fontSize: 15, color: p.fg),
+                    textInputAction: TextInputAction.newline,
+                    decoration: InputDecoration(
+                      hintText: copy.sendPlaceholder,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ValueListenableBuilder<bool>(
+                  valueListenable: sendingNotifier,
+                  builder: (context, isSending, _) {
+                    return SizedBox(
+                      height: 40,
+                      width: 44,
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          minimumSize: const Size(44, 40),
+                        ),
+                        onPressed: (canReply && !isSending) ? onSend : null,
+                        child: isSending
+                            ? SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: p.goldFg),
+                              )
+                            : Icon(LucideIcons.arrowUp, size: 18, color: p.goldFg),
+                      ),
+                    );
+                  },
+                ),
+              ],
             ),
           ],
         ),

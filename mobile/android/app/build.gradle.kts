@@ -3,6 +3,8 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val customAppIdSuffix = System.getenv("LMCP_FLUTTER_APP_ID_SUFFIX")?.trim().orEmpty()
+
 android {
     namespace = "net.localmcp.mobile"
     compileSdk = flutter.compileSdkVersion
@@ -31,6 +33,7 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: flutter.versionCode
         versionName = System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: flutter.versionName
+        manifestPlaceholders["appLabel"] = if (customAppIdSuffix.isNotEmpty()) "LocalMCP Flutter" else "LocalMCP"
     }
 
     buildTypes {
@@ -41,11 +44,21 @@ android {
             } else {
                 signingConfigs.getByName("debug")
             }
+            if (customAppIdSuffix.isNotEmpty()) {
+                applicationIdSuffix = customAppIdSuffix
+            }
         }
         debug {
-            applicationIdSuffix = ".flutter.debug"
+            applicationIdSuffix = if (customAppIdSuffix.isNotEmpty()) customAppIdSuffix else ".flutter.debug"
         }
     }
+}
+
+dependencies {
+    implementation("androidx.media3:media3-transformer:1.5.1")
+    implementation("androidx.media3:media3-effect:1.5.1")
+    implementation("androidx.media3:media3-common:1.5.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }
 
 kotlin {
