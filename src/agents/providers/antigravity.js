@@ -1580,7 +1580,12 @@ export function createAntigravityAdapter({
           return { status: "busy", busy: true, waiting: false, reason: "antigravity transcript active" };
         }
       }
-      return { status: "idle", busy: false, waiting: false };
+      return {
+        status: "idle",
+        busy: false,
+        waiting: false,
+        ...(metaKnownIdle ? { authoritative: true } : hasBrainDir ? { authoritative: false } : {}),
+      };
     },
 
     async steer({

@@ -1291,7 +1291,8 @@ export function createDshAdapter({
       const cleanSid = String(sessionId || "").trim();
       if (!cleanSid) return { status: "idle", busy: false, waiting: false };
       const server = await probeDshServer();
-      if (!server) return { status: "idle", busy: false, waiting: false };
+      if (!server) return { status: "idle", busy: false, waiting: false, authoritative: false };
+      let rpcConfirmedIdle = false;
       try {
         const canonicalId = findDshSessionCanonicalId(cleanSid, resolvedDshHome, []);
         const st = await callDshRpc(server, "session/state", { request: { sessionId: canonicalId || cleanSid } }, runFetch);
@@ -1301,10 +1302,11 @@ export function createDshAdapter({
         if (st?.running || (Array.isArray(st?.queue) && st.queue.length > 0)) {
           return { status: "busy", busy: true, waiting: false, reason: "DSH RPC session active" };
         }
+        rpcConfirmedIdle = true;
       } catch {
         // Ignore transient RPC lookup failure.
       }
-      return { status: "idle", busy: false, waiting: false };
+      return { status: "idle", busy: false, waiting: false, authoritative: rpcConfirmedIdle };
     },
     async cancel(task, reason = "") {
       if (task?.logPath) {
