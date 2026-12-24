@@ -250,6 +250,79 @@ export function parseDoubaoDbStorageFile(filePath) {
   return sessions;
 }
 
+export function readDoubaoDbStorageAcpMeta(homeDir = os.homedir(), { env = process.env, platform } = {}) {
+  const dataDir = resolveDoubaoDataDir({ home: homeDir, env, platform });
+  const acpToConv = new Map();
+  const convToAcp = new Map();
+  const choicesByAcp = new Map();
+
+  for (const dbFile of collectDbStorageFiles(dataDir)) {
+    let doc;
+    try {
+      doc = JSON.parse(readFileSync(dbFile, "utf8").replace(/^\uFEFF/, ""));
+    } catch {
+      continue;
+    }
+    if (!doc || typeof doc !== "object") continue;
+    const kvMaps = [doc];
+    if (doc.data && typeof doc.data === "object") kvMaps.push(doc.data);
+    if (doc.entries && typeof doc.entries === "object") kvMaps.push(doc.entries);
+    if (doc.kv && typeof doc.kv === "object") kvMaps.push(doc.kv);
+
+    for (const mapObj of kvMaps) {
+      for (const [k, rawVal] of Object.entries(mapObj)) {
+        if (k.startsWith("acp:session:")) {
+          let rec = rawVal;
+          if (typeof rawVal === "string") {
+            try {
+              rec = JSON.parse(rawVal);
+            } catch {
+              continue;
+            }
+          }
+          if (!rec || typeof rec !== "object") continue;
+          const convId = normalizeDoubaoConversationId(rec.conversationId || "");
+          const acpId = String(rec.id || k.slice("acp:session:".length)).trim();
+          if (acpId && convId && acpId !== convId) {
+            acpToConv.set(acpId, convId);
+            convToAcp.set(convId, acpId);
+          }
+        } else if (k.startsWith("acp:choices:")) {
+          const acpId = k.slice("acp:choices:".length).trim();
+          if (!acpId) continue;
+          let rec = rawVal;
+          if (typeof rawVal === "string") {
+            try {
+              rec = JSON.parse(rawVal);
+            } catch {
+              continue;
+            }
+          }
+          if (!rec || typeof rec !== "object") continue;
+          const settings = rec.settings && typeof rec.settings === "object" ? rec.settings : {};
+          const modelId = String(settings.modelId || settings.model || rec.modelId || rec.model || "").trim();
+          const effort = String(settings.effort || rec.effort || "").trim();
+          const mode = String(rec.mode || settings.permission || "").trim();
+          if (modelId || effort || mode) {
+            choicesByAcp.set(acpId, { model: modelId, effort, permissionMode: mode });
+          }
+        }
+      }
+    }
+  }
+  return { acpToConv, convToAcp, choicesByAcp };
+}
+
+export function readDoubaoAcpChoices(homeDir = os.homedir(), sessionId = "", { env = process.env, platform } = {}) {
+  const cleanSid = String(sessionId || "").trim();
+  if (!cleanSid) return null;
+  const normConv = normalizeDoubaoConversationId(cleanSid);
+  const { convToAcp, choicesByAcp } = readDoubaoDbStorageAcpMeta(homeDir, { env, platform });
+  if (choicesByAcp.has(cleanSid)) return choicesByAcp.get(cleanSid);
+  const mappedAcp = normConv ? convToAcp.get(normConv) || "" : convToAcp.get(cleanSid) || "";
+  return mappedAcp ? choicesByAcp.get(mappedAcp) || null : null;
+}
+
 export function scanDoubaoSessions(homeDir = os.homedir(), cwdFilter = "", { env = process.env, platform } = {}) {
   const dataDir = resolveDoubaoDataDir({ home: homeDir, env, platform });
   const results = [];
@@ -290,7 +363,7 @@ export function findDoubaoSessionCwd(homeDir = os.homedir(), sessionId = "", { e
     (s) =>
       s.sessionId === cleanSid ||
       (normConv && s.sessionId === normConv) ||
-      s.extra?.acpSessionId === cleanSid
+      (s.acpSessionId || s.extra?.acpSessionId) === cleanSid
   );
   return hit?.cwd || "";
 }
@@ -318,7 +391,7 @@ export function loadDoubaoSessionDetail(
     (s) =>
       s.sessionId === cleanSid ||
       (normConv && s.sessionId === normConv) ||
-      s.extra?.acpSessionId === cleanSid
+      (s.acpSessionId || s.extra?.acpSessionId) === cleanSid
   );
   if (hit) {
     return {

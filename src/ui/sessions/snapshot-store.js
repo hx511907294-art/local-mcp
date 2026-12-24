@@ -18,7 +18,7 @@ import {
   resolveSessionTaskCalibration,
 } from "./controller-helpers.js";
 import { scanCursorSessions } from "./cursor.js";
-import { scanDoubaoSessions } from "./doubao.js";
+import { readDoubaoDbStorageAcpMeta, scanDoubaoSessions } from "./doubao.js";
 import { scanDshSessions } from "./dsh.js";
 import {
   scanClawShellAndDesktopSessions,
@@ -231,6 +231,9 @@ export function createSnapshotStore({
               ? cliItem.updatedAt || new Date(cliItem.mtimeMs).toISOString()
               : prev.updatedAt,
           source: prev.source || cliItem.source || (!prev.sourcePath ? "doubao_cli" : undefined),
+          ...(prev.acpSessionId || cliItem.acpSessionId
+            ? { acpSessionId: cliItem.acpSessionId || prev.acpSessionId }
+            : {}),
         };
         bySid.set(cliItem.sessionId, merged);
       } else {
@@ -241,6 +244,63 @@ export function createSnapshotStore({
       .sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0))
       .slice(0, MAX_SESSIONS_PER_ENGINE);
     return buckets;
+  }
+
+  function buildDoubaoAcpAliasMap(byKey, extraSessions = []) {
+    const aliasToCanonicalKey = new Map();
+    let needsDiskLookup = false;
+    for (const s of byKey.values()) {
+      if (!s || String(s.engine || "").toLowerCase() !== "doubao") continue;
+      const acpId = String(s.acpSessionId || s.extra?.acpSessionId || "").trim();
+      if (acpId && s.sessionId && acpId !== s.sessionId) {
+        aliasToCanonicalKey.set(`doubao:${acpId}`, s.id || `doubao:${s.sessionId}`);
+      } else if (s.sessionId && !/^[1-9]\d*$/.test(String(s.sessionId))) {
+        needsDiskLookup = true;
+      }
+    }
+    for (const s of extraSessions) {
+      if (!s || String(s.engine || "").toLowerCase() !== "doubao") continue;
+      const sid = String(s.sessionId || "").trim();
+      if (sid && !/^[1-9]\d*$/.test(sid) && !aliasToCanonicalKey.has(`doubao:${sid}`)) {
+        needsDiskLookup = true;
+      }
+    }
+    if (needsDiskLookup) {
+      try {
+        const { acpToConv } = readDoubaoDbStorageAcpMeta(homeDir, { env: agentHub?.env });
+        for (const [acpId, convId] of acpToConv.entries()) {
+          aliasToCanonicalKey.set(`doubao:${acpId}`, `doubao:${convId}`);
+        }
+      } catch {}
+    }
+    return aliasToCanonicalKey;
+  }
+
+  function foldDoubaoAcpIntoCanonical(canonical, incoming, normalizedStatus) {
+    if (!canonical || !incoming) return canonical;
+    const incomingSid = String(incoming.sessionId || "").trim();
+    const canonicalSid = String(canonical.sessionId || "").trim();
+    const incomingTitle = String(incoming.title || "").trim();
+    if (incomingSid && incomingSid !== canonicalSid && !canonical.acpSessionId) {
+      canonical.acpSessionId = incomingSid;
+    }
+    if (incoming.transport) canonical.transport = incoming.transport;
+    canonical.acpSupported = true;
+    if (normalizedStatus) {
+      canonical.status = normalizedStatus;
+      if (normalizedStatus !== "waiting") canonical.pendingPermission = null;
+    }
+    if (!canonical.cwd && incoming.cwd) canonical.cwd = incoming.cwd;
+    if (incomingTitle && !isFallbackSessionTitle(incomingTitle) && (!canonical.title || isFallbackSessionTitle(canonical.title))) {
+      canonical.title = incomingTitle;
+    }
+    if (!canonical.preview && incoming.preview) canonical.preview = incoming.preview;
+    const inMs = Number(incoming.mtimeMs || Date.parse(incoming.updatedAt || "") || 0);
+    if (inMs > Number(canonical.mtimeMs || 0)) {
+      canonical.mtimeMs = inMs;
+      canonical.updatedAt = incoming.updatedAt || new Date(inMs).toISOString();
+    }
+    return canonical;
   }
 
   function maybeTriggerDoubaoCliRefresh({ force = false, disabledSet = null } = {}) {
@@ -291,11 +351,23 @@ export function createSnapshotStore({
 
   function applyTasksOverlay(byKey, probeMap) {
     const grouped = getTasksGroupedBySession(agentHub);
+    const doubaoAliasMap = buildDoubaoAcpAliasMap(
+      byKey,
+      Array.from(grouped.keys())
+        .filter((k) => k.startsWith("doubao:"))
+        .map((k) => ({ engine: "doubao", sessionId: k.slice("doubao:".length) }))
+    );
     const touched = [];
     const nowMs = Date.now();
 
     for (const [key, tasksForKey] of grouped.entries()) {
-      const existing = byKey.get(key);
+      const canonicalKey = doubaoAliasMap.get(key) || key;
+      const existing = byKey.get(canonicalKey) || byKey.get(key);
+      if (canonicalKey !== key && byKey.has(key) && byKey.has(canonicalKey)) {
+        const dup = byKey.get(key);
+        foldDoubaoAcpIntoCanonical(byKey.get(canonicalKey), dup, dup.status);
+        byKey.delete(key);
+      }
       const auth = resolveSessionTaskCalibration(
         agentHub,
         scheduleTaskInspectReconcile,
@@ -351,6 +423,9 @@ export function createSnapshotStore({
         ) {
           existing.title = authTask.title;
         }
+        if (canonicalKey !== key && !existing.acpSessionId && authTask.sessionId && authTask.sessionId !== existing.sessionId) {
+          existing.acpSessionId = authTask.sessionId;
+        }
         touched.push(existing);
       } else if (isActiveTaskStatus(effStatus) || authTask.transport === "acp") {
         const ts = taskUpdatedMs || Date.now();
@@ -386,8 +461,8 @@ export function createSnapshotStore({
           stopMode,
           remoteStopSupported,
         };
-        byKey.set(key, item);
-        touched.push(item);
+        byKey.set(canonicalKey, { ...item, id: canonicalKey });
+        touched.push(byKey.get(canonicalKey));
       }
     }
 
@@ -496,19 +571,30 @@ export function createSnapshotStore({
       .filter(([, list]) => list.length >= MAX_SESSIONS_PER_ENGINE)
       .map(([eng]) => eng);
 
-    const rawList = [
-      ...mergedBuckets.flatMap(([, list]) => list),
-      ...(agentHub.acpManager?.listKnownSessions?.() || [])
-        .filter((s) => !disabledSet.has(String(s.engine || "").toLowerCase()))
-        .map((s) => ({ ...s, status: normalizeKnownAcpSessionStatus(s.status) })),
-    ];
+    const knownAcpRaw = (agentHub.acpManager?.listKnownSessions?.() || [])
+      .filter((s) => !disabledSet.has(String(s.engine || "").toLowerCase()))
+      .map((s) => ({ ...s, status: normalizeKnownAcpSessionStatus(s.status) }));
+    const rawList = [...mergedBuckets.flatMap(([, list]) => list)];
 
     attachReplyCapabilities(rawList, probeMap, registered);
+    attachReplyCapabilities(knownAcpRaw, probeMap, registered);
 
     const byKey = new Map();
     for (const s of rawList) {
       if (s?.id && !byKey.has(s.id)) byKey.set(s.id, s);
     }
+    const doubaoAliasMap = buildDoubaoAcpAliasMap(byKey, knownAcpRaw);
+    for (const ks of knownAcpRaw) {
+      if (!ks?.id) continue;
+      const canonicalKey = doubaoAliasMap.get(ks.id) || ks.id;
+      const existing = byKey.get(canonicalKey);
+      if (existing) {
+        foldDoubaoAcpIntoCanonical(existing, ks, ks.status);
+      } else {
+        byKey.set(ks.id, ks);
+      }
+    }
+    rawList.push(...knownAcpRaw);
 
     applyTasksOverlay(byKey, probeMap);
     if (typeof applyLiveStatusOverlay === "function") {
@@ -943,16 +1029,18 @@ export function createSnapshotStore({
     );
     if (knownAcpList.length === 0) return [];
     attachReplyCapabilities(knownAcpList, probeMap, registered);
+    const doubaoAliasMap = buildDoubaoAcpAliasMap(byKey, knownAcpList);
     const updated = [];
     for (const ks of knownAcpList) {
       if (!ks?.id) continue;
       const ksStatus = normalizeKnownAcpSessionStatus(ks.status);
-      const cur = byKey.get(ks.id);
+      const canonicalKey = doubaoAliasMap.get(ks.id) || ks.id;
+      const cur = byKey.get(canonicalKey);
       if (cur) {
-        cur.status = ksStatus;
-        cur.transport = ks.transport || cur.transport;
-        cur.acpSupported = true;
-        if (ksStatus !== "waiting") cur.pendingPermission = null;
+        foldDoubaoAcpIntoCanonical(cur, ks, ksStatus);
+        if (canonicalKey !== ks.id && byKey.has(ks.id)) {
+          byKey.delete(ks.id);
+        }
         updated.push(cur);
       } else {
         const created = { ...ks, status: ksStatus };
@@ -1110,15 +1198,17 @@ export function createSnapshotStore({
       );
       if (knownAcpList.length > 0) {
         attachReplyCapabilities(knownAcpList, probeMap, registered);
+        const doubaoAliasMap = buildDoubaoAcpAliasMap(byKey, knownAcpList);
         for (const ks of knownAcpList) {
           if (!ks?.id) continue;
           const ksStatus = normalizeKnownAcpSessionStatus(ks.status);
-          const cur = byKey.get(ks.id);
+          const canonicalKey = doubaoAliasMap.get(ks.id) || ks.id;
+          const cur = byKey.get(canonicalKey);
           if (cur) {
-            cur.status = ksStatus;
-            cur.transport = ks.transport || cur.transport;
-            cur.acpSupported = true;
-            if (ksStatus !== "waiting") cur.pendingPermission = null;
+            foldDoubaoAcpIntoCanonical(cur, ks, ksStatus);
+            if (canonicalKey !== ks.id && byKey.has(ks.id)) {
+              byKey.delete(ks.id);
+            }
           } else {
             byKey.set(ks.id, { ...ks, status: ksStatus });
           }

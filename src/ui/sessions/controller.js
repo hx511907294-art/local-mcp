@@ -50,6 +50,7 @@ import {
   supportsProtocolContextHook,
 } from "../handoff.js";
 import { summarizeTitle } from "./io-cache.js";
+import { readDoubaoAcpChoices, readDoubaoDbStorageAcpMeta } from "./doubao.js";
 import { createSnapshotStore } from "./snapshot-store.js";
 import { createTurnIndexer } from "./turn-indexer.js";
 import { discoverOpenCodeLocations } from "../../agents/embedded-runtimes.js";
@@ -106,6 +107,11 @@ export function createSessionController({
   // Map<sessionId, { pinnedAt: number, scope: "global" | "project" }>
   const pinnedSessions = new Map();
   const archivedSessions = new Map();
+  // Map<engine, string> persisted permission mode overrides selected by the user
+  const enginePermissionModes = new Map();
+  // Map<canonicalSessionKey, { model: string, effort: string, permissionMode: string, updatedAt: number }>
+  const sessionRunPrefs = new Map();
+  const MAX_SESSION_RUN_PREFS = 500;
   let runningSendModePref = normalizeRunningSendMode(config?.state?.runningSendMode || "steer");
   let agentIdleStopMinutesPref = normalizeAgentIdleStopMinutesPref(config?.state?.agentIdleStopMinutes ?? 0);
 
@@ -162,6 +168,29 @@ export function createSessionController({
           agentIdleStopMinutesPref = normalizeAgentIdleStopMinutesPref(parsed.agentIdleStopMinutes);
           if (config?.state) config.state.agentIdleStopMinutes = agentIdleStopMinutesPref;
         }
+        if (parsed.enginePermissionModes && typeof parsed.enginePermissionModes === "object" && !Array.isArray(parsed.enginePermissionModes)) {
+          for (const [engKey, modeVal] of Object.entries(parsed.enginePermissionModes)) {
+            const cleanEng = String(engKey || "").trim().toLowerCase();
+            const cleanMode = String(modeVal || "").trim();
+            if (cleanEng && cleanMode) enginePermissionModes.set(cleanEng, cleanMode);
+          }
+        }
+        if (parsed.sessionRunPrefs && typeof parsed.sessionRunPrefs === "object" && !Array.isArray(parsed.sessionRunPrefs)) {
+          for (const [sk, entry] of Object.entries(parsed.sessionRunPrefs)) {
+            if (!sk || !entry || typeof entry !== "object") continue;
+            const modelVal = String(entry.model || "").trim();
+            const effortVal = normalizeEffortToken(entry.effort);
+            const permVal = String(entry.permissionMode || "").trim();
+            if (modelVal || effortVal || permVal) {
+              sessionRunPrefs.set(sk, {
+                model: modelVal,
+                effort: effortVal,
+                permissionMode: permVal,
+                updatedAt: Number(entry.updatedAt) || 0,
+              });
+            }
+          }
+        }
       }
     } catch {
       // ignore corrupted session prefs file
@@ -196,6 +225,8 @@ export function createSessionController({
         archived: Object.fromEntries(archivedSessions.entries()),
         runningSendMode: runningSendModePref,
         agentIdleStopMinutes: agentIdleStopMinutesPref,
+        enginePermissionModes: Object.fromEntries(enginePermissionModes.entries()),
+        sessionRunPrefs: Object.fromEntries(sessionRunPrefs.entries()),
       };
       writeFileSync(sessionPrefsPath, JSON.stringify(obj, null, 2), "utf8");
     } catch {
@@ -386,8 +417,78 @@ export function createSessionController({
 
   // Map<sessionFullId, Array<{ id, prompt, model, effort, mode, createdAt }>>
   const followUpQueues = new Map();
-  // Map<engine, string> persisted in-memory permission mode overrides selected by the user
-  const enginePermissionModes = new Map();
+
+  function resolveDoubaoCanonicalKey(rawId, session = null) {
+    const clean = normalizeSessionLookupId(rawId || session?.id || "");
+    if (!clean) return "";
+    if (!clean.startsWith("doubao:")) return clean;
+    const sid = clean.slice("doubao:".length).trim();
+    if (/^[1-9]\d*$/.test(sid)) return `doubao:${sid}`;
+    try {
+      const { acpToConv } = readDoubaoDbStorageAcpMeta(homeDir, { env });
+      const mapped = acpToConv.get(sid);
+      if (mapped) return `doubao:${mapped}`;
+    } catch {}
+    return clean;
+  }
+
+  function getSessionRunPref(rawId, session = null) {
+    const cleanKey = normalizeSessionLookupId(rawId || session?.id || "");
+    const canonicalKey = resolveDoubaoCanonicalKey(cleanKey, session);
+    const acpId = String(session?.acpSessionId || "").trim();
+    const hit =
+      (canonicalKey && sessionRunPrefs.get(canonicalKey)) ||
+      (cleanKey && sessionRunPrefs.get(cleanKey)) ||
+      (acpId && session?.engine === "doubao" && sessionRunPrefs.get(`doubao:${acpId}`)) ||
+      null;
+    if (hit && (hit.model || hit.effort || hit.permissionMode)) {
+      return hit;
+    }
+    const eng = String(session?.engine || (cleanKey.includes(":") ? cleanKey.split(":")[0] : "")).trim().toLowerCase();
+    if (eng === "doubao") {
+      const sid = acpId || (cleanKey.startsWith("doubao:") ? cleanKey.slice("doubao:".length).trim() : "");
+      if (sid) {
+        const choices = readDoubaoAcpChoices(homeDir, sid, { env });
+        if (choices && (choices.model || choices.effort || choices.permissionMode)) {
+          return { ...choices, updatedAt: 0 };
+        }
+      }
+    }
+    return null;
+  }
+
+  function setSessionRunPref(rawId, partial = {}, session = null) {
+    const cleanKey = normalizeSessionLookupId(rawId || session?.id || "");
+    if (!cleanKey || cleanKey === "__draft_new__") return;
+    const canonicalKey = resolveDoubaoCanonicalKey(cleanKey, session);
+    const prev =
+      sessionRunPrefs.get(canonicalKey) ||
+      (cleanKey !== canonicalKey ? sessionRunPrefs.get(cleanKey) : null) ||
+      { model: "", effort: "", permissionMode: "", updatedAt: 0 };
+    const nextModel = partial.model !== undefined && String(partial.model || "").trim()
+      ? String(partial.model).trim()
+      : prev.model || "";
+    const nextEffort = partial.effort !== undefined && normalizeEffortToken(partial.effort)
+      ? normalizeEffortToken(partial.effort)
+      : prev.effort || "";
+    const nextPerm = partial.permissionMode !== undefined && String(partial.permissionMode || "").trim()
+      ? String(partial.permissionMode).trim()
+      : prev.permissionMode || "";
+    if (!nextModel && !nextEffort && !nextPerm) return;
+    const nextEntry = {
+      model: nextModel,
+      effort: nextEffort,
+      permissionMode: nextPerm,
+      updatedAt: Date.now(),
+    };
+    sessionRunPrefs.delete(canonicalKey);
+    sessionRunPrefs.set(canonicalKey, nextEntry);
+    while (sessionRunPrefs.size > MAX_SESSION_RUN_PREFS) {
+      const oldest = sessionRunPrefs.keys().next().value;
+      if (oldest) sessionRunPrefs.delete(oldest);
+    }
+    persistSessionPrefs();
+  }
   // Map<sessionId, { fetchedAt, waiting, running, idle, trajectoryId, stepIndex, pendingPermission, pendingQuestion, sig }>
   const antigravityLiveCache = new Map();
   const antigravityLiveInflight = new Map();
@@ -1226,20 +1327,29 @@ export function createSessionController({
     );
     if (isAcpSession) {
       if (strictNativePermission) throw new Error("Native Codex permission enforcement requires its app-server transport.");
+      const doubaoProvider = session.engine === "doubao" ? agentHub.providers?.get?.("doubao") : null;
+      const acpTargetSid =
+        session.engine === "doubao"
+          ? String(session.acpSessionId || doubaoProvider?.resolveAcpSessionId?.(session.sessionId) || session.sessionId).trim()
+          : session.sessionId;
+      const savedPref = getSessionRunPref(session.id, session);
+      const effectiveModel = cleanModel || savedPref?.model || "";
+      const effectiveEffort = cleanEffort || savedPref?.effort || "";
+      const effectiveMode = cleanMode || savedPref?.permissionMode || "";
       const res = await agentHub.dispatchTask({
-        target: `${session.engine}:${session.sessionId}`,
+        target: `${session.engine}:${acpTargetSid}`,
         engine: session.engine,
         prompt: cleanPrompt,
         cwd,
         profile: "acp",
-        ...(cleanModel ? { model: cleanModel } : {}),
-        ...(cleanEffort ? { effort: cleanEffort } : {}),
-        ...(cleanMode ? { mode: cleanMode } : {}),
+        ...(effectiveModel ? { model: effectiveModel } : {}),
+        ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+        ...(effectiveMode ? { mode: effectiveMode } : {}),
         ...(botContext ? { botContext } : {}),
         from_agent: "web-ui",
       });
       const reboundSid =
-        res?.sessionRebound && res?.task?.sessionId && res.task.sessionId !== session.sessionId
+        res?.sessionRebound && res?.task?.sessionId && res.task.sessionId !== acpTargetSid
           ? `${session.engine}:${res.task.sessionId}`
           : "";
       emitChange({
@@ -1553,6 +1663,13 @@ export function createSessionController({
     });
     const task = res.task || {};
     const newId = task.sessionId ? `${task.engine}:${task.sessionId}` : `task:${task.taskId}`;
+    if (task.sessionId && (task.model || cleanModel || cleanEffort || cleanMode)) {
+      setSessionRunPref(newId, {
+        model: task.model || cleanModel,
+        effort: cleanEffort,
+        permissionMode: cleanMode,
+      });
+    }
     emitChange({ type: "session_created", sessionId: newId });
     return { ok: true, sessionKey: newId, task };
   }
@@ -1618,7 +1735,24 @@ export function createSessionController({
       effectiveSession = applyAntigravityLiveOverlay(session);
     }
 
-    const resolvedMode = String(mode || "").trim() || (enginePermissionModes.get(effectiveSession.engine) || "");
+    const savedRunPref = getSessionRunPref(effectiveId, effectiveSession);
+    const resolvedModel = String(model || "").trim() || savedRunPref?.model || "";
+    const resolvedEffort = normalizeEffortToken(effort) || savedRunPref?.effort || "";
+    const resolvedMode =
+      String(mode || "").trim() ||
+      savedRunPref?.permissionMode ||
+      (enginePermissionModes.get(effectiveSession.engine) || "");
+    if (resolvedModel || resolvedEffort || resolvedMode) {
+      setSessionRunPref(
+        effectiveId,
+        {
+          model: resolvedModel,
+          effort: resolvedEffort,
+          permissionMode: resolvedMode,
+        },
+        effectiveSession
+      );
+    }
     const cleanDeliveryMode = String(deliveryMode || "").trim().toLowerCase();
     const wantInterrupt = Boolean(interrupt || cleanDeliveryMode === "interrupt");
     const isRunning = effectiveSession.status === "running";
@@ -1721,8 +1855,8 @@ export function createSessionController({
       const entry = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         prompt: cleanPrompt,
-        model: String(model || "").trim(),
-        effort: normalizeEffortToken(effort),
+        model: resolvedModel,
+        effort: resolvedEffort,
         mode: resolvedMode,
         createdAt: new Date().toISOString(),
       };
@@ -1803,9 +1937,14 @@ export function createSessionController({
       const cwd = effectiveSession.cwd
         ? await config.resolveAllowedPath(effectiveSession.cwd, { mustExist: true }).catch(() => config.state.allowedRoots[0] || config.state.cwd)
         : config.state.allowedRoots[0] || config.state.cwd;
+      const doubaoProviderForSteer = effectiveSession.engine === "doubao" ? agentHub.providers?.get?.("doubao") : null;
+      const steerTargetSid =
+        isAcpSession && effectiveSession.engine === "doubao"
+          ? String(effectiveSession.acpSessionId || doubaoProviderForSteer?.resolveAcpSessionId?.(effectiveSession.sessionId) || effectiveSession.sessionId).trim()
+          : effectiveSession.sessionId;
       const targetStr = effectiveSession.registeredAgentId
         ? effectiveSession.registeredAgentId
-        : `${effectiveSession.engine}:${effectiveSession.sessionId}`;
+        : `${effectiveSession.engine}:${steerTargetSid}`;
       const res = await agentHub.dispatchTask({
         target: targetStr,
         engine: effectiveSession.engine,
@@ -1814,8 +1953,8 @@ export function createSessionController({
         ...(isAcpSession ? { profile: "acp" } : {}),
         delivery_mode: wantInterrupt ? "interrupt" : "steer",
         interrupt: wantInterrupt,
-        ...(String(model || "").trim() ? { model: String(model).trim() } : {}),
-        ...(normalizeEffortToken(effort) ? { effort: normalizeEffortToken(effort) } : {}),
+        ...(resolvedModel ? { model: resolvedModel } : {}),
+        ...(resolvedEffort ? { effort: resolvedEffort } : {}),
         ...(resolvedMode ? { mode: resolvedMode } : {}),
         ...(botContext ? { botContext } : {}),
         from_agent: "web-ui",
@@ -1885,8 +2024,8 @@ export function createSessionController({
     }
 
     const dispatchedRes = await dispatchFollowUpNow(effectiveSession, cleanPrompt, {
-      model,
-      effort,
+      model: resolvedModel,
+      effort: resolvedEffort,
       mode: resolvedMode,
       strictNativePermission,
       clientMsgId: cleanClientMsgId,
@@ -2286,13 +2425,21 @@ export function createSessionController({
     const isDraft = !cleanId || cleanId === "__draft_new__";
     let resolvedEngine = String(engine || "").trim().toLowerCase();
     let resolvedSessionId = "";
+    let acpSessionId = "";
+    let foundSession = null;
     let isAcp = false;
     if (!isDraft) {
       const { session: found } = resolveSessionTarget(cleanId);
       if (found) {
+        foundSession = found;
         resolvedEngine = resolvedEngine || String(found.engine || "").trim().toLowerCase();
         resolvedSessionId = String(found.sessionId || "").trim();
-        isAcp = Boolean(found.transport === "acp" || (resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId)));
+        acpSessionId = String(found.acpSessionId || "").trim();
+        isAcp = Boolean(
+          found.transport === "acp" ||
+            (resolvedSessionId && agentHub.acpManager?.hasSession?.(resolvedSessionId)) ||
+            (acpSessionId && agentHub.acpManager?.hasSession?.(acpSessionId))
+        );
       } else if (cleanId.includes(":")) {
         const idx = cleanId.indexOf(":");
         resolvedEngine = resolvedEngine || cleanId.slice(0, idx).trim().toLowerCase();
@@ -2301,27 +2448,41 @@ export function createSessionController({
       }
     }
     const provider = resolvedEngine ? agentHub?.providers?.get?.(resolvedEngine) : null;
+    if (!acpSessionId && resolvedEngine === "doubao" && resolvedSessionId && typeof provider?.resolveAcpSessionId === "function") {
+      acpSessionId = String(provider.resolveAcpSessionId(resolvedSessionId) || "").trim();
+      if (acpSessionId && agentHub.acpManager?.hasSession?.(acpSessionId)) isAcp = true;
+    }
     const probe = typeof provider?.probe === "function" ? provider.probe() : null;
     const acpDef = resolvedEngine ? resolveAcpAgentDefinition(resolvedEngine) : null;
     const acpCapable = Boolean(isAcp || probe?.transport === "acp" || probe?.acpSupported || acpDef);
     if (!isAcp && probe?.transport === "acp") {
       isAcp = true;
     }
-    return { resolvedEngine, resolvedSessionId, isAcp, acpCapable, probe };
+    return {
+      resolvedEngine,
+      resolvedSessionId,
+      acpSessionId: acpSessionId || resolvedSessionId,
+      foundSession,
+      isAcp,
+      acpCapable,
+      probe,
+    };
   }
 
   async function getPermissionMode({ id = "", engine = "" } = {}) {
-    const { resolvedEngine, resolvedSessionId, isAcp, acpCapable, probe } = resolvePermissionTarget({ id, engine });
+    const { resolvedEngine, resolvedSessionId, acpSessionId, foundSession, isAcp, acpCapable, probe } = resolvePermissionTarget({ id, engine });
+    const savedRunPref = id ? getSessionRunPref(id, foundSession) : null;
+    const savedSessionPerm = String(savedRunPref?.permissionMode || "").trim();
 
-    if (isAcp && resolvedSessionId && typeof agentHub.acpManager?.getSessionModes === "function") {
-      const acpModes = agentHub.acpManager.getSessionModes(resolvedSessionId);
+    if (isAcp && acpSessionId && typeof agentHub.acpManager?.getSessionModes === "function") {
+      const acpModes = agentHub.acpManager.getSessionModes(acpSessionId);
       if (acpModes && Array.isArray(acpModes.availableModes) && acpModes.availableModes.length > 0) {
         return {
           available: true,
           engine: resolvedEngine || "acp",
           transport: "acp",
           live: true,
-          mode: acpModes.currentModeId || "",
+          mode: acpModes.currentModeId || savedSessionPerm || enginePermissionModes.get(resolvedEngine) || "",
           options: acpModes.availableModes.map((m) => ({
             id: String(m.id || m.modeId || ""),
             label: String(m.name || m.label || m.id || ""),
@@ -2371,15 +2532,15 @@ export function createSessionController({
 
     if (spec.kind === "acp_policy") {
       const livePolicy =
-        resolvedSessionId && typeof agentHub.acpManager?.getSessionPolicyMode === "function"
-          ? agentHub.acpManager.getSessionPolicyMode(resolvedSessionId)
+        acpSessionId && typeof agentHub.acpManager?.getSessionPolicyMode === "function"
+          ? agentHub.acpManager.getSessionPolicyMode(acpSessionId)
           : "";
       return {
         available: true,
         engine: resolvedEngine,
         transport: "acp",
         live: Boolean(livePolicy),
-        mode: livePolicy || enginePermissionModes.get(resolvedEngine) || spec.defaultMode,
+        mode: livePolicy || savedSessionPerm || enginePermissionModes.get(resolvedEngine) || spec.defaultMode,
         options: spec.options.map((o) => ({ ...o })),
       };
     }
@@ -2388,7 +2549,7 @@ export function createSessionController({
       available: true,
       engine: resolvedEngine,
       live: false,
-      mode: enginePermissionModes.get(resolvedEngine) || spec.defaultMode,
+      mode: savedSessionPerm || enginePermissionModes.get(resolvedEngine) || spec.defaultMode,
       options: spec.options.map((o) => ({ ...o })),
     };
   }
@@ -2400,21 +2561,27 @@ export function createSessionController({
     const cleanMode = String(mode || "").trim();
     if (!cleanMode) throw new Error("Missing permission mode.");
 
-    const { resolvedEngine, resolvedSessionId, isAcp, acpCapable } = resolvePermissionTarget({ id, engine });
+    const { resolvedEngine, resolvedSessionId, acpSessionId, foundSession, isAcp, acpCapable } = resolvePermissionTarget({ id, engine });
+    const acpLookupId = acpSessionId || resolvedSessionId;
 
-    if (isAcp && resolvedSessionId) {
+    if (isAcp && acpLookupId) {
       if (isAcpPolicyMode(cleanMode)) {
         const policyRes =
           typeof agentHub.acpManager?.setSessionPolicyMode === "function"
-            ? agentHub.acpManager.setSessionPolicyMode(resolvedSessionId, cleanMode)
+            ? agentHub.acpManager.setSessionPolicyMode(acpLookupId, cleanMode)
             : { ok: false, updated: false };
         if (resolvedEngine) enginePermissionModes.set(resolvedEngine, cleanMode);
+        if (id) setSessionRunPref(id, { permissionMode: cleanMode }, foundSession);
+        else persistSessionPrefs();
         emitChange({ type: "session_permission_mode_updated", sessionId: id, engine: resolvedEngine, mode: cleanMode });
         return { ok: true, engine: resolvedEngine || "acp", live: Boolean(policyRes?.updated), mode: cleanMode };
       }
       if (typeof agentHub.acpManager?.setSessionMode === "function") {
-        const acpSet = await agentHub.acpManager.setSessionMode(resolvedSessionId, cleanMode);
+        const acpSet = await agentHub.acpManager.setSessionMode(acpLookupId, cleanMode);
         if (acpSet?.ok) {
+          if (resolvedEngine) enginePermissionModes.set(resolvedEngine, cleanMode);
+          if (id) setSessionRunPref(id, { permissionMode: cleanMode }, foundSession);
+          else persistSessionPrefs();
           emitChange({ type: "session_permission_mode_updated", sessionId: id, engine: resolvedEngine, mode: cleanMode });
           return { ok: true, engine: resolvedEngine || "acp", live: true, mode: cleanMode };
         }
@@ -2431,9 +2598,11 @@ export function createSessionController({
       throw new Error(`Unsupported permission mode '${cleanMode}' for engine '${resolvedEngine || "unknown"}'.`);
     }
     enginePermissionModes.set(resolvedEngine, cleanMode);
+    if (id) setSessionRunPref(id, { permissionMode: cleanMode }, foundSession);
+    else persistSessionPrefs();
     let updatedLive = false;
-    if (isAcpPolicyMode(cleanMode) && resolvedSessionId && typeof agentHub.acpManager?.setSessionPolicyMode === "function") {
-      const policyRes = agentHub.acpManager.setSessionPolicyMode(resolvedSessionId, cleanMode);
+    if (isAcpPolicyMode(cleanMode) && acpLookupId && typeof agentHub.acpManager?.setSessionPolicyMode === "function") {
+      const policyRes = agentHub.acpManager.setSessionPolicyMode(acpLookupId, cleanMode);
       updatedLive = Boolean(policyRes?.updated);
     }
     emitChange({ type: "session_permission_mode_updated", sessionId: id, engine: resolvedEngine, mode: cleanMode });

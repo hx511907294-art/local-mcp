@@ -22,6 +22,7 @@ const DEFAULT_WAL_SIZE_LIMIT_BYTES = 8 * 1024 * 1024;
 export function isFallbackSessionTitle(title) {
   const s = String(title || "").trim();
   if (!s) return true;
+  if (/^follow-up task$/i.test(s)) return true;
   if (/^(?:会话|Session)\s+[0-9a-z_-]{6,}$/i.test(s)) return true;
   if (/^(?:Codex|Claude|DSH|ZCode|OpenCode|WorkBuddy|Gemini|Cursor)\s+(?=[0-9a-z_-]*\d)[0-9a-z_-]{6,}$/i.test(s)) {
     return true;
@@ -962,6 +963,7 @@ export function openUiDb(dbPath) {
       ...(s.status === "waiting" && s.pendingQuestion ? { pendingQuestion: s.pendingQuestion } : {}),
       ...(s.status === "waiting" && s.pendingPermission ? { pendingPermission: s.pendingPermission } : {}),
       ...(s.acpSupported ? { acpSupported: true } : {}),
+      ...(s.acpSessionId ? { acpSessionId: s.acpSessionId } : {}),
       ...(s.foregroundPush ? { foregroundPush: true } : {}),
       ...(s.queueSupported ? { queueSupported: true } : {}),
       ...(s.transport ? { transport: s.transport } : {}),

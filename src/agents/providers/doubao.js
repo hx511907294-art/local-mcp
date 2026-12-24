@@ -222,12 +222,17 @@ export function createDoubaoAdapter({
 
   const mergeSessionSources = (limit = 80) => {
     const bySid = new Map();
+    const acpToConv = new Map();
     const diskSessions = scanDoubaoSessions(effectiveHome, "", {
       env: effectiveEnv,
       platform: effectivePlatform,
     });
     for (const s of diskSessions) {
       if (s?.sessionId) bySid.set(s.sessionId, s);
+      const acpId = String(s?.acpSessionId || s?.extra?.acpSessionId || "").trim();
+      if (acpId && s?.sessionId && acpId !== s.sessionId) {
+        acpToConv.set(acpId, s.sessionId);
+      }
     }
     for (const s of cachedCliSessions.sessions || []) {
       if (!s?.sessionId) continue;
@@ -240,6 +245,7 @@ export function createDoubaoAdapter({
               ...s,
               cwd: s.cwd || prev.cwd || "",
               title: s.title || prev.title || "",
+              ...(prev.acpSessionId && !s.acpSessionId ? { acpSessionId: prev.acpSessionId } : {}),
               mtimeMs: Math.max(prev.mtimeMs || 0, s.mtimeMs || 0),
             }
           : s
@@ -249,22 +255,31 @@ export function createDoubaoAdapter({
     for (const s of acpSessions) {
       if (!s?.sessionId) continue;
       const convId = parseDoubaoConversationId(s.sessionId);
-      const key = convId || s.sessionId;
+      const key = convId || acpToConv.get(s.sessionId) || s.sessionId;
       const prev = bySid.get(key);
+      const acpId = key !== s.sessionId ? s.sessionId : String(prev?.acpSessionId || "").trim();
+      const incomingTitle = String(s.title || "").trim();
+      const isGenericFollowUp = /^follow-up task$/i.test(incomingTitle);
       bySid.set(
         key,
         prev
           ? {
               ...prev,
               ...s,
+              id: prev.id || `doubao:${key}`,
               sessionId: key,
+              ...(acpId ? { acpSessionId: acpId } : {}),
               cwd: s.cwd || prev.cwd || "",
-              title: prev.title || s.title || "",
+              title: prev.title && (!incomingTitle || isGenericFollowUp) ? prev.title : prev.title || incomingTitle,
+              ...(prev.source ? { source: prev.source } : {}),
+              ...(prev.sourcePath ? { sourcePath: prev.sourcePath } : {}),
               mtimeMs: Math.max(prev.mtimeMs || 0, Date.parse(s.updatedAt || "") || 0),
             }
           : {
               ...s,
+              id: `doubao:${key}`,
               sessionId: key,
+              ...(acpId ? { acpSessionId: acpId } : {}),
               mtimeMs: Date.parse(s.updatedAt || "") || Date.now(),
             }
       );
@@ -323,6 +338,22 @@ export function createDoubaoAdapter({
         env: effectiveEnv,
         execCli: runExecCli,
       });
+    },
+    resolveAcpSessionId(sessionId) {
+      const cleanSid = String(sessionId || "").trim();
+      if (!cleanSid) return "";
+      const convId = parseDoubaoConversationId(cleanSid);
+      const diskSessions = scanDoubaoSessions(effectiveHome, "", {
+        env: effectiveEnv,
+        platform: effectivePlatform,
+      });
+      const hit = diskSessions.find(
+        (s) =>
+          s.sessionId === cleanSid ||
+          (convId && s.sessionId === convId) ||
+          (s.acpSessionId || s.extra?.acpSessionId) === cleanSid
+      );
+      return String(hit?.acpSessionId || hit?.extra?.acpSessionId || "").trim();
     },
     resolveSessionCwd(sessionId) {
       const cleanSid = String(sessionId || "").trim();
