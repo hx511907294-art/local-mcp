@@ -79,6 +79,24 @@ test("connect lists all own devices and collapses metadata and keys into seconda
   assert.doesNotMatch(nativeDetailHtml, /data-action="connect-remove-saved-device"/);
 });
 
+test("merged saved device copy actions expose expected live device id", () => {
+  const mergedDetailHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    activeDeviceId: "win_live_1",
+    nativeDeviceId: "dev_legacy_host",
+    detailDeviceId: "dev_legacy_host",
+    activeOrigin: "http://192.168.18.7:24892",
+    savedDevices: [
+      { deviceId: "dev_legacy_host", alias: "tongli", origin: "http://192.168.18.7:24892", token: "tok" },
+    ],
+    peerDevices: [
+      { deviceId: "win_live_1", alias: "tongli", origin: "http://192.168.18.7:24892", isSelf: true, online: true },
+    ],
+  });
+  assert.match(mergedDetailHtml, /data-action="connect-copy-device-url" data-device-id="dev_legacy_host" data-expected-device-id="win_live_1"/);
+  assert.match(mergedDetailHtml, /data-action="connect-copy-device-key" data-device-id="dev_legacy_host" data-expected-device-id="win_live_1"/);
+});
+
 import { createAgentHub } from "../../src/agents/hub.js";
 import { createAuditLogger } from "../../src/core/audit.js";
 import { createAuthService } from "../../src/core/auth.js";

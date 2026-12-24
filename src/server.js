@@ -734,7 +734,7 @@ async function route(req, res) {
   } else {
     const isHealthProbe =
       url.pathname === "/health" &&
-      req.method === "GET";
+      (req.method === "GET" || req.method === "OPTIONS");
     const isMobileUiCrossOriginRequest =
       ((url.pathname.startsWith("/api/ui/") || url.pathname.startsWith("/api/mobile/")) &&
       (req.method === "OPTIONS" ||
@@ -850,6 +850,26 @@ async function route(req, res) {
 
   if ((req.method === "GET" || req.method === "HEAD") && url.pathname.startsWith("/assets/")) {
     sendNotFoundJson(res);
+    return;
+  }
+
+  if (req.method === "OPTIONS" && url.pathname === "/health") {
+    const reqOrigin = String(req.headers.origin || "").trim();
+    const allowOrigin = !reqOrigin || isTrustedMobileOrigin(reqOrigin) ? reqOrigin || "*" : "";
+    if (!allowOrigin) {
+      return sendJson(res, 403, { error: "Invalid origin" });
+    }
+    const preflightHeaders = {
+      "Access-Control-Allow-Origin": allowOrigin,
+      "Access-Control-Allow-Methods": "GET, OPTIONS",
+      "Access-Control-Allow-Headers": "Cache-Control, Pragma, Accept, Content-Type",
+      "Access-Control-Max-Age": "86400",
+      Vary: "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+    };
+    if (String(req.headers["access-control-request-private-network"] || "").trim().toLowerCase() === "true") {
+      preflightHeaders["Access-Control-Allow-Private-Network"] = "true";
+    }
+    res.writeHead(204, preflightHeaders).end();
     return;
   }
 
