@@ -31,6 +31,8 @@ final class TunnelEnvHelper {
     private static final String KEY_NODE_ENABLED = "node_enabled";
     private static final String KEY_TUNNEL_MODE = "node_tunnel_mode";
     private static final String KEY_PERMISSION = "node_permission";
+    private static final String KEY_CF_HOSTNAME = "node_cf_hostname";
+    private static final String KEY_CF_TOKEN = "node_cf_token";
     private static final String BASE32_ALPHABET = "23456789abcdefghijkmnpqrstuvwxyz";
     private static final SecureRandom RNG = new SecureRandom();
 
@@ -304,5 +306,112 @@ final class TunnelEnvHelper {
             .edit()
             .putString(KEY_PERMISSION, normalized)
             .apply();
+    }
+
+    static String sanitizeCfHostname(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String clean = raw.trim().toLowerCase();
+        if (clean.startsWith("https://")) {
+            clean = clean.substring(8);
+        } else if (clean.startsWith("http://")) {
+            clean = clean.substring(7);
+        }
+        int slashIdx = clean.indexOf('/');
+        if (slashIdx >= 0) {
+            clean = clean.substring(0, slashIdx);
+        }
+        int qIdx = clean.indexOf('?');
+        if (qIdx >= 0) {
+            clean = clean.substring(0, qIdx);
+        }
+        int hIdx = clean.indexOf('#');
+        if (hIdx >= 0) {
+            clean = clean.substring(0, hIdx);
+        }
+        int colonIdx = clean.indexOf(':');
+        if (colonIdx >= 0) {
+            clean = clean.substring(0, colonIdx);
+        }
+        while (clean.startsWith(".")) clean = clean.substring(1);
+        while (clean.endsWith(".")) clean = clean.substring(0, clean.length() - 1);
+        if (clean.isEmpty() || clean.length() > 253 || clean.contains("..") || !clean.matches("^[a-z0-9.-]+$")) {
+            return "";
+        }
+        return clean;
+    }
+
+    static String getCfHostname(Context ctx) {
+        if (ctx == null) return "";
+        String raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CF_HOSTNAME, "");
+        return sanitizeCfHostname(raw);
+    }
+
+    static void setCfHostname(Context ctx, String hostname) {
+        if (ctx == null) return;
+        String clean = sanitizeCfHostname(hostname);
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CF_HOSTNAME, clean)
+            .apply();
+    }
+
+    static String getCfToken(Context ctx) {
+        if (ctx == null) return "";
+        String raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CF_TOKEN, "");
+        return raw == null ? "" : raw.trim();
+    }
+
+    static void setCfToken(Context ctx, String token) {
+        if (ctx == null) return;
+        String clean = token == null ? "" : token.trim();
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CF_TOKEN, clean)
+            .apply();
+    }
+
+    static boolean hasCfToken(Context ctx) {
+        return !getCfToken(ctx).isEmpty();
+    }
+
+    static boolean hasCfCert(Context ctx) {
+        if (ctx == null) return false;
+        java.io.File cert = new java.io.File(new java.io.File(ctx.getApplicationContext().getFilesDir(), "mobile-node"), ".cloudflared/cert.pem");
+        return cert.isFile() && cert.length() > 0;
+    }
+
+    static boolean isCfAuthorized(Context ctx) {
+        return hasCfCert(ctx) || hasCfToken(ctx);
+    }
+
+    static void clearCfAuth(Context ctx) {
+        if (ctx == null) return;
+        Context appCtx = ctx.getApplicationContext();
+        appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_CF_TOKEN)
+            .remove(KEY_CF_HOSTNAME)
+            .apply();
+        java.io.File artifactDir = new java.io.File(appCtx.getFilesDir(), "mobile-node");
+        java.io.File cfg = new java.io.File(artifactDir, "cf-auth-config.yml");
+        if (cfg.exists()) cfg.delete();
+        java.io.File cache = new java.io.File(artifactDir, "cf-auth-tunnel.json");
+        if (cache.exists()) cache.delete();
+        java.io.File cfDir = new java.io.File(artifactDir, ".cloudflared");
+        if (cfDir.isDirectory()) {
+            java.io.File[] files = cfDir.listFiles();
+            if (files != null) {
+                for (java.io.File f : files) {
+                    if (f != null && f.isFile()) {
+                        String name = f.getName().toLowerCase();
+                        if ("cert.pem".equals(name) || name.endsWith(".json")) {
+                            f.delete();
+                        }
+                    }
+                }
+            }
+        }
     }
 }

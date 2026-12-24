@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -424,5 +425,171 @@ func TestPhoneFilesReadonlyPolicyAndStructuredError(t *testing.T) {
 	res := out["result"].(map[string]any)
 	if res["isError"] != true {
 		t.Fatalf("expected STORAGE_PERMISSION_REQUIRED to produce isError=true, got %v", res)
+	}
+}
+
+func TestReadCloudflareCertMetaAndResolveHostname(t *testing.T) {
+	dir := t.TempDir()
+	cfDir := cfConfigDir(dir)
+	if err := os.MkdirAll(cfDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"zoneID":"zone-123","accountID":"acc-456","apiToken":"tok-789"}`
+	encoded := "eyJ6b25lSUQiOiJ6b25lLTEyMyIsImFjY291bnRJRCI6ImFjYy00NTYiLCJhcGlUb2tlbiI6InRvay03ODkifQ=="
+	_ = payload
+	pemContent := "-----BEGIN ARGO TUNNEL TOKEN-----\n" + encoded + "\n-----END ARGO TUNNEL TOKEN-----\n"
+	if err := os.WriteFile(cfCertPath(dir), []byte(pemContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !hasCloudflareCert(dir) {
+		t.Fatalf("expected hasCloudflareCert true")
+	}
+	meta, err := readCloudflareCertMeta(cfCertPath(dir))
+	if err != nil {
+		t.Fatalf("readCloudflareCertMeta failed: %v", err)
+	}
+	if meta.ZoneID != "zone-123" || meta.AccountID != "acc-456" || meta.APIToken != "tok-789" {
+		t.Fatalf("unexpected cert meta: %+v", meta)
+	}
+
+	fakeFetch := func(_ context.Context, zoneID, apiToken string) (string, error) {
+		if zoneID != "zone-123" || apiToken != "tok-789" {
+			t.Fatalf("unexpected zone fetch args: %s %s", zoneID, apiToken)
+		}
+		return "example.com", nil
+	}
+	hostAuto, err := resolveCFAuthHostname(context.Background(), "", "and_23456789abcd", meta, fakeFetch)
+	if err != nil || hostAuto != "localmcp-and-23456789abcd.example.com" {
+		t.Fatalf("unexpected auto hostname: %q err=%v", hostAuto, err)
+	}
+	hostPrefix, err := resolveCFAuthHostname(context.Background(), "my-phone", "and_23456789abcd", meta, fakeFetch)
+	if err != nil || hostPrefix != "my-phone.example.com" {
+		t.Fatalf("unexpected prefix hostname: %q err=%v", hostPrefix, err)
+	}
+	hostFull, err := resolveCFAuthHostname(context.Background(), "https://phone.custom.dev/mcp", "and_23456789abcd", meta, fakeFetch)
+	if err != nil || hostFull != "phone.custom.dev" {
+		t.Fatalf("unexpected full hostname: %q err=%v", hostFull, err)
+	}
+	resetCloudflareAuthFiles(dir)
+	if hasCloudflareCert(dir) {
+		t.Fatalf("expected cert removed after resetCloudflareAuthFiles")
+	}
+}
+
+func TestLocalConnectProxyAuthAndTunnel(t *testing.T) {
+	echoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("proxy-ok"))
+	}))
+	defer echoSrv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	proxy, err := startLocalConnectProxy(ctx)
+	if err != nil {
+		t.Fatalf("startLocalConnectProxy failed: %v", err)
+	}
+	defer proxy.Close()
+
+	// Unauthenticated CONNECT must return 407.
+	reqUnauth, _ := http.NewRequest(http.MethodConnect, strings.TrimPrefix(proxy.proxyURL, "http://lmcp:"+proxy.pass+"@"), nil)
+	_ = reqUnauth
+	targetAddr := strings.TrimPrefix(echoSrv.URL, "http://")
+	proxyAddr := strings.TrimPrefix(proxy.proxyURL, "http://lmcp:"+proxy.pass+"@")
+	rawUnauth, err := http.Get("http://" + proxyAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawUnauth.Body.Close()
+	if rawUnauth.StatusCode != http.StatusProxyAuthRequired {
+		t.Fatalf("expected 407 without Proxy-Authorization, got %d", rawUnauth.StatusCode)
+	}
+
+	// Authenticated CONNECT succeeds end-to-end.
+	conn, err := (&http.Client{
+		Transport: &http.Transport{},
+	}).Post("http://127.0.0.1:0", "text/plain", nil)
+	if conn != nil {
+		conn.Body.Close()
+	}
+	_ = err
+	tcpConn, err := netDialTimeout("tcp", proxyAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcpConn.Close()
+	_, _ = tcpConn.Write([]byte("CONNECT " + targetAddr + " HTTP/1.1\r\nHost: " + targetAddr + "\r\nProxy-Authorization: " + proxy.authHdr + "\r\n\r\n"))
+	buf := make([]byte, 256)
+	n, err := tcpConn.Read(buf)
+	if err != nil || !strings.Contains(string(buf[:n]), "200 Connection Established") {
+		t.Fatalf("expected 200 Connection Established, got %q err=%v", string(buf[:n]), err)
+	}
+	// Proxy credentials must be redacted from diagnostic logs.
+	redacted := sanitizeTunnelLogLine("dial failed via " + proxy.proxyURL)
+	if strings.Contains(redacted, proxy.pass) {
+		t.Fatalf("expected proxy password redacted, got %q", redacted)
+	}
+}
+
+func netDialTimeout(network, addr string) (interface{ Read([]byte) (int, error); Write([]byte) (int, error); Close() error }, error) {
+	return (&net.Dialer{}).Dial(network, addr)
+}
+
+func TestCloudflaredEnvSetsSSLCertDirAndStripsGoMemLimit(t *testing.T) {
+	env := cloudflaredEnv([]string{"PATH=/bin", "GOGC=20", "GOMEMLIMIT=4MiB"}, "/data/node", "http://lmcp:pw@127.0.0.1:1234")
+	joined := strings.Join(env, "\n")
+	if strings.Contains(joined, "GOGC=") || strings.Contains(joined, "GOMEMLIMIT=") {
+		t.Fatalf("expected GOGC and GOMEMLIMIT stripped, got %v", env)
+	}
+	if !strings.Contains(joined, "HOME=/data/node") || !strings.Contains(joined, "HTTPS_PROXY=http://lmcp:pw@127.0.0.1:1234") || !strings.Contains(joined, "NO_PROXY=127.0.0.1,localhost") {
+		t.Fatalf("expected HOME and proxy env set, got %v", env)
+	}
+}
+
+func TestWriteCloudflareAuthConfigFiles(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath, err := writeCloudflareAuthConfigFiles(dir, "tid-123", "/tmp/tid-123.json", "phone.example.com", 8790)
+	if err != nil {
+		t.Fatalf("writeCloudflareAuthConfigFiles failed: %v", err)
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, want := range []string{"tunnel: tid-123", "credentials-file: /tmp/tid-123.json", "protocol: http2", "hostname: phone.example.com", "http://127.0.0.1:8790"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("config missing %q: %s", want, text)
+		}
+	}
+}
+
+func TestScanOutputHandlesCFAuthLoginAndRegistration(t *testing.T) {
+	var out bytes.Buffer
+	m := newTunnelManager(context.Background(), newEventEmitter(&out), 8790, t.TempDir(), "", "and_23456789abcd")
+	m.mu.Lock()
+	m.st = tunnelStatus{Mode: tunnelModeCFAuth, State: "starting", CFHostname: "phone.example.com", PublicURL: "https://phone.example.com"}
+	m.mu.Unlock()
+
+	stream := strings.Join([]string{
+		"Please open https://dash.cloudflare.com/argotunnel?aud=&callback=abc123",
+		"INF Registered tunnel connection connIndex=0 event=0",
+	}, "\n")
+	m.scanOutput(tunnelModeCFAuth, strings.NewReader(stream), false)
+	st := m.status()
+	if st.State != "connected" || !st.CFAuthorized || st.AuthURL != "" {
+		t.Fatalf("expected connected and cfAuthorized=true with authUrl cleared, got %+v", st)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected tunnel_auth_url + tunnel_ready, got %d: %s", len(lines), out.String())
+	}
+	var ev0, ev1 nodeEvent
+	_ = json.Unmarshal([]byte(lines[0]), &ev0)
+	_ = json.Unmarshal([]byte(lines[1]), &ev1)
+	if ev0.Event != "tunnel_auth_url" || !strings.HasPrefix(ev0.AuthURL, "https://dash.cloudflare.com/argotunnel") {
+		t.Fatalf("unexpected auth event: %+v", ev0)
+	}
+	if ev1.Event != "tunnel_ready" || ev1.URL != "https://phone.example.com" {
+		t.Fatalf("unexpected ready event: %+v", ev1)
 	}
 }

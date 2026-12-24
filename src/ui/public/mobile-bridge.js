@@ -471,6 +471,9 @@ export function readStandaloneNodeStatus() {
       authUrl: String(parsed.authUrl || ""),
       funnelReady: Boolean(parsed.funnelReady),
       tsOnline: Boolean(parsed.tsOnline),
+      cfAuthorized: Boolean(parsed.cfAuthorized),
+      cfHostname: String(parsed.cfHostname || ""),
+      cfTokenSet: Boolean(parsed.cfTokenSet),
       secretSet: Boolean(parsed.secretSet),
       accessibility: Boolean(parsed.accessibility),
       accessibilityConfigured: Boolean(parsed.accessibilityConfigured),
@@ -541,6 +544,26 @@ export function rotateStandaloneNodeSecret() {
   if (!bridge || typeof bridge.rotateStandaloneNodeSecret !== "function") return false;
   try {
     return Boolean(bridge.rotateStandaloneNodeSecret());
+  } catch {
+    return false;
+  }
+}
+
+export function setStandaloneNodeCfConfig(hostname = "", token = "") {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.setStandaloneNodeCfConfig !== "function") return false;
+  try {
+    return Boolean(bridge.setStandaloneNodeCfConfig(String(hostname || "").trim(), String(token || "").trim()));
+  } catch {
+    return false;
+  }
+}
+
+export function resetStandaloneNodeCfAuth() {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.resetStandaloneNodeCfAuth !== "function") return false;
+  try {
+    return Boolean(bridge.resetStandaloneNodeCfAuth());
   } catch {
     return false;
   }

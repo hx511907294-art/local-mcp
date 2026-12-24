@@ -77,10 +77,12 @@ import {
   readStandaloneNodeStatus,
   releaseNativeShareBatch,
   removeSavedMobileDevice,
+  resetStandaloneNodeCfAuth,
   rotateStandaloneNodeSecret,
   saveAndConnectMobileDevice,
   savePendingMobileRoute,
   selectMobileDeviceEndpoint,
+  setStandaloneNodeCfConfig,
   setStandaloneNodeEnabled,
   setStandaloneNodePermission,
   setStandaloneNodeTunnelMode,
@@ -103,6 +105,7 @@ function wipeStandaloneNodeSecretFromState() {
   state.standaloneNodeSecretText = "";
   state.standaloneNodeSecretVisible = false;
   state.standaloneNodeSecretCopied = false;
+  state.standaloneNodeCfTokenDraft = "";
 }
 
 function isStandaloneNodeLanMode(mode) {
@@ -22479,6 +22482,9 @@ function renderSessionListMarkup() {
         nodeSecretVisible: Boolean(state.standaloneNodeSecretVisible),
         nodeSecretText: state.standaloneNodeSecretVisible ? String(state.standaloneNodeSecretText || "") : "",
         nodeSecretCopied: Boolean(state.standaloneNodeSecretCopied),
+        nodeCfHostnameDraft: state.standaloneNodeCfHostnameDraft ?? null,
+        nodeCfTokenDraft: String(state.standaloneNodeCfTokenDraft || ""),
+        nodeCfTokenOpen: Boolean(state.standaloneNodeCfTokenOpen),
         copy: roomCopy(),
         wbCopy: wbCopy(),
         icons: ICONS,
@@ -35487,6 +35493,54 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "node-cf-toggle-token") {
+    state.standaloneNodeCfTokenOpen = !state.standaloneNodeCfTokenOpen;
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "node-cf-save") {
+    const live = refreshStandaloneNodeStatus({ clearDraft: false, patch: false });
+    const hostname = String(state.standaloneNodeCfHostnameDraft ?? live?.cfHostname ?? "").trim();
+    const token = String(state.standaloneNodeCfTokenDraft || "").trim();
+    const ok = setStandaloneNodeCfConfig(hostname, token);
+    if (!ok) {
+      const updated = refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+      pushToast(updated?.lastError || roomCopy().nodeStartFailedTip || "Failed", true);
+      return;
+    }
+    state.standaloneNodeCfHostnameDraft = null;
+    state.standaloneNodeCfTokenDraft = "";
+    state.standaloneNodeCfTokenOpen = false;
+    pushToast(roomCopy().nodeCfSavedToast || "Cloudflare settings saved");
+    if (live?.enabled) {
+      scheduleStandaloneNodePoll();
+    } else {
+      refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+    }
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "node-cf-reset") {
+    const ok = resetStandaloneNodeCfAuth();
+    if (!ok) {
+      const updated = refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+      pushToast(updated?.lastError || roomCopy().nodeStartFailedTip || "Failed", true);
+      return;
+    }
+    state.standaloneNodeCfHostnameDraft = null;
+    state.standaloneNodeCfTokenDraft = "";
+    state.standaloneNodeCfTokenOpen = false;
+    pushToast(roomCopy().nodeCfResetToast || "Cloudflare authorization cleared");
+    const live = refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
+    if (live?.enabled) {
+      scheduleStandaloneNodePoll();
+    }
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
   if (action === "connect-open-device-detail") {
     const devId = String(actionEl.dataset.deviceId || "").trim();
     if (!devId) return;
@@ -46267,6 +46321,10 @@ document.addEventListener("input", (e) => {
     state.connectDeviceNameDraft = el.value;
   } else if (el instanceof HTMLInputElement && el.id === "connect-device-note-input") {
     state.connectDeviceNoteDraft = el.value;
+  } else if (el instanceof HTMLInputElement && el.dataset?.nodeCfHostname === "1") {
+    state.standaloneNodeCfHostnameDraft = el.value;
+  } else if (el instanceof HTMLInputElement && el.dataset?.nodeCfToken === "1") {
+    state.standaloneNodeCfTokenDraft = el.value;
   } else if (el instanceof HTMLInputElement && el.id === "ask-custom-input") {
     const sid = el.dataset.askCustomSession || state.activeDetail?.id || "";
     if (sid) {

@@ -544,6 +544,9 @@ export function renderMobileConnectTabMarkup({
   nodeSecretVisible = false,
   nodeSecretText = "",
   nodeSecretCopied = false,
+  nodeCfHostnameDraft = null,
+  nodeCfTokenDraft = "",
+  nodeCfTokenOpen = false,
   copy = {},
   wbCopy = {},
   icons = {},
@@ -559,6 +562,12 @@ export function renderMobileConnectTabMarkup({
   const nodeUrl = String(node?.mcpUrl || "").trim();
   const nodeLanUrl = String(node?.lanUrl || "").trim();
   const nodeMode = String(node?.tunnelMode || "none").trim().toLowerCase() || "none";
+  const normalizedMode =
+    nodeMode === "cloudflare_token"
+      ? "cloudflare_auth"
+      : nodeMode === "frp"
+        ? "frp_custom"
+        : nodeMode;
   const isNodeLanMode = !nodeMode || nodeMode === "none" || nodeMode === "local" || nodeMode === "off";
   const nodeDisplayUrl = nodeUrl || (isNodeLanMode ? nodeLanUrl : "");
   const nodeDeviceId = String(node?.deviceId || "").trim();
@@ -899,7 +908,14 @@ export function renderMobileConnectTabMarkup({
   const nodeShizukuInstalled = Boolean(node?.shizukuInstalled);
   const rawNodeErr = String(node?.lastError || "").trim();
   const nodeAuthUrl = String(node?.authUrl || "").trim();
-  const hasSafeAuthUrl = nodeEnabled && /^https:\/\/[^\s"'<>]+$/i.test(nodeAuthUrl);
+  const hasSafeAuthUrl = nodeEnabled && /^https:\/\/(?:(?:login\.)?tailscale\.com|dash\.cloudflare\.com)\/[^\s"'<>]+$/i.test(nodeAuthUrl);
+  const isCfAuthUrl = hasSafeAuthUrl && /^https:\/\/dash\.cloudflare\.com\//i.test(nodeAuthUrl);
+  const authPromptText = isCfAuthUrl
+    ? c.nodeCfLoginRequired || "Cloudflare authorization required"
+    : c.nodeLoginRequired || "Tailscale login required";
+  const authBtnText = isCfAuthUrl
+    ? c.nodeCfLoginBtn || "Authorize"
+    : c.nodeLoginBtn || "Sign in";
   const nodeErr = !rawNodeErr
     ? ""
     : /netlinkrib|route ip\+net.*permission denied|network interface lookup \(netlink\)/i.test(rawNodeErr)
@@ -924,7 +940,7 @@ export function renderMobileConnectTabMarkup({
     : !nodeEnabled
       ? c.nodeStateOff || "Off"
       : hasSafeAuthUrl
-        ? c.nodeLoginRequired || "Tailscale login required"
+        ? authPromptText
         : nodeIsOnline
           ? c.nodeStateOnline || "Online"
           : c.nodeStateStarting || "Starting";
@@ -1057,12 +1073,58 @@ export function renderMobileConnectTabMarkup({
     `;
   }
 
-  const normalizedMode =
-    nodeMode === "cloudflare_token"
-      ? "cloudflare_auth"
-      : nodeMode === "frp"
-        ? "frp_custom"
-        : nodeMode;
+  const cfAuthorized = Boolean(node?.cfAuthorized);
+  const cfTokenSet = Boolean(node?.cfTokenSet);
+  const cfHostnameVal =
+    nodeCfHostnameDraft !== null && nodeCfHostnameDraft !== undefined
+      ? String(nodeCfHostnameDraft)
+      : String(node?.cfHostname || "");
+  const cfTokenVal = String(nodeCfTokenDraft || "");
+  const cfConfigHtml =
+    normalizedMode === "cloudflare_auth"
+      ? `<div class="connect-node-cf">
+          <div class="connect-node-cf-row">
+            <input
+              type="text"
+              class="connect-node-cf-input"
+              data-node-cf-hostname="1"
+              value="${esc(cfHostnameVal)}"
+              placeholder="${esc(c.nodeCfHostnamePlaceholder || "Domain (e.g. phone.example.com)")}"
+              aria-label="${esc(c.nodeCfHostnamePlaceholder || "Domain (e.g. phone.example.com)")}"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+            />
+            <button type="button" class="btn btn-sm connect-node-copy" data-action="node-cf-save">${esc(c.nodeCfSaveBtn || "Save")}</button>
+          </div>
+          <div class="connect-node-cf-actions">
+            <button type="button" class="connect-node-cf-toggle" data-action="node-cf-toggle-token" aria-expanded="${nodeCfTokenOpen ? "true" : "false"}">${esc(c.nodeCfTokenToggle || "Use Tunnel Token (optional)")}${cfTokenSet ? ` <span class="connect-node-cf-tag">${esc(c.nodeCfTokenSavedTag || "Token saved")}</span>` : ""}</button>
+            ${
+              cfAuthorized || cfTokenSet
+                ? `<button type="button" class="btn btn-sm connect-node-copy" data-action="node-cf-reset">${esc(c.nodeCfResetBtn || "Clear / Re-authorize")}</button>`
+                : ""
+            }
+          </div>
+          ${
+            nodeCfTokenOpen
+              ? `<div class="connect-node-cf-row">
+                  <input
+                    type="password"
+                    class="connect-node-cf-input"
+                    data-node-cf-token="1"
+                    value="${esc(cfTokenVal)}"
+                    placeholder="${esc(c.nodeCfTokenPlaceholder || "Paste Cloudflare Tunnel Token")}"
+                    aria-label="${esc(c.nodeCfTokenPlaceholder || "Paste Cloudflare Tunnel Token")}"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                  />
+                  <button type="button" class="btn btn-sm connect-node-copy" data-action="node-cf-save">${esc(c.nodeCfSaveBtn || "Save")}</button>
+                </div>`
+              : ""
+          }
+        </div>`
+      : "";
   const tunnelGroups = [
     {
       label: c.nodeTunnelGroupTemp || "Temporary",
@@ -1124,8 +1186,8 @@ export function renderMobileConnectTabMarkup({
             ${
               hasSafeAuthUrl
                 ? `<div class="connect-node-meta">
-                    <span class="connect-node-meta-text">${esc(c.nodeLoginRequired || "Tailscale login required")}</span>
-                    <a class="btn btn-sm btn-gold connect-node-copy" href="${esc(nodeAuthUrl)}" target="_blank" rel="noopener noreferrer">${esc(c.nodeLoginBtn || "Sign in")}</a>
+                    <span class="connect-node-meta-text">${esc(authPromptText)}</span>
+                    <a class="btn btn-sm btn-gold connect-node-copy" href="${esc(nodeAuthUrl)}" target="_blank" rel="noopener noreferrer">${esc(authBtnText)}</a>
                   </div>`
                 : nodeEnabled && (nodeDisplayUrl || nodeDeviceId)
                   ? `<div class="connect-node-meta">
@@ -1145,6 +1207,7 @@ export function renderMobileConnectTabMarkup({
                     }`
                   : ""
             }
+            ${cfConfigHtml}
             ${nodeErr ? `<div class="connect-inline-err" role="alert">${esc(nodeErr)}</div>` : ""}
           </div>
           <button type="button" class="connect-node-link-row" data-action="node-open-settings">

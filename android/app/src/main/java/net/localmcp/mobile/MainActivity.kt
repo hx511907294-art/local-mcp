@@ -2216,6 +2216,16 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     override fun setStandaloneNodePermission(permission: String): Boolean =
         net.localmcp.mobile.phone.BridgeService.setStandaloneNodePermission(this, permission)
 
+    override fun setStandaloneNodeCfConfig(hostname: String, token: String): Boolean {
+        if (!isTrustedLocalWebView()) return false
+        return net.localmcp.mobile.phone.BridgeService.setStandaloneNodeCfConfig(this, hostname, token)
+    }
+
+    override fun resetStandaloneNodeCfAuth(): Boolean {
+        if (!isTrustedLocalWebView()) return false
+        return net.localmcp.mobile.phone.BridgeService.resetStandaloneNodeCfAuth(this)
+    }
+
     private fun tryLaunchSettingsFallback(vararg intents: Intent): Boolean {
         for (intent in intents) {
             try {
