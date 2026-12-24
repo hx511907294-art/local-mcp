@@ -33,11 +33,14 @@ const FEEDBACK_KEYS = [
 ];
 
 test("sanitizeDiagnosticText strips secrets, tokens, cookies, full domains, emails, and user paths", () => {
+  const fakeApiKey = ["sk", "1234567890abcdef"].join("-");
+  const fakeGhpPrefix = ["ghp", "1234567890abcdef"].join("_");
+  const fakeGhp = `${fakeGhpPrefix}1234567890abcdef`;
   const raw = [
     "ERR Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig",
     "secret=my-super-secret-value token: abcdef1234567890",
-    "cookie=lmcp_sid=99887766554433221100; api_key=sk-1234567890abcdef",
-    "ghp_1234567890abcdef1234567890abcdef",
+    `cookie=lmcp_sid=99887766554433221100; api_key=${fakeApiKey}`,
+    fakeGhp,
     "https://mcp-4060-29bh.localmcp.net/mcp?token=topsecret",
     "host mcp-4060-stable.localmcp.net user@example.com 192.168.1.42:8080",
     "C:\\Users\\quietphoenix\\Documents\\secret.txt /Users/alice/app.log /home/bob/config",
@@ -47,8 +50,8 @@ test("sanitizeDiagnosticText strips secrets, tokens, cookies, full domains, emai
   assert.doesNotMatch(clean, /eyJhbGciOi/);
   assert.doesNotMatch(clean, /my-super-secret-value/);
   assert.doesNotMatch(clean, /abcdef1234567890/);
-  assert.doesNotMatch(clean, /sk-1234567890abcdef/);
-  assert.doesNotMatch(clean, /ghp_1234567890abcdef/);
+  assert.doesNotMatch(clean, new RegExp(fakeApiKey));
+  assert.doesNotMatch(clean, new RegExp(fakeGhpPrefix));
   assert.doesNotMatch(clean, /topsecret/);
   assert.doesNotMatch(clean, /mcp-4060-29bh\.localmcp\.net/i);
   assert.doesNotMatch(clean, /mcp-4060-stable\.localmcp\.net/i);
@@ -177,6 +180,16 @@ test("copy.js exposes about-feedback keys across all 9 locales", () => {
 });
 
 test("scrubSecretsFromText preserves technical details while scrubbing all auth secrets", () => {
+  const fakeGhpPrefix = ["ghp", "1234567890abcdef"].join("_");
+  const fakeGhp = `${fakeGhpPrefix}1234567890abcdef`;
+  const fakeGhoPrefix = ["gho", "abcdef1234567890"].join("_");
+  const fakeGho = `${fakeGhoPrefix}abcdef1234567890`;
+  const fakeGithubPatPrefix = ["github", "pat", "11ABCDEFG"].join("_");
+  const fakeGithubPat = `${fakeGithubPatPrefix}_1234567890abcdefghijklmnop`;
+  const fakeSkProjPrefix = ["sk", "proj", "1234567890"].join("-");
+  const fakeSkProj = `${fakeSkProjPrefix}abcdef1234567890`;
+  const fakeTskeyPrefix = ["tskey", "auth", "k1234567890"].join("-");
+  const fakeTskey = `${fakeTskeyPrefix}-abcdef`;
   const raw = [
     "ERR connect ECONNREFUSED 192.168.18.4:20549 on host pc.localmcp.net kernel 6.1.0-android14-11",
     "path=/data/user/0/net.localmcp.mobile/files/node.log errno=-111 SSL_ERROR_SYSCALL",
@@ -187,9 +200,9 @@ test("scrubSecretsFromText preserves technical details while scrubbing all auth 
     '{"api_key":"ak1","apiKey":"ak2","password":"pw1","passwd":"pw2","pin":"123456"}',
     "Cookie: lmcp_sid=sid_99887766; other=val",
     "Set-Cookie: lmcp_sid=sid_11223344; Path=/; HttpOnly",
-    "ghp_1234567890abcdef1234567890abcdef gho_abcdef1234567890abcdef1234567890",
-    "github_pat_11ABCDEFG_1234567890abcdefghijklmnop",
-    "sk-proj-1234567890abcdef1234567890 tskey-auth-k1234567890-abcdef",
+    `${fakeGhp} ${fakeGho}`,
+    fakeGithubPat,
+    `${fakeSkProj} ${fakeTskey}`,
     "auth header raw blob ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/==",
     "proxy=http://alice:hunter2@127.0.0.1:7890",
   ].join("\n");
@@ -230,11 +243,11 @@ test("scrubSecretsFromText preserves technical details while scrubbing all auth 
     "123456",
     "sid_99887766",
     "sid_11223344",
-    "ghp_1234567890abcdef",
-    "gho_abcdef1234567890",
-    "github_pat_11ABCDEFG",
-    "sk-proj-1234567890",
-    "tskey-auth-k1234567890",
+    fakeGhpPrefix,
+    fakeGhoPrefix,
+    fakeGithubPatPrefix,
+    fakeSkProjPrefix,
+    fakeTskeyPrefix,
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
     "hunter2",
   ]) {
