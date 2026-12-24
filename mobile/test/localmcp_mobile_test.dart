@@ -6,7 +6,9 @@ import 'package:localmcp_mobile/models/session_models.dart';
 import 'package:localmcp_mobile/screens/chat/session_detail_screen.dart';
 import 'package:localmcp_mobile/screens/home_shell_screen.dart';
 import 'package:localmcp_mobile/services/api_client.dart';
+import 'package:localmcp_mobile/services/device_store.dart';
 import 'package:localmcp_mobile/services/media_pipeline.dart';
+import 'package:localmcp_mobile/services/native_host.dart';
 import 'package:localmcp_mobile/state/app_controller.dart';
 import 'package:localmcp_mobile/theme/lmcp_theme.dart';
 import 'package:localmcp_mobile/widgets/process_group_card.dart';
@@ -313,5 +315,71 @@ void main() {
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
     expect(find.byType(SessionDetailScreen), findsNothing);
+  });
+
+  group('Milestone 2 native host models & SecureDeviceStore migration', () {
+    test('parses PhoneNodeStatus, NearbyLanPeer, and AppUpdateState safely', () {
+      final node = PhoneNodeStatus.parseJson(jsonEncode(<String, dynamic>{
+        'running': true,
+        'enabled': true,
+        'paused': false,
+        'tunnelMode': 'cloudflare_auth',
+        'permission': 'readwrite',
+        'cfAuthorized': true,
+        'cfHostname': 'pad.localmcp.net',
+        'accessibility': true,
+        'storageGranted': true,
+      }));
+      expect(node.running, isTrue);
+      expect(node.tunnelMode, 'cloudflare_auth');
+      expect(node.permission, 'readwrite');
+      expect(node.cfHostname, 'pad.localmcp.net');
+      expect(node.accessibility, isTrue);
+
+      final peers = NearbyLanPeer.parseList(jsonEncode(<Map<String, dynamic>>[
+        <String, dynamic>{
+          'deviceId': 'win_abc',
+          'displayName': 'Tong Workstation',
+          'address': '192.168.1.20',
+          'httpPort': 24892,
+          'lanUrl': 'http://192.168.1.20:24892',
+        },
+      ]));
+      expect(peers.length, 1);
+      expect(peers.first.preferredEndpoint, 'http://192.168.1.20:24892');
+
+      final upd = AppUpdateState.parseJson(jsonEncode(<String, dynamic>{
+        'status': 'available',
+        'latestVersionName': '0.3.2-preview',
+        'progress': 0,
+      }));
+      expect(upd.hasUpdate, isTrue);
+      expect(upd.latestVersionName, '0.3.2-preview');
+    });
+
+    test('parses legacy SecureDeviceStore records and preserves peerToken on round-trip', () {
+      final raw = jsonEncode(<Map<String, dynamic>>[
+        <String, dynamic>{
+          'deviceId': 'win_legacy_01',
+          'alias': 'Office PC',
+          'origin': 'https://office.localmcp.net',
+          'publicUrl': 'https://office.localmcp.net',
+          'lanCandidates': <String>['http://192.168.1.9:24892'],
+          'token': 'tok-123',
+          'peerToken': 'ptok-456',
+          'lastActiveAt': 1700000000000,
+        },
+      ]);
+      final list = DeviceStore.parseNativeDevicesJson(raw);
+      expect(list.length, 1);
+      final rec = list.first;
+      expect(rec.deviceId, 'win_legacy_01');
+      expect(rec.peerToken, 'ptok-456');
+      expect(rec.lanCandidates, <String>['http://192.168.1.9:24892']);
+      final back = rec.toNativeRecordJson();
+      expect(back['deviceId'], 'win_legacy_01');
+      expect(back['peerToken'], 'ptok-456');
+      expect(back['publicUrl'], 'https://office.localmcp.net');
+    });
   });
 }

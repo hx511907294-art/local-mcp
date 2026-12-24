@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -5,9 +6,12 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/device_profile.dart';
+import 'native_host.dart';
 
 /// Persists device connections, UI preferences, and instant-boot disk snapshots
 /// (bootstrap list + top 5 session details) for zero-blank-frame cold starts.
+/// On Android, seamlessly hydrates and mirrors with legacy encrypted
+/// `SecureDeviceStore` (`localmcp_devices_v1.enc`) so upgrades never lose devices.
 class DeviceStore {
   static const String _kDevices = 'lmcp_flutter_devices_v1';
   static const String _kActiveId = 'lmcp_flutter_active_device_v1';
@@ -27,6 +31,75 @@ class DeviceStore {
       if (!await dir.exists()) await dir.create(recursive: true);
       _cacheDir = dir;
     } catch (_) {}
+    await _hydrateFromNativeStore();
+  }
+
+  Future<void> _hydrateFromNativeStore() async {
+    if (!NativeHostBridge.isSupported) return;
+    try {
+      final rawList = await NativeHostBridge.listNativeDevicesJson();
+      final nativeDevices = parseNativeDevicesJson(rawList);
+      if (nativeDevices.isEmpty) return;
+
+      final merged = List<DeviceProfile>.from(listDevices());
+      var changed = false;
+      for (final nd in nativeDevices) {
+        final idx = merged.indexWhere(
+          (d) =>
+              (nd.deviceId.isNotEmpty && d.deviceId == nd.deviceId) ||
+              d.id == nd.id ||
+              d.origin == nd.origin,
+        );
+        if (idx < 0) {
+          merged.add(nd);
+          changed = true;
+        } else {
+          final existing = merged[idx];
+          if ((existing.token.isEmpty && nd.token.isNotEmpty) ||
+              (existing.peerToken.isEmpty && nd.peerToken.isNotEmpty) ||
+              (existing.publicUrl.isEmpty && nd.publicUrl.isNotEmpty)) {
+            merged[idx] = existing.copyWith(
+              token: existing.token.isNotEmpty ? existing.token : nd.token,
+              peerToken: existing.peerToken.isNotEmpty ? existing.peerToken : nd.peerToken,
+              publicUrl: existing.publicUrl.isNotEmpty ? existing.publicUrl : nd.publicUrl,
+              lanCandidates: existing.lanCandidates.isNotEmpty ? existing.lanCandidates : nd.lanCandidates,
+            );
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        merged.sort((a, b) => b.lastActiveAt.compareTo(a.lastActiveAt));
+        await _prefs?.setString(_kDevices, jsonEncode(merged.map((e) => e.toJson()).toList()));
+      }
+      if (activeDeviceId.isEmpty) {
+        final rawActive = await NativeHostBridge.getActiveNativeDeviceJson();
+        if (rawActive.trim().isNotEmpty) {
+          final decoded = jsonDecode(rawActive);
+          if (decoded is Map) {
+            final active = DeviceProfile.fromJson(Map<String, dynamic>.from(decoded));
+            if (active.id.isNotEmpty) {
+              await _prefs?.setString(_kActiveId, active.id);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  static List<DeviceProfile> parseNativeDevicesJson(String rawJson) {
+    if (rawJson.trim().isEmpty) return const <DeviceProfile>[];
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is List) {
+        return decoded
+            .whereType<Map>()
+            .map((e) => DeviceProfile.fromJson(Map<String, dynamic>.from(e)))
+            .where((d) => d.origin.isNotEmpty)
+            .toList(growable: false);
+      }
+    } catch (_) {}
+    return const <DeviceProfile>[];
   }
 
   List<DeviceProfile> listDevices() {
@@ -77,19 +150,38 @@ class DeviceStore {
     if (setActive) {
       await _prefs?.setString(_kActiveId, updated.id);
     }
+    unawaited(
+      NativeHostBridge.upsertNativeDevice(
+        jsonEncode(updated.toNativeRecordJson()),
+        setActive: setActive,
+      ),
+    );
     return updated;
   }
 
   Future<void> selectDevice(String id) async {
     await _prefs?.setString(_kActiveId, id);
+    final target = listDevices().where((d) => d.id == id || d.deviceId == id).firstOrNull;
+    unawaited(
+      NativeHostBridge.selectNativeDevice(
+        target?.deviceId.isNotEmpty == true ? target!.deviceId : id,
+        preferredOrigin: target?.origin ?? '',
+      ),
+    );
   }
 
   Future<void> removeDevice(String id) async {
+    final target = listDevices().where((d) => d.id == id).firstOrNull;
     final list = listDevices().where((d) => d.id != id).toList(growable: false);
     await _prefs?.setString(_kDevices, jsonEncode(list.map((e) => e.toJson()).toList()));
     if (activeDeviceId == id) {
       await _prefs?.setString(_kActiveId, list.isNotEmpty ? list.first.id : '');
     }
+    unawaited(
+      NativeHostBridge.removeNativeDevice(
+        target?.deviceId.isNotEmpty == true ? target!.deviceId : id,
+      ),
+    );
   }
 
   String _safeKey(String raw) => raw.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');

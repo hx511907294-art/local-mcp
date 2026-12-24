@@ -11,6 +11,7 @@ import '../services/api_client.dart';
 import '../services/device_store.dart';
 import '../services/live_transport.dart';
 import '../services/media_pipeline.dart';
+import '../services/native_host.dart';
 import '../widgets/industrial_markdown.dart';
 
 class SessionsViewState {
@@ -180,6 +181,14 @@ class AppController {
   final ValueNotifier<List<PendingAttachment>> composerAttachments =
       ValueNotifier<List<PendingAttachment>>(const <PendingAttachment>[]);
   final ValueNotifier<String> runningSendMode = ValueNotifier<String>('steer'); // steer | queue
+  final ValueNotifier<List<NearbyLanPeer>> nearbyLanPeers =
+      ValueNotifier<List<NearbyLanPeer>>(const <NearbyLanPeer>[]);
+  final ValueNotifier<PhoneNodeStatus> standaloneNode =
+      ValueNotifier<PhoneNodeStatus>(const PhoneNodeStatus());
+  final ValueNotifier<AppVersionInfo> appVersionInfo =
+      ValueNotifier<AppVersionInfo>(const AppVersionInfo());
+  final ValueNotifier<AppUpdateState> appUpdateState =
+      ValueNotifier<AppUpdateState>(const AppUpdateState());
 
   // Bounded LRU in-memory detail cache for instant 1-frame cached session open.
   final Map<String, SessionDetail> _detailCache = <String, SessionDetail>{};
@@ -224,9 +233,15 @@ class AppController {
 
     const benchUrl = String.fromEnvironment('LMCP_BENCH_URL', defaultValue: '');
     String initialLink = '';
+    String initialSessionId = '';
     try {
       initialLink = (await _hostChannel.invokeMethod<String>('getInitialLink')) ?? '';
+      initialSessionId = (await _hostChannel.invokeMethod<String>('getInitialSessionId')) ?? '';
     } catch (_) {}
+
+    if (NativeHostBridge.isSupported) {
+      unawaited(_hydrateNativeState());
+    }
 
     if (initialLink.isNotEmpty) {
       await handleDeepLink(initialLink);
@@ -237,17 +252,168 @@ class AppController {
       if (active != null) {
         await activateDevice(active);
       }
+      if (initialSessionId.isNotEmpty) {
+        _openSessionByRawId(initialSessionId);
+      }
     }
     initialized.value = true;
   }
 
+  Future<void> _hydrateNativeState() async {
+    appVersionInfo.value = await NativeHostBridge.getAppVersionInfo();
+    appUpdateState.value = await NativeHostBridge.getAppUpdateState();
+    standaloneNode.value = await NativeHostBridge.getStandaloneNodeStatus();
+    nearbyLanPeers.value = await NativeHostBridge.getLanPeers();
+  }
+
+  void _openSessionByRawId(String rawId) {
+    final targetId = rawId.trim();
+    if (targetId.isEmpty) return;
+    final matched = sessionsState.value.sessions.where((s) => s.id == targetId).firstOrNull;
+    final eng = targetId.contains(':') ? targetId.split(':').first : 'antigravity';
+    final sid = targetId.contains(':') ? targetId.substring(targetId.indexOf(':') + 1) : targetId;
+    final summary = matched ??
+        SessionSummary(
+          id: targetId,
+          engine: eng,
+          sessionId: sid,
+          title: '',
+          status: 'idle',
+          preview: '',
+          cwd: '',
+          projectKey: '__ungrouped__',
+          projectName: '',
+          updatedAt: '',
+          canReply: true,
+          canStop: false,
+          queuedCount: 0,
+          pinned: false,
+          archived: false,
+          runningSubagentCount: 0,
+        );
+    unawaited(openSession(summary));
+    pendingNavigationSession.value = summary;
+  }
+
   void _bindHostChannel() {
     _hostChannel.setMethodCallHandler((call) async {
-      if (call.method == 'onDeepLink' && call.arguments is String) {
-        await handleDeepLink(call.arguments as String);
+      switch (call.method) {
+        case 'onDeepLink':
+          if (call.arguments is String) {
+            await handleDeepLink(call.arguments as String);
+          }
+          break;
+        case 'onNotificationSessionTap':
+          if (call.arguments is String) {
+            _openSessionByRawId(call.arguments as String);
+          }
+          break;
+        case 'onLanPeersChanged':
+          if (call.arguments is String) {
+            nearbyLanPeers.value = NearbyLanPeer.parseList(call.arguments as String);
+          }
+          break;
+        case 'onAppUpdateStateChanged':
+          if (call.arguments is String) {
+            appUpdateState.value = AppUpdateState.parseJson(call.arguments as String);
+          }
+          break;
       }
     });
   }
+
+  // ---- Native Host Controls (QR / LAN / Standalone Mobile Node / Updates / Diagnostics) ----
+
+  Future<String?> scanQrAndConnect() async {
+    final scanned = (await NativeHostBridge.startQrScan()).trim();
+    if (scanned.isEmpty) return null;
+    if (scanned.toLowerCase().startsWith('localmcp://')) {
+      await handleDeepLink(scanned);
+      return null;
+    }
+    return connectToServer(rawInput: scanned);
+  }
+
+  Future<void> startLanDiscovery() async {
+    await NativeHostBridge.startLanDiscovery();
+    nearbyLanPeers.value = await NativeHostBridge.getLanPeers();
+  }
+
+  Future<void> stopLanDiscovery() async {
+    await NativeHostBridge.stopLanDiscovery();
+  }
+
+  Future<void> refreshStandaloneNodeStatus() async {
+    if (!NativeHostBridge.isSupported) return;
+    standaloneNode.value = await NativeHostBridge.getStandaloneNodeStatus();
+  }
+
+  Future<bool> setStandaloneNodeEnabled(bool enabled, {String? tunnelMode}) async {
+    final mode = tunnelMode ?? standaloneNode.value.tunnelMode;
+    final ok = await NativeHostBridge.setStandaloneNodeEnabled(enabled, tunnelMode: mode);
+    await refreshStandaloneNodeStatus();
+    return ok;
+  }
+
+  Future<bool> setStandaloneNodePaused(bool paused) async {
+    final ok = await NativeHostBridge.setStandaloneNodePaused(paused);
+    await refreshStandaloneNodeStatus();
+    return ok;
+  }
+
+  Future<bool> setStandaloneNodeTunnelMode(String mode) async {
+    final ok = await NativeHostBridge.setStandaloneNodeTunnelMode(mode);
+    await refreshStandaloneNodeStatus();
+    return ok;
+  }
+
+  Future<bool> setStandaloneNodePermission(String perm) async {
+    final ok = await NativeHostBridge.setStandaloneNodePermission(perm);
+    await refreshStandaloneNodeStatus();
+    return ok;
+  }
+
+  Future<bool> setStandaloneNodeCfConfig(String hostname, String token) async {
+    final ok = await NativeHostBridge.setStandaloneNodeCfConfig(hostname, token);
+    await refreshStandaloneNodeStatus();
+    return ok;
+  }
+
+  Future<bool> resetStandaloneNodeCfAuth() async {
+    final ok = await NativeHostBridge.resetStandaloneNodeCfAuth();
+    await refreshStandaloneNodeStatus();
+    return ok;
+  }
+
+  Future<String> getStandaloneNodeSecret() => NativeHostBridge.getStandaloneNodeSecret();
+
+  Future<bool> rotateStandaloneNodeSecret() async {
+    final ok = await NativeHostBridge.rotateStandaloneNodeSecret();
+    await refreshStandaloneNodeStatus();
+    return ok;
+  }
+
+  Future<String> getSanitizedDiagnosticsJson() => NativeHostBridge.getDiagnosticsJson();
+
+  Future<bool> openSystemSetting(String target) => NativeHostBridge.openSystemSetting(target);
+
+  Future<void> setUpdateChannel(String channel) async {
+    final next = await NativeHostBridge.setUpdateChannel(channel);
+    appVersionInfo.value = AppVersionInfo(
+      versionName: appVersionInfo.value.versionName,
+      versionCode: appVersionInfo.value.versionCode,
+      channel: next,
+      packageName: appVersionInfo.value.packageName,
+    );
+    appUpdateState.value = await NativeHostBridge.getAppUpdateState();
+  }
+
+  Future<void> checkForAppUpdate({bool manual = true}) async {
+    await NativeHostBridge.checkForAppUpdate(manual: manual);
+    appUpdateState.value = await NativeHostBridge.getAppUpdateState();
+  }
+
+  Future<void> startAppUpdate() => NativeHostBridge.startAppUpdate();
 
   Future<void> handleDeepLink(String rawUri) async {
     final uri = Uri.tryParse(rawUri.trim());
@@ -1224,5 +1390,9 @@ class AppController {
     pendingNavigationSession.dispose();
     composerAttachments.dispose();
     runningSendMode.dispose();
+    nearbyLanPeers.dispose();
+    standaloneNode.dispose();
+    appVersionInfo.dispose();
+    appUpdateState.dispose();
   }
 }

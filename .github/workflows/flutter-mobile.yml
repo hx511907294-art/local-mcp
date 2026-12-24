@@ -1,0 +1,234 @@
+name: Flutter Mobile Build (Android & iOS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - "android/app/src/main/java/**"
+      - "android/app/src/main/res/**"
+      - "tools/mobile-node/**"
+      - "tools/tsfunnel/**"
+      - "scripts/build-android-node-sidecars.mjs"
+      - ".github/workflows/flutter-mobile.yml"
+  pull_request:
+    branches: [main, preview]
+    paths:
+      - "mobile/**"
+      - "android/app/src/main/java/**"
+      - "android/app/src/main/res/**"
+      - "tools/mobile-node/**"
+      - "tools/tsfunnel/**"
+      - "scripts/build-android-node-sidecars.mjs"
+      - ".github/workflows/flutter-mobile.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: flutter-mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-flutter-android:
+    name: Build & Verify Flutter Android APK (arm64-v8a + Go sidecars)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Verify synced 9-locale Flutter copy
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          node mobile/tool/sync_copy.mjs
+          git diff --exit-code mobile/assets/i18n/
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Go 1.27 for Android standalone node sidecars
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            tools/mobile-node/go.sum
+            tools/tsfunnel/go.sum
+
+      - name: Cache Android node sidecar downloads (SHA-256 verified before reuse)
+        uses: actions/cache@v4
+        with:
+          path: dist-android-sidecars
+          key: android-sidecars-${{ runner.os }}-${{ hashFiles('scripts/build-android-node-sidecars.mjs', 'tools/mobile-node/**', 'tools/tsfunnel/**') }}
+          restore-keys: |
+            android-sidecars-${{ runner.os }}-
+
+      - name: Build & verify Android node Go sidecars (arm64-v8a)
+        run: node scripts/build-android-node-sidecars.mjs
+
+      - name: Setup Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Analyze & test Flutter project
+        working-directory: mobile
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Prepare APK signing keystore
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_FILE="${RUNNER_TEMP}/localmcp-flutter-release.jks"
+          ANDROID_VER_CODE="$((30000 + GITHUB_RUN_NUMBER))"
+          echo "ANDROID_VERSION_CODE=${ANDROID_VER_CODE}" >> "${GITHUB_ENV}"
+          echo "version_code=${ANDROID_VER_CODE}" >> "${GITHUB_OUTPUT}"
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n[:space:]' | base64 --decode > "${KEYSTORE_FILE}"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS:-localmcp}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "signing_mode=ci-secret" >> "${GITHUB_OUTPUT}"
+          else
+            PREVIEW_PASS="localmcp-preview-signing-2026"
+            keytool -genkeypair -v \
+              -keystore "${KEYSTORE_FILE}" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias localmcp-preview \
+              -storepass "${PREVIEW_PASS}" \
+              -keypass "${PREVIEW_PASS}" \
+              -dname "CN=LocalMCP Flutter Preview, OU=Mobile, O=LocalMCP, L=Shenzhen, ST=Guangdong, C=CN"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=${PREVIEW_PASS}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=localmcp-preview" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=${PREVIEW_PASS}" >> "${GITHUB_ENV}"
+            echo "signing_mode=preview-ephemeral" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Build Flutter Release APK (arm64-v8a)
+        working-directory: mobile
+        env:
+          ANDROID_VERSION_NAME: 0.3.1-flutter.${{ github.run_number }}
+          ANDROID_UPDATE_CHANNEL: preview
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Verify APK size (< 100MB), 4 Go sidecars, signature & SHA-256
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-out
+          RAW_APK="mobile/build/app/outputs/flutter-apk/app-release.apk"
+          if [ ! -f "${RAW_APK}" ]; then
+            echo "Flutter APK not found at ${RAW_APK}" >&2
+            exit 1
+          fi
+          OUT_APK="release-out/LocalMCP-flutter-android-arm64.apk"
+          cp "${RAW_APK}" "${OUT_APK}"
+
+          SIZE_BYTES=$(stat -c%s "${OUT_APK}")
+          MAX_BYTES=$((100 * 1024 * 1024))
+          SIZE_MB=$(awk "BEGIN { printf \"%.2f\", ${SIZE_BYTES} / 1048576 }")
+          SHA256=$(sha256sum "${OUT_APK}" | awk '{print $1}')
+
+          echo "APK size: ${SIZE_BYTES} bytes (${SIZE_MB} MB)"
+          echo "APK SHA-256: ${SHA256}"
+          if [ "${SIZE_BYTES}" -ge "${MAX_BYTES}" ]; then
+            echo "APK size gate failed: ${SIZE_BYTES} bytes >= ${MAX_BYTES} bytes (100 MB)" >&2
+            exit 1
+          fi
+
+          APK_ENTRIES=$(unzip -l "${OUT_APK}")
+          for SO in liblocalmcp-node.so libtsfunnel.so libcloudflared.so libfrpc.so; do
+            if ! printf '%s\n' "${APK_ENTRIES}" | grep -q "lib/arm64-v8a/${SO}$"; then
+              echo "Missing required arm64-v8a Go sidecar inside APK: lib/arm64-v8a/${SO}" >&2
+              exit 1
+            fi
+          done
+          echo "Verified all 4 Go sidecars are bundled inside lib/arm64-v8a/."
+
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "${APKSIGNER}" ]; then
+            echo "apksigner not found under Android SDK build-tools" >&2
+            exit 1
+          fi
+          CERT_OUT=$("${APKSIGNER}" verify --print-certs "${OUT_APK}")
+          echo "${CERT_OUT}"
+          if [ "${SIGNING_MODE}" = "ci-secret" ]; then
+            EXPECTED_FP=$(node -e "import('./src/core/assetlinks.js').then(m => console.log(m.ANDROID_APP_SHA256_CERT_FINGERPRINTS[0].replace(/:/g, '').toLowerCase()))")
+            if ! printf '%s\n' "${CERT_OUT}" | grep -iFq "${EXPECTED_FP}"; then
+              echo "APK signing certificate SHA-256 mismatch! Expected ${EXPECTED_FP}" >&2
+              exit 1
+            fi
+            echo "Verified official release APK signing fingerprint matches assetlinks.json (${EXPECTED_FP})."
+          fi
+
+          (cd release-out && sha256sum LocalMCP-flutter-android-arm64.apk > SHA256SUMS-flutter-android.txt)
+          cat release-out/SHA256SUMS-flutter-android.txt
+
+          {
+            echo "### LocalMCP Flutter Android APK"
+            echo ""
+            echo "- **Version**: \`0.3.1-flutter.${{ github.run_number }}\` (\`versionCode=${{ steps.signing.outputs.version_code }}\`)"
+            echo "- **Size**: \`${SIZE_MB} MB\` (\`${SIZE_BYTES}\` bytes, gate \`< 100 MB\`)"
+            echo "- **Sidecars**: \`liblocalmcp-node.so\`, \`libtsfunnel.so\`, \`libcloudflared.so\`, \`libfrpc.so\`"
+            echo "- **Signing**: \`${{ steps.signing.outputs.signing_mode }}\`"
+            echo "- **SHA-256**: \`${SHA256}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Clean up temporary signing keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/localmcp-flutter-release.jks"
+
+      - name: Upload Flutter Android APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: flutter-android-apk
+          path: release-out/*
+          retention-days: 14
+          if-no-files-found: error
+
+  check-flutter-ios:
+    name: Check Flutter iOS Compile (no-codesign, macos-latest)
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build iOS (release, no-codesign)
+        working-directory: mobile
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign

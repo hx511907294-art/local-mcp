@@ -156,6 +156,9 @@ class DeviceProfile {
     required this.origin,
     required this.alias,
     this.token = '',
+    this.peerToken = '',
+    this.publicUrl = '',
+    this.lanCandidates = const <String>[],
     this.tokenExpiresAt = 0,
     this.deviceId = '',
     this.lastActiveAt = 0,
@@ -165,6 +168,9 @@ class DeviceProfile {
   final String origin;
   final String alias;
   final String token;
+  final String peerToken;
+  final String publicUrl;
+  final List<String> lanCandidates;
   final int tokenExpiresAt;
   final String deviceId;
   final int lastActiveAt;
@@ -174,6 +180,9 @@ class DeviceProfile {
     String? origin,
     String? alias,
     String? token,
+    String? peerToken,
+    String? publicUrl,
+    List<String>? lanCandidates,
     int? tokenExpiresAt,
     String? deviceId,
     int? lastActiveAt,
@@ -183,6 +192,9 @@ class DeviceProfile {
       origin: origin ?? this.origin,
       alias: alias ?? this.alias,
       token: token ?? this.token,
+      peerToken: peerToken ?? this.peerToken,
+      publicUrl: publicUrl ?? this.publicUrl,
+      lanCandidates: lanCandidates ?? this.lanCandidates,
       tokenExpiresAt: tokenExpiresAt ?? this.tokenExpiresAt,
       deviceId: deviceId ?? this.deviceId,
       lastActiveAt: lastActiveAt ?? this.lastActiveAt,
@@ -194,19 +206,43 @@ class DeviceProfile {
         'origin': origin,
         'alias': alias,
         'token': token,
+        'peerToken': peerToken,
+        'publicUrl': publicUrl,
+        'lanCandidates': lanCandidates,
         'tokenExpiresAt': tokenExpiresAt,
         'deviceId': deviceId,
         'lastActiveAt': lastActiveAt,
       };
 
+  /// Format compatible with legacy Android `SecureDeviceStore.DeviceRecord`.
+  Map<String, dynamic> toNativeRecordJson() => <String, dynamic>{
+        'deviceId': deviceId.isNotEmpty ? deviceId : id,
+        'alias': alias,
+        'origin': origin,
+        'publicUrl': publicUrl,
+        'lanCandidates': lanCandidates,
+        'token': token,
+        'peerToken': peerToken,
+        'lastActiveAt': lastActiveAt > 0 ? lastActiveAt : DateTime.now().millisecondsSinceEpoch,
+      };
+
   static DeviceProfile fromJson(Map<String, dynamic> json) {
+    final devId = (json['deviceId'] ?? json['id'] ?? '').toString();
+    final id = (json['id'] ?? devId).toString();
+    final rawLan = json['lanCandidates'];
+    final lan = rawLan is List
+        ? rawLan.map((e) => e.toString()).where((e) => e.isNotEmpty).toList(growable: false)
+        : const <String>[];
     return DeviceProfile(
-      id: (json['id'] ?? '').toString(),
+      id: id.isNotEmpty ? id : devId,
       origin: (json['origin'] ?? '').toString(),
       alias: (json['alias'] ?? 'LocalMCP').toString(),
       token: (json['token'] ?? '').toString(),
+      peerToken: (json['peerToken'] ?? '').toString(),
+      publicUrl: (json['publicUrl'] ?? '').toString(),
+      lanCandidates: lan,
       tokenExpiresAt: (json['tokenExpiresAt'] as num?)?.toInt() ?? 0,
-      deviceId: (json['deviceId'] ?? '').toString(),
+      deviceId: devId,
       lastActiveAt: (json['lastActiveAt'] as num?)?.toInt() ?? 0,
     );
   }

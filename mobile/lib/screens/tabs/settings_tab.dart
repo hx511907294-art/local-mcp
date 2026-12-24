@@ -1,7 +1,9 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/app_copy.dart';
+import '../../services/native_host.dart';
 import '../../state/app_controller.dart';
 import '../../theme/lmcp_theme.dart';
 
@@ -101,7 +103,71 @@ class SettingsTab extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 16),
-                    _GroupLabel(text: '02 // SYSTEM'),
+                    if (NativeHostBridge.isSupported) ...[
+                      _GroupLabel(text: '02 // UPDATE'),
+                      ValueListenableBuilder<AppVersionInfo>(
+                        valueListenable: controller.appVersionInfo,
+                        builder: (context, ver, _) {
+                          return ValueListenableBuilder<AppUpdateState>(
+                            valueListenable: controller.appUpdateState,
+                            builder: (context, upd, _) {
+                              final canInstall = upd.status == 'available' || upd.status == 'ready_to_install';
+                              final statusText = upd.status == 'downloading'
+                                  ? '${upd.progress}%'
+                                  : (canInstall && upd.latestVersionName.isNotEmpty)
+                                      ? '→ ${upd.latestVersionName}'
+                                      : (upd.status == 'up_to_date' ? 'Latest' : ver.versionName);
+                              return _SettingsPanel(
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                                    child: Row(
+                                      children: [
+                                        Icon(LucideIcons.gitBranch, size: 16, color: p.muted),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text('Channel', style: TextStyle(fontSize: 14.5, color: p.fg)),
+                                        ),
+                                        _ChannelSegmented(
+                                          value: ver.channel,
+                                          onChanged: controller.setUpdateChannel,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Divider(color: p.border, height: 1),
+                                  ListTile(
+                                    dense: true,
+                                    leading: Icon(LucideIcons.download, size: 16, color: canInstall ? p.gold : p.muted),
+                                    title: Text(
+                                      canInstall ? 'Update Available' : 'Check for Updates',
+                                      style: TextStyle(fontSize: 14.5, color: p.fg),
+                                    ),
+                                    trailing: Text(
+                                      statusText,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontFamily: 'monospace',
+                                        color: canInstall ? p.gold : p.muted,
+                                      ),
+                                    ),
+                                    onTap: () {
+                                      if (canInstall) {
+                                        controller.startAppUpdate();
+                                      } else {
+                                        controller.checkForAppUpdate(manual: true);
+                                      }
+                                    },
+                                  ),
+                                ],
+                              );
+                            },
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                    _GroupLabel(text: NativeHostBridge.isSupported ? '03 // SYSTEM' : '02 // SYSTEM'),
                     _SettingsPanel(
                       children: [
                         ListTile(
@@ -126,6 +192,24 @@ class SettingsTab extends StatelessWidget {
                             style: TextStyle(fontSize: 13.5, fontFamily: 'monospace', color: p.muted),
                           ),
                         ),
+                        if (NativeHostBridge.isSupported) ...[
+                          Divider(color: p.border, height: 1),
+                          ListTile(
+                            dense: true,
+                            leading: Icon(LucideIcons.activity, size: 16, color: p.muted),
+                            title: Text('Copy Diagnostics JSON', style: TextStyle(fontSize: 14.5, color: p.fg)),
+                            trailing: Icon(LucideIcons.copy, size: 14, color: p.muted),
+                            onTap: () async {
+                              final raw = await controller.getSanitizedDiagnosticsJson();
+                              await Clipboard.setData(ClipboardData(text: raw));
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context)
+                                  ..hideCurrentSnackBar()
+                                  ..showSnackBar(SnackBar(content: Text(copy.copied)));
+                              }
+                            },
+                          ),
+                        ],
                         Divider(color: p.border, height: 1),
                         ListTile(
                           dense: true,
@@ -216,6 +300,50 @@ class _ThemeSegmented extends StatelessWidget {
               onTap: () => onChanged(id),
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                color: value == id ? p.gold : Colors.transparent,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: value == id ? p.goldFg : p.muted,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChannelSegmented extends StatelessWidget {
+  const _ChannelSegmented({required this.value, required this.onChanged});
+
+  final String value;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.lmcp;
+    const options = <(String, String)>[
+      ('preview', 'Preview'),
+      ('stable', 'Stable'),
+    ];
+    return Container(
+      decoration: BoxDecoration(
+        color: p.bg,
+        border: Border.all(color: p.borderStrong, width: 1),
+        borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final (id, label) in options)
+            InkWell(
+              onTap: () => onChanged(id),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 color: value == id ? p.gold : Colors.transparent,
                 child: Text(
                   label,

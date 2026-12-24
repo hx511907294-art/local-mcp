@@ -1,21 +1,93 @@
 package net.localmcp.mobile
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.webkit.WebView
+import androidx.core.app.ActivityCompat
+import androidx.core.content.pm.PackageInfoCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import net.localmcp.mobile.phone.BridgeService
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.Inet6Address
+import java.net.NetworkInterface
 
 class MainActivity : FlutterActivity() {
     private var hostChannel: MethodChannel? = null
     private var mediaChannel: MethodChannel? = null
     private var mediaCompressor: NativeMediaCompressor? = null
+
+    private lateinit var deviceStore: SecureDeviceStore
+    private lateinit var notificationHelper: NotificationHelper
+    private lateinit var lanDiscovery: LanDiscoveryManager
+    private lateinit var appUpdater: AppUpdater
+
     private var initialDeepLink: String = ""
+    private var initialNotificationSessionId: String = ""
+    private var pendingQrResult: MethodChannel.Result? = null
+    private var isActivityForeground: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestHighestRefreshRate()
+
+        deviceStore = SecureDeviceStore(applicationContext)
+        notificationHelper = NotificationHelper(applicationContext).also { it.ensureChannels() }
+        lanDiscovery = LanDiscoveryManager(applicationContext) { peersJson ->
+            runOnUiThread {
+                hostChannel?.invokeMethod("onLanPeersChanged", peersJson)
+            }
+        }
+        appUpdater = AppUpdater(
+            context = applicationContext,
+            deviceStore = deviceStore,
+            onStateChanged = { stateJson ->
+                runOnUiThread {
+                    hostChannel?.invokeMethod("onAppUpdateStateChanged", stateJson)
+                }
+            },
+            onInstallIntentReady = { installIntent ->
+                runOnUiThread {
+                    runCatching { startActivity(installIntent) }
+                }
+            },
+            onPermissionSettingsNeeded = { permIntent ->
+                runOnUiThread {
+                    runCatching { startActivity(permIntent) }
+                }
+            },
+        )
+        KeepAliveService.onExitRequestedListener = {
+            runOnUiThread {
+                runCatching { finishAndRemoveTask() }
+            }
+        }
+        if (BridgeService.isStandaloneNodeEnabled(this)) {
+            KeepAliveService.start(this, "", startNode = true)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isActivityForeground = true
+        if (::appUpdater.isInitialized) {
+            appUpdater.onActivityResumed(this)
+        }
+    }
+
+    override fun onPause() {
+        isActivityForeground = false
+        super.onPause()
     }
 
     /**
@@ -46,6 +118,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         initialDeepLink = intent?.dataString?.trim().orEmpty()
+        initialNotificationSessionId = intent?.getStringExtra(EXTRA_SESSION_ID)?.trim().orEmpty()
 
         hostChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, HOST_CHANNEL_NAME).also { ch ->
             ch.setMethodCallHandler { call, result ->
@@ -55,19 +128,146 @@ class MainActivity : FlutterActivity() {
                         initialDeepLink = ""
                         result.success(link)
                     }
-                    "getDisplayInfo" -> {
-                        val info = runCatching {
-                            val d = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else null
-                            val active = d?.mode
-                            val maxHz = d?.supportedModes?.maxOfOrNull { it.refreshRate } ?: active?.refreshRate ?: 60f
-                            mapOf(
-                                "activeRefreshRate" to (active?.refreshRate ?: 60f).toDouble(),
-                                "maxRefreshRate" to maxHz.toDouble(),
-                                "width" to (active?.physicalWidth ?: 0),
-                                "height" to (active?.physicalHeight ?: 0),
+                    "getInitialSessionId" -> {
+                        val sid = initialNotificationSessionId
+                        initialNotificationSessionId = ""
+                        result.success(sid)
+                    }
+                    "getDisplayInfo" -> result.success(readDisplayInfo())
+                    // Encrypted SecureDeviceStore (seamless upgrade from legacy WebView shell)
+                    "listNativeDevicesJson" -> result.success(deviceStore.listDevicesJson())
+                    "getActiveNativeDeviceJson" -> result.success(deviceStore.getActiveDeviceJson())
+                    "upsertNativeDevice" -> {
+                        val raw = call.argument<String>("recordJson") ?: ""
+                        val setActive = call.argument<Boolean>("setActive") ?: false
+                        val ok = runCatching {
+                            val rec = DeviceRecord.fromJson(JSONObject(raw)) ?: return@runCatching false
+                            deviceStore.upsertDevice(
+                                rec,
+                                setActive = setActive,
+                                allowAutoActivate = setActive,
+                                preserveExistingMeta = true,
                             )
-                        }.getOrDefault(emptyMap<String, Any>())
-                        result.success(info)
+                            true
+                        }.getOrDefault(false)
+                        result.success(ok)
+                    }
+                    "selectNativeDevice" -> {
+                        val deviceId = call.argument<String>("deviceId") ?: ""
+                        val preferredOrigin = call.argument<String>("preferredOrigin") ?: ""
+                        result.success(deviceStore.selectDevice(deviceId, preferredOrigin) != null)
+                    }
+                    "removeNativeDevice" -> {
+                        val deviceId = call.argument<String>("deviceId") ?: ""
+                        result.success(deviceStore.removeDevice(deviceId))
+                    }
+                    // QR Scanner & LAN Discovery
+                    "startQrScan" -> {
+                        if (pendingQrResult != null) {
+                            result.success("")
+                            return@setMethodCallHandler
+                        }
+                        pendingQrResult = result
+                        runCatching {
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(Intent(this, QrScannerActivity::class.java), REQ_QR_SCAN)
+                        }.onFailure {
+                            val pending = pendingQrResult
+                            pendingQrResult = null
+                            pending?.success("")
+                        }
+                    }
+                    "startLanDiscovery" -> {
+                        lanDiscovery.start()
+                        result.success(true)
+                    }
+                    "stopLanDiscovery" -> {
+                        lanDiscovery.stop()
+                        result.success(true)
+                    }
+                    "getLanPeersJson" -> result.success(lanDiscovery.getPeersJson())
+                    // Standalone Mobile Node & Diagnostics
+                    "getStandaloneNodeStatusJson" -> {
+                        result.success(BridgeService.getStandaloneNodeStatus(this).toString())
+                    }
+                    "getDiagnosticsJson" -> result.success(buildSanitizedDiagnosticsJson())
+                    "getAccessibilityStatus" -> {
+                        result.success(BridgeService.getAccessibilityStatus(this))
+                    }
+                    "getStandaloneNodeSecret" -> {
+                        result.success(BridgeService.getStandaloneNodeSecret(this))
+                    }
+                    "rotateStandaloneNodeSecret" -> {
+                        result.success(BridgeService.rotateStandaloneNodeSecret(this))
+                    }
+                    "setStandaloneNodeEnabled" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        val tunnelMode = call.argument<String>("tunnelMode") ?: ""
+                        val ok = runCatching {
+                            if (enabled) {
+                                BridgeService.setStandaloneNodePaused(this, false)
+                                KeepAliveService.start(this, "", startNode = true, tunnelMode = tunnelMode)
+                            } else {
+                                BridgeService.stopStandaloneNode(this, true)
+                                KeepAliveService.stop(this)
+                            }
+                            true
+                        }.getOrDefault(false)
+                        result.success(ok)
+                    }
+                    "setStandaloneNodePaused" -> {
+                        val paused = call.argument<Boolean>("paused") ?: false
+                        result.success(BridgeService.setStandaloneNodePaused(this, paused))
+                    }
+                    "setStandaloneNodeTunnelMode" -> {
+                        val mode = call.argument<String>("tunnelMode") ?: "none"
+                        result.success(BridgeService.setStandaloneNodeTunnelMode(this, mode))
+                    }
+                    "setStandaloneNodePermission" -> {
+                        val perm = call.argument<String>("permission") ?: "readonly"
+                        result.success(BridgeService.setStandaloneNodePermission(this, perm))
+                    }
+                    "setStandaloneNodeCfConfig" -> {
+                        val hostname = call.argument<String>("hostname") ?: ""
+                        val token = call.argument<String>("token") ?: ""
+                        result.success(BridgeService.setStandaloneNodeCfConfig(this, hostname, token))
+                    }
+                    "resetStandaloneNodeCfAuth" -> {
+                        result.success(BridgeService.resetStandaloneNodeCfAuth(this))
+                    }
+                    "openSystemSetting" -> {
+                        val target = call.argument<String>("target") ?: ""
+                        result.success(openSystemSetting(target))
+                    }
+                    // App Updater & Notifications
+                    "getAppVersionInfo" -> result.success(readAppVersionInfo())
+                    "getAppUpdateStateJson" -> result.success(appUpdater.getStateJson())
+                    "setUpdateChannel" -> {
+                        val channel = call.argument<String>("channel") ?: "preview"
+                        result.success(appUpdater.setChannel(channel))
+                    }
+                    "checkForAppUpdate" -> {
+                        val manual = call.argument<Boolean>("manual") ?: true
+                        appUpdater.checkForUpdates(manual)
+                        result.success(true)
+                    }
+                    "startAppUpdate" -> {
+                        appUpdater.startUpdate(this)
+                        result.success(true)
+                    }
+                    "dismissAppUpdate" -> {
+                        appUpdater.dismissCurrentUpdate()
+                        result.success(true)
+                    }
+                    "showTaskNotification" -> {
+                        if (!isActivityForeground) {
+                            val title = call.argument<String>("title") ?: ""
+                            val body = call.argument<String>("body") ?: ""
+                            val sessionId = call.argument<String>("sessionId") ?: ""
+                            val kind = call.argument<String>("kind") ?: "info"
+                            notificationHelper.showTaskNotification(title, body, sessionId, kind)
+                        }
+                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }
@@ -117,6 +317,22 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_QR_SCAN) {
+            val pending = pendingQrResult
+            pendingQrResult = null
+            val raw = if (resultCode == RESULT_OK) {
+                data?.getStringExtra(QrScannerActivity.EXTRA_QR_RESULT)?.trim().orEmpty()
+            } else {
+                ""
+            }
+            pending?.success(raw)
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -128,9 +344,273 @@ class MainActivity : FlutterActivity() {
                 initialDeepLink = incoming
             }
         }
+        val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)?.trim().orEmpty()
+        if (sessionId.isNotEmpty()) {
+            if (hostChannel != null) {
+                hostChannel?.invokeMethod("onNotificationSessionTap", sessionId)
+            } else {
+                initialNotificationSessionId = sessionId
+            }
+        }
+    }
+
+    private fun readDisplayInfo(): Map<String, Any> = runCatching {
+        val d = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else null
+        val active = d?.mode
+        val maxHz = d?.supportedModes?.maxOfOrNull { it.refreshRate } ?: active?.refreshRate ?: 60f
+        mapOf<String, Any>(
+            "activeRefreshRate" to (active?.refreshRate ?: 60f).toDouble(),
+            "maxRefreshRate" to maxHz.toDouble(),
+            "width" to (active?.physicalWidth ?: 0),
+            "height" to (active?.physicalHeight ?: 0),
+        )
+    }.getOrDefault(emptyMap())
+
+    private fun readAppVersionInfo(): Map<String, Any> {
+        val pkgInfo = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
+        val versionCode = if (pkgInfo != null) PackageInfoCompat.getLongVersionCode(pkgInfo) else 30000L
+        val versionName = pkgInfo?.versionName?.takeIf { it.isNotBlank() } ?: "0.3.1-flutter"
+        val channel = if (::appUpdater.isInitialized) appUpdater.getChannel() else "preview"
+        return mapOf(
+            "versionName" to versionName,
+            "versionCode" to versionCode,
+            "channel" to channel,
+            "packageName" to packageName,
+        )
+    }
+
+    private fun buildSanitizedDiagnosticsJson(): String {
+        val out = JSONObject()
+        runCatching {
+            val ver = readAppVersionInfo()
+            out.put("appVersionName", ver["versionName"])
+            out.put("appVersionCode", ver["versionCode"])
+            out.put("packageName", packageName)
+            out.put("engine", "flutter-impeller")
+            out.put("manufacturer", Build.MANUFACTURER ?: "")
+            out.put("brand", Build.BRAND ?: "")
+            out.put("model", Build.MODEL ?: "")
+            out.put("device", Build.DEVICE ?: "")
+            out.put("androidRelease", Build.VERSION.RELEASE ?: "")
+            out.put("sdkInt", Build.VERSION.SDK_INT)
+            out.put("securityPatch", Build.VERSION.SECURITY_PATCH ?: "")
+            val abis = JSONArray()
+            for (abi in Build.SUPPORTED_ABIS ?: emptyArray()) {
+                if (!abi.isNullOrBlank()) abis.put(abi)
+            }
+            out.put("supportedAbis", abis)
+
+            val propKernel = runCatching { System.getProperty("os.version").orEmpty() }.getOrDefault("")
+            val procKernel = runCatching {
+                File("/proc/version").bufferedReader().use { it.readLine().orEmpty().trim() }
+            }.getOrDefault("")
+            val kernelCombined = when {
+                procKernel.isNotEmpty() && propKernel.isNotEmpty() && !procKernel.contains(propKernel) ->
+                    "$propKernel ($procKernel)"
+                procKernel.isNotEmpty() -> procKernel
+                else -> propKernel
+            }
+            out.put("kernelVersion", kernelCombined)
+            out.put("webViewVersion", runCatching {
+                WebView.getCurrentWebViewPackage()?.versionName.orEmpty()
+            }.getOrDefault(""))
+
+            val ifaceArr = JSONArray()
+            runCatching {
+                val ifaces = NetworkInterface.getNetworkInterfaces()
+                while (ifaces != null && ifaces.hasMoreElements()) {
+                    val nif = ifaces.nextElement()
+                    val name = nif.name.orEmpty()
+                    if (name.isBlank()) continue
+                    val addrs = JSONArray()
+                    val inetEnum = nif.inetAddresses
+                    while (inetEnum != null && inetEnum.hasMoreElements()) {
+                        val addr = inetEnum.nextElement()
+                        val hostAddr = addr.hostAddress.orEmpty().substringBefore('%')
+                        if (hostAddr.isBlank()) continue
+                        addrs.put(JSONObject().apply {
+                            put("address", hostAddr)
+                            put("family", if (addr is Inet6Address) "IPv6" else "IPv4")
+                        })
+                    }
+                    ifaceArr.put(JSONObject().apply {
+                        put("name", name)
+                        put("isUp", runCatching { nif.isUp }.getOrDefault(false))
+                        put("addresses", addrs)
+                    })
+                    if (ifaceArr.length() >= 40) break
+                }
+            }
+            out.put("interfaces", ifaceArr)
+
+            val activeNetObj = JSONObject()
+            runCatching {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val activeNet = cm?.activeNetwork
+                val caps = if (activeNet != null) cm.getNetworkCapabilities(activeNet) else null
+                val lp = if (activeNet != null) cm.getLinkProperties(activeNet) else null
+                val transports = JSONArray()
+                if (caps != null) {
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) transports.put("wifi")
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) transports.put("cellular")
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) transports.put("ethernet")
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) transports.put("vpn")
+                    activeNetObj.put("validated", caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+                    activeNetObj.put("hasInternet", caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+                    activeNetObj.put("hasVpn", caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+                }
+                activeNetObj.put("transports", transports)
+                val dnsArr = JSONArray()
+                if (lp != null) {
+                    for (dns in lp.dnsServers) {
+                        val addr = dns.hostAddress.orEmpty()
+                        if (addr.isNotBlank()) dnsArr.put(addr)
+                    }
+                    val proxyInfo = lp.httpProxy
+                    val proxyHost = proxyInfo?.host.orEmpty().trim()
+                    val proxyPort = proxyInfo?.port ?: -1
+                    if (proxyHost.isNotEmpty() && proxyPort > 0) {
+                        activeNetObj.put("httpProxy", "http://$proxyHost:$proxyPort")
+                    }
+                }
+                activeNetObj.put("dnsServers", dnsArr)
+            }
+            out.put("activeNetwork", activeNetObj)
+
+            val rawNodeStatus = runCatching { BridgeService.getStandaloneNodeStatus(this) }.getOrDefault(JSONObject())
+            val a11yRaw = runCatching { BridgeService.getAccessibilityStatus(this) }.getOrDefault("")
+            val permsObj = JSONObject().apply {
+                put("accessibility", rawNodeStatus.optBoolean("accessibility", false))
+                put("accessibilityConfigured", rawNodeStatus.optBoolean("accessibilityConfigured", false))
+                put("storageGranted", rawNodeStatus.optBoolean("storageGranted", false))
+                put("batteryExempt", rawNodeStatus.optBoolean("batteryIgnored", false))
+                put("notifications", rawNodeStatus.optBoolean("notificationsEnabled", false))
+                put("shizukuInstalled", rawNodeStatus.optBoolean("shizukuInstalled", false))
+                put("paused", rawNodeStatus.optBoolean("paused", false))
+                if (a11yRaw.startsWith("{")) {
+                    runCatching {
+                        put("accessibilityState", JSONObject(a11yRaw).optString("status", ""))
+                    }
+                }
+            }
+            out.put("permissions", permsObj)
+
+            fun stripUrlQuerySafe(rawUrl: String): String {
+                val trimmed = rawUrl.trim()
+                if (trimmed.isEmpty()) return ""
+                return runCatching {
+                    val parsed = Uri.parse(trimmed)
+                    val scheme = parsed.scheme.orEmpty()
+                    val host = parsed.host.orEmpty()
+                    if (scheme.isEmpty() || host.isEmpty()) return@runCatching trimmed.substringBefore('?').substringBefore('#')
+                    val portPart = if (parsed.port > 0) ":${parsed.port}" else ""
+                    "$scheme://$host$portPart${parsed.path.orEmpty()}"
+                }.getOrDefault(trimmed.substringBefore('?').substringBefore('#'))
+            }
+
+            out.put("standaloneNode", JSONObject().apply {
+                put("running", rawNodeStatus.optBoolean("running", false))
+                put("enabled", rawNodeStatus.optBoolean("enabled", false))
+                put("deviceId", rawNodeStatus.optString("deviceId", ""))
+                put("deviceName", rawNodeStatus.optString("deviceName", ""))
+                put("port", rawNodeStatus.optInt("port", 0))
+                put("bindHost", rawNodeStatus.optString("bindHost", ""))
+                put("lanIp", rawNodeStatus.optString("lanIp", ""))
+                put("lanUrl", stripUrlQuerySafe(rawNodeStatus.optString("lanUrl", "")))
+                put("tunnelMode", rawNodeStatus.optString("tunnelMode", "none"))
+                put("permission", rawNodeStatus.optString("permission", "readonly"))
+                put("mcpUrl", stripUrlQuerySafe(rawNodeStatus.optString("mcpUrl", "")))
+                put("authUrl", stripUrlQuerySafe(rawNodeStatus.optString("authUrl", "")))
+                put("funnelReady", rawNodeStatus.optBoolean("funnelReady", false))
+                put("tsOnline", rawNodeStatus.optBoolean("tsOnline", false))
+                put("cfAuthorized", rawNodeStatus.optBoolean("cfAuthorized", false))
+                put("cfHostname", rawNodeStatus.optString("cfHostname", ""))
+                put("cfTokenSet", rawNodeStatus.optBoolean("cfTokenSet", false))
+                put("secretSet", rawNodeStatus.optBoolean("secretSet", false))
+                put("paused", rawNodeStatus.optBoolean("paused", false))
+                put("lastError", rawNodeStatus.optString("lastError", ""))
+            })
+            out.put("events", runCatching { BridgeService.getDiagnosticsEventsJson() }.getOrDefault(JSONArray()))
+        }
+        return out.toString()
+    }
+
+    private fun tryLaunchSettingsFallback(vararg intents: Intent): Boolean {
+        for (intent in intents) {
+            val ok = runCatching {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
+    }
+
+    private fun openSystemSetting(target: String): Boolean {
+        val key = target.trim().lowercase()
+        if (key == "storage") {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                tryLaunchSettingsFallback(
+                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                        data = Uri.parse("package:$packageName")
+                    },
+                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:$packageName")
+                    },
+                )
+            } else {
+                val perms = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+                    arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                } else {
+                    arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                }
+                ActivityCompat.requestPermissions(this, perms, REQ_STORAGE_PERM)
+                true
+            }
+        }
+        val intent = when (key) {
+            "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            "battery" -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            "notifications" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            "shizuku" -> packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                ?: Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+            "wireless_adb", "developer" -> Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+            else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+        }
+        val launched = runCatching {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!launched && key == "battery") {
+            return runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                true
+            }.getOrDefault(false)
+        }
+        return launched
     }
 
     override fun onDestroy() {
+        val pending = pendingQrResult
+        pendingQrResult = null
+        pending?.success("")
+        KeepAliveService.onExitRequestedListener = null
+        if (::lanDiscovery.isInitialized) {
+            lanDiscovery.stop()
+        }
+        if (::appUpdater.isInitialized) {
+            appUpdater.shutdown()
+        }
         mediaCompressor?.dispose()
         mediaCompressor = null
         mediaChannel?.setMethodCallHandler(null)
@@ -139,7 +619,10 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
+        const val EXTRA_SESSION_ID = "localmcp.extra.session_id"
         private const val HOST_CHANNEL_NAME = "net.localmcp.mobile/host"
         private const val MEDIA_CHANNEL_NAME = "net.localmcp.mobile/media"
+        private const val REQ_QR_SCAN = 4101
+        private const val REQ_STORAGE_PERM = 4102
     }
 }

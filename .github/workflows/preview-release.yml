@@ -522,7 +522,7 @@ jobs:
             echo ""
             echo "- **Version**: \`${{ needs.prepare.outputs.preview_version }}\` (\`versionCode=${{ needs.prepare.outputs.android_version_code }}\`)"
             echo "- **Artifact**: \`LocalMCP-android-preview.apk\` + \`android-version.json\`"
-            echo "- **Size**: \`${SIZE_MB} MB\` (\`${SIZE_BYTES}\` bytes, gate \`< 8 MB\`)"
+            echo "- **Size**: \`${SIZE_MB} MB\` (\`${SIZE_BYTES}\` bytes, gate \`< 80 MB\`)"
             echo "- **Signing**: \`${{ steps.signing.outputs.signing_mode }}\`"
             echo "- **SHA-256**: \`${SHA256}\`"
           } >> "${GITHUB_STEP_SUMMARY}"
