@@ -1,9 +1,13 @@
 import { createHmac } from "node:crypto";
+import { isIP } from "node:net";
 import { isTrustedMobileOrigin } from "../core/auth.js";
 import { readJsonBody } from "../core/protocol.js";
 import { normalizeHttpOrigin } from "../core/remote-links.js";
 import { safeEqualStr } from "../core/safe-equal.js";
 import { generatePeerToken, wsUrlToHttpOrigin } from "./store.js";
+
+const MOBILE_NODE_ID_RE = /^and_[a-z0-9_-]{4,64}$/i;
+const MAX_MOBILE_NODE_TOKEN_LEN = 512;
 
 const UI_COOKIE_NAME = "lmcp_ui_sess";
 const ACCEPT_INVITE_WINDOW_MS = 15 * 60 * 1000;
@@ -180,6 +184,179 @@ async function resolveBestRemoteJoinOrigin({ parsed, targetOrigin = "", nearbyPe
   return [...lanCandidates, ...ipv6Candidates, ...publicCandidates];
 }
 
+function sanitizeNodeLabel(raw, maxLen = 64) {
+  if (typeof raw !== "string") return "";
+  return raw.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
+}
+
+function isPrivateLanOrLoopbackIpv4(ip) {
+  const parts = String(ip || "").split(".").map(Number);
+  if (parts.length !== 4 || !parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) return false;
+  const [a, b, c, d] = parts;
+  if (a === 127) return true;
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 169 && b === 254) {
+    return !(c === 169 && d === 254);
+  }
+  return false;
+}
+
+function extractMappedIpv4FromIpv6(host) {
+  const lower = String(host || "").toLowerCase().replace(/^\[|\]$/g, "");
+  const dotted = lower.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (dotted) return dotted[1];
+  const hex = lower.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (hex) {
+    const hi = parseInt(hex[1], 16);
+    const lo = parseInt(hex[2], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return "";
+}
+
+function isPrivateLanOrLoopbackIpv6(ip) {
+  const lower = String(ip || "").toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
+  if (lower === "::1") return true;
+  const mapped = extractMappedIpv4FromIpv6(lower);
+  if (mapped) return isPrivateLanOrLoopbackIpv4(mapped);
+  if (/^fe[89ab][0-9a-f]:/i.test(lower)) return true;
+  if (/^f[cd][0-9a-f]{2}:/i.test(lower)) return true;
+  return false;
+}
+
+function isPrivateOrNonPublicHostname(rawHost) {
+  const host = String(rawHost || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return true;
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
+    return true;
+  }
+  const family = isIP(host);
+  if (family === 4) {
+    const [a, b] = host.split(".").map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (family === 6) {
+    const clean = host.split("%")[0];
+    if (clean === "::" || clean === "::1") return true;
+    const mapped = extractMappedIpv4FromIpv6(clean);
+    if (mapped) return isPrivateOrNonPublicHostname(mapped);
+    if (/^f[cd][0-9a-f]{2}:/i.test(clean)) return true;
+    if (/^fe[89ab][0-9a-f]:/i.test(clean)) return true;
+    if (/^ff/i.test(clean)) return true;
+    return false;
+  }
+  return false;
+}
+
+function parseAllowedMobileLanAddress(rawEntry) {
+  let raw = "";
+  if (typeof rawEntry === "string") {
+    raw = rawEntry.trim();
+  } else if (rawEntry && typeof rawEntry === "object" && rawEntry.ip && rawEntry.port !== undefined) {
+    const ipStr = String(rawEntry.ip).trim().replace(/^\[|\]$/g, "");
+    raw = isIP(ipStr) === 6 ? `[${ipStr}]:${rawEntry.port}` : `${ipStr}:${rawEntry.port}`;
+  } else {
+    throw new Error("Each lanAddresses entry must be a host:port string.");
+  }
+  if (!raw) throw new Error("Empty lanAddresses entry.");
+  let candidate = raw;
+  if (/^http:\/\//i.test(candidate)) {
+    candidate = candidate.slice("http://".length).replace(/\/.*$/, "");
+  } else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate)) {
+    throw new Error(`Invalid lanAddresses scheme in '${raw}'.`);
+  }
+  let host = "";
+  let portStr = "";
+  if (candidate.startsWith("[")) {
+    const m = candidate.match(/^\[([^\]]+)\]:(\d+)$/);
+    if (!m) throw new Error(`Invalid IPv6 lanAddress '${raw}'.`);
+    host = m[1];
+    portStr = m[2];
+  } else {
+    const m = candidate.match(/^([^:/\s]+):(\d+)$/);
+    if (!m) throw new Error(`Invalid lanAddress '${raw}'.`);
+    host = m[1];
+    portStr = m[2];
+  }
+  const port = Number(portStr);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid port in lanAddress '${raw}'.`);
+  }
+  const family = isIP(host);
+  if (family === 4) {
+    if (!isPrivateLanOrLoopbackIpv4(host)) {
+      throw new Error(`External or disallowed LAN IPv4 address '${host}'.`);
+    }
+    return `${host}:${port}`;
+  }
+  if (family === 6) {
+    if (!isPrivateLanOrLoopbackIpv6(host)) {
+      throw new Error(`External or disallowed LAN IPv6 address '${host}'.`);
+    }
+    return `[${host.toLowerCase()}]:${port}`;
+  }
+  throw new Error(`lanAddresses host must be a private, link-local, ULA, or loopback IP literal: '${host}'.`);
+}
+
+function sanitizeMobileNodeEndpoints(rawEndpoints) {
+  if (rawEndpoints === undefined || rawEndpoints === null) {
+    return { publicHttpUrl: "", lanAddresses: [] };
+  }
+  if (typeof rawEndpoints !== "object" || Array.isArray(rawEndpoints)) {
+    throw new Error("endpoints must be an object.");
+  }
+  let publicHttpUrl = "";
+  const rawPublic = rawEndpoints.publicHttpUrl ?? rawEndpoints.publicUrl ?? "";
+  if (rawPublic !== undefined && rawPublic !== null && String(rawPublic).trim() !== "") {
+    if (typeof rawPublic !== "string") {
+      throw new Error("endpoints.publicHttpUrl must be a string.");
+    }
+    let parsed;
+    try {
+      parsed = new URL(rawPublic.trim());
+    } catch {
+      throw new Error("Invalid endpoints.publicHttpUrl.");
+    }
+    if (parsed.protocol !== "https:") {
+      throw new Error("endpoints.publicHttpUrl must use https://.");
+    }
+    if (parsed.username || parsed.password) {
+      throw new Error("endpoints.publicHttpUrl must not contain embedded credentials.");
+    }
+    if (!parsed.hostname || isPrivateOrNonPublicHostname(parsed.hostname)) {
+      throw new Error("endpoints.publicHttpUrl must target a valid public hostname.");
+    }
+    if (parsed.port === "0") {
+      throw new Error("Invalid port in endpoints.publicHttpUrl.");
+    }
+    publicHttpUrl = parsed.origin;
+  }
+  const lanAddresses = [];
+  if (rawEndpoints.lanAddresses !== undefined) {
+    if (!Array.isArray(rawEndpoints.lanAddresses)) {
+      throw new Error("endpoints.lanAddresses must be an array.");
+    }
+    if (rawEndpoints.lanAddresses.length > 12) {
+      throw new Error("endpoints.lanAddresses supports at most 12 entries.");
+    }
+    for (const item of rawEndpoints.lanAddresses) {
+      const normalized = parseAllowedMobileLanAddress(item);
+      if (!lanAddresses.includes(normalized)) {
+        lanAddresses.push(normalized);
+      }
+    }
+  }
+  return { publicHttpUrl, lanAddresses };
+}
+
 export function createPeersRouter({
   config,
   auth,
@@ -349,6 +526,160 @@ export function createPeersRouter({
         version: self.version,
         authKind: isOwner ? "owner" : "peer",
         ...(peerAuth ? { peerDeviceId: peerAuth.deviceId, permission: peerAuth.permission } : {}),
+      });
+      return true;
+    }
+
+    // 2b. Owner-only Android standalone mobile-node registration and updates
+    if (req.method === "POST" && pathname === "/api/peers/register-node") {
+      const peerAuth = auth.authenticatePeer?.(req, url) || null;
+      const isOwner = Boolean(ownerAuthenticated(req, url));
+      if (!isOwner || peerAuth || req.peerContext) {
+        sendPeerJson(res, 403, { ok: false, code: "OWNER_REQUIRED", error: "Owner authorization required." });
+        return true;
+      }
+
+      let body;
+      try {
+        body = await readJsonBody(req, 32 * 1024);
+      } catch {
+        sendPeerJson(res, 400, { ok: false, error: "Invalid JSON payload" });
+        return true;
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        sendPeerJson(res, 400, { ok: false, error: "Invalid JSON payload" });
+        return true;
+      }
+
+      const deviceId = String(body.deviceId || "").trim();
+      if (!MOBILE_NODE_ID_RE.test(deviceId)) {
+        sendPeerJson(res, 400, { ok: false, error: "Invalid mobile-node deviceId." });
+        return true;
+      }
+      const self = peerStore.getSelfInfo();
+      if (self?.hubId && deviceId === self.hubId) {
+        sendPeerJson(res, 400, { ok: false, error: "Cannot register the host device as a mobile-node." });
+        return true;
+      }
+
+      const role = body.role === undefined ? "mobile-node" : String(body.role || "").trim();
+      if (role !== "mobile-node") {
+        sendPeerJson(res, 400, { ok: false, error: "role must be 'mobile-node'." });
+        return true;
+      }
+
+      const platform = body.platform === undefined ? "android" : String(body.platform || "").trim().toLowerCase();
+      if (platform !== "android") {
+        sendPeerJson(res, 400, { ok: false, error: "platform must be 'android'." });
+        return true;
+      }
+
+      if (body.enabled !== undefined && typeof body.enabled !== "boolean") {
+        sendPeerJson(res, 400, { ok: false, error: "enabled must be a boolean." });
+        return true;
+      }
+      if (body.online !== undefined && typeof body.online !== "boolean") {
+        sendPeerJson(res, 400, { ok: false, error: "online must be a boolean." });
+        return true;
+      }
+      const enabled = body.enabled !== false;
+
+      const existing = peerStore.getPeer(deviceId, { sanitize: true });
+      if (existing && existing.role !== "mobile-node") {
+        sendPeerJson(res, 409, { ok: false, error: "Device ID is already paired with a different role." });
+        return true;
+      }
+
+      let permission = existing?.permission === "full" ? "full" : "readonly";
+      if (body.permission !== undefined) {
+        const cleanPerm = String(body.permission || "").trim().toLowerCase();
+        if (cleanPerm !== "full" && cleanPerm !== "readonly") {
+          sendPeerJson(res, 400, { ok: false, error: "permission must be 'full' or 'readonly'." });
+          return true;
+        }
+        permission = cleanPerm;
+      }
+
+      let outboundToken = "";
+      if (body.outboundToken !== undefined) {
+        if (typeof body.outboundToken !== "string") {
+          sendPeerJson(res, 400, { ok: false, error: "outboundToken must be a string." });
+          return true;
+        }
+        outboundToken = body.outboundToken.trim();
+        if (outboundToken.length > MAX_MOBILE_NODE_TOKEN_LEN) {
+          sendPeerJson(res, 400, { ok: false, error: "outboundToken is too long." });
+          return true;
+        }
+        if (!existing && !outboundToken) {
+          sendPeerJson(res, 400, { ok: false, error: "outboundToken is required for first registration." });
+          return true;
+        }
+      } else if (!existing) {
+        sendPeerJson(res, 400, { ok: false, error: "outboundToken is required for first registration." });
+        return true;
+      }
+
+      let sanitizedEndpoints;
+      try {
+        sanitizedEndpoints =
+          body.endpoints === undefined && !enabled && existing
+            ? {
+                publicHttpUrl: existing.endpoints?.publicHttpUrl || "",
+                lanAddresses: Array.isArray(existing.endpoints?.lanAddresses) ? [...existing.endpoints.lanAddresses] : [],
+              }
+            : sanitizeMobileNodeEndpoints(body.endpoints);
+      } catch (err) {
+        sendPeerJson(res, 400, { ok: false, error: err?.message || "Invalid endpoints." });
+        return true;
+      }
+
+      if (enabled && !sanitizedEndpoints.publicHttpUrl && sanitizedEndpoints.lanAddresses.length === 0) {
+        sendPeerJson(res, 400, { ok: false, error: "At least one valid endpoint is required." });
+        return true;
+      }
+
+      const alias =
+        sanitizeNodeLabel(body.alias) ||
+        sanitizeNodeLabel(body.name) ||
+        sanitizeNodeLabel(existing?.alias) ||
+        "LocalMCP (Android)";
+      const hostname = sanitizeNodeLabel(body.hostname) || sanitizeNodeLabel(existing?.hostname) || "";
+
+      const saved = peerStore.upsertPeer({
+        deviceId,
+        alias,
+        hostname,
+        platform: "android",
+        role: "mobile-node",
+        contactType: "device",
+        permission,
+        outboundToken,
+        endpoints: {
+          publicHttpUrl: sanitizedEndpoints.publicHttpUrl,
+          publicWsUrl: "",
+          lanAddresses: sanitizedEndpoints.lanAddresses,
+        },
+      });
+
+      await audit?.record?.({
+        tool: "peer_register_node",
+        peerDeviceId: deviceId,
+        permission,
+        enabled,
+        ok: true,
+        authKind: "owner",
+      });
+      emitUi({ type: existing ? "peer_updated" : "peer_paired", peer: saved, time: new Date().toISOString() });
+
+      if (enabled && typeof pingPeer === "function") {
+        void Promise.resolve(pingPeer(deviceId)).catch(() => {});
+      }
+
+      sendPeerJson(res, 200, {
+        ok: true,
+        updated: Boolean(existing),
+        peer: saved,
       });
       return true;
     }

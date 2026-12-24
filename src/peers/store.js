@@ -1047,6 +1047,8 @@ export function createPeerStore({
     return {
       deviceId: found.deviceId,
       alias: found.alias,
+      role: found.role || "peer",
+      platform: found.platform || "",
       permission: found.permission,
       contactType: found.contactType === "contact" ? "contact" : "device",
       ownerAccessGranted: Boolean(

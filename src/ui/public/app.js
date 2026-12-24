@@ -97,7 +97,127 @@ import {
 let standaloneNodePollTimer = null;
 let standaloneNodePollStep = 0;
 let lastLocalNodeSyncSig = "";
+let lastHostNodeSyncSig = "";
+let lastHostNodeSyncFailSig = "";
+let lastHostNodeSyncFailAt = 0;
+let hostNodeSyncInFlight = false;
+const HOST_NODE_SYNC_FAIL_COOLDOWN_MS = 30_000;
 const STANDALONE_NODE_POLL_DELAYS_MS = [250, 700, 1400, 2600, 4500];
+
+function hashStandaloneSecretForSig(raw) {
+  const s = String(raw || "");
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${s.length}:${(h >>> 0).toString(16)}`;
+}
+
+function extractStandaloneLanAddress(rawUrl) {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return "";
+  try {
+    const u = new URL(/^https?:\/\//i.test(clean) ? clean : `http://${clean}`);
+    const host = String(u.hostname || "").trim();
+    const port = Number(u.port || 0);
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return "";
+    const isV6 = host.includes(":") && !host.startsWith("[");
+    return isV6 ? `[${host}]:${port}` : `${host}:${port}`;
+  } catch {
+    return "";
+  }
+}
+
+function extractStandalonePublicHttpsOrigin(rawUrl) {
+  const clean = String(rawUrl || "").trim();
+  if (!clean || !/^https:\/\//i.test(clean)) return "";
+  try {
+    const u = new URL(clean);
+    if (u.protocol !== "https:" || u.username || u.password || !u.hostname) return "";
+    return u.origin;
+  } catch {
+    return "";
+  }
+}
+
+async function syncStandaloneNodeToHost(nodeStatus = null, { force = false } = {}) {
+  if (!isEmbeddedAndroidShell() || !state.authenticated || state.booting) return false;
+  const status = nodeStatus && typeof nodeStatus === "object" ? nodeStatus : readStandaloneNodeStatus();
+  if (!status || typeof status !== "object") return false;
+  const devId = String(status.deviceId || "").trim();
+  if (!/^and_[a-z0-9_-]{4,64}$/i.test(devId)) return false;
+  if (!status.enabled) {
+    lastHostNodeSyncSig = "";
+    lastHostNodeSyncFailSig = "";
+    return false;
+  }
+  if (isRemoteDeviceSelected()) return false;
+  const hostId = String(hostUiDeviceId() || "").trim();
+  if (!hostId || hostId === devId) return false;
+  if (String(state.activeDeviceId || "") && state.activeDeviceId !== hostId) return false;
+  if (String(state.peersSelf?.role || "").trim().toLowerCase() === "mobile-node") return false;
+  const activeMobile = readActiveMobileDevice();
+  if (!activeMobile || (activeMobile.peerToken && !activeMobile.token)) return false;
+  const hostOrigin = String(getMobileApiBaseUrl() || activeMobile.origin || "").trim().replace(/\/+$/, "");
+  if (!hostOrigin) return false;
+
+  const publicHttpUrl = extractStandalonePublicHttpsOrigin(status.mcpUrl);
+  const lanAddr = extractStandaloneLanAddress(status.lanUrl);
+  const lanAddresses = lanAddr ? [lanAddr] : [];
+  if (!publicHttpUrl && lanAddresses.length === 0) return false;
+
+  const secret = String(readStandaloneNodeSecret() || "").trim();
+  if (!secret) return false;
+
+  const alias = String(status.deviceName || "LocalMCP (Android)").trim();
+  const permission = status.permission === "readwrite" ? "full" : "readonly";
+  const sig = `${hostOrigin}|${hostId}|${devId}|${alias}|${permission}|${publicHttpUrl}|${lanAddresses.join(",")}|${hashStandaloneSecretForSig(secret)}`;
+  if (!force && sig === lastHostNodeSyncSig) return false;
+  if (!force && sig === lastHostNodeSyncFailSig && Date.now() - lastHostNodeSyncFailAt < HOST_NODE_SYNC_FAIL_COOLDOWN_MS) {
+    return false;
+  }
+  if (hostNodeSyncInFlight) return false;
+
+  hostNodeSyncInFlight = true;
+  try {
+    const res = await apiFetch("/api/peers/register-node", {
+      method: "POST",
+      bypassDeviceRewrite: true,
+      skipEndpointRace: true,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        deviceId: devId,
+        role: "mobile-node",
+        platform: "android",
+        alias,
+        permission,
+        enabled: true,
+        outboundToken: secret,
+        endpoints: {
+          ...(publicHttpUrl ? { publicHttpUrl } : {}),
+          lanAddresses,
+        },
+      }),
+    });
+    if (res?.ok && res?.data?.ok) {
+      lastHostNodeSyncSig = sig;
+      lastHostNodeSyncFailSig = "";
+      lastHostNodeSyncFailAt = 0;
+      void refreshWebPeers({ silent: true, renderAfter: true });
+      return true;
+    }
+    lastHostNodeSyncFailSig = sig;
+    lastHostNodeSyncFailAt = Date.now();
+    return false;
+  } catch {
+    lastHostNodeSyncFailSig = sig;
+    lastHostNodeSyncFailAt = Date.now();
+    return false;
+  } finally {
+    hostNodeSyncInFlight = false;
+  }
+}
 
 function wipeStandaloneNodeSecretFromState() {
   state.standaloneNodeSecretText = "";
@@ -113,23 +233,32 @@ function isStandaloneNodeLanMode(mode) {
 function syncLocalStandaloneNodeDeviceRecord(nodeStatus) {
   if (!isEmbeddedAndroidShell() || !nodeStatus || typeof nodeStatus !== "object") return false;
   const devId = String(nodeStatus.deviceId || "").trim();
-  if (!devId || !devId.startsWith("and_") || !nodeStatus.enabled) return false;
+  if (!devId || !devId.startsWith("and_") || !nodeStatus.enabled) {
+    if (!nodeStatus.enabled) {
+      lastHostNodeSyncSig = "";
+      lastHostNodeSyncFailSig = "";
+    }
+    return false;
+  }
   const publicUrl = String(nodeStatus.mcpUrl || "").trim();
   const lanUrl = String(nodeStatus.lanUrl || "").trim();
   const origin = publicUrl || lanUrl;
   if (!origin) return false;
   const alias = String(nodeStatus.deviceName || "LocalMCP (Android)").trim();
   const sig = `${devId}|${alias}|${origin}|${publicUrl}|${lanUrl}`;
-  if (sig === lastLocalNodeSyncSig) return true;
-  const ok = upsertLocalNodeDeviceRecord({
-    deviceId: devId,
-    alias,
-    origin,
-    publicUrl,
-    lanCandidates: lanUrl ? [lanUrl] : [],
-    lastWorkingOrigin: origin,
-  });
-  if (ok) lastLocalNodeSyncSig = sig;
+  let ok = true;
+  if (sig !== lastLocalNodeSyncSig) {
+    ok = upsertLocalNodeDeviceRecord({
+      deviceId: devId,
+      alias,
+      origin,
+      publicUrl,
+      lanCandidates: lanUrl ? [lanUrl] : [],
+      lastWorkingOrigin: origin,
+    });
+    if (ok) lastLocalNodeSyncSig = sig;
+  }
+  void syncStandaloneNodeToHost(nodeStatus);
   return ok;
 }
 
@@ -31196,6 +31325,9 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
     if (hadRemoteOwnPeers && state.authenticated) {
       void syncOwnPeersForFailover(norm.devices);
     }
+    if (isEmbeddedAndroidShell() && state.authenticated) {
+      void syncStandaloneNodeToHost();
+    }
     schedulePersistBootSnapshot();
     return true;
   } catch {
@@ -35309,6 +35441,8 @@ document.addEventListener("click", async (e) => {
     };
     state.standaloneNodeDraftAt = Date.now();
     const ok = setStandaloneNodeEnabled(nextEnabled, nextMode);
+    lastHostNodeSyncSig = "";
+    lastHostNodeSyncFailSig = "";
     if (!ok) {
       const live = refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
       pushToast(live?.lastError || roomCopy().nodeStartFailedTip || "Failed to start node", true);
@@ -35358,6 +35492,9 @@ document.addEventListener("click", async (e) => {
       const live = refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
       pushToast(live?.lastError || roomCopy().nodeStartFailedTip || "Failed to start node", true);
     } else if (cur.enabled) {
+      lastHostNodeSyncSig = "";
+      lastHostNodeSyncFailSig = "";
+      void syncStandaloneNodeToHost({ ...cur, permission: perm }, { force: true });
       scheduleStandaloneNodePoll();
     } else {
       refreshStandaloneNodeStatus({ clearDraft: true, patch: false });
@@ -35481,7 +35618,10 @@ document.addEventListener("click", async (e) => {
       state.standaloneNodeSecretText = "";
     }
     state.standaloneNodeSecretCopied = false;
+    lastHostNodeSyncSig = "";
+    lastHostNodeSyncFailSig = "";
     pushToast(roomCopy().nodeSecretRotatedTip || "Key rotated and node restarted");
+    void syncStandaloneNodeToHost(null, { force: true });
     scheduleStandaloneNodePoll();
     patchSessionListOnly({ force: true });
     return;

@@ -956,6 +956,8 @@ export class PeerTransportManager extends EventEmitter {
       }
       if (backupRelayUrls.length >= 8) break;
     }
+    const rawRole = String(raw?.role || "").trim();
+    const role = rawRole || (/^and_[a-z0-9_-]{4,64}$/i.test(deviceId) ? "mobile-node" : "peer");
     return {
       deviceId,
       peerToken,
@@ -963,7 +965,7 @@ export class PeerTransportManager extends EventEmitter {
       hasInboundAuth,
       ownerAccessGranted: Boolean(raw?.ownerAccessGranted),
       hubId: String(raw?.hubId || deviceId).trim(),
-      role: String(raw?.role || "peer"),
+      role,
       relayUrl,
       backupRelayUrls,
       publicUrl: String(raw?.publicUrl || "").trim(),
@@ -973,6 +975,138 @@ export class PeerTransportManager extends EventEmitter {
       directPort: Number(raw?.directPort) || 0,
       directIpv6Port: Number(raw?.directIpv6Port) || 0,
       udpPort: Number(raw?.udpPort) || 0,
+    };
+  }
+
+  _isMobileNodePeer(peer) {
+    return String(peer?.config?.role || peer?.role || "").trim().toLowerCase() === "mobile-node";
+  }
+
+  _listMobileNodeProbeTargets(peer) {
+    const targets = [];
+    const seen = new Set();
+    const pushTarget = (base, tier, routeMode, remoteAddress) => {
+      const clean = String(base || "").trim().replace(/\/+$/, "");
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      targets.push({ base: clean, tier, routeMode, remoteAddress });
+    };
+    const lanList = Array.isArray(peer?.remoteLanCandidates) ? peer.remoteLanCandidates : [];
+    for (const c of lanList) {
+      const ip = cleanIpAddr(c?.ip);
+      const port = Number(c?.port || 0);
+      if (!ip || port < 1 || port > 65535) continue;
+      const host = ip.includes(":") && !ip.startsWith("[") ? `[${ip}]` : ip;
+      pushTarget(`http://${host}:${port}`, "lan", "direct", `${host}:${port}`);
+    }
+    const pub = String(peer?.config?.publicUrl || "").trim();
+    if (pub) {
+      try {
+        const u = new URL(pub);
+        if (u.protocol === "https:") {
+          pushTarget(u.origin, "relay", "relay", u.host);
+        }
+      } catch {}
+    }
+    return targets;
+  }
+
+  async _probeMobileNode(peer, { timeoutMs = 2500 } = {}) {
+    if (!peer || peer.unpaired || this.closed) {
+      return { ok: false, connected: false, error: "Peer unavailable.", state: this.getPeerLinkState(peer?.deviceId || "") };
+    }
+    const targets = this._listMobileNodeProbeTargets(peer);
+    if (targets.length === 0) {
+      peer.mobileHealth = {
+        online: false,
+        rttMs: null,
+        tier: peer.lastTier || "lan",
+        routeMode: "offline",
+        remoteAddress: "",
+        checkedAt: Date.now(),
+      };
+      peer.lastError = "No reachable mobile-node endpoint.";
+      this._emitPeerState(peer);
+      return { ok: false, connected: false, error: peer.lastError, state: this.getPeerLinkState(peer.deviceId) };
+    }
+
+    const boundedMs = Math.max(300, Math.min(Number(timeoutMs) || 2500, 10_000));
+    let lastError = "health_probe_failed";
+    for (const target of targets) {
+      const t0 = Date.now();
+      try {
+        const res = await fetch(`${target.base}/health`, {
+          method: "GET",
+          headers: { accept: "application/json" },
+          redirect: "error",
+          signal: AbortSignal.timeout(boundedMs),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || data.ok !== true) {
+          lastError = `health_http_${res.status}`;
+          continue;
+        }
+        if (data.deviceId && String(data.deviceId).trim() !== peer.deviceId) {
+          lastError = "health_device_id_mismatch";
+          continue;
+        }
+        const rttMs = Math.max(1, Date.now() - t0);
+        const now = Date.now();
+        peer.mobileHealth = {
+          online: true,
+          rttMs,
+          tier: target.tier,
+          routeMode: target.routeMode,
+          remoteAddress: target.remoteAddress,
+          checkedAt: now,
+        };
+        peer.lastConnectedAt = now;
+        peer.lastTier = target.tier;
+        peer.lastError = null;
+        peer.reconnectAttempt = 0;
+        peer.nextRetryAt = null;
+        peer.nextRetryDelayMs = null;
+        if (peer.reconnectTimer) {
+          clearTimeout(peer.reconnectTimer);
+          peer.reconnectTimer = null;
+        }
+        peer.remoteMeta = {
+          ...peer.remoteMeta,
+          ...(data.version ? { version: String(data.version) } : {}),
+          ...(data.deviceName ? { hostname: String(data.deviceName) } : {}),
+          platform: String(data.platform || "android"),
+          osLabel: "Android",
+        };
+        peer.rttWindow.push(rttMs);
+        if (peer.rttWindow.length > 10) peer.rttWindow.shift();
+        this._emitPeerState(peer);
+        return {
+          ok: true,
+          connected: true,
+          rttMs,
+          sampleRttMs: rttMs,
+          state: this.getPeerLinkState(peer.deviceId),
+        };
+      } catch (err) {
+        lastError = err?.message || "health_probe_failed";
+      }
+    }
+
+    peer.mobileHealth = {
+      online: false,
+      rttMs: null,
+      tier: peer.lastTier || "lan",
+      routeMode: "offline",
+      remoteAddress: "",
+      checkedAt: Date.now(),
+    };
+    peer.lastError = lastError;
+    this._emitPeerState(peer);
+    return {
+      ok: false,
+      connected: false,
+      error: lastError,
+      state: this.getPeerLinkState(peer.deviceId),
     };
   }
 
@@ -1031,6 +1165,7 @@ export class PeerTransportManager extends EventEmitter {
       this.peers.set(cfg.deviceId, peer);
       this._syncNicTimer();
     } else {
+      const prevPublicUrl = peer.config.publicUrl || "";
       const prevRelay = peer.config.relayUrl || "";
       const prevBackupRelaySig = (peer.config.backupRelayUrls || []).join(",");
       const prevLanSig = (peer.remoteLanCandidates || []).map((c) => `${c.ip}:${c.port}`).join(",");
@@ -1045,24 +1180,32 @@ export class PeerTransportManager extends EventEmitter {
         outboundToken: cfg.outboundToken || peer.config.outboundToken,
         hasInboundAuth: cfg.hasInboundAuth || peer.config.hasInboundAuth,
         ownerAccessGranted: Boolean(cfg.ownerAccessGranted),
-        relayUrl: cfg.relayUrl || peer.config.relayUrl,
+        publicUrl: cfg.role === "mobile-node" ? cfg.publicUrl : cfg.publicUrl || peer.config.publicUrl,
+        relayUrl: cfg.role === "mobile-node" ? cfg.relayUrl : cfg.relayUrl || peer.config.relayUrl,
         backupRelayUrls:
           Array.isArray(cfg.backupRelayUrls) && cfg.backupRelayUrls.length > 0
             ? cfg.backupRelayUrls
             : Array.isArray(peer.config.backupRelayUrls)
             ? peer.config.backupRelayUrls
             : [],
-        lanCandidates: cfg.lanCandidates.length > 0 ? cfg.lanCandidates : peer.config.lanCandidates,
+        lanCandidates:
+          cfg.role === "mobile-node"
+            ? cfg.lanCandidates
+            : cfg.lanCandidates.length > 0
+            ? cfg.lanCandidates
+            : peer.config.lanCandidates,
         ipv6Candidates: cfg.ipv6Candidates.length > 0 ? cfg.ipv6Candidates : peer.config.ipv6Candidates,
         udpEndpoints: cfg.udpEndpoints.length > 0 ? cfg.udpEndpoints : peer.config.udpEndpoints,
       };
-      if (cfg.lanCandidates.length > 0) peer.remoteLanCandidates = cfg.lanCandidates.slice();
+      if (cfg.role === "mobile-node") peer.remoteLanCandidates = cfg.lanCandidates.slice();
+      else if (cfg.lanCandidates.length > 0) peer.remoteLanCandidates = cfg.lanCandidates.slice();
       if (cfg.ipv6Candidates.length > 0) peer.remoteIpv6Candidates = cfg.ipv6Candidates.slice();
       if (cfg.udpEndpoints.length > 0) peer.remoteUdpEndpoints = cfg.udpEndpoints.slice();
       const nextLanSig = (peer.remoteLanCandidates || []).map((c) => `${c.ip}:${c.port}`).join(",");
       const nextV6Sig = (peer.remoteIpv6Candidates || []).map((c) => `${c.ip}:${c.port}`).join(",");
       const nextUdpSig = (peer.remoteUdpEndpoints || []).map((c) => `${c.ip}:${c.port}`).join(",");
       const endpointsChanged =
+        (peer.config.publicUrl || "") !== prevPublicUrl ||
         (peer.config.relayUrl || "") !== prevRelay ||
         (peer.config.backupRelayUrls || []).join(",") !== prevBackupRelaySig ||
         nextLanSig !== prevLanSig ||
@@ -1081,11 +1224,15 @@ export class PeerTransportManager extends EventEmitter {
       }
     }
     if (autoConnect && !this.closed) {
-      void this.ensureStarted().then(() => {
-        if (!peer.unpaired && !this.closed) {
-          void this.connectPeer(peer.deviceId);
-        }
-      });
+      if (this._isMobileNodePeer(peer)) {
+        void this.connectPeer(peer.deviceId);
+      } else {
+        void this.ensureStarted().then(() => {
+          if (!peer.unpaired && !this.closed) {
+            void this.connectPeer(peer.deviceId);
+          }
+        });
+      }
     }
     return peer;
   }
@@ -1191,6 +1338,39 @@ export class PeerTransportManager extends EventEmitter {
         reconnectAttempt: 0,
         nextRetryAt: null,
         nextRetryDelayMs: null,
+      };
+    }
+    if (this._isMobileNodePeer(peer)) {
+      const mh = peer.mobileHealth || null;
+      const online = Boolean(mh?.online);
+      const tier = online ? mh.tier || "lan" : peer.lastTier || "lan";
+      const routeMode = online ? (mh.routeMode || (tier === "relay" ? "relay" : "direct")) : "offline";
+      return {
+        connected: online,
+        status: online ? "online" : "offline",
+        routeMode,
+        tier,
+        rttMs: online && typeof mh?.rttMs === "number" ? mh.rttMs : null,
+        jitterMs: online ? 0 : null,
+        bandwidthBps: 0,
+        rpcCount: Number(peer.rpcCount || 0),
+        remoteAddress: online ? String(mh?.remoteAddress || "") : "",
+        localAddress: "",
+        connectedAt: online ? mh?.checkedAt || peer.lastConnectedAt || null : null,
+        lastConnectedAt: peer.lastConnectedAt,
+        lastPongAt: online ? mh?.checkedAt || null : null,
+        lastActivityAt: online ? mh?.checkedAt || null : null,
+        missedHeartbeats: 0,
+        packetLossPct: online ? 0 : null,
+        pingSent: Number(peer.pingSent || 0),
+        pingAck: Number(peer.pingAck || 0),
+        reconnectAttempt: peer.reconnectAttempt,
+        nextRetryAt: online ? null : peer.nextRetryAt,
+        nextRetryDelayMs: online ? null : peer.nextRetryDelayMs,
+        ...(peer.remoteMeta?.version ? { version: peer.remoteMeta.version } : {}),
+        ...(peer.remoteMeta?.hostname ? { hostname: peer.remoteMeta.hostname } : {}),
+        ...(peer.remoteMeta?.platform ? { platform: peer.remoteMeta.platform } : {}),
+        ...(peer.remoteMeta?.osLabel ? { osLabel: peer.remoteMeta.osLabel } : {}),
       };
     }
     const active = peer.activeLink && !peer.activeLink.closed ? peer.activeLink : null;
@@ -1549,6 +1729,9 @@ export class PeerTransportManager extends EventEmitter {
     const peer = this.peers.get(cleanId);
     if (!peer || peer.unpaired) {
       return { ok: false, connected: false, error: `Unknown or unpaired peer: ${cleanId}`, state: this.getPeerLinkState(cleanId) };
+    }
+    if (this._isMobileNodePeer(peer)) {
+      return this._probeMobileNode(peer, { timeoutMs });
     }
     let active = peer.activeLink && !peer.activeLink.closed ? peer.activeLink : null;
     if (!active && reconnectIfOffline) {
@@ -2593,7 +2776,7 @@ export class PeerTransportManager extends EventEmitter {
   }
 
   _scheduleReconnect(peer) {
-    if (this.closed || peer.unpaired || peer.activeLink || peer.reconnectTimer) return;
+    if (this.closed || peer.unpaired || peer.activeLink || peer.mobileHealth?.online || peer.reconnectTimer) return;
     let capMinMs = this.backoffCapMinMs;
     let capMaxMs = this.backoffCapMaxMs;
     // Escalate backoff cap smoothly after prolonged offline failures (reset immediately on NIC change or manual connect).
@@ -2664,6 +2847,28 @@ export class PeerTransportManager extends EventEmitter {
     const cleanId = String(deviceId || "").trim();
     const peer = this.peers.get(cleanId);
     if (!peer || peer.unpaired || this.closed) return null;
+    if (this._isMobileNodePeer(peer)) {
+      if (peer.mobileHealth?.online && !force) return null;
+      if (peer.connectPromise) return peer.connectPromise;
+      if (peer.reconnectTimer) {
+        clearTimeout(peer.reconnectTimer);
+        peer.reconnectTimer = null;
+      }
+      peer.connecting = true;
+      peer.connectPromise = (async () => {
+        try {
+          const probe = await this._probeMobileNode(peer, { timeoutMs: Math.min(this.lanProbeTimeoutMs + 1000, 3000) });
+          if (!probe.connected && !peer.unpaired && !this.closed) {
+            this._scheduleReconnect(peer);
+          }
+          return null;
+        } finally {
+          peer.connecting = false;
+          peer.connectPromise = null;
+        }
+      })();
+      return peer.connectPromise;
+    }
     if (peer.activeLink && !peer.activeLink.closed && !force) return peer.activeLink;
     if (peer.connectPromise) return peer.connectPromise;
 

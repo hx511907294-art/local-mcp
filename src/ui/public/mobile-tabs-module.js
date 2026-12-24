@@ -38,10 +38,11 @@ export {
 
 export function resolveEffectiveDeviceLatency(
   dev,
-  { clientProbe = null, activeHostRttMs = null, isHostSelf = false, copy = {} } = {}
+  { clientProbe = null, activeHostRttMs = null, isHostSelf = false, isLocalNode = false, isOnlineOverride = null, copy = {} } = {}
 ) {
   const directLabel = copy?.latencyClientDirect || "Direct from here";
   const viaMasterLabel = copy?.latencyViaMaster || "Via host";
+  const localLanLabel = copy?.latencyLocalLan || "Local LAN";
   if (clientProbe && clientProbe.ok && Number.isFinite(clientProbe.rttMs)) {
     const rttMs = Math.max(1, Math.round(clientProbe.rttMs));
     return {
@@ -51,7 +52,36 @@ export function resolveEffectiveDeviceLatency(
       label: `${rttMs} ms · ${directLabel}`,
     };
   }
-  const isOnline = Boolean(dev?.isSelf || dev?.online || dev?.status === "online");
+  const isOnline =
+    typeof isOnlineOverride === "boolean"
+      ? isOnlineOverride
+      : Boolean(dev?.isSelf || dev?.online || dev?.status === "online");
+  const devId = String(dev?.deviceId || "").trim();
+  const savedDevId = String(dev?.savedDeviceId || "").trim();
+  const isUnmergedSavedMobile = Boolean(dev?.savedMobile && !dev?.peerMerged);
+  const isAndroidNode = Boolean(
+    isLocalNode ||
+      dev?.isLocalNode ||
+      String(dev?.role || "").trim().toLowerCase() === "mobile-node" ||
+      String(dev?.platform || "").trim().toLowerCase() === "android" ||
+      /^and_[a-z0-9_-]{4,64}$/i.test(devId) ||
+      /^and_[a-z0-9_-]{4,64}$/i.test(savedDevId)
+  );
+  const isUnmergedLocalOnly = Boolean(isLocalNode || isUnmergedSavedMobile || (dev?.isLocalNode && !dev?.peerMerged));
+  if (isUnmergedLocalOnly) {
+    if (!isOnline) {
+      return {
+        rttMs: null,
+        mode: "offline",
+        label: "",
+      };
+    }
+    return {
+      rttMs: null,
+      mode: isAndroidNode ? "local_lan" : "unmerged",
+      label: isAndroidNode ? localLanLabel : "",
+    };
+  }
   if (!isHostSelf && isOnline) {
     const peerRtt =
       typeof dev?.rttMs === "number" && Number.isFinite(dev.rttMs) ? Math.max(1, Math.round(dev.rttMs)) : null;
@@ -1243,6 +1273,8 @@ export function renderMobileConnectTabMarkup({
                 clientProbe,
                 activeHostRttMs,
                 isHostSelf: Boolean(dev?.isSelf),
+                isLocalNode: isDevLocalNode(dev) && !dev?.peerMerged,
+                isOnlineOverride: online,
                 copy: c,
               });
               const statusText = online

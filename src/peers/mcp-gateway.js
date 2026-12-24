@@ -722,8 +722,22 @@ function isLocalOrLanHttpUrl(rawUrl) {
   }
 }
 
+function isMobileNodePeer(peer) {
+  return String(peer?.role || "").trim().toLowerCase() === "mobile-node";
+}
+
 function buildPeerAuthHeaders(peer, selfDeviceId = "") {
   const headers = {};
+  if (isMobileNodePeer(peer)) {
+    const token = String(
+      peer?.outboundToken || peer?.secretKey || peer?.token || peer?.authToken || peer?.peerSecret || ""
+    ).trim();
+    if (token) {
+      headers["x-secret-key"] = token;
+      headers.authorization = `Bearer ${token}`;
+    }
+    return headers;
+  }
   const explicitSecretKey = String(peer?.secretKey || "").trim();
   const peerSecret = String(peer?.outboundToken || peer?.peerSecret || peer?.token || peer?.authToken || explicitSecretKey).trim();
   if (explicitSecretKey) {
@@ -755,7 +769,17 @@ export function createHttpPeerTransportAdapter({ selfDeviceId = "", defaultTimeo
     peer,
     { name, arguments: args, caller = null, correlationId = "", timeoutMs = defaultTimeoutMs } = {}
   ) {
-    const endpoint = `${base}/api/peers/inbound/mcp`;
+    const mobileNode = isMobileNodePeer(peer);
+    if (mobileNode && normalizePeerPermission(peer) === "readonly") {
+      const check = classifyToolPermission(name, args || {});
+      if (!check.allowedInReadonly) {
+        const permErr = new Error(check.reason || `Tool '${name}' is blocked in readonly mode.`);
+        permErr.code = "PEER_PERMISSION_DENIED";
+        permErr.statusCode = 403;
+        throw permErr;
+      }
+    }
+    const endpoint = mobileNode ? `${base}/mcp` : `${base}/api/peers/inbound/mcp`;
     const safeCorrelationId = normalizeCorrelationId(correlationId);
     const rpcMeta = {
       ...(caller ? { caller } : {}),
@@ -1388,7 +1412,8 @@ export function createPeerMcpGateway({
     let online = false;
     let status = "offline";
     const liveHasEverConnected = Boolean(live && (live.connected || live.lastOnlineAt));
-    if (live && (live.connected || !httpBase || liveHasEverConnected)) {
+    const isMobileNodeOffline = Boolean(isMobileNodePeer(raw) && live && live.status === "offline");
+    if (live && (live.connected || !httpBase || liveHasEverConnected || isMobileNodeOffline)) {
       const liveStatus = String(live.status || "").trim().toLowerCase();
       online = typeof live.online === "boolean" ? live.online : Boolean(live.connected);
       if (online) status = "online";
@@ -1453,6 +1478,7 @@ export function createPeerMcpGateway({
       hostname,
       platform,
       platformLabel: platform ? platformLabel(platform) : "",
+      role: String(raw.role || "").trim() || "peer",
       version,
       online,
       status,
@@ -1735,6 +1761,15 @@ export function createPeerMcpGateway({
   async function forwardToolViaTransport(peer, { name, arguments: args, caller = null, correlationId = "", timeoutMs }) {
     const rawPeer = resolvePeerCredentials(peer._raw || peer);
     const safeCorrelationId = normalizeCorrelationId(correlationId);
+    if (isMobileNodePeer(rawPeer) || isMobileNodePeer(peer)) {
+      return httpFallbackTransport.callTool(rawPeer, {
+        name,
+        arguments: args,
+        caller,
+        correlationId: safeCorrelationId,
+        timeoutMs,
+      });
+    }
     const t = boundTransport;
     if (t) {
       if (typeof t.callTool === "function") {
@@ -1866,6 +1901,33 @@ export function createPeerMcpGateway({
         resBytes: auditJsonByteLength(result),
       });
       return result;
+    }
+
+    if (isMobileNodePeer(peer) && normalizePeerPermission(peer) === "readonly") {
+      const permCheck = classifyToolPermission(toolName, route.cleanArgs || {});
+      if (!permCheck.allowedInReadonly) {
+        const result = buildStructuredErrorResult("PEER_PERMISSION_DENIED", permCheck.reason, {
+          permission: "readonly",
+          tool: toolName,
+          deviceId: peer.deviceId,
+        });
+        await audit?.record?.({
+          tool: "peer_tool_forward",
+          remoteTool: toolName,
+          targetDevice: peer.deviceId,
+          correlationId,
+          forwarded: false,
+          permission: "readonly",
+          denied: true,
+          errorCode: "PEER_PERMISSION_DENIED",
+          ok: false,
+          authKind: authContext?.kind || "unknown",
+          durationMs: 0,
+          reqBytes,
+          resBytes: auditJsonByteLength(result),
+        });
+        return result;
+      }
     }
 
     const started = Date.now();
