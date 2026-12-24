@@ -107,7 +107,7 @@ export function createExternalBotHttpHandler({ adapter, readJsonBody, sendJson, 
     const capabilities = pathname === "/api/ui/bots/external/capabilities";
     const grants = pathname === "/api/ui/bots/external/agent-grants";
     const policy = pathname === "/api/ui/bots/external/rate-policy";
-    const match = pathname.match(/^\/api\/ui\/bots\/([a-zA-Z0-9_-]{1,100})\/external(?:\/(revoke|reset|challenge))?$/);
+    const match = pathname.match(/^\/api\/ui\/bots\/([a-zA-Z0-9_-]{1,100})\/external(?:\/(revoke|reset|challenge|permissions))?$/);
     if (!enrollment && !capabilities && !grants && !policy && !match) return false;
     res.setHeader("cache-control", "no-store");
     if (!isOwner) { sendJson(res, 403, { ok: false, error: "Owner authorization required" }); return true; }
@@ -131,6 +131,9 @@ export function createExternalBotHttpHandler({ adapter, readJsonBody, sendJson, 
         sendJson(res, 200, adapter.setRatePolicy(await readJsonBody(req, 8192)));
       } else if (match && !match[2] && req.method === "GET") {
         sendJson(res, 200, await adapter.status(match[1]));
+      } else if (match && match[2] === "permissions" && req.method === "PUT") {
+        const body = await readJsonBody(req, 16384);
+        sendJson(res, 200, await adapter.setPermissions(match[1], body));
       } else if (match && match[2] === "revoke" && req.method === "POST") {
         sendJson(res, 200, await adapter.revoke(match[1]));
       } else if (match && match[2] === "reset" && req.method === "POST") {

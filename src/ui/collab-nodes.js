@@ -124,6 +124,20 @@ function extractColonEnginePrefix(val) {
   return /^[a-z0-9_-]{2,24}$/.test(pfx) ? pfx : "";
 }
 
+export function parseBotRef(raw) {
+  const str = String(raw || "").trim();
+  if (!str) return { botId: "", displayName: "" };
+  const botParen = str.match(/^(.+?)\s*\(\s*bot:([a-zA-Z0-9_-]{1,100})\s*\)$/i);
+  if (botParen) {
+    return { botId: botParen[2].trim(), displayName: botParen[1].trim() };
+  }
+  const botPrefix = str.match(/^bot:([a-zA-Z0-9_-]{1,100})$/i);
+  if (botPrefix) {
+    return { botId: botPrefix[1].trim(), displayName: "" };
+  }
+  return { botId: "", displayName: "" };
+}
+
 /**
  * Resolve inbound cross-session sender title, engine, and navigable session id
  * while preserving raw reference metadata (fromRef / replyTo / taskId) for idempotent re-hydration.
@@ -157,8 +171,17 @@ export function resolveInboundCollabMeta(
       (KNOWN_SESSION_ENGINES.has(taskColonEng) ? taskColonEng : "")
   );
 
+  const botFromHeader = parsedOrCollab.fromBotId
+    ? { botId: String(parsedOrCollab.fromBotId).trim(), displayName: String(parsedOrCollab.fromDisplayName || "").trim() }
+    : parseBotRef(fromRef);
+  const resolvedBot =
+    (collabCtx?.resolveBotRef ? collabCtx.resolveBotRef(fromRef) : null) ||
+    (botFromHeader.botId && collabCtx?.resolveBotRef ? collabCtx.resolveBotRef(`bot:${botFromHeader.botId}`) : null) ||
+    (taskFromRef && collabCtx?.resolveBotRef ? collabCtx.resolveBotRef(taskFromRef) : null);
+  const fromBotId = resolvedBot?.botId || botFromHeader.botId || "";
+
   let resolved = null;
-  if (collabCtx?.resolveSessionRef) {
+  if (!resolvedBot && collabCtx?.resolveSessionRef) {
     const lookupRefs = [
       fromRef,
       rawReplyTo,
@@ -176,9 +199,11 @@ export function resolveInboundCollabMeta(
     }
   }
 
-  const senderEngine = normalizePeerEngine(
-    resolved?.engine || hintEngine || fromColonEng || taskColonEng
-  );
+  const senderEngine = resolvedBot || fromBotId
+    ? "bot"
+    : normalizePeerEngine(
+        resolved?.engine || hintEngine || (fromRef.includes("(") ? "" : fromColonEng) || taskColonEng
+      );
   const senderSid = String(
     resolved?.sessionId ||
       refParsed.sessionId ||
@@ -209,6 +234,9 @@ export function resolveInboundCollabMeta(
 
   const senderTitle =
     (isUsablePeerTitle(resolved?.title, resolved?.sessionId || senderSid) ? String(resolved.title).trim() : "") ||
+    (resolvedBot?.name ? String(resolvedBot.name).trim() : "") ||
+    (parsedOrCollab.fromDisplayName ? String(parsedOrCollab.fromDisplayName).trim() : "") ||
+    (botFromHeader.displayName ? botFromHeader.displayName : "") ||
     (isUsablePeerTitle(hintTitle, senderSid) ? String(hintTitle).trim() : "") ||
     (isUsablePeerTitle(taskRec?.fromAgent, senderSid) ? String(taskRec.fromAgent).trim() : "") ||
     (isUsablePeerTitle(fromRef, senderSid) ? fromRef : "") ||
@@ -220,6 +248,7 @@ export function resolveInboundCollabMeta(
   return {
     taskId,
     fromRef,
+    ...(fromBotId ? { fromBotId } : {}),
     replyTo: rawReplyTo,
     fromId,
     fromEngine: senderEngine,
@@ -257,17 +286,42 @@ function mapRemoteTaskStatus(rawStatus) {
 
 /**
  * Build a fast cross-session lookup index and sidebar collaboration badges
- * from discovered sessions, agentHub tasks, and registered agents.
+ * from discovered sessions, agentHub tasks, registered agents, and bots.
  */
-export function buildSessionCollaborationContext({ sessions = [], tasks = [], registered = [] } = {}) {
+export function buildSessionCollaborationContext({ sessions = [], tasks = [], registered = [], bots = [] } = {}) {
   const sessionsById = new Map();
   const sessionsByIdLower = new Map();
   const sessionsBySid = new Map();
   const sessionsBySidLower = new Map();
   const shortIndex = new Map();
   const registeredByAgentId = new Map();
+  const botsById = new Map();
+  const botsByNameLower = new Map();
+  const ambiguousBotNames = new Set();
   const tasksById = new Map();
   const hintTitleByRef = new Map();
+
+  for (const b of Array.isArray(bots) ? bots : []) {
+    const botId = String(b?.botId || "").trim();
+    const name = String(b?.name || "").trim();
+    if (!botId || !name) continue;
+    const entry = {
+      botId,
+      name,
+      runtimeKind: String(b?.runtimeKind || "local").trim().toLowerCase() || "local",
+      engine: String(b?.engine || b?.defaultEngine || "").trim().toLowerCase(),
+    };
+    botsById.set(botId.toLowerCase(), entry);
+    const nameKey = name.toLowerCase();
+    if (!ambiguousBotNames.has(nameKey)) {
+      if (botsByNameLower.has(nameKey) && botsByNameLower.get(nameKey).botId !== botId) {
+        botsByNameLower.delete(nameKey);
+        ambiguousBotNames.add(nameKey);
+      } else {
+        botsByNameLower.set(nameKey, entry);
+      }
+    }
+  }
 
   for (const s of Array.isArray(sessions) ? sessions : []) {
     if (!s?.id) continue;
@@ -320,6 +374,25 @@ export function buildSessionCollaborationContext({ sessions = [], tasks = [], re
   for (const t of Array.isArray(tasks) ? tasks : []) {
     if (!t?.taskId) continue;
     tasksById.set(String(t.taskId), t);
+  }
+
+  function resolveBotRef(rawRef) {
+    const ref = String(rawRef || "").trim();
+    if (!ref) return null;
+    const parsed = parseBotRef(ref);
+    if (parsed.botId) {
+      const hit = botsById.get(parsed.botId.toLowerCase());
+      if (hit) return { ...hit };
+      if (parsed.displayName) {
+        return { botId: parsed.botId, name: parsed.displayName, runtimeKind: "external", engine: "bot" };
+      }
+      return null;
+    }
+    const byId = botsById.get(ref.toLowerCase());
+    if (byId) return { ...byId };
+    const byName = botsByNameLower.get(ref.toLowerCase());
+    if (byName) return { ...byName };
+    return null;
   }
 
   function resolveSessionRef(rawRef, hintEngine = "") {
@@ -681,7 +754,9 @@ export function buildSessionCollaborationContext({ sessions = [], tasks = [], re
     sessionsBySid,
     tasksById,
     registeredByAgentId,
+    botsById,
     hintTitleByRef,
+    resolveBotRef,
     resolveSessionRef,
     collabSummaryBySession,
     subagentParentByChild,
@@ -742,19 +817,40 @@ export function mergeCollabStepsInTurn(steps, collabCtx = null, { currentSession
         String(taskRecord?.sessionId || "").trim() ||
         targetParsed.sessionId ||
         "";
+      const rawPeerBotCandidate =
+        c.direction !== "inbound" && collabCtx?.resolveBotRef
+          ? collabCtx.resolveBotRef(c.targetRef || "") ||
+            collabCtx.resolveBotRef(taskRecord?.targetAgent || "") ||
+            collabCtx.resolveBotRef(effectiveSid || "")
+          : null;
       const explicitEngine = normalizePeerEngine(
         c.engine || taskRecord?.engine || sidParsed.engine || targetParsed.engine || ""
       );
       const effectiveEngine =
-        explicitEngine || (effectiveSid && isNavigableSessionId(effectiveSid) && parentEngine ? parentEngine : "");
+        explicitEngine ||
+        (!rawPeerBotCandidate && effectiveSid && isNavigableSessionId(effectiveSid) && parentEngine ? parentEngine : "");
       const effectiveTarget =
+        (rawPeerBotCandidate && !explicitEngine ? c.targetRef || taskRecord?.targetAgent || effectiveSid : "") ||
         (effectiveSid && effectiveEngine ? `${effectiveEngine}:${effectiveSid}` : "") ||
         c.targetRef ||
         taskRecord?.targetAgent ||
         "";
-      const effectiveFrom = c.fromRef || "";
+      const effectiveFrom = c.fromRef || String(taskRecord?.fromAgent || "").trim() || "";
+      const fromBotParsed = parseBotRef(effectiveFrom);
+      const fromBotResolved = effectiveFrom && collabCtx?.resolveBotRef ? collabCtx.resolveBotRef(effectiveFrom) : null;
+      const fromBotId = fromBotResolved?.botId || fromBotParsed.botId || "";
+      const fromTitle =
+        fromBotResolved?.name ||
+        fromBotParsed.displayName ||
+        (c.fromRef && !fromBotParsed.botId ? c.fromRef : "") ||
+        "";
+      const fromEngine = fromBotId ? "bot" : "";
       const primaryRef = c.direction === "inbound" ? effectiveFrom || effectiveTarget : effectiveTarget || effectiveFrom;
 
+      const peerBotResolved =
+        c.direction !== "inbound" && collabCtx?.resolveBotRef
+          ? rawPeerBotCandidate || (primaryRef ? collabCtx.resolveBotRef(primaryRef) : null)
+          : null;
       let resolved = collabCtx?.resolveSessionRef ? collabCtx.resolveSessionRef(primaryRef, effectiveEngine) : null;
       if (!resolved && effectiveSid && collabCtx?.resolveSessionRef) {
         resolved = collabCtx.resolveSessionRef(effectiveSid, effectiveEngine);
@@ -773,6 +869,7 @@ export function mergeCollabStepsInTurn(steps, collabCtx = null, { currentSession
       }
 
       const syntheticPeerId =
+        !peerBotResolved &&
         effectiveSid &&
         isNavigableSessionId(effectiveSid) &&
         effectiveEngine &&
@@ -789,6 +886,8 @@ export function mergeCollabStepsInTurn(steps, collabCtx = null, { currentSession
       let peerKey = "";
       if (c.taskId && taskToPeer.has(c.taskId)) {
         peerKey = taskToPeer.get(c.taskId);
+      } else if (peerBotResolved && !resolved) {
+        peerKey = `bot:${peerBotResolved.botId}`;
       } else if (resolved?.id) {
         peerKey = `sess:${resolved.id}`;
       } else if (resolvedPeerId) {
@@ -817,11 +916,14 @@ export function mergeCollabStepsInTurn(steps, collabCtx = null, { currentSession
       let bucket = groupByPeer.get(peerKey);
       if (!bucket) {
         const peerId = resolvedPeerId;
-        const peerSessionId = resolved?.sessionId || effectiveSid || "";
-        const peerEngine =
-          normalizePeerEngine(resolved?.engine || effectiveEngine) || (c.actionKind === "subagent" ? "subagent" : "");
+        const isUnboundBot = Boolean(peerBotResolved && !resolved);
+        const peerSessionId = isUnboundBot ? "" : resolved?.sessionId || effectiveSid || "";
+        const peerEngine = isUnboundBot
+          ? "bot"
+          : normalizePeerEngine(resolved?.engine || effectiveEngine) || (c.actionKind === "subagent" ? "subagent" : "");
         const peerTitle =
           (isUsablePeerTitle(resolved?.title, resolved?.sessionId) ? resolved.title : "") ||
+          (peerBotResolved?.name || "") ||
           (isUsablePeerTitle(c.title, peerSessionId) ? c.title : "") ||
           (isUsablePeerTitle(inheritedHintTitle, peerSessionId) ? inheritedHintTitle : "") ||
           (taskRecord?.title && !String(taskRecord.title).startsWith("Task ") && isUsablePeerTitle(taskRecord.title, peerSessionId)
@@ -859,6 +961,11 @@ export function mergeCollabStepsInTurn(steps, collabCtx = null, { currentSession
           _collab: {
             peerKey,
             direction: c.direction || "outbound",
+            ...(effectiveFrom ? { fromRef: effectiveFrom } : {}),
+            ...(fromBotId ? { fromBotId } : {}),
+            ...(fromEngine ? { fromEngine } : {}),
+            ...(fromTitle ? { fromTitle } : {}),
+            ...(peerBotResolved?.botId ? { peerBotId: peerBotResolved.botId } : {}),
             peerId,
             peerSessionId,
             peerEngine,
@@ -880,6 +987,11 @@ export function mergeCollabStepsInTurn(steps, collabCtx = null, { currentSession
       }
 
       const meta = bucket._collab;
+      if (!meta.fromTitle && fromTitle) meta.fromTitle = fromTitle;
+      if (!meta.fromRef && effectiveFrom) meta.fromRef = effectiveFrom;
+      if (!meta.fromBotId && fromBotId) meta.fromBotId = fromBotId;
+      if (!meta.fromEngine && fromEngine) meta.fromEngine = fromEngine;
+      if (!meta.peerBotId && peerBotResolved?.botId) meta.peerBotId = peerBotResolved.botId;
       meta.callCount += 1;
       if (c.actionKind === "dispatch" || c.actionKind === "subagent") meta.dispatchCount += 1;
       else if (c.actionKind === "notify") meta.notifyCount += 1;
@@ -1126,16 +1238,46 @@ export function hydrateTimelineCollabNodes(timeline, collabCtx = null, { current
     }
 
     const task = c.taskId ? collabCtx?.tasksById?.get(c.taskId) : null;
+    const rawFrom = String(c.fromRef || task?.fromAgent || "").trim();
+    const fromBot =
+      (rawFrom && collabCtx?.resolveBotRef ? collabCtx.resolveBotRef(rawFrom) : null) ||
+      (c.fromBotId && collabCtx?.resolveBotRef ? collabCtx.resolveBotRef(`bot:${c.fromBotId}`) : null);
+    const fromBotParsed = parseBotRef(rawFrom);
+    const nextFromBotId = fromBot?.botId || fromBotParsed.botId || c.fromBotId || "";
+    const nextFromTitle =
+      fromBot?.name ||
+      fromBotParsed.displayName ||
+      c.fromTitle ||
+      (rawFrom && !fromBotParsed.botId ? rawFrom : "");
+    const nextFromEngine = nextFromBotId ? "bot" : c.fromEngine || "";
+    const peerBot =
+      c.direction !== "inbound" && collabCtx?.resolveBotRef
+        ? collabCtx.resolveBotRef(c.peerBotId || c.peerAgentLabel || "") ||
+          (!resolved && sid ? collabCtx.resolveBotRef(sid) : null)
+        : null;
+    const isUnboundPeerBot = Boolean(peerBot && !resolved);
+    const effectiveNextEngine = isUnboundPeerBot ? "bot" : nextEngine;
+    const effectiveNextSid = isUnboundPeerBot ? "" : nextSid;
+    const effectiveNextPeerId = isUnboundPeerBot ? "" : nextPeerId;
+    const effectiveNextCanNavigate = isUnboundPeerBot ? false : nextCanNavigate;
+    if (peerBot?.name && (isUnboundPeerBot || curIsWeak || nextTitle === peerBot.botId || nextTitle === `bot:${peerBot.botId}`)) {
+      nextTitle = peerBot.name;
+    }
+    const nextPeerBotId = peerBot?.botId || c.peerBotId || "";
     const live = mapRemoteTaskStatus(task?.status);
     const taskCompleted = live ? hasCompletion(task.status, task.result) : c.taskCompleted;
     const replyPreview = taskReply(task) || c.replyPreview;
     const changed =
       (live && live !== c.status) || taskCompleted !== c.taskCompleted || replyPreview !== c.replyPreview ||
-      nextPeerId !== (c.peerId || "") ||
-      nextCanNavigate !== Boolean(c.canNavigate) ||
-      nextEngine !== (c.peerEngine || "") ||
-      nextSid !== (c.peerSessionId || "") ||
-      nextTitle !== curTitle;
+      effectiveNextPeerId !== (c.peerId || "") ||
+      effectiveNextCanNavigate !== Boolean(c.canNavigate) ||
+      effectiveNextEngine !== (c.peerEngine || "") ||
+      effectiveNextSid !== (c.peerSessionId || "") ||
+      nextTitle !== curTitle ||
+      nextFromBotId !== (c.fromBotId || "") ||
+      nextFromTitle !== (c.fromTitle || "") ||
+      nextFromEngine !== (c.fromEngine || "") ||
+      nextPeerBotId !== (c.peerBotId || "");
     if (!changed) return step;
 
     return {
@@ -1149,11 +1291,16 @@ export function hydrateTimelineCollabNodes(timeline, collabCtx = null, { current
         status: live || c.status,
         taskCompleted,
         replyPreview,
-        peerId: nextPeerId,
-        peerSessionId: nextSid,
-        peerEngine: nextEngine,
+        peerId: effectiveNextPeerId,
+        peerSessionId: effectiveNextSid,
+        peerEngine: effectiveNextEngine,
         peerTitle: nextTitle,
-        canNavigate: nextCanNavigate,
+        canNavigate: effectiveNextCanNavigate,
+        ...(rawFrom ? { fromRef: rawFrom } : {}),
+        ...(nextFromBotId ? { fromBotId: nextFromBotId } : {}),
+        ...(nextFromTitle ? { fromTitle: nextFromTitle } : {}),
+        ...(nextFromEngine ? { fromEngine: nextFromEngine } : {}),
+        ...(nextPeerBotId ? { peerBotId: nextPeerBotId } : {}),
       },
     };
   };
@@ -1181,6 +1328,7 @@ export function hydrateTimelineCollabNodes(timeline, collabCtx = null, { current
       }
       const changed =
         next.fromId !== (cur.fromId || "") ||
+        (next.fromBotId || "") !== (cur.fromBotId || "") ||
         next.fromEngine !== (cur.fromEngine || "") ||
         next.fromTitle !== curTitle ||
         Boolean(next.canNavigate) !== Boolean(cur.canNavigate) ||

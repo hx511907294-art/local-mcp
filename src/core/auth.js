@@ -1331,7 +1331,10 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
   }
 
   function requireControlAuth(controlPin, authContext) {
-    if (authContext?.kind === "external-bot") throw new Error("Bot control authorization is unavailable.");
+    if (authContext?.kind === "external-bot") {
+      if (authContext.externalControlAuthorized === true) return;
+      throw new Error("Bot control authorization is unavailable.");
+    }
     if (authContext?.kind === "secret-key" || authContext?.kind === "local") return;
     if (authContext?.kind === "peer") {
       const scopes = String(authContext.scope || "").split(/\s+/).filter(Boolean);

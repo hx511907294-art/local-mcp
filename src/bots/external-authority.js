@@ -52,6 +52,13 @@ export function createExternalBotAuthority(
       try { listener(payload); } catch {}
     }
   }
+  function emitInboxEventWithSender(event, fromBotId = "") {
+    emitInboxEvent(event);
+    const sender = String(fromBotId || "").trim();
+    if (sender && sender !== event?.botId) {
+      emitInboxEvent({ ...event, botId: sender });
+    }
+  }
   const { db } = privateStore;
   const verify = () => privateStore.verify();
   verify();
@@ -157,6 +164,11 @@ export function createExternalBotAuthority(
   if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "display_content_hash")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN display_content_hash TEXT NOT NULL DEFAULT ''");
   if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "wake_attempts")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN wake_attempts INTEGER NOT NULL DEFAULT 0");
   if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "failure_reason")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN failure_reason TEXT NOT NULL DEFAULT ''");
+  if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "from_bot_id")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN from_bot_id TEXT NOT NULL DEFAULT ''");
+  if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "from_display_name")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN from_display_name TEXT NOT NULL DEFAULT ''");
+  if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "sender_type")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN sender_type TEXT NOT NULL DEFAULT ''");
+  if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "thread_id")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN thread_id TEXT NOT NULL DEFAULT ''");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_ext_bot_inbox_from_bot ON ext_bot_inbox(from_bot_id, created_at)");
   if (!db.prepare("PRAGMA table_info(ext_bot_binding)").all().some((column) => column.name === "wake_secret_sealed")) db.exec("ALTER TABLE ext_bot_binding ADD COLUMN wake_secret_sealed TEXT NOT NULL DEFAULT ''");
   if (!db.prepare("PRAGMA table_info(ext_bot_wake_attempts)").all().some((column) => column.name === "error")) db.exec("ALTER TABLE ext_bot_wake_attempts ADD COLUMN error TEXT NOT NULL DEFAULT ''");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_ext_bot_claim_key ON ext_bot_inbox(bot_id,claim_key_hash) WHERE claim_key_hash != ''");
@@ -448,7 +460,12 @@ export function createExternalBotAuthority(
     let profile;
     try { profile = JSON.parse(row?.profile_json || "{}"); } catch { profile = null; }
     if (!row || profile?.type !== "external_bot" || !sameDigest(row.callback_hash, tokenHash)) return null;
-    return { botId: row.bot_id, credentialHash: tokenHash, scopes: botScopes(row.bot_id) };
+    return {
+      botId: row.bot_id,
+      botName: String(profile?.name || "").trim(),
+      credentialHash: tokenHash,
+      scopes: botScopes(row.bot_id),
+    };
   }
   function authorizedHash(botId, credentialHash, scope) {
     const row = db.prepare("SELECT i.enabled,i.profile_json,b.state,b.callback_hash FROM ext_bot_identity i JOIN ext_bot_binding b ON b.bot_id=i.bot_id WHERE i.bot_id=?").get(botId);
@@ -479,13 +496,13 @@ export function createExternalBotAuthority(
         const prevState = row.state;
         db.prepare("UPDATE ext_bot_inbox SET state='running',updated_at=? WHERE bot_id=? AND delivery_id=? AND state IN ('claimed','running')").run(time, botId, deliveryId);
         if (prevState === "claimed") {
-          emitted = { botId, deliveryId, status: "running", channel: isDirectRoomId(row.room_id, botId) ? "direct" : "room", updatedAt: time };
+          emitted = { botId, deliveryId, status: "running", channel: isDirectRoomId(row.room_id, botId) ? "direct" : "room", updatedAt: time, fromBotId: row.from_bot_id || "" };
         }
       }
       db.prepare("INSERT INTO ext_bot_permissions (bot_id,scopes_json,heartbeat_at) VALUES (?,?,?) ON CONFLICT(bot_id) DO UPDATE SET heartbeat_at=excluded.heartbeat_at").run(botId, JSON.stringify(BOT_LIFECYCLE_TOOLS), time);
       return { ok: true, heartbeatAt: time };
     });
-    if (emitted) emitInboxEvent(emitted);
+    if (emitted) emitInboxEventWithSender(emitted, emitted.fromBotId);
     return outcome;
   }
   function startChallenge(botId) {
@@ -771,7 +788,7 @@ export function createExternalBotAuthority(
       const commitTime = now();
       const updated = [];
       for (const { row } of due) {
-        const fresh = db.prepare("SELECT bot_id,delivery_id,room_id,state,wake_attempts,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(row.bot_id, row.delivery_id);
+        const fresh = db.prepare("SELECT bot_id,delivery_id,room_id,state,wake_attempts,from_bot_id,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(row.bot_id, row.delivery_id);
         const decision = evaluateInboxExpiry(fresh, commitTime);
         if (!decision) continue;
         const changes = db.prepare("UPDATE ext_bot_inbox SET state=?,failure_reason=?,updated_at=? WHERE bot_id=? AND delivery_id=? AND state=?")
@@ -779,6 +796,7 @@ export function createExternalBotAuthority(
         if (changes === 1) {
           updated.push({
             botId: fresh.bot_id,
+            fromBotId: fresh.from_bot_id || "",
             deliveryId: fresh.delivery_id,
             status: decision.nextState,
             reason: decision.reason,
@@ -789,7 +807,7 @@ export function createExternalBotAuthority(
       }
       return updated;
     });
-    for (const item of transitioned) emitInboxEvent(item);
+    for (const item of transitioned) emitInboxEventWithSender(item, item.fromBotId);
     return transitioned;
   }
   function reapExpiredInbox({ botId = "", deliveryId = "" } = {}) {
@@ -840,12 +858,37 @@ export function createExternalBotAuthority(
       return { hasNew, count, nextPollMs, cursor };
     });
   }
-  function queueInbox({ botId, deliveryId, roomId, memberId, content, displayContent = undefined }) {
+  function queueInbox({
+    botId,
+    deliveryId,
+    roomId,
+    memberId,
+    content,
+    displayContent = undefined,
+    fromBotId = "",
+    fromDisplayName = "",
+    senderType = "",
+    threadId = "",
+  }) {
     if (!validBotId(botId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(String(deliveryId || "")) ||
         !/^[a-zA-Z0-9_-]{1,128}$/.test(String(roomId || "")) || !/^[a-zA-Z0-9_-]{1,128}$/.test(String(memberId || "")) ||
         typeof content !== "string" || !content.trim() || content.length > 64000) throw new Error("Invalid inbox delivery");
     if (displayContent !== undefined && displayContent !== null && (typeof displayContent !== "string" || displayContent.length > 64000)) {
       throw new Error("Invalid inbox display content");
+    }
+    const cleanFromBotId = String(fromBotId || "").trim();
+    if (cleanFromBotId) {
+      if (!validBotId(cleanFromBotId)) throw new Error("Invalid sender bot identity");
+      if (cleanFromBotId === botId) throw new Error("A bot cannot send a direct message to itself");
+    }
+    const cleanFromDisplayName = String(fromDisplayName || "").trim().slice(0, 100);
+    const cleanSenderType = String(senderType || "").trim();
+    if (cleanSenderType && !["owner", "external_bot", "local_bot", "agent"].includes(cleanSenderType)) {
+      throw new Error("Invalid sender type");
+    }
+    const cleanThreadId = String(threadId || "").trim();
+    if (cleanThreadId && !/^[a-zA-Z0-9_:-]{1,220}$/.test(cleanThreadId)) {
+      throw new Error("Invalid thread id");
     }
     const contentHash = digest(content);
     const sealed = privateStore.seal(content);
@@ -862,19 +905,57 @@ export function createExternalBotAuthority(
         if (!inboxAuthority(existing)) throw new Error("Inbox delivery is not authorized");
         return { inserted: false, state: existing.state, deliveryId };
       }
+      const time = now();
+      if (cleanFromBotId) {
+        const recentCount = Number(
+          db.prepare("SELECT COUNT(*) AS cnt FROM ext_bot_inbox WHERE from_bot_id=? AND bot_id=? AND created_at>=?")
+            .get(cleanFromBotId, botId, time - 60_000)?.cnt || 0
+        );
+        if (recentCount >= 10) {
+          const err = new Error("Bot-to-bot direct message rate limit exceeded");
+          err.code = "BOT_DIRECT_RATE_LIMITED";
+          throw err;
+        }
+        if (displayHash) {
+          const dup = db.prepare("SELECT 1 FROM ext_bot_inbox WHERE from_bot_id=? AND bot_id=? AND display_content_hash=? AND created_at>=? LIMIT 1")
+            .get(cleanFromBotId, botId, displayHash, time - 10_000);
+          if (dup) {
+            const err = new Error("Duplicate bot-to-bot direct message rejected");
+            err.code = "BOT_DIRECT_DUPLICATE";
+            throw err;
+          }
+        }
+      }
       const current = db.prepare(`SELECT i.enabled,i.revision,i.profile_json,b.state,b.callback_hash,m.member_id,m.revision AS member_revision
         FROM ext_bot_identity i JOIN ext_bot_binding b ON b.bot_id=i.bot_id
         JOIN ext_bot_room_members m ON m.bot_id=i.bot_id AND m.room_id=? AND m.enabled=1 WHERE i.bot_id=?`).get(roomId, botId);
       let profile;
       try { profile = JSON.parse(current?.profile_json || "{}"); } catch { profile = null; }
       if (!current?.enabled || profile?.type !== "external_bot" || current.state !== "active" || current.member_id !== memberId || !sameDigest(current.callback_hash, current.callback_hash)) throw new Error("Inbox delivery is not authorized");
-      const time = now();
-      db.prepare(`INSERT INTO ext_bot_inbox (bot_id,delivery_id,room_id,member_id,content_hash,content_sealed,display_content_hash,display_content_sealed,state,identity_revision,member_revision,callback_hash,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?, 'queued',?,?,?,?,?)`).run(botId, deliveryId, roomId, memberId, contentHash, sealed, displayHash, displaySealed, current.revision, current.member_revision, current.callback_hash, time, time);
-      emitted = { botId, deliveryId, status: "queued", channel: isDirectRoomId(roomId, botId) ? "direct" : "room", updatedAt: time };
+      db.prepare(`INSERT INTO ext_bot_inbox (bot_id,delivery_id,room_id,member_id,content_hash,content_sealed,display_content_hash,display_content_sealed,state,identity_revision,member_revision,callback_hash,from_bot_id,from_display_name,sender_type,thread_id,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?, 'queued',?,?,?,?,?,?,?,?,?)`).run(
+          botId,
+          deliveryId,
+          roomId,
+          memberId,
+          contentHash,
+          sealed,
+          displayHash,
+          displaySealed,
+          current.revision,
+          current.member_revision,
+          current.callback_hash,
+          cleanFromBotId,
+          cleanFromDisplayName,
+          cleanSenderType,
+          cleanThreadId,
+          time,
+          time
+        );
+      emitted = { botId, fromBotId: cleanFromBotId, deliveryId, status: "queued", channel: isDirectRoomId(roomId, botId) ? "direct" : "room", updatedAt: time };
       return { inserted: true, state: "queued", deliveryId };
     });
-    if (emitted) emitInboxEvent(emitted);
+    if (emitted) emitInboxEventWithSender(emitted, emitted.fromBotId);
     return outcome;
   }
   function beginInboxWake(botId, deliveryId, transport) {
@@ -970,7 +1051,16 @@ export function createExternalBotAuthority(
         if (!["claimed", "running"].includes(prior.state)) return null;
         const content = privateStore.unseal(prior.content_sealed);
         if (digest(content) !== prior.content_hash) throw new Error("Inbox delivery integrity failure");
-        return { deliveryId: prior.delivery_id, roomId: prior.room_id, content, deduplicated: true };
+        return {
+          deliveryId: prior.delivery_id,
+          roomId: prior.room_id,
+          content,
+          ...(prior.from_bot_id ? { fromBotId: prior.from_bot_id } : {}),
+          ...(prior.from_display_name ? { fromDisplayName: prior.from_display_name } : {}),
+          ...(prior.sender_type ? { senderType: prior.sender_type } : {}),
+          ...(prior.thread_id ? { threadId: prior.thread_id } : {}),
+          deduplicated: true,
+        };
       }
       const row = deliveryId ? db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId) :
         db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND state IN ('queued','waking') ORDER BY created_at,delivery_id").all(botId).find(valid);
@@ -982,11 +1072,21 @@ export function createExternalBotAuthority(
       const time = now();
       const changed = db.prepare("UPDATE ext_bot_inbox SET state='claimed',claim_key_hash=?,updated_at=? WHERE bot_id=? AND delivery_id=? AND state IN ('queued','waking')").run(claimHash, time, botId, row.delivery_id).changes;
       if (changed) {
-        emitted = { botId, deliveryId: row.delivery_id, status: "claimed", channel: isDirectRoomId(row.room_id, botId) ? "direct" : "room", updatedAt: time };
+        emitted = { botId, fromBotId: row.from_bot_id || "", deliveryId: row.delivery_id, status: "claimed", channel: isDirectRoomId(row.room_id, botId) ? "direct" : "room", updatedAt: time };
       }
-      return changed ? { deliveryId: row.delivery_id, roomId: row.room_id, content } : null;
+      return changed
+        ? {
+            deliveryId: row.delivery_id,
+            roomId: row.room_id,
+            content,
+            ...(row.from_bot_id ? { fromBotId: row.from_bot_id } : {}),
+            ...(row.from_display_name ? { fromDisplayName: row.from_display_name } : {}),
+            ...(row.sender_type ? { senderType: row.sender_type } : {}),
+            ...(row.thread_id ? { threadId: row.thread_id } : {}),
+          }
+        : null;
     });
-    if (emitted) emitInboxEvent(emitted);
+    if (emitted) emitInboxEventWithSender(emitted, emitted.fromBotId);
     return outcome;
   }
   function claimInbox(botId, credential, deliveryId) { return claimInboxHash(botId, digest(String(credential || "")), deliveryId); }
@@ -1107,10 +1207,10 @@ export function createExternalBotAuthority(
       const failureReason = reply.final_state === "failed" ? (row.failure_reason || "bot_failed") : "";
       db.prepare("UPDATE ext_bot_inbox_replies SET projected=1 WHERE bot_id=? AND delivery_id=?").run(botId, deliveryId);
       db.prepare("UPDATE ext_bot_inbox SET state=?,failure_reason=?,updated_at=? WHERE bot_id=? AND delivery_id=?").run(reply.final_state, failureReason, time, botId, deliveryId);
-      emitted = { botId, deliveryId, status: reply.final_state, reason: "bot_reply", channel: isDirectRoomId(row.room_id, botId) ? "direct" : "room", updatedAt: time };
+      emitted = { botId, fromBotId: row.from_bot_id || "", deliveryId, status: reply.final_state, reason: "bot_reply", channel: isDirectRoomId(row.room_id, botId) ? "direct" : "room", updatedAt: time };
       return true;
     });
-    if (emitted) emitInboxEvent(emitted);
+    if (emitted) emitInboxEventWithSender(emitted, emitted.fromBotId);
     return finished;
   }
   function pendingInboxCount(botId, isCurrentMember = null) {
@@ -1123,7 +1223,7 @@ export function createExternalBotAuthority(
   function inboxStatus(botId, deliveryId) {
     reapExpiredInbox({ botId, deliveryId });
     verify();
-    const row = db.prepare("SELECT room_id,member_id,state,content_sealed,content_hash,wake_attempts,failure_reason,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+    const row = db.prepare("SELECT room_id,member_id,state,content_sealed,content_hash,wake_attempts,failure_reason,from_bot_id,from_display_name,sender_type,thread_id,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
     if (!row) return null;
     const attempts = db.prepare("SELECT transport,status,error,created_at,updated_at FROM ext_bot_wake_attempts WHERE bot_id=? AND delivery_id=? ORDER BY id").all(botId, deliveryId)
       .map((item) => ({ transport: item.transport, status: item.status, created_at: item.created_at, updated_at: item.updated_at, ...(item.error ? { error: item.error } : {}) }));
@@ -1147,6 +1247,10 @@ export function createExternalBotAuthority(
       updatedAt: row.updated_at,
       wakeAttempts: Number(row.wake_attempts || 0),
       ...(row.failure_reason ? { failureReason: row.failure_reason } : {}),
+      ...(row.from_bot_id ? { fromBotId: row.from_bot_id } : {}),
+      ...(row.from_display_name ? { fromDisplayName: row.from_display_name } : {}),
+      ...(row.sender_type ? { senderType: row.sender_type } : {}),
+      ...(row.thread_id ? { threadId: row.thread_id } : {}),
       attempts,
       ...(reply ? { reply: replyContent, replyStatus: reply.final_state } : {}),
     };
@@ -1159,13 +1263,13 @@ export function createExternalBotAuthority(
     const direct = rows.find((row) => isDirectRoomId(row.room_id, row.bot_id)) || rows[0];
     return { botId: direct.bot_id, deliveryId: direct.delivery_id, roomId: direct.room_id, status: direct.state };
   }
-  function listDirectInbox(botId, { limit = 50, stripContext = null } = {}) {
+  function listDirectInbox(botId, { limit = 50, stripContext = null, includeOutbound = true } = {}) {
     if (!validBotId(botId)) throw new Error("Invalid external bot identity");
     reapExpiredInbox({ botId });
     verify();
     const cap = Math.max(1, Math.min(100, Number(limit) || 50));
     const roomId = directRoomId(botId);
-    return db.prepare("SELECT delivery_id,state,content_sealed,content_hash,display_content_sealed,display_content_hash,wake_attempts,failure_reason,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND room_id=? ORDER BY created_at,delivery_id LIMIT ?").all(botId, roomId, cap).map((row) => {
+    const mapRow = (row, direction = "inbound") => {
       const content = privateStore.unseal(row.content_sealed);
       if (digest(content) !== row.content_hash) throw new Error("Inbox delivery integrity failure");
       let visibleContent = content;
@@ -1178,12 +1282,16 @@ export function createExternalBotAuthority(
       } else if (typeof stripContext === "function") {
         visibleContent = stripContext(content);
       }
-      const reply = db.prepare("SELECT content_sealed,content_hash,final_state FROM ext_bot_inbox_replies WHERE bot_id=? AND delivery_id=?").get(botId, row.delivery_id);
-      const lastAttempt = db.prepare("SELECT transport,status FROM ext_bot_wake_attempts WHERE bot_id=? AND delivery_id=? ORDER BY id DESC LIMIT 1").get(botId, row.delivery_id);
+      const reply = db.prepare("SELECT content_sealed,content_hash,final_state FROM ext_bot_inbox_replies WHERE bot_id=? AND delivery_id=?").get(row.bot_id, row.delivery_id);
+      const lastAttempt = db.prepare("SELECT transport,status FROM ext_bot_wake_attempts WHERE bot_id=? AND delivery_id=? ORDER BY id DESC LIMIT 1").get(row.bot_id, row.delivery_id);
       let replyContent = "";
       if (reply) {
         replyContent = privateStore.unseal(reply.content_sealed);
         if (digest(replyContent) !== reply.content_hash) throw new Error("Inbox reply integrity failure");
+      }
+      let targetBotName = "";
+      if (direction === "outbound" && row.target_profile_json) {
+        try { targetBotName = String(JSON.parse(row.target_profile_json)?.name || "").trim(); } catch {}
       }
       return {
         deliveryId: row.delivery_id,
@@ -1191,13 +1299,25 @@ export function createExternalBotAuthority(
         content: visibleContent,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
+        ...(direction === "outbound" ? { direction: "outbound", targetBotId: row.bot_id, ...(targetBotName ? { targetBotName } : {}) } : {}),
+        ...(row.from_bot_id ? { fromBotId: row.from_bot_id } : {}),
+        ...(row.from_display_name ? { fromDisplayName: row.from_display_name } : {}),
+        ...(row.sender_type ? { senderType: row.sender_type } : {}),
+        ...(row.thread_id ? { threadId: row.thread_id } : {}),
         ...(Number(row.wake_attempts || 0) > 0 ? { wakeAttempts: Number(row.wake_attempts) } : {}),
         ...(row.failure_reason ? { failureReason: row.failure_reason } : {}),
         ...(lastAttempt?.transport ? { wakeTransport: lastAttempt.transport } : {}),
         ...(lastAttempt?.status ? { wakeStatus: lastAttempt.status } : {}),
         ...(reply ? { reply: replyContent, replyStatus: reply.final_state } : {}),
       };
-    });
+    };
+    const inbound = db.prepare("SELECT bot_id,delivery_id,state,content_sealed,content_hash,display_content_sealed,display_content_hash,wake_attempts,failure_reason,from_bot_id,from_display_name,sender_type,thread_id,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND room_id=? ORDER BY created_at,delivery_id LIMIT ?").all(botId, roomId, cap).map((row) => mapRow(row, "inbound"));
+    if (!includeOutbound) return inbound;
+    const outbound = db.prepare("SELECT i.bot_id,i.delivery_id,i.state,i.content_sealed,i.content_hash,i.display_content_sealed,i.display_content_hash,i.wake_attempts,i.failure_reason,i.from_bot_id,i.from_display_name,i.sender_type,i.thread_id,i.created_at,i.updated_at,idn.profile_json AS target_profile_json FROM ext_bot_inbox i LEFT JOIN ext_bot_identity idn ON idn.bot_id=i.bot_id WHERE i.from_bot_id=? AND i.room_id LIKE 'direct_%' ORDER BY i.created_at,i.delivery_id LIMIT ?").all(botId, cap).map((row) => mapRow(row, "outbound"));
+    if (!outbound.length) return inbound;
+    return [...inbound, ...outbound]
+      .sort((a, b) => (Number(a.createdAt || 0) - Number(b.createdAt || 0)) || String(a.deliveryId || "").localeCompare(String(b.deliveryId || "")))
+      .slice(-cap);
   }
   function pendingEvents(limit = 100) {
     verify();
