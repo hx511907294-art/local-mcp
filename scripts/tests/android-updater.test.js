@@ -33,6 +33,7 @@ import { createRuntimeConfig } from "../../src/core/config.js";
 import { createUiRouter } from "../../src/ui/api.js";
 import { UI_LOCALES } from "../../src/ui/copy.js";
 import {
+  attachReleaseNotesToAndroidManifest,
   generateAndroidVersionManifestFile,
   verifyAndroidVersionManifestAgainstApk,
 } from "../generate-android-version.mjs";
@@ -374,6 +375,50 @@ test("android-version.json generator, schema validator, SemVer 2.0 phased & stab
       () => validateAndroidVersionManifest({ ...manifest, channel: "stable" }, { expectedChannel: "preview" }),
       /channel mismatch/
     );
+
+    // Notes capping: generate-android-version.mjs trims notes and each notesI18n[locale] to 12 items max
+    // to match AppUpdater.kt and keep android-version.json safely below legacy 32 KB limits.
+    const thirtyNotes = (prefix) => Array.from({ length: 30 }, (_, i) => `${prefix} note ${i + 1}`);
+    const fullNotesJsonPath = path.join(tmpDir, "preview-version.json");
+    const cappedNotesPayload = {
+      notes: ["", "   ", ...thirtyNotes("en")],
+      notesI18n: {
+        zh: thirtyNotes("zh"),
+        en: ["", ...thirtyNotes("en")],
+        ja: thirtyNotes("ja"),
+      },
+    };
+    writeFileSync(fullNotesJsonPath, JSON.stringify(cappedNotesPayload), "utf8");
+
+    const cappedApkPath = path.join(tmpDir, "capped-apk.apk");
+    writeFileSync(cappedApkPath, apkBytes);
+    const generatedWithNotes = generateAndroidVersionManifestFile({
+      channel: "preview",
+      versionCode: 30124,
+      versionName: "0.3.1-beta.18",
+      apkPath: cappedApkPath,
+      apkName: "LocalMCP-android-preview.apk",
+      downloadUrl: ANDROID_UPDATE_CHANNELS.preview.apkUrl,
+      notesJson: fullNotesJsonPath,
+      publishedAt: "2026-12-24T00:00:00.000Z",
+    });
+    assert.equal(generatedWithNotes.notes.length, 12);
+    assert.equal(generatedWithNotes.notes[0], "en note 1");
+    assert.equal(generatedWithNotes.notes[11], "en note 12");
+    assert.equal(generatedWithNotes.notesI18n.zh.length, 12);
+    assert.equal(generatedWithNotes.notesI18n.en.length, 12);
+    assert.equal(generatedWithNotes.notesI18n.en[0], "en note 1");
+    assert.equal(generatedWithNotes.notesI18n.ja.length, 12);
+    assert.doesNotThrow(() => validateAndroidVersionManifest(generatedWithNotes, { expectedChannel: "preview" }));
+
+    const attachedManifest = attachReleaseNotesToAndroidManifest(manifestPath, fullNotesJsonPath, {
+      expectedChannel: "preview",
+    });
+    assert.equal(attachedManifest.notes.length, 12);
+    assert.equal(attachedManifest.notesI18n.zh.length, 12);
+    assert.equal(attachedManifest.notesI18n.en.length, 12);
+    assert.equal(attachedManifest.notesI18n.ja.length, 12);
+    assert.doesNotThrow(() => validateAndroidVersionManifest(attachedManifest, { expectedChannel: "preview" }));
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

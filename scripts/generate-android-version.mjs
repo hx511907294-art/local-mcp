@@ -33,15 +33,40 @@ function parseArgs(argv) {
   return args;
 }
 
+const MAX_ANDROID_MANIFEST_NOTES_ITEMS = 12;
+
+function capNoteItems(arr, maxItems = MAX_ANDROID_MANIFEST_NOTES_ITEMS) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (const item of arr) {
+    const cleaned = String(item ?? "").replace(/[\r\n\t\x00-\x1f]+/g, " ").trim();
+    if (cleaned) out.push(item);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function capNotesI18n(rawNotesI18n, maxItems = MAX_ANDROID_MANIFEST_NOTES_ITEMS) {
+  if (!rawNotesI18n || typeof rawNotesI18n !== "object" || Array.isArray(rawNotesI18n)) return null;
+  const out = {};
+  for (const [locale, items] of Object.entries(rawNotesI18n)) {
+    const capped = capNoteItems(items, maxItems);
+    if (capped.length > 0) out[locale] = capped;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 function extractReleaseNotesFields(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const notes = capNoteItems(raw.notes);
+  const notesI18n = capNotesI18n(raw.notesI18n);
   return {
     ...(raw.releasePage ? { releasePage: raw.releasePage } : {}),
     ...(raw.summary ? { summary: raw.summary } : {}),
     ...(raw.summaryI18n ? { summaryI18n: raw.summaryI18n } : {}),
     ...(Array.isArray(raw.highlights) && raw.highlights.length > 0 ? { highlights: raw.highlights } : {}),
-    ...(Array.isArray(raw.notes) && raw.notes.length > 0 ? { notes: raw.notes } : {}),
-    ...(raw.notesI18n ? { notesI18n: raw.notesI18n } : {}),
+    ...(notes.length > 0 ? { notes } : {}),
+    ...(notesI18n ? { notesI18n } : {}),
   };
 }
 
