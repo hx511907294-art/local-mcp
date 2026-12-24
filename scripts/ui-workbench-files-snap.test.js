@@ -730,13 +730,22 @@ test("Back-to-Tree reloads active session cwd instead of showing stale root entr
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForSelector('.wb-file-row[data-name="Windows"]', { timeout: 10000 });
 
-  // 2. Restore the seeded project file when switching sessions.
-  // Navigate in-app by clicking the creatorOS session item (preserves in-memory state.filesEntries!)
+  // 2. Switching to sidProj isolates its right pane (starts closed with zero leaked entries from sidRoot).
+  // Opening the right pane -> Files tab must restore the seeded project file for creatorOS.
   const projSessionItem = page.locator(`.session-item[data-id="antigravity:${sidProj}"]`);
   if ((await projSessionItem.count()) > 0) {
     await projSessionItem.first().click();
   } else {
     await page.goto(projUrl, { waitUntil: "domcontentloaded" });
+  }
+  await page.waitForSelector(".detail-header-actions", { timeout: 10000 });
+  const projPaneOpen = await page.evaluate(() =>
+    Boolean(document.getElementById("cockpit-body")?.classList.contains("right-panel-open"))
+  );
+  if (!projPaneOpen) {
+    await page.click('.detail-header-actions [data-action="toggle-right-panel"]');
+    await page.waitForSelector('#right-pane-region [data-action="set-right-tab"][data-tab="files"]', { timeout: 10000 });
+    await page.click('#right-pane-region [data-action="set-right-tab"][data-tab="files"]');
   }
   await page.waitForSelector('[data-action="files-back-list"]', { timeout: 10000 });
 
@@ -750,6 +759,227 @@ test("Back-to-Tree reloads active session cwd instead of showing stale root entr
   assert.ok(visibleNames.includes("src"), `Expected src in creatorOS tree, got ${JSON.stringify(visibleNames)}`);
   assert.ok(!visibleNames.includes("Windows"), `Stale root entry leaked into tree: ${JSON.stringify(visibleNames)}`);
   assert.ok(!visibleNames.includes("Program Files"), `Stale root entry leaked into tree: ${JSON.stringify(visibleNames)}`);
+
+  await ctx.close();
+});
+
+test("Cold right drawer open-tool-file image preview opens single file tab and isolates draft new session", async (t) => {
+  const pw = loadPlaywrightNode();
+  const browser = await launchRequiredChromium(t, pw);
+  if (!browser) return;
+  t.after(async () => {
+    await browser.close();
+  });
+
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-wb-tab-iso-"));
+  const home = path.join(tmpRoot, "home");
+  const repo = path.join(tmpRoot, "repo");
+  const runtimeMeta = path.join(tmpRoot, "runtime-meta");
+  const sidA = "11111111-2222-4333-8444-555555555555";
+  const imgPath = path.join(repo, "shot.png");
+  const agLogs = path.join(home, ".gemini", "antigravity", "brain", sidA, ".system_generated", "logs");
+  mkdirSync(agLogs, { recursive: true });
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(runtimeMeta, { recursive: true });
+  // Minimal valid 1x1 PNG
+  writeFileSync(
+    imgPath,
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64"
+    )
+  );
+  writeFileSync(
+    path.join(agLogs, "transcript.jsonl"),
+    [
+      JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Inspect shot.png" }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "",
+        tool_calls: [{ id: "tc_img", name: "read_file", args: { Path: imgPath } }],
+      }),
+      JSON.stringify({ type: "TOOL_RESPONSE", status: "DONE", tool_call_id: "tc_img", name: "read_file", content: "Read shot.png" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "Done." }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  const { DatabaseSync } = require("node:sqlite");
+  const summaryDb = new DatabaseSync(path.join(home, ".gemini", "antigravity", "conversation_summaries.db"));
+  summaryDb.exec("CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT, last_modified_time TEXT)");
+  summaryDb.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?)").run(
+    sidA,
+    JSON.stringify([pathToFileURL(repo).href]),
+    new Date().toISOString()
+  );
+  summaryDb.close();
+
+  const secret = "wb-tab-iso-secret-12345";
+  const config = createRuntimeConfig({
+    cwd: runtimeMeta,
+    env: {
+      SECRET_KEY: secret,
+      CONNECTION_MODE: "tunnel",
+      LOCAL_CONTROL_ROOTS: repo,
+      ALLOW_AGENTS: "1",
+      ALLOW_WRITES: "1",
+      ALLOW_SHELL: "1",
+      MCP_SERVER_NAME: "TabIsoHost",
+    },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: repo,
+    getAllowedRoots: () => [repo],
+    resolveAllowedCwd: async (p) => p || repo,
+    audit: async () => {},
+    providers: new Map([
+      [
+        "antigravity",
+        {
+          probe: () => ({
+            engine: "antigravity",
+            installed: true,
+            available: true,
+            running: true,
+            supportsPush: true,
+            foregroundPush: true,
+          }),
+        },
+      ],
+    ]),
+  });
+  const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath: "" });
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    void router.handle(req, res, u);
+  });
+  srv.on("upgrade", (req, socket, head) => router.handleUpgrade(req, socket, head));
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(async () => {
+    router.close();
+    await hub.close();
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(r));
+    rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  const loginRes = await fetch(`${origin}/api/ui/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key: secret }),
+  });
+  assert.equal(loginRes.status, 200);
+  const cookiePair = (loginRes.headers.get("set-cookie") || "").split(";", 1)[0];
+  const eq = cookiePair.indexOf("=");
+
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await ctx.addCookies([
+    { name: cookiePair.slice(0, eq), value: cookiePair.slice(eq + 1), domain: "127.0.0.1", path: "/" },
+  ]);
+  const page = await ctx.newPage();
+  const sessionUrl = `${origin}/remote/chat/${encodeURIComponent(config.state.deviceId)}/antigravity/session/${sidA}`;
+  await page.goto(sessionUrl, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".detail-header-actions", { timeout: 10000 });
+
+  // Ensure cold right drawer starts closed
+  const initiallyOpen = await page.evaluate(() =>
+    document.getElementById("cockpit-body")?.classList.contains("right-panel-open")
+  );
+  assert.equal(initiallyOpen, false);
+
+  // Expand process group if collapsed so open-tool-file is clickable
+  if ((await page.locator('#timeline-region [data-action="open-tool-file"]').count()) === 0) {
+    const groupToggle = page.locator('#timeline-region [data-action="toggle-process"]').last();
+    if ((await groupToggle.count()) > 0) {
+      await groupToggle.click();
+      await page.waitForTimeout(120);
+    }
+  }
+  const previewBtn = page.locator('#timeline-region [data-action="open-tool-file"]').first();
+  await previewBtn.waitFor({ state: "visible", timeout: 10000 });
+  await previewBtn.click();
+
+  // Regression 1: cold drawer image preview must produce ONLY 1 file tab (no panel:files)
+  await page.waitForSelector("#right-pane-region .right-tab-item", { timeout: 10000 });
+  await page.waitForSelector("#right-pane-region .wb-image-wrap, #right-pane-region img", { timeout: 10000 });
+  const tabsAfterOpen = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("#right-pane-region .right-tab-item")).map((el) => el.getAttribute("data-tab-id"))
+  );
+  assert.equal(tabsAfterOpen.length, 1, `Expected 1 right tab after opening image, got ${JSON.stringify(tabsAfterOpen)}`);
+  assert.ok(!tabsAfterOpen.includes("panel:files"), `Unexpected panel:files tab: ${JSON.stringify(tabsAfterOpen)}`);
+  assert.ok(String(tabsAfterOpen[0] || "").startsWith("file:"), `Expected file: tab id, got ${JSON.stringify(tabsAfterOpen)}`);
+
+  // Re-opening same path with flipped slashes / drive casing must still deduplicate to 1 tab
+  await page.evaluate(async (rawPath) => {
+    const alt = rawPath.includes("\\")
+      ? rawPath.replace(/\\/g, "/").replace(/^([A-Z]):/, (_, d) => `${d.toLowerCase()}:`)
+      : rawPath.replace(/\//g, "\\");
+    // Trigger via file link click handler path using existing DOM action if helper isn't global
+    const btn = document.createElement("button");
+    btn.dataset.action = "open-file-link";
+    btn.dataset.filePath = alt;
+    document.body.appendChild(btn);
+    btn.click();
+    btn.remove();
+  }, imgPath);
+  await page.waitForTimeout(300);
+  const tabsAfterAltPath = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("#right-pane-region .right-tab-item")).map((el) => el.getAttribute("data-tab-id"))
+  );
+  assert.equal(tabsAfterAltPath.length, 1, `Expected alt path format to reuse single tab, got ${JSON.stringify(tabsAfterAltPath)}`);
+
+  // Regression 2: switching to New Session draft isolates right pane completely
+  await page.click('[data-action="open-create"]');
+  await page.waitForSelector("#composer-input", { timeout: 10000 });
+  const draftRightState = await page.evaluate(() => ({
+    open: Boolean(document.getElementById("cockpit-body")?.classList.contains("right-panel-open")),
+    tabs: Array.from(document.querySelectorAll("#right-pane-region .right-tab-item")).map((el) =>
+      el.getAttribute("data-tab-id")
+    ),
+  }));
+  assert.equal(draftRightState.open, false, "Draft new session should start with right panel closed");
+  assert.deepEqual(draftRightState.tabs, [], "Draft new session should have no leaked tabs");
+
+  // Manually opening right pane on draft shows empty launcher with zero tabs from session A
+  await page.click('.detail-header-actions [data-action="toggle-right-panel"]');
+  await page.waitForSelector("#right-pane-region .wb-launcher", { timeout: 10000 });
+  const draftTabsAfterToggle = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("#right-pane-region .right-tab-item")).map((el) =>
+      el.getAttribute("data-tab-id")
+    )
+  );
+  assert.deepEqual(draftTabsAfterToggle, [], "Draft launcher must not inherit session A tabs");
+
+  // Failed session create rollback must keep right pane isolated on draft
+  await page.route("**/api/ui/sessions/create", (route) =>
+    route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "mock create failure" }) })
+  );
+  await page.fill("#composer-input", "hello fail");
+  await page.click('#composer-form button[type="submit"]');
+  await page.waitForTimeout(400);
+  const afterFailTabs = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("#right-pane-region .right-tab-item")).map((el) =>
+      el.getAttribute("data-tab-id")
+    )
+  );
+  assert.deepEqual(afterFailTabs, [], "Failed draft create rollback must not leak tabs");
+  await page.unroute("**/api/ui/sessions/create");
+
+  // Switching back to session A restores its single image tab
+  await page.click(`.session-item[data-id="antigravity:${sidA}"]`);
+  await page.waitForSelector("#right-pane-region .right-tab-item", { timeout: 10000 });
+  const tabsBackOnA = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("#right-pane-region .right-tab-item")).map((el) =>
+      el.getAttribute("data-tab-id")
+    )
+  );
+  assert.equal(tabsBackOnA.length, 1, `Expected session A tab restored, got ${JSON.stringify(tabsBackOnA)}`);
+  assert.ok(String(tabsBackOnA[0] || "").startsWith("file:"), `Expected file: tab restored, got ${JSON.stringify(tabsBackOnA)}`);
 
   await ctx.close();
 });
