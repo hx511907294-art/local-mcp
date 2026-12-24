@@ -8,9 +8,12 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import net.localmcp.mobile.phone.BridgeService
@@ -19,16 +22,34 @@ class KeepAliveService : Service() {
     private lateinit var notificationHelper: NotificationHelper
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var lastStatusText: String = ""
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val pauseListener = BridgeService.PauseListener { paused ->
+        if (isRunning) {
+            mainHandler.post {
+                if (isRunning) {
+                    refreshNotification(paused)
+                }
+            }
+        }
+    }
     @Volatile
     private var explicitStop: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
         notificationHelper = NotificationHelper(this).also { it.ensureChannels() }
+        BridgeService.addPauseListener(pauseListener)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_TOGGLE_PAUSE -> {
+                val nextPaused = !BridgeService.isStandaloneNodePaused(this)
+                BridgeService.setStandaloneNodePaused(this, nextPaused)
+                refreshNotification(nextPaused)
+                return if (BridgeService.isStandaloneNodeEnabled(this)) START_STICKY else START_NOT_STICKY
+            }
             ACTION_STOP -> {
                 explicitStop = true
                 BridgeService.stopStandaloneNode(this, true)
@@ -51,11 +72,15 @@ class KeepAliveService : Service() {
 
         explicitStop = false
         val statusText = intent?.getStringExtra(EXTRA_STATUS_TEXT)?.trim().orEmpty()
+        lastStatusText = statusText
         val nodeMode = intent?.getStringExtra(EXTRA_NODE_TUNNEL_MODE)?.trim().orEmpty()
         val startNode = intent?.getBooleanExtra(EXTRA_START_NODE, false) == true ||
             BridgeService.isStandaloneNodeEnabled(this)
 
-        val notification = notificationHelper.buildKeepAliveNotification(statusText)
+        val notification = notificationHelper.buildKeepAliveNotification(
+            statusText,
+            BridgeService.isStandaloneNodePaused(this)
+        )
         try {
             // Use SPECIAL_USE on Android 14+ to avoid the 6-hour DATA_SYNC FGS timeout on Android 15.
             val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -106,6 +131,8 @@ class KeepAliveService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        BridgeService.removePauseListener(pauseListener)
+        mainHandler.removeCallbacksAndMessages(null)
         if (explicitStop) {
             BridgeService.stopStandaloneNode(this, false)
         }
@@ -182,6 +209,16 @@ class KeepAliveService : Service() {
         }
     }
 
+    private fun refreshNotification(paused: Boolean) {
+        if (!::notificationHelper.isInitialized) return
+        try {
+            val notification = notificationHelper.buildKeepAliveNotification(lastStatusText, paused)
+            NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+        } catch (_: IllegalStateException) {
+        }
+    }
+
     private fun stopForegroundCompat() {
         isRunning = false
         try {
@@ -192,6 +229,7 @@ class KeepAliveService : Service() {
 
     companion object {
         const val ACTION_START = "net.localmcp.mobile.action.KEEP_ALIVE_START"
+        const val ACTION_TOGGLE_PAUSE = "net.localmcp.mobile.action.KEEP_ALIVE_TOGGLE_PAUSE"
         const val ACTION_STOP = "net.localmcp.mobile.action.KEEP_ALIVE_STOP"
         const val ACTION_EXIT = "net.localmcp.mobile.action.KEEP_ALIVE_EXIT"
         const val EXTRA_STATUS_TEXT = "status_text"

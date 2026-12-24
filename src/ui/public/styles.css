@@ -17958,6 +17958,17 @@ html.dark [data-member-tone="5"] {
   color: var(--muted);
 }
 
+.tg-settings-row-sub.is-wrap {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.tg-settings-row.is-control-row.connect-node-guard-row {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
 .tg-settings-row-val {
   flex: 0 2 auto;
   min-width: 0;

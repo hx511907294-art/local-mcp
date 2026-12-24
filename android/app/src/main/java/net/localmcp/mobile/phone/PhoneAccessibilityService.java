@@ -13,6 +13,9 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.accessibilityservice.GestureDescription;
 import android.accessibilityservice.InputMethod;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -30,6 +33,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.PersistableBundle;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.DisplayMetrics;
@@ -376,6 +380,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
     public static void hideOverlayNow() {
         PhoneAccessibilityService ax = instance;
         if (ax != null) ax.hideOverlay();
+    }
+
+    static void hideOverlayIfRunning() {
+        PhoneAccessibilityService ax = instance;
+        if (ax != null) ax.hideIndicator();
     }
 
     static void clearScreenshotsNow() {
@@ -1192,6 +1201,62 @@ public class PhoneAccessibilityService extends AccessibilityService {
         throw e.withScreen();
     }
 
+    static boolean isOccludingWindowCandidate(
+            int windowId,
+            int activeWindowId,
+            int windowType,
+            boolean windowFocused,
+            boolean activeWindowFocused,
+            int wLeft, int wTop, int wRight, int wBottom,
+            int screenW, int screenH) {
+        if (windowId == activeWindowId) return false;
+        if (windowType == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) return false;
+        int ww = wRight - wLeft;
+        int wh = wBottom - wTop;
+        if (ww <= 0 || wh <= 0) return false;
+        // Guard against OEM transparent full-screen non-focused TYPE_SYSTEM overlays (e.g. vivo OriginOS)
+        // when the active app window holds focus.
+        if (windowType == AccessibilityWindowInfo.TYPE_SYSTEM && !windowFocused && activeWindowFocused) {
+            long screenArea = (long) screenW * (long) screenH;
+            long winArea = (long) ww * (long) wh;
+            if (screenArea > 0 && winArea * 100L >= screenArea * 95L) {
+                return false;
+            }
+        }
+        return windowType == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                || windowType == AccessibilityWindowInfo.TYPE_APPLICATION
+                || windowType == AccessibilityWindowInfo.TYPE_SYSTEM;
+    }
+
+    private static List<Rect> collectOccludingWindows(
+            List<AccessibilityWindowInfo> ws, AccessibilityNodeInfo root, int screenW, int screenH) {
+        if (ws == null || ws.isEmpty() || root == null) return Collections.emptyList();
+        int activeWindowId = root.getWindowId();
+        boolean activeFound = false;
+        boolean activeFocused = false;
+        for (AccessibilityWindowInfo w : ws) {
+            if (w.getId() == activeWindowId) {
+                activeFound = true;
+                activeFocused = w.isFocused();
+                break;
+            }
+        }
+        if (!activeFound) return Collections.emptyList();
+        List<Rect> occluding = new ArrayList<>();
+        Rect tmp = new Rect();
+        for (AccessibilityWindowInfo w : ws) {
+            if (w.getId() == activeWindowId) break;
+            if (isOwnOverlay(w)) continue;
+            w.getBoundsInScreen(tmp);
+            if (isOccludingWindowCandidate(
+                    w.getId(), activeWindowId, w.getType(), w.isFocused(), activeFocused,
+                    tmp.left, tmp.top, tmp.right, tmp.bottom, screenW, screenH)) {
+                occluding.add(new Rect(tmp));
+            }
+        }
+        return occluding;
+    }
+
     // ---------------------------------------------------------------- protected screens
 
     /**
@@ -1907,11 +1972,18 @@ public class PhoneAccessibilityService extends AccessibilityService {
         boolean[] truncated = {false};
         int[] hidden = {0};
         List<ScreenTree.N> kept = ScreenTree.lines(root, onlyInteractive, truncated, hidden);
+        int[] size = screenSize();
+        kept = ScreenTree.dedupeParentChild(kept);
+        int[] covered = {0};
+        List<Rect> occluding = collectOccludingWindows(ws, root, size[0], size[1]);
+        if (!occluding.isEmpty()) {
+            kept = ScreenTree.filterOccluded(kept, occluding, covered);
+        }
 
         int omitted = 0;
         if (kept.size() > limit) {
             omitted = kept.size() - limit;
-            kept = ScreenTree.trim(kept, limit, screenSize()[1]);
+            kept = ScreenTree.trim(kept, limit, size[1]);
             truncated[0] = true;
         }
 
@@ -1940,6 +2012,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         if (omitted > 0) screen.put("omitted", omitted);
         // Says only that something was left out, never what.
         if (hidden[0] > 0) screen.put("hidden_protected", hidden[0]);
+        if (covered[0] > 0) screen.put("covered_nodes", covered[0]);
         if (compact) screen.put("tree", lines.toString());
         else screen.put("nodes", nodes);
         return cap;
@@ -3437,7 +3510,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
         recheckScreen();
         if (!editorWindow(e, windowId, target == null) || (target != null
                 && (!target.refresh() || !target.isFocused() || !target.isEnabled() || !target.isVisibleToUser()
-                || isProtectedNode(target) || (!submitting && isPasswordNode(target))
+                || isProtectedNode(target)
+                || (!submitting && shouldBlockPasswordInput(Prefs.passwordGuardEnabled(this), isPasswordNode(target)))
                 || !e.pkg.equals(str(target.getPackageName()))))
                 || currentEditor != e || now() >= deadline) {
             throw BridgeException.notSent("ime_changed", "The editor is no longer available.");
@@ -3446,16 +3520,26 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
     private JSONObject typeDirect(JSONObject p, ImeEditor e, int windowId, String text, boolean append,
             boolean submit, long deadline, SettleMode settleMode) throws Exception {
-        if (e.password || !e.textEditor) {
+        boolean passwordGuard = Prefs.passwordGuardEnabled(this);
+        if (shouldBlockPasswordInput(passwordGuard, e.password) || !e.textEditor) {
             throw BridgeException.notSent(e.password ? "ime_password" : "ime_unsupported",
                     e.password ? "Direct input cannot edit passwords." : "Direct input requires a text editor.");
+        }
+        if (e.password && append) {
+            throw BridgeException.notSent("append_unsupported",
+                    "append is not available on password fields, whose content cannot be read.");
         }
         Snapshot before = snapshot();
         long at = now();
         ImeEditor.Check check = () -> checkEditor(e, windowId, null, deadline, false);
         boolean matches;
         try {
-            matches = e.write(text, append, null, check);
+            if (e.password) {
+                e.writeMasked(text, check);
+                matches = true;
+            } else {
+                matches = e.write(text, append, null, check);
+            }
         } catch (BridgeException ex) {
             if (BridgeException.UNKNOWN.equals(ex.outcome)) {
                 ex.put("method", "ime_direct").put("value_matches", JSONObject.NULL);
@@ -3470,7 +3554,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
             throw ex;
         }
         JSONObject out = new JSONObject().put("outcome", BridgeException.SENT)
-                .put("method", "ime_direct").put("value_matches", true);
+                .put("method", "ime_direct");
+        if (e.password) out.put("value_masked", true).put("value_matches", JSONObject.NULL);
+        else out.put("value_matches", true);
         boolean settled = false;
         if (submit) {
             out.put("ime_action", imeActionName(e.action));
@@ -3539,6 +3625,189 @@ public class PhoneAccessibilityService extends AccessibilityService {
             if (a.getId() == actionId) return true;
         }
         return false;
+    }
+
+    static boolean supportsActionPasteMaskOrIds(int actionMask, int[] actionIds) {
+        if ((actionMask & AccessibilityNodeInfo.ACTION_PASTE) != 0) return true;
+        if (actionIds != null) {
+            for (int id : actionIds) {
+                if (id == AccessibilityNodeInfo.ACTION_PASTE) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean supportsActionPaste(AccessibilityNodeInfo n) {
+        if (n == null) return false;
+        List<AccessibilityAction> actions = n.getActionList();
+        int[] ids = null;
+        if (actions != null) {
+            ids = new int[actions.size()];
+            for (int i = 0; i < actions.size(); i++) {
+                ids[i] = actions.get(i).getId();
+            }
+        }
+        return supportsActionPasteMaskOrIds(n.getActions(), ids);
+    }
+
+    static boolean shouldBlockPasswordInput(boolean passwordGuardEnabled, boolean passwordField) {
+        return passwordGuardEnabled && passwordField;
+    }
+
+    static boolean shouldAttemptPasteFallback(
+            boolean passwordGuardEnabled,
+            boolean password,
+            boolean setTextAccepted,
+            long setTextTookMs,
+            long slowActionMs,
+            boolean fieldGone,
+            boolean valueMatches,
+            boolean supportsPaste) {
+        if (shouldBlockPasswordInput(passwordGuardEnabled, password)) return false;
+        if (!supportsPaste) return false;
+        if (!setTextAccepted) {
+            return setTextTookMs <= slowActionMs;
+        }
+        return !fieldGone && !valueMatches;
+    }
+
+    static String resolvePastePayload(
+            String existingText, String text, String finalText, boolean append, boolean selectedAll) {
+        if (append && existingText != null && !existingText.isEmpty() && !selectedAll) {
+            return text == null ? "" : text;
+        }
+        return finalText == null ? "" : finalText;
+    }
+
+    private static final class TextReadBack {
+        boolean gone;
+        boolean password;
+        boolean matches;
+        String value;
+    }
+
+    private static final class PasteAttemptResult {
+        boolean accepted;
+        TextReadBack readBack;
+    }
+
+    private TextReadBack verifyTypedText(
+            AccessibilityNodeInfo target,
+            ImeEditor previous,
+            boolean initialPassword,
+            String finalText,
+            long timeoutMs) {
+        TextReadBack res = new TextReadBack();
+        res.password = initialPassword;
+        String expected = normalize(finalText);
+        long end = now() + timeoutMs;
+        while (true) {
+            if (!target.refresh()) {
+                res.gone = true;
+                res.matches = false;
+                return res;
+            }
+            ImeEditor active = editorFor(target, previous, 0);
+            if (res.password || isPasswordNode(target) || (active != null && active.password)) {
+                res.password = true;
+                // Preserve the node contract: compare only displayed length. Never
+                // copy, return or query surrounding text for a password.
+                CharSequence shown = target.getText();
+                int displayedLength = shown == null || target.isShowingHintText() ? 0
+                        : Character.codePointCount(shown, 0, shown.length());
+                res.matches = displayedLength == finalText.codePointCount(0, finalText.length());
+            } else {
+                res.value = realText(target);
+                res.matches = normalize(res.value).equals(expected);
+            }
+            if (res.matches || now() >= end) return res;
+            sleep(50);
+        }
+    }
+
+    private PasteAttemptResult tryPasteText(
+            AccessibilityNodeInfo target,
+            ImeEditor previous,
+            boolean passwordGuardEnabled,
+            boolean password,
+            String existingText,
+            String text,
+            String finalText,
+            boolean append) throws BridgeException {
+        boolean isPwd = password || isPasswordNode(target);
+        if (shouldBlockPasswordInput(passwordGuardEnabled, isPwd)) return null;
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm == null) return null;
+
+        // Never read or pre-select password text for pasting.
+        String safeExisting = (isPwd || existingText == null) ? "" : existingText;
+        boolean selectedAll = false;
+        if (!safeExisting.isEmpty()) {
+            Bundle sel = new Bundle();
+            sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
+            sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, safeExisting.length());
+            InputPauseGuard.beforeInput(this);
+            selectedAll = target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel);
+            if (append && !selectedAll) {
+                Bundle endSel = new Bundle();
+                endSel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, safeExisting.length());
+                endSel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, safeExisting.length());
+                InputPauseGuard.beforeInput(this);
+                target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, endSel);
+            }
+        }
+        String pastePayload = resolvePastePayload(safeExisting, text, finalText, append, selectedAll);
+        ClipData previousClip = null;
+        try {
+            if (cm.hasPrimaryClip()) {
+                previousClip = cm.getPrimaryClip();
+            }
+        } catch (RuntimeException ignored) {
+            previousClip = null;
+        }
+        ClipData clip = ClipData.newPlainText("LocalMCP", pastePayload);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            PersistableBundle extras = new PersistableBundle();
+            extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+            clip.getDescription().setExtras(extras);
+        }
+
+        PasteAttemptResult result = new PasteAttemptResult();
+        boolean clipWritten = false;
+        try {
+            recheckScreen();
+            try {
+                cm.setPrimaryClip(clip);
+                clipWritten = true;
+            } catch (RuntimeException ignored) {
+                return null;
+            }
+            InputPauseGuard.beforeInput(this);
+            result.accepted = target.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+            if (result.accepted) {
+                // Apps read the clipboard asynchronously on their UI thread after ACTION_PASTE,
+                // so poll read-back before restoring the previous clipboard entry.
+                result.readBack = verifyTypedText(target, previous, isPwd, finalText, 450);
+            }
+        } finally {
+            if (clipWritten) {
+                restoreClipboard(cm, previousClip);
+            }
+        }
+        return result;
+    }
+
+    private static void restoreClipboard(ClipboardManager cm, ClipData previousClip) {
+        try {
+            if (previousClip != null) {
+                cm.setPrimaryClip(previousClip);
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                cm.clearPrimaryClip();
+            } else {
+                cm.setPrimaryClip(ClipData.newPlainText("", ""));
+            }
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private AccessibilityNodeInfo focusedInput() {
@@ -3638,9 +3907,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     if (n.isEditable()) editables.add(n);
                     return editables.size() < 8;
                 }, deadline);
+                boolean passwordGuard = Prefs.passwordGuardEnabled(this);
                 if (Build.VERSION.SDK_INT >= 33 && Boolean.TRUE.equals(p.opt("ime_fallback"))
                         && !p.has("node_id") && !p.has("target") && text != null && complete && editables.isEmpty()
-                        && !passwordVisible[0] && editor != null && editorWindow(editor, root.getWindowId(), true)
+                        && (!passwordGuard || !passwordVisible[0]) && editor != null && editorWindow(editor, root.getWindowId(), true)
                         && editor.pkg.equals(str(root.getPackageName()))) {
                     return typeDirect(p, editor, root.getWindowId(), text, append, submit, deadline, settleMode);
                 }
@@ -3649,7 +3919,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 String hint = "Tap the intended field and check the keyboard and app before typing.";
                 if (!editables.isEmpty()) {
                     hint = "Use a candidate's node_id only if it is the intended field. Otherwise tap the intended field.";
-                } else if (Build.VERSION.SDK_INT >= 33 && complete && !passwordVisible[0]
+                } else if (Build.VERSION.SDK_INT >= 33 && complete && (!passwordGuard || !passwordVisible[0])
                         && screen.optBoolean("ime_visible")) {
                     if (text == null) {
                         hint = "Direct input requires text. To submit an existing draft, check it and tap the app's action button.";
@@ -3695,10 +3965,16 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
         ImeEditor fieldEditor = target.isFocused() ? editorFor(target, previous, previous == null ? 0 : 200) : null;
         recheckScreen();
+        boolean passwordGuard = Prefs.passwordGuardEnabled(this);
         boolean password = isPasswordNode(target) || (fieldEditor != null && fieldEditor.password);
         String valueBefore = password ? "" : realText(target);
         boolean matches = true;
         if (text != null) {
+            if (shouldBlockPasswordInput(passwordGuard, password)) {
+                throw BridgeException.guarded(
+                        "password_guarded",
+                        "Password field input is blocked by Password Field Guard. Turn off Password Field Guard in LocalMCP phone settings to allow typing into password fields.");
+            }
             if (append && password) {
                 throw BridgeException.notSent("append_unsupported",
                         "append is not available on password fields, whose content cannot be read.");
@@ -3711,62 +3987,71 @@ public class PhoneAccessibilityService extends AccessibilityService {
             boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
             long took = now() - at;
             String method = "set_text";
-            if (!ok) {
-                if (took > SLOW_ACTION_MS) {
-                    throw BridgeException.unknown("action_timeout",
-                            "The app took " + took + "ms to refuse the text; it may still have been set.")
-                            .withScreen();
+            TextReadBack check = null;
+            if (!ok && took > SLOW_ACTION_MS) {
+                throw BridgeException.unknown("action_timeout",
+                        "The app took " + took + "ms to refuse the text; it may still have been set.")
+                        .withScreen();
+            }
+            if (ok) {
+                check = verifyTypedText(target, previous, password, finalText, 500);
+                password = check.password;
+            }
+            if (shouldAttemptPasteFallback(
+                    passwordGuard,
+                    password || isPasswordNode(target),
+                    ok,
+                    took,
+                    SLOW_ACTION_MS,
+                    check != null && check.gone,
+                    check != null && check.matches,
+                    supportsActionPaste(target))) {
+                String existingText = (password || isPasswordNode(target))
+                        ? ""
+                        : ((check != null && check.value != null) ? check.value : valueBefore);
+                PasteAttemptResult pasted = tryPasteText(
+                        target, previous, passwordGuard, password, existingText, text, finalText, append);
+                if (pasted != null && pasted.accepted) {
+                    ok = true;
+                    method = "paste";
+                    check = pasted.readBack;
+                    password = check != null && check.password;
                 }
+            }
+            if (!ok) {
                 at = now();
-                ImeEditor editor = password ? null : editorFor(target, previous, 400);
-                if (editor != null && !editor.password && target.isFocused()) {
+                ImeEditor editor = shouldBlockPasswordInput(passwordGuard, password) ? null : editorFor(target, previous, 400);
+                if (editor != null && !shouldBlockPasswordInput(passwordGuard, editor.password) && target.isFocused()) {
                     int windowId = target.getWindowId();
-                    editor.write(text, append, valueBefore,
-                            () -> checkEditor(editor, windowId, target, deadline, false));
+                    if (password || editor.password) {
+                        password = true;
+                        editor.writeMasked(text, () -> checkEditor(editor, windowId, target, deadline, false));
+                    } else {
+                        editor.write(text, append, valueBefore,
+                                () -> checkEditor(editor, windowId, target, deadline, false));
+                    }
                     ok = true;
                     method = "ime_commit";
                 }
             }
             if (!ok) {
                 throw BridgeException.notSent("set_text_failed",
-                        "The field accepted neither ACTION_SET_TEXT nor an input-connection commit.")
+                        "The field accepted neither ACTION_SET_TEXT, ACTION_PASTE, nor an input-connection commit.")
                         .withScreen();
             }
             out.put("method", method);
 
-            // The field updates asynchronously; give it a moment before judging.
-            String expected = normalize(finalText);
-            String value = null;
-            boolean gone = false;
-            long end = now() + 500;
-            while (true) {
-                if (!target.refresh()) {
-                    gone = true;
-                    break;
-                }
-                ImeEditor active = editorFor(target, previous, 0);
-                if (password || isPasswordNode(target) || (active != null && active.password)) {
-                    password = true;
-                    // Preserve the node contract: compare only displayed length. Never
-                    // copy, return or query surrounding text for a password.
-                    CharSequence shown = target.getText();
-                    int displayedLength = shown == null || target.isShowingHintText() ? 0
-                            : Character.codePointCount(shown, 0, shown.length());
-                    matches = displayedLength == finalText.codePointCount(0, finalText.length());
-                } else {
-                    value = realText(target);
-                    matches = normalize(value).equals(expected);
-                }
-                if (matches || now() >= end) break;
-                sleep(50);
+            if (check == null) {
+                check = verifyTypedText(target, previous, password, finalText, 500);
+                password = check.password;
             }
-            if (gone) {
-                matches = false;
+            matches = !check.gone && check.matches;
+            if (check.gone) {
                 out.put("value_matches", JSONObject.NULL);
                 out.put("field_gone", true);
             } else {
                 if (password) out.put("value_masked", true).put("value_matches", matches);
-                else out.put("value", clip(value, 500)).put("value_matches", matches);
+                else out.put("value", clip(check.value, 500)).put("value_matches", matches);
             }
             if (!password && !valueBefore.trim().isEmpty()) {
                 out.put("value_before", clip(valueBefore, 2000));

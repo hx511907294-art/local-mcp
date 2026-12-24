@@ -95,6 +95,7 @@ final class ScreenTree {
     /** One accessibility node, described once so the tree, selectors and fingerprints agree. */
     static final class N {
         AccessibilityNodeInfo node;
+        N parent;
         final List<N> kids = new ArrayList<>(2);
         final Rect b = new Rect();
         String text = "";
@@ -215,6 +216,7 @@ final class ScreenTree {
                 }
                 N k = visible ? describe(c) : new N();
                 k.node = c;
+                k.parent = n;
                 if (k.hidden) hidden[0]++;
                 n.kids.add(k);
                 queue.add(new Object[] {k, depth + 1});
@@ -297,6 +299,172 @@ final class ScreenTree {
             if (n.keep) kept.add(n);
         }
         return kept;
+    }
+
+    static String normalizedVisibleLabel(N n) {
+        if (n == null) return "";
+        String raw = label(n).trim();
+        if (raw.isEmpty()) raw = n.desc == null ? "" : n.desc.trim();
+        if (raw.isEmpty()) return "";
+        return raw.replaceAll("\\s+", " ").trim();
+    }
+
+    static boolean boundsNearIdentical(int l1, int t1, int r1, int b1, int l2, int t2, int r2, int b2) {
+        int w1 = r1 - l1;
+        int h1 = b1 - t1;
+        int w2 = r2 - l2;
+        int h2 = b2 - t2;
+        if (w1 <= 0 || h1 <= 0 || w2 <= 0 || h2 <= 0) return false;
+        if (Math.abs(l1 - l2) <= 6
+                && Math.abs(t1 - t2) <= 6
+                && Math.abs(r1 - r2) <= 6
+                && Math.abs(b1 - b2) <= 6) {
+            return true;
+        }
+        int il = Math.max(l1, l2);
+        int it = Math.max(t1, t2);
+        int ir = Math.min(r1, r2);
+        int ib = Math.min(b1, b2);
+        if (ir <= il || ib <= it) return false;
+        long interArea = (long) (ir - il) * (long) (ib - it);
+        long maxArea = Math.max((long) w1 * (long) h1, (long) w2 * (long) h2);
+        return maxArea > 0 && interArea * 10L >= maxArea * 9L;
+    }
+
+    static boolean shouldKeepChildOverParent(
+            boolean parentInteractive,
+            boolean childInteractive,
+            boolean parentClickable,
+            boolean childHasResId,
+            int parentRichness,
+            int childRichness) {
+        if (parentInteractive != childInteractive) {
+            return childInteractive;
+        }
+        if (parentClickable) {
+            return false;
+        }
+        if (childHasResId) {
+            return true;
+        }
+        return childRichness > parentRichness;
+    }
+
+    private static int attributeRichness(N n) {
+        int score = 0;
+        if (!n.resId.isEmpty()) score += 2;
+        if (!n.text.isEmpty()) score++;
+        if (!n.desc.isEmpty()) score++;
+        if (!n.hint.isEmpty()) score++;
+        if (n.clickable) score++;
+        if (n.longClickable) score++;
+        if (n.editable) score++;
+        if (n.scrollable) score++;
+        if (n.checkable) score++;
+        if (n.focused) score++;
+        if (n.selected) score++;
+        if (!n.enabled) score++;
+        if (n.password) score++;
+        return score;
+    }
+
+    /**
+     * Drops redundant parent/child duplicates sharing the same normalized visible label
+     * and near-identical bounds while preserving document order.
+     */
+    static List<N> dedupeParentChild(List<N> kept) {
+        if (kept == null || kept.size() < 2) return kept;
+        Set<N> keptSet = new HashSet<>(kept);
+        Set<N> dropped = new HashSet<>();
+        for (N n : kept) {
+            if (n == null || dropped.contains(n)) continue;
+            String nLabel = normalizedVisibleLabel(n);
+            if (nLabel.isEmpty()) continue;
+            N anc = n.parent;
+            while (anc != null) {
+                if (keptSet.contains(anc) && !dropped.contains(anc)) {
+                    String ancLabel = normalizedVisibleLabel(anc);
+                    if (nLabel.equals(ancLabel) && boundsNearIdentical(
+                            anc.b.left, anc.b.top, anc.b.right, anc.b.bottom,
+                            n.b.left, n.b.top, n.b.right, n.b.bottom)) {
+                        boolean keepChild = shouldKeepChildOverParent(
+                                anc.interactive(),
+                                n.interactive(),
+                                anc.clickable,
+                                !n.resId.isEmpty(),
+                                attributeRichness(anc),
+                                attributeRichness(n));
+                        if (keepChild) {
+                            dropped.add(anc);
+                        } else {
+                            dropped.add(n);
+                            break;
+                        }
+                    }
+                }
+                anc = anc.parent;
+            }
+        }
+        if (dropped.isEmpty()) return kept;
+        List<N> out = new ArrayList<>(kept.size() - dropped.size());
+        for (N n : kept) {
+            if (!dropped.contains(n)) out.add(n);
+        }
+        return out;
+    }
+
+    static boolean rectContainsPoint(int l, int t, int r, int b, int x, int y) {
+        return l < r && t < b && x >= l && x < r && y >= t && y < b;
+    }
+
+    static boolean isNodeCoveredByRects(int l, int t, int r, int b, int[][] occludingRects) {
+        if (l >= r || t >= b || occludingRects == null || occludingRects.length == 0) return false;
+        int cx = (l + r) >>> 1;
+        int cy = (t + b) >>> 1;
+        for (int[] rect : occludingRects) {
+            if (rect != null && rect.length >= 4
+                    && rectContainsPoint(rect[0], rect[1], rect[2], rect[3], cx, cy)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Filters out kept nodes whose center lies inside any non-empty occluding window rect.
+     * Increments coveredOut[0] by the number of removed nodes when provided.
+     */
+    static List<N> filterOccluded(List<N> kept, List<Rect> occludingWindows, int[] coveredOut) {
+        if (kept == null || kept.isEmpty() || occludingWindows == null || occludingWindows.isEmpty()) {
+            return kept;
+        }
+        int[][] rects = new int[occludingWindows.size()][];
+        int valid = 0;
+        for (Rect r : occludingWindows) {
+            if (r != null && !r.isEmpty()) {
+                rects[valid++] = new int[] {r.left, r.top, r.right, r.bottom};
+            }
+        }
+        if (valid == 0) return kept;
+        if (valid < rects.length) {
+            int[][] trimmed = new int[valid][];
+            System.arraycopy(rects, 0, trimmed, 0, valid);
+            rects = trimmed;
+        }
+        int covered = 0;
+        List<N> out = new ArrayList<>(kept.size());
+        for (N n : kept) {
+            if (n != null && !n.b.isEmpty()
+                    && isNodeCoveredByRects(n.b.left, n.b.top, n.b.right, n.b.bottom, rects)) {
+                covered++;
+                continue;
+            }
+            out.add(n);
+        }
+        if (coveredOut != null && coveredOut.length > 0) {
+            coveredOut[0] += covered;
+        }
+        return out;
     }
 
     static int tier(N n, int screenH) {

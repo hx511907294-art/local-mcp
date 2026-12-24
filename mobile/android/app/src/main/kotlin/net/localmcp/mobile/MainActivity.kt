@@ -219,6 +219,18 @@ class MainActivity : FlutterActivity() {
                         val paused = call.argument<Boolean>("paused") ?: false
                         result.success(BridgeService.setStandaloneNodePaused(this, paused))
                     }
+                    "setStandaloneNodeSensitiveGuard" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: true
+                        result.success(BridgeService.setStandaloneNodeSensitiveGuard(this, enabled))
+                    }
+                    "setStandaloneNodeShowOverlay" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: true
+                        result.success(BridgeService.setStandaloneNodeShowOverlay(this, enabled))
+                    }
+                    "setStandaloneNodePasswordGuard" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: true
+                        result.success(BridgeService.setStandaloneNodePasswordGuard(this, enabled))
+                    }
                     "setStandaloneNodeTunnelMode" -> {
                         val mode = call.argument<String>("tunnelMode") ?: "none"
                         result.success(BridgeService.setStandaloneNodeTunnelMode(this, mode))

@@ -1034,6 +1034,20 @@ export function renderMobileConnectTabMarkup({
         <span class="tg-settings-row-chev">${chev}</span>
       </button>
     `;
+    const nodeSensitiveGuard = node?.sensitiveGuardEnabled !== false;
+    const nodeShowOverlay = node?.showOverlayEnabled !== false;
+    const nodePasswordGuard = node?.passwordGuardEnabled !== false;
+    const renderToggleRow = (action, label, desc, on) => `
+      <div class="tg-settings-row is-control-row connect-node-guard-row">
+        <span class="tg-settings-row-text">
+          <span class="tg-settings-row-label">${esc(label)}</span>
+          <span class="tg-settings-row-sub is-wrap">${esc(desc)}</span>
+        </span>
+        <button type="button" class="connect-node-switch${on ? " is-on" : ""}" role="switch" aria-checked="${on ? "true" : "false"}" aria-label="${esc(label)}" data-action="${esc(action)}" data-enabled="${on ? "0" : "1"}">
+          <span class="connect-node-switch-knob" aria-hidden="true"></span>
+        </button>
+      </div>
+    `;
     const a11yOffText = nodeA11yConfigured
       ? c.nodeStatusUnbound || "Enabled (unbound)"
       : c.nodeStatusNeedSetup || "Enable";
@@ -1083,6 +1097,32 @@ export function renderMobileConnectTabMarkup({
               <button type="button" class="connect-node-seg-btn${nodePerm === "readonly" ? " is-active" : ""}" data-action="node-toggle-permission" data-permission="readonly">${esc(c.nodePermReadonly || c.connectPermReadonly || "Read-only")}</button>
               <button type="button" class="connect-node-seg-btn${nodePerm === "readwrite" ? " is-active" : ""}" data-action="node-toggle-permission" data-permission="readwrite">${esc(c.nodePermReadwrite || c.connectPermFull || "Full control")}</button>
             </div>
+          </div>
+        </section>
+
+        <section class="mobile-tab-section">
+          <div class="mobile-tab-sec-head">
+            <span class="connect-sec-kicker">${esc(c.nodeGuardSectionLabel || "Safety & Visuals")}</span>
+          </div>
+          <div class="tg-settings-list">
+            ${renderToggleRow(
+              "node-toggle-sensitive-guard",
+              c.nodeSensitiveGuardLabel || "Sensitive App Guard",
+              c.nodeSensitiveGuardDesc || "Block banking, payment, and password manager apps",
+              nodeSensitiveGuard,
+            )}
+            ${renderToggleRow(
+              "node-toggle-show-overlay",
+              c.nodeShowOverlayLabel || "Visual Control Cursor",
+              c.nodeShowOverlayDesc || "Show cursor, tap ripples, and drag trails",
+              nodeShowOverlay,
+            )}
+            ${renderToggleRow(
+              "node-toggle-password-guard",
+              c.nodePasswordGuardLabel || "Password Field Guard",
+              c.nodePasswordGuardDesc || "Block typing in password fields. Turning off allows masked entry.",
+              nodePasswordGuard,
+            )}
           </div>
         </section>
 

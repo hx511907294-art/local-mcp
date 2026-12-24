@@ -14,6 +14,9 @@
     <string name="notif_channel_keepalive_name">Background Connection</string>
     <string name="notif_channel_keepalive_desc">Keeps LocalMCP connected in the background for instant resume.</string>
     <string name="notif_keepalive_running">Connected in background</string>
+    <string name="notif_keepalive_pause">Pause</string>
+    <string name="notif_keepalive_resume">Resume</string>
+    <string name="notif_keepalive_paused">Control paused in background</string>
     <string name="notif_keepalive_exit">Exit</string>
     <string name="notif_channel_updates_name">Silent Task Completions</string>
     <string name="notif_channel_updates_desc">Silent background notices when an agent task finishes.</string>

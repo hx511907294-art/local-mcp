@@ -14,6 +14,9 @@
     <string name="notif_channel_keepalive_name">Conexión en segundo plano</string>
     <string name="notif_channel_keepalive_desc">Mantiene LocalMCP conectado en segundo plano para reanudar al instante.</string>
     <string name="notif_keepalive_running">Conectado en segundo plano</string>
+    <string name="notif_keepalive_pause">Pausar</string>
+    <string name="notif_keepalive_resume">Reanudar</string>
+    <string name="notif_keepalive_paused">Control en pausa</string>
     <string name="notif_keepalive_exit">Salir</string>
     <string name="notif_channel_updates_name">Finalizaciones silenciosas</string>
     <string name="notif_channel_updates_desc">Avisos silenciosos en segundo plano al finalizar una tarea.</string>

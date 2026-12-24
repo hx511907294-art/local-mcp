@@ -4,6 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
@@ -154,5 +156,105 @@ public class PhoneCoreSafetyTest {
         assertEquals(0, timing.getLong("settle_ms"));
         assertEquals(45, timing.getLong("capture_ms"));
         assertEquals(300, timing.getLong("total_ms"));
+    }
+
+    @Test
+    public void pasteFallbackGatesPasswordActionSupportMismatchAndPayload() {
+        // Password Guard ON (default): password fields are strictly blocked.
+        assertTrue(PhoneAccessibilityService.shouldBlockPasswordInput(true, true));
+        assertFalse(PhoneAccessibilityService.shouldBlockPasswordInput(true, false));
+        assertFalse(PhoneAccessibilityService.shouldBlockPasswordInput(false, true));
+        assertFalse(PhoneAccessibilityService.shouldAttemptPasteFallback(true, true, false, 10, 500, false, false, true));
+        assertFalse(PhoneAccessibilityService.shouldAttemptPasteFallback(true, true, true, 10, 500, false, false, true));
+        // Password Guard OFF (user opted out): paste fallback allowed on password fields (masked at runtime).
+        assertTrue(PhoneAccessibilityService.shouldAttemptPasteFallback(false, true, false, 10, 500, false, false, true));
+        assertTrue(PhoneAccessibilityService.shouldAttemptPasteFallback(false, true, true, 10, 500, false, false, true));
+        // Missing ACTION_PASTE skips clipboard fallback regardless of password guard.
+        assertFalse(PhoneAccessibilityService.shouldAttemptPasteFallback(true, false, false, 10, 500, false, false, false));
+        assertFalse(PhoneAccessibilityService.shouldAttemptPasteFallback(false, true, false, 10, 500, false, false, false));
+        // Slow rejected set_text must not trigger paste (caller already handles timeout).
+        assertFalse(PhoneAccessibilityService.shouldAttemptPasteFallback(true, false, false, 600, 500, false, false, true));
+        // Fast rejected set_text triggers paste.
+        assertTrue(PhoneAccessibilityService.shouldAttemptPasteFallback(true, false, false, 20, 500, false, false, true));
+        // Accepted set_text with mismatch on live non-password field retries via paste.
+        assertTrue(PhoneAccessibilityService.shouldAttemptPasteFallback(true, false, true, 20, 500, false, false, true));
+        // Accepted set_text that matched or whose field disappeared does not paste.
+        assertFalse(PhoneAccessibilityService.shouldAttemptPasteFallback(true, false, true, 20, 500, false, true, true));
+        assertFalse(PhoneAccessibilityService.shouldAttemptPasteFallback(true, false, true, 20, 500, true, false, true));
+
+        assertTrue(PhoneAccessibilityService.supportsActionPasteMaskOrIds(AccessibilityNodeInfo.ACTION_PASTE, null));
+        assertTrue(PhoneAccessibilityService.supportsActionPasteMaskOrIds(0, new int[] {AccessibilityNodeInfo.ACTION_CLICK, AccessibilityNodeInfo.ACTION_PASTE}));
+        assertFalse(PhoneAccessibilityService.supportsActionPasteMaskOrIds(0, new int[] {AccessibilityNodeInfo.ACTION_CLICK}));
+
+        assertEquals("hello", PhoneAccessibilityService.resolvePastePayload("old", "hello", "hello", false, true));
+        assertEquals("oldhello", PhoneAccessibilityService.resolvePastePayload("old", "hello", "oldhello", true, true));
+        assertEquals("hello", PhoneAccessibilityService.resolvePastePayload("old", "hello", "oldhello", true, false));
+        assertEquals("oldhello", PhoneAccessibilityService.resolvePastePayload("", "hello", "oldhello", true, false));
+    }
+
+    @Test
+    public void treeDedupRulesPreferInteractiveOrClickableParentAndRequireOverlap() {
+        // Near-identical bounds within 6px or >= 90% intersection area.
+        assertTrue(ScreenTree.boundsNearIdentical(10, 20, 210, 120, 14, 22, 206, 118));
+        assertTrue(ScreenTree.boundsNearIdentical(0, 0, 100, 100, 0, 0, 100, 110));
+        // Clearly different or empty bounds do not match.
+        assertFalse(ScreenTree.boundsNearIdentical(0, 0, 100, 100, 0, 0, 100, 150));
+        assertFalse(ScreenTree.boundsNearIdentical(0, 0, 100, 100, 200, 200, 300, 300));
+        assertFalse(ScreenTree.boundsNearIdentical(10, 10, 10, 50, 10, 10, 10, 50));
+
+        // Keeps interactive child over non-interactive parent.
+        assertTrue(ScreenTree.shouldKeepChildOverParent(false, true, false, false, 3, 1));
+        // Keeps interactive parent over non-interactive child.
+        assertFalse(ScreenTree.shouldKeepChildOverParent(true, false, true, true, 1, 5));
+        // When both interactive or both passive, clickable parent wins.
+        assertFalse(ScreenTree.shouldKeepChildOverParent(true, true, true, true, 1, 5));
+        // Non-clickable tie prefers child with resId or richer attributes, else parent.
+        assertTrue(ScreenTree.shouldKeepChildOverParent(false, false, false, true, 4, 2));
+        assertTrue(ScreenTree.shouldKeepChildOverParent(false, false, false, false, 1, 3));
+        assertFalse(ScreenTree.shouldKeepChildOverParent(false, false, false, false, 2, 2));
+    }
+
+    @Test
+    public void occlusionHelpersFilterCoveredCentersAndGuardOemSystemOverlays() {
+        int[][] occluders = new int[][] {
+                {0, 0, 0, 0},
+                {0, 1200, 1080, 2400}
+        };
+        assertFalse(ScreenTree.isNodeCoveredByRects(100, 200, 300, 400, occluders));
+        assertTrue(ScreenTree.isNodeCoveredByRects(100, 1400, 300, 1600, occluders));
+        // Center at y=1150 stays above y=1200 occluder even though bottom overlaps.
+        assertFalse(ScreenTree.isNodeCoveredByRects(100, 1000, 300, 1300, occluders));
+        // Empty node bounds never count as occluded.
+        assertFalse(ScreenTree.isNodeCoveredByRects(100, 1400, 100, 1600, occluders));
+
+        // IME, dialog popup, and status bar above active window are valid occluders.
+        assertTrue(PhoneAccessibilityService.isOccludingWindowCandidate(
+                2, 1, AccessibilityWindowInfo.TYPE_INPUT_METHOD, false, true,
+                0, 1500, 1080, 2400, 1080, 2400));
+        assertTrue(PhoneAccessibilityService.isOccludingWindowCandidate(
+                3, 1, AccessibilityWindowInfo.TYPE_APPLICATION, true, false,
+                100, 400, 980, 1800, 1080, 2400));
+        assertTrue(PhoneAccessibilityService.isOccludingWindowCandidate(
+                4, 1, AccessibilityWindowInfo.TYPE_SYSTEM, false, true,
+                0, 0, 1080, 110, 1080, 2400));
+        // Active window itself and accessibility overlays are never occluders.
+        assertFalse(PhoneAccessibilityService.isOccludingWindowCandidate(
+                1, 1, AccessibilityWindowInfo.TYPE_APPLICATION, true, true,
+                0, 0, 1080, 2400, 1080, 2400));
+        assertFalse(PhoneAccessibilityService.isOccludingWindowCandidate(
+                5, 1, AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY, false, true,
+                0, 0, 1080, 2400, 1080, 2400));
+        // OEM transparent full-screen non-focused TYPE_SYSTEM overlay while app holds focus is ignored.
+        assertFalse(PhoneAccessibilityService.isOccludingWindowCandidate(
+                6, 1, AccessibilityWindowInfo.TYPE_SYSTEM, false, true,
+                0, 0, 1080, 2400, 1080, 2400));
+        // Focused full-screen TYPE_SYSTEM (e.g. notification shade / keyguard) IS an occluder.
+        assertTrue(PhoneAccessibilityService.isOccludingWindowCandidate(
+                7, 1, AccessibilityWindowInfo.TYPE_SYSTEM, true, false,
+                0, 0, 1080, 2400, 1080, 2400));
+        // Empty bounds are ignored.
+        assertFalse(PhoneAccessibilityService.isOccludingWindowCandidate(
+                8, 1, AccessibilityWindowInfo.TYPE_SYSTEM, true, false,
+                0, 0, 0, 2400, 1080, 2400));
     }
 }
