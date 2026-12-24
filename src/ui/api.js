@@ -3343,6 +3343,10 @@ export function createUiRouter({
           sendJson(res, 404, { ok: false, code: "ARTIFACT_NOT_FOUND", error: "Artifact not found." }, shareApiHeaders);
           return true;
         }
+        if (resolved.forbidden || resolved.allowDownload === false) {
+          sendJson(res, 403, { ok: false, code: "DOWNLOAD_DISABLED", error: "Downloads are disabled for this share." }, shareApiHeaders);
+          return true;
+        }
         if (!resolved.available) {
           sendJson(
             res,
@@ -3373,6 +3377,10 @@ export function createUiRouter({
         const resolved = await shareStore.resolvePublicArtifact(shareToken, artifactId, { authorizeSession: authorizeSharedSession });
         if (!resolved.found) {
           sendJson(res, 404, { ok: false, code: "ARTIFACT_NOT_FOUND", error: "Artifact not found." }, shareApiHeaders);
+          return true;
+        }
+        if (resolved.forbidden || resolved.allowDownload === false) {
+          sendJson(res, 403, { ok: false, code: "DOWNLOAD_DISABLED", error: "Downloads are disabled for this share." }, shareApiHeaders);
           return true;
         }
         if (!resolved.available) {

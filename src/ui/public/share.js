@@ -146,7 +146,12 @@ function extractArtifactIdFromPath(filePath) {
   return m ? decodeURIComponent(m[1]) : "";
 }
 
+function canAccessArtifacts() {
+  return state.share?.allowDownload !== false;
+}
+
 function resolveSharedImageUrl(filePath) {
+  if (!canAccessArtifacts()) return null;
   const artId = extractArtifactIdFromPath(filePath);
   if (!artId || !token) return null;
   const base = `/api/share/${encodeURIComponent(token)}/artifact/${encodeURIComponent(artId)}/raw`;
@@ -194,7 +199,7 @@ function renderProcessGroup(group, idx) {
           .map((st) => {
             if (st.stepKind === "commentary") {
               return `<div class="stage-commentary-row"><div class="stage-commentary-body md-prose">${renderMarkdown(st.text || "", {
-                resolveLocalImageUrl: resolveSharedImageUrl,
+                resolveLocalImageUrl: canAccessArtifacts() ? resolveSharedImageUrl : null,
                 copyCodeLabel: sessCopy.copyCode || sessCopy.copyText || "Copy",
               })}</div></div>`;
             }
@@ -236,7 +241,7 @@ function renderProcessGroup(group, idx) {
 
 function renderTimelineItem(item, idx) {
   const mdOpts = {
-    resolveLocalImageUrl: resolveSharedImageUrl,
+    resolveLocalImageUrl: canAccessArtifacts() ? resolveSharedImageUrl : null,
     copyCodeLabel: sessCopy.copyCode || sessCopy.copyText || "Copy",
   };
   const tLabel = formatMsgTime(item.time);
@@ -253,7 +258,7 @@ function renderTimelineItem(item, idx) {
       ? sessCopy.collapseUserMessage || "Show less"
       : sessCopy.expandUserMessage || "Show more";
     const attHtml =
-      Array.isArray(item.attachments) && item.attachments.length > 0
+      canAccessArtifacts() && Array.isArray(item.attachments) && item.attachments.length > 0
         ? `<div class="share-msg-attachments">${item.attachments
             .map(
               (a) =>
@@ -308,7 +313,7 @@ function renderCodeLines(text, ext, line, endLine) {
 }
 
 function renderRightPane() {
-  if (!state.share) return "";
+  if (!state.share || !canAccessArtifacts()) return "";
   const artifacts = Array.isArray(state.share.artifacts) ? state.share.artifacts : [];
   const activeMeta = artifacts.find((a) => a.id === state.activeArtifactId) || null;
   const activeTitle = state.artifactData?.name || activeMeta?.name || state.activeArtifactId;
@@ -457,7 +462,8 @@ function render() {
   }
 
   const share = state.share;
-  const artifacts = Array.isArray(share.artifacts) ? share.artifacts : [];
+  const allowArtifacts = share.allowDownload !== false;
+  const artifacts = allowArtifacts && Array.isArray(share.artifacts) ? share.artifacts : [];
   const badgeText = share.sourceArchived
     ? S.archivedBadge || "SOURCE ARCHIVED"
     : share.mode === "live"
@@ -484,7 +490,7 @@ function render() {
       </div>
       <div class="topbar-actions share-topbar-actions">
         ${
-          artifacts.length > 0
+          allowArtifacts && artifacts.length > 0
             ? `<button type="button" class="btn btn-compact${state.rightOpen ? " btn-gold" : ""}" data-action="toggle-right-pane" title="${esc(artTitle)}" aria-label="${esc(artTitle)}">${ICONS.panelRight}<span>${artifacts.length}</span></button>`
             : ""
         }
@@ -493,7 +499,7 @@ function render() {
         }</button>
       </div>
     </header>
-    <div class="share-body${state.rightOpen ? " right-panel-open" : ""}">
+    <div class="share-body${allowArtifacts && state.rightOpen ? " right-panel-open" : ""}">
       <main class="detail-pane hg-stage">
         <div class="timeline-scroll" id="share-timeline-scroll">
           <div class="timeline-inner">${timelineHtml}</div>
@@ -530,7 +536,7 @@ function render() {
 }
 
 async function openArtifact(artifactId, { line = 0, endLine = 0 } = {}) {
-  if (!artifactId || !token) return;
+  if (!artifactId || !token || !canAccessArtifacts()) return;
   state.rightOpen = true;
   state.rightTab = "preview";
   state.activeArtifactId = artifactId;
@@ -588,10 +594,18 @@ async function fetchShare({ silent = false } = {}) {
       return;
     }
     const nextShare = data.share;
-    const sig = `${nextShare.updatedAt || ""}:${(nextShare.timeline || []).length}:${nextShare.sourceArchived ? 1 : 0}`;
+    const sig = `${nextShare.updatedAt || ""}:${(nextShare.timeline || []).length}:${nextShare.sourceArchived ? 1 : 0}:${nextShare.allowDownload === false ? 0 : 1}`;
     const changed = !silent || sig !== state.lastUpdatedAt;
     state.lastUpdatedAt = sig;
     state.share = nextShare;
+    if (nextShare.allowDownload === false) {
+      state.rightOpen = false;
+      state.rightTab = "list";
+      state.activeArtifactId = "";
+      state.artifactData = null;
+      state.artifactError = "";
+      state.artifactLoading = false;
+    }
     state.error = "";
     state.errorCode = "";
     state.loading = false;
@@ -659,7 +673,7 @@ document.addEventListener("click", (e) => {
       return;
     }
     const imgEl = e.target.closest("img.md-img[data-local-path]");
-    if (imgEl) {
+    if (imgEl && canAccessArtifacts()) {
       const artId = extractArtifactIdFromPath(imgEl.getAttribute("data-local-path") || "");
       if (artId) void openArtifact(artId);
     }
@@ -672,6 +686,7 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (action === "toggle-right-pane") {
+    if (!canAccessArtifacts()) return;
     state.rightOpen = !state.rightOpen;
     if (state.rightOpen && !state.activeArtifactId) {
       state.rightTab = "list";
@@ -685,12 +700,14 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (action === "show-artifacts-list") {
+    if (!canAccessArtifacts()) return;
     state.rightOpen = true;
     state.rightTab = "list";
     render();
     return;
   }
   if (action === "show-artifact-preview" && state.activeArtifactId) {
+    if (!canAccessArtifacts()) return;
     state.rightOpen = true;
     state.rightTab = "preview";
     render();
@@ -737,11 +754,13 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (action === "open-artifact") {
+    if (!canAccessArtifacts()) return;
     const artId = actionEl.dataset.artifactId || "";
     if (artId) void openArtifact(artId);
     return;
   }
   if (action === "open-file-link") {
+    if (!canAccessArtifacts()) return;
     const fp = actionEl.dataset.filePath || "";
     const artId = extractArtifactIdFromPath(fp);
     if (artId) {
@@ -753,6 +772,7 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (action === "toggle-artifact-tab") {
+    if (!canAccessArtifacts()) return;
     state.artifactViewTab = actionEl.dataset.tab === "source" ? "source" : "preview";
     render();
   }
