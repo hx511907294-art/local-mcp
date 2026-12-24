@@ -25,6 +25,7 @@ import {
   resolveProjectTarget,
 } from "./projects.js";
 import { createDefaultProviders, isPidAlive, isUuid } from "./providers.js";
+import { isActiveSpawnedTask } from "./providers/cli-runner.js";
 import {
   applyAvailabilityToProbe,
   createStructuredError,
@@ -1085,7 +1086,7 @@ export class AgentHub {
       const alivePid = Boolean(hasPid && isPidAlive(task.pid));
       const liveAcp = Boolean(this.acpManager?.hasTask?.(task.taskId));
 
-      if (hasPid && !alivePid && task.engine !== "custom") {
+      if (hasPid && !alivePid && task.engine !== "custom" && !isActiveSpawnedTask(task.taskId)) {
         markTaskResultUnverified(this.store, task, "任务进程已退出，最终结果无法确认。请先检查执行记录，再决定是否回报结果或重试。");
         continue;
       }

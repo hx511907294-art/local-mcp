@@ -278,10 +278,16 @@ export function createSnapshotStore({
     return true;
   }
 
-  function pruneEmptyVirtualShells(byKey) {
+  function pruneEmptyVirtualShells(byKey, activePlaceholderKeys = null) {
     const prunedIds = [];
     for (const [id, session] of byKey.entries()) {
-      if (!hasSessionDiskBacking(session) && !isActiveTaskStatus(session?.status)) {
+      const isOrphanedPlaceholder = Boolean(
+        activePlaceholderKeys &&
+          typeof id === "string" &&
+          id.startsWith("task:") &&
+          !activePlaceholderKeys.has(id)
+      );
+      if (!hasSessionDiskBacking(session) && (!isActiveTaskStatus(session?.status) || isOrphanedPlaceholder)) {
         byKey.delete(id);
         prunedIds.push(id);
       }
@@ -289,8 +295,15 @@ export function createSnapshotStore({
     return prunedIds;
   }
 
-  function applyTasksOverlay(byKey, probeMap) {
+  function applyTasksOverlay(byKey, probeMap, outActivePlaceholderKeys = null) {
     const grouped = getTasksGroupedBySession(agentHub);
+    if (outActivePlaceholderKeys) {
+      for (const k of grouped.keys()) {
+        if (typeof k === "string" && k.startsWith("task:")) {
+          outActivePlaceholderKeys.add(k);
+        }
+      }
+    }
     const touched = [];
     const nowMs = Date.now();
 
@@ -510,13 +523,14 @@ export function createSnapshotStore({
       if (s?.id && !byKey.has(s.id)) byKey.set(s.id, s);
     }
 
-    applyTasksOverlay(byKey, probeMap);
+    const activePlaceholderKeys = new Set();
+    applyTasksOverlay(byKey, probeMap, activePlaceholderKeys);
     if (typeof applyLiveStatusOverlay === "function") {
       try {
         applyLiveStatusOverlay(byKey);
       } catch {}
     }
-    pruneEmptyVirtualShells(byKey);
+    pruneEmptyVirtualShells(byKey, activePlaceholderKeys);
 
     const activeTaskOverlay = (() => {
       const list = [];
@@ -981,7 +995,8 @@ export function createSnapshotStore({
           snapshotCache.probeMap,
           snapshotCache.registered || []
         );
-        const taskTouched = applyTasksOverlay(snapshotCache.byKey, snapshotCache.probeMap);
+        const activePlaceholderKeys = new Set();
+        const taskTouched = applyTasksOverlay(snapshotCache.byKey, snapshotCache.probeMap, activePlaceholderKeys);
         const liveTouched =
           typeof applyLiveStatusOverlay === "function"
             ? applyLiveStatusOverlay(snapshotCache.byKey) || []
@@ -991,7 +1006,7 @@ export function createSnapshotStore({
           if (item?.id) touchedMap.set(item.id, item);
         }
         const touched = Array.from(touchedMap.values());
-        const pruned = pruneEmptyVirtualShells(snapshotCache.byKey);
+        const pruned = pruneEmptyVirtualShells(snapshotCache.byKey, activePlaceholderKeys);
         if (touched.length > 0 || pruned.length > 0) {
           const sortedList = Array.from(snapshotCache.byKey.values()).sort((a, b) => {
             const ra = sessionStatusSortRank(a.status);
@@ -1142,7 +1157,8 @@ export function createSnapshotStore({
           }
         }
       }
-      const touchedTasks = applyTasksOverlay(byKey, probeMap);
+      const activePlaceholderKeys = new Set();
+      const touchedTasks = applyTasksOverlay(byKey, probeMap, activePlaceholderKeys);
       let touchedLive = [];
       if (typeof applyLiveStatusOverlay === "function") {
         try {
@@ -1154,7 +1170,7 @@ export function createSnapshotStore({
         if (item?.id) touchedMap.set(item.id, item);
       }
       const touchedForDb = Array.from(touchedMap.values());
-      const prunedOverlayIds = pruneEmptyVirtualShells(byKey);
+      const prunedOverlayIds = pruneEmptyVirtualShells(byKey, activePlaceholderKeys);
       const allPrunedIds = [...staleCachedIds, ...prunedOverlayIds];
       const sortedList = Array.from(byKey.values()).sort((a, b) => {
         if (a.status === "running" && b.status !== "running") return -1;

@@ -12,6 +12,10 @@ import { PLATFORM } from "./bin-resolve.js";
 const execFileAsync = promisify(execFile);
 const activeSpawnedTaskIds = new Set();
 
+export function isActiveSpawnedTask(taskId) {
+  return Boolean(taskId && activeSpawnedTaskIds.has(taskId));
+}
+
 export function createWindowProbeState(engine, { cuaClient } = {}) {
   let cached = { detected: false, title: "", pid: 0, isBrowser: false };
   return {
@@ -239,61 +243,61 @@ export function spawnAsyncCli({
   child.once("close", (code, signal) => {
     clearTimer();
     diskLogger.logExit({ code, signal });
-    activeSpawnedTaskIds.delete(taskId);
-    if (!aborted && stdoutBuf.trim()) {
-      checkQuota(stdoutBuf.trim(), false);
-      if (parseLine && !state.abortError) parseLine(stdoutBuf.trim(), state, "stdout");
-    }
-    if (!aborted && stderrBuf.trim()) {
-      if (isStderrErrorDiagnostic(stderrBuf)) checkQuota(stderrBuf.trim(), true, stderrReceivedAtMs);
-      if (parseStderr && parseLine && !state.abortError) parseLine(stderrBuf.trim(), state, "stderr");
-    }
-    if (checkAbort()) {
-      if (onDone) onDone(code);
-      return;
-    }
-    const latest = store.getTask(taskId);
-    if (!latest || latest.status === "cancelled" || latest.status === "failed") {
-      if (onDone) onDone(code);
-      return;
-    }
-    if (code === 0) {
-      flushLiveFinalMessage({ trimEnd: true });
-      const message = sanitizeSensitiveText(state.finalMessage || "").trim();
-      if (!message) {
-        const msg = formatUnverifiedResultMessage(latest.engine);
-        store.appendTaskOutput(taskId, `\n[system] ${msg}\n`);
-        store.updateTask(taskId, { status: "failed", statusMessage: msg, pid: null, error: { code: -32000, message: msg } });
-        if (onDone) onDone(code);
+    try {
+      if (!aborted && stdoutBuf.trim()) {
+        checkQuota(stdoutBuf.trim(), false);
+        if (parseLine && !state.abortError) parseLine(stdoutBuf.trim(), state, "stdout");
+      }
+      if (!aborted && stderrBuf.trim()) {
+        if (isStderrErrorDiagnostic(stderrBuf)) checkQuota(stderrBuf.trim(), true, stderrReceivedAtMs);
+        if (parseStderr && parseLine && !state.abortError) parseLine(stderrBuf.trim(), state, "stderr");
+      }
+      if (checkAbort()) {
         return;
       }
-      const summaryTruncated = message.length > 2000;
-      const summary = summaryTruncated ? `... (truncated) ${message.slice(-1980)}` : message;
-      store.updateTask(taskId, {
-        status: "completed",
-        statusMessage: "CLI agent completed",
-        sessionId: state.sessionId || latest.sessionId,
-        pid: null,
-        result: {
-          summary,
-          ...(summaryTruncated ? { summaryTruncated: true } : {}),
-          exitCode: 0,
-          sessionId: state.sessionId || latest.sessionId || undefined,
-        },
-      });
-    } else {
-      const parsedErr = sanitizeSensitiveText(state.errorMessage || "").trim();
-      const errMsg = parsedErr || `CLI exited with code ${code ?? 1}`;
-      if (parsedErr) {
-        store.appendTaskOutput(taskId, `\n[error] ${parsedErr}\n`);
+      const latest = store.getTask(taskId);
+      if (!latest || latest.status === "cancelled" || latest.status === "failed") {
+        return;
       }
-      store.updateTask(taskId, {
-        status: "failed",
-        statusMessage: errMsg,
-        sessionId: state.sessionId || latest.sessionId,
-        pid: null,
-        error: { code: -32000, message: errMsg, data: { exitCode: code ?? 1 } },
-      });
+      if (code === 0) {
+        flushLiveFinalMessage({ trimEnd: true });
+        const message = sanitizeSensitiveText(state.finalMessage || "").trim();
+        if (!message) {
+          const msg = formatUnverifiedResultMessage(latest.engine);
+          store.appendTaskOutput(taskId, `\n[system] ${msg}\n`);
+          store.updateTask(taskId, { status: "failed", statusMessage: msg, pid: null, error: { code: -32000, message: msg } });
+          return;
+        }
+        const summaryTruncated = message.length > 2000;
+        const summary = summaryTruncated ? `... (truncated) ${message.slice(-1980)}` : message;
+        store.updateTask(taskId, {
+          status: "completed",
+          statusMessage: "CLI agent completed",
+          sessionId: state.sessionId || latest.sessionId,
+          pid: null,
+          result: {
+            summary,
+            ...(summaryTruncated ? { summaryTruncated: true } : {}),
+            exitCode: 0,
+            sessionId: state.sessionId || latest.sessionId || undefined,
+          },
+        });
+      } else {
+        const parsedErr = sanitizeSensitiveText(state.errorMessage || "").trim();
+        const errMsg = parsedErr || `CLI exited with code ${code ?? 1}`;
+        if (parsedErr) {
+          store.appendTaskOutput(taskId, `\n[error] ${parsedErr}\n`);
+        }
+        store.updateTask(taskId, {
+          status: "failed",
+          statusMessage: errMsg,
+          sessionId: state.sessionId || latest.sessionId,
+          pid: null,
+          error: { code: -32000, message: errMsg, data: { exitCode: code ?? 1 } },
+        });
+      }
+    } finally {
+      activeSpawnedTaskIds.delete(taskId);
     }
     if (onDone) onDone(code);
   });

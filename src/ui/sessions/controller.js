@@ -1717,7 +1717,8 @@ export function createSessionController({
     );
 
     const enqueueToUiFollowUp = (fallbackReason = "") => {
-      const list = followUpQueues.get(id) || [];
+      const queueKey = effectiveSession.id || id;
+      const list = followUpQueues.get(queueKey) || [];
       const entry = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         prompt: cleanPrompt,
@@ -1727,7 +1728,7 @@ export function createSessionController({
         createdAt: new Date().toISOString(),
       };
       list.push(entry);
-      followUpQueues.set(id, list);
+      followUpQueues.set(queueKey, list);
       ensureQueueTimer();
       const queuedStopCap = resolveSessionStopCapability({
         engine: effectiveSession.engine,
@@ -1741,7 +1742,7 @@ export function createSessionController({
       });
       emitChange({
         type: "session_queued",
-        sessionId: id,
+        sessionId: queueKey,
         ...(cleanClientMsgId ? { clientMsgId: cleanClientMsgId } : {}),
       });
       return {

@@ -5,9 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 
+import { isActiveSpawnedTask, spawnAsyncCli } from "../../src/agents/providers/cli-runner.js";
 import { parseDshLine, resolveDshHeadlessCredsPatchArgs } from "../../src/agents/providers/dsh.js";
 import { resolveAndReadSession } from "../../src/agents/session-read.js";
-import { resolveTaskSessionAlias } from "../../src/ui/sessions/controller-helpers.js";
+import { resolveSessionTaskCalibration, resolveTaskSessionAlias } from "../../src/ui/sessions/controller-helpers.js";
 import { loadDshSessionDetail, parseSingleDshZstd } from "../../src/ui/sessions/dsh.js";
 
 test("parseDshLine handles headless --json stream events and structured errors", () => {
@@ -174,4 +175,83 @@ test("resolveTaskSessionAlias and resolveAndReadSession map dsh:tsk_<id> deep li
   assert.equal(readRes.ok, true);
   assert.equal(readRes.session.id, `dsh:${realSid}`);
   assert.equal(readRes.session.sessionId, realSid);
+});
+
+test("spawnAsyncCli keeps task active through close handler so dead-PID calibration cannot mark clean DSH exit unverified", async (t) => {
+  const logDir = await mkdtemp(path.join(os.tmpdir(), "dsh-spawn-race-"));
+  t.after(() => rm(logDir, { recursive: true, force: true }));
+
+  const taskId = "tsk_dsh_race_0001";
+  const sid = "session-11111111-2222-3333-4444-555555555555";
+  const taskMap = new Map([
+    [
+      taskId,
+      {
+        taskId,
+        engine: "dsh",
+        status: "working",
+        sessionId: "",
+        pid: null,
+        createdAt: new Date().toISOString(),
+        lastUpdatedAt: new Date().toISOString(),
+      },
+    ],
+  ]);
+  const reconcileCalls = [];
+  const fakeStore = {
+    getTask: (id) => (taskMap.has(id) ? { ...taskMap.get(id) } : null),
+    updateTask: (id, patch) => {
+      const cur = taskMap.get(id) || {};
+      const next = { ...cur, ...patch, lastUpdatedAt: new Date().toISOString() };
+      taskMap.set(id, next);
+      return next;
+    },
+    appendTaskOutput: () => {},
+  };
+  const script = [
+    `console.log(JSON.stringify({ type: "session", sessionId: ${JSON.stringify(sid)}, cwd: process.cwd() }));`,
+    `console.log(JSON.stringify({ type: "final", sessionId: ${JSON.stringify(sid)}, reason: { kind: "completed" }, text: "hi reply ok" }));`,
+  ].join("\n");
+
+  let calibrationDuringClose = null;
+  let activeAfterClose = null;
+  await new Promise((resolve) => {
+    const child = spawnAsyncCli({
+      bin: process.execPath,
+      args: ["-e", script],
+      cwd: logDir,
+      taskId,
+      store: fakeStore,
+      logDir,
+      parseLine: parseDshLine,
+      onDone: () => {
+        activeAfterClose = isActiveSpawnedTask(taskId);
+        resolve();
+      },
+    });
+    assert.equal(isActiveSpawnedTask(taskId), true);
+    const deadPidTask = {
+      ...fakeStore.getTask(taskId),
+      pid: 99999999,
+    };
+    calibrationDuringClose = resolveSessionTaskCalibration(
+      { store: fakeStore },
+      (item, opts) => {
+        reconcileCalls.push({ item, opts });
+        return null;
+      },
+      [deadPidTask],
+      { engine: "dsh", available: true },
+      null
+    );
+    child.on("error", () => resolve());
+  });
+
+  assert.equal(reconcileCalls.length, 0, "active spawned task must not trigger markTaskResultUnverified");
+  assert.equal(calibrationDuringClose?.effStatus, "running");
+  assert.equal(activeAfterClose, false);
+  const finalTask = fakeStore.getTask(taskId);
+  assert.equal(finalTask?.status, "completed");
+  assert.equal(finalTask?.sessionId, sid);
+  assert.equal(finalTask?.result?.summary, "hi reply ok");
 });

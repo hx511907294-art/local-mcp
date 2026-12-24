@@ -4648,3 +4648,85 @@ test("antigravity readers prefer transcript_full.jsonl over truncated transcript
   );
   assert.equal(scanAntigravitySessions(home).find((s) => s.sessionId === sidFallback)?.sourcePath, fbFull);
 });
+
+test("task:<id> placeholder shell is pruned immediately from snapshot and uiDb once task.sessionId binds to real session", async (t) => {
+  const ctlHome = await makeTempDir(t, "dsh-placeholder-prune-");
+  const ctlRepo = path.join(ctlHome, "repo");
+  await mkdir(path.join(ctlRepo, ".git"), { recursive: true });
+  const dbPath = path.join(ctlHome, "ui.sqlite");
+  const ctlCfg = { state: { allowedRoots: [ctlRepo], serverName: "test" } };
+  const fakeDshProvider = {
+    probe: () => ({ engine: "dsh", installed: true, available: true, running: false, transport: "dsh_cli" }),
+  };
+  const ctlHub = createAgentHub({
+    baseDir: path.join(ctlHome, "hub"),
+    defaultCwd: ctlRepo,
+    homeDir: ctlHome,
+    providers: new Map([["dsh", fakeDshProvider]]),
+  });
+  const ctl = sessionsEntry.createSessionController({
+    config: ctlCfg,
+    agentHub: ctlHub,
+    homeDir: ctlHome,
+    dbPath,
+    enableTurnIndexer: false,
+    enableBackgroundSync: false,
+  });
+  t.after(async () => {
+    ctl.close?.();
+    await ctlHub.close?.();
+  });
+
+  const task = ctlHub.store.createTask({
+    engine: "dsh",
+    prompt: "hi",
+    title: "hi",
+    cwd: ctlRepo,
+    transport: "dsh_cli",
+  });
+  const taskKey = `task:${task.taskId}`;
+  const realSid = "session-e66737fc-c4a7-4d79-9874-b538377685db";
+  const realKey = `dsh:${realSid}`;
+
+  // Step 1: before sessionId is known, placeholder task:<id> appears as running.
+  ctlHub.store.updateTask(task.taskId, { status: "working", statusMessage: "DSH headless task started" });
+  ctlHub.events.emit("change", { type: "task_updated", taskId: task.taskId });
+  const beforeBind = ctl.listSessions({ view: "legacy" });
+  assert.ok(beforeBind.sessions.some((s) => s.id === taskKey), "placeholder should appear before sessionId binds");
+
+  // Step 2: once DSH emits sessionId, invalidateSnapshot must prune task:<id> from both memory and uiDb.
+  ctlHub.store.updateTask(task.taskId, { sessionId: realSid, status: "working", statusMessage: "DSH headless task started" });
+  ctlHub.events.emit("change", { type: "task_updated", taskId: task.taskId });
+  const afterBind = ctl.listSessions({ view: "legacy" });
+  assert.equal(afterBind.sessions.some((s) => s.id === taskKey), false, "bound placeholder must be pruned immediately");
+  assert.equal(afterBind.sessions.filter((s) => s.id === realKey).length, 1, "canonical DSH session must remain");
+
+  const checkDb = new DatabaseSync(dbPath, { readOnly: true });
+  const staleRow = checkDb.prepare("SELECT id FROM sessions WHERE id = ?").get(taskKey);
+  checkDb.close();
+  assert.equal(staleRow, undefined, "stale task:<id> row must be deleted from uiDb");
+
+  // Step 3: frontend mergeSessionRecords drops claimed task:<id> placeholders on anchored prepend merges.
+  const appSrc = await readFile(path.join(process.cwd(), "src", "ui", "public", "app.js"), "utf8");
+  const startIdx = appSrc.indexOf("function mergeSessionRecords(");
+  assert.ok(startIdx >= 0, "mergeSessionRecords must exist in app.js");
+  const fnSrc = appSrc.slice(startIdx, appSrc.indexOf("\nlet peerAggregationSeq", startIdx));
+  const mergeFn = new Function(
+    "hostUiDeviceId",
+    "makeDeviceSessionKey",
+    `${fnSrc}; return mergeSessionRecords;`
+  )(
+    () => "local",
+    (dev, id) => `${dev}::${id}`
+  );
+  const merged = mergeFn(
+    [{ id: taskKey, activeTaskId: task.taskId, title: "hi", status: "running" }],
+    [{ id: realKey, activeTaskId: task.taskId, title: "Greeting", status: "ready" }],
+    { prepend: true }
+  );
+  assert.deepEqual(
+    merged.map((s) => s.id),
+    [realKey],
+    "anchored prepend merge must drop task:<id> placeholder claimed by canonical session"
+  );
+});

@@ -11645,11 +11645,25 @@ function buildSessionListQueryParams({ offset = 0, limit = 0, projectOverride = 
 
 function mergeSessionRecords(existingList, incomingList, { prepend = false } = {}) {
   const byKey = new Map();
+  const devOf = (s) => String(s?.sourceDeviceId || hostUiDeviceId() || "").trim();
   const keyOf = (s) => {
     if (!s?.id) return "";
     if (s.compositeId) return s.compositeId;
-    const dev = String(s.sourceDeviceId || hostUiDeviceId() || "").trim();
+    const dev = devOf(s);
     return dev ? makeDeviceSessionKey(dev, s.id) : s.id;
+  };
+  const claimedTaskKeys = new Set();
+  for (const s of incomingList) {
+    const sid = String(s?.id || "");
+    if (sid && !sid.startsWith("task:") && s?.activeTaskId) {
+      claimedTaskKeys.add(`${devOf(s)}::${String(s.activeTaskId).trim()}`);
+    }
+  }
+  const isClaimedPlaceholder = (s) => {
+    const sid = String(s?.id || "");
+    if (!sid.startsWith("task:")) return false;
+    const tid = String(s?.activeTaskId || sid.slice("task:".length)).trim();
+    return Boolean(tid && claimedTaskKeys.has(`${devOf(s)}::${tid}`));
   };
   if (prepend) {
     for (const s of incomingList) {
@@ -11657,11 +11671,13 @@ function mergeSessionRecords(existingList, incomingList, { prepend = false } = {
       if (k) byKey.set(k, s);
     }
     for (const s of existingList) {
+      if (isClaimedPlaceholder(s)) continue;
       const k = keyOf(s);
       if (k && !byKey.has(k)) byKey.set(k, s);
     }
   } else {
     for (const s of existingList) {
+      if (isClaimedPlaceholder(s)) continue;
       const k = keyOf(s);
       if (k) byKey.set(k, s);
     }
