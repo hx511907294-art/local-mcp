@@ -31325,7 +31325,7 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
     if (hadRemoteOwnPeers && state.authenticated) {
       void syncOwnPeersForFailover(norm.devices);
     }
-    if (isEmbeddedAndroidShell() && state.authenticated) {
+    if (state.authenticated && typeof isEmbeddedAndroidShell === "function" && isEmbeddedAndroidShell() && typeof syncStandaloneNodeToHost === "function") {
       void syncStandaloneNodeToHost();
     }
     schedulePersistBootSnapshot();
