@@ -145,7 +145,7 @@
 
 ## 6. 打包不变量、真机 E2E 门禁与三段式原子发版流程
 
-- **依赖与发布包白名单**：`package.json` 的生产 `dependencies` 保持精简的 9 个纯 JS/WASM 运行时包（`@modelcontextprotocol/sdk`、`dotenv`、`uuid`、`zod`、`ajv` 及 `@jsquash/{jpeg,png,resize,webp}`），第三方组件声明统一维护于 `docs/THIRD_PARTY_NOTICES.md`；`localmcp-cli` 发布包顶层目录保持为 `["LICENSE", "NOTICE", "README.md", "bin", "package.json", "src"]`；安装包与便携包严格排除 `GUIDE.md` 与 `.env` 等个人私密文件。
+- **依赖与发布包白名单**：`package.json` 的生产 `dependencies` 保持精简的 9 个纯 JS/WASM 运行时包（`@modelcontextprotocol/sdk`、`dotenv`、`uuid`、`zod`、`ajv` 及 `@jsquash/{jpeg,png,resize,webp}`），完整第三方版权与许可证全文统一维护于根目录 `THIRD_PARTY_NOTICES.md`（随桌面包与 npm 包分发），各端中文速查清单维护于 `docs/THIRD_PARTY_NOTICES.md`；`localmcp-cli` 发布包顶层目录保持为 `["LICENSE", "NOTICE", "README.md", "THIRD_PARTY_NOTICES.md", "bin", "package.json", "src"]`；安装包与便携包严格排除 `GUIDE.md` 与 `.env` 等个人私密文件。
 - **版本号、多语种更新说明与下载直链自动同步**：修改 `package.json` 版本号与 `version.json` 的 `notesI18n`（`zh`、`en`、`ja`）后执行 `npm run version:sync`（`scripts/sync-version.js`），自动同步 `version.json` 顶层兼容 `notes`、`downloads` 版本直链、`docs/badges/version.svg` 以及三语 README 下载直链校验；`npm run check` 强制校验全部 JS/CJS/MJS 语法、PowerShell 脚本 AST、唯一 `desktop/renderer-dist` 入口 bundle 及 `version.json` 三语完整性。
 - **日常修改验证三步门禁**：
   1. 修改桌面端前端源码后执行 `npm run desktop:ui` 生成最新静态产物。

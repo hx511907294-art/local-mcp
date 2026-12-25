@@ -134,6 +134,14 @@ test("THIRD_PARTY_NOTICES.md preserves Lovecast Inc. MIT attribution", () => {
   const notices = readFileSync("THIRD_PARTY_NOTICES.md", "utf8");
   assert.ok(notices.includes("Copyright (c) 2026 Lovecast Inc."));
   assert.ok(notices.includes("MIT License"));
+  for (const required of ["Chakra Petch", "tailscale.com", "PCRE", "deepseek-ai/deepseek-harness", "lucide_icons_flutter"]) {
+    assert.ok(notices.includes(required), `root THIRD_PARTY_NOTICES.md missing ${required}`);
+  }
+  const docsNotices = readFileSync("docs/THIRD_PARTY_NOTICES.md", "utf8");
+  assert.ok(docsNotices.includes("Apache License 2.0"));
+  assert.ok(!docsNotices.includes("遵循 MIT License 开源"));
+  const releaseBins = readFileSync("desktop/build/release-bins.cjs", "utf8");
+  assert.match(releaseBins, /\["LICENSE",\s*"NOTICE",\s*"THIRD_PARTY_NOTICES\.md",\s*"version\.json"\]/);
   const tplSrc = readFileSync("src/bots/templates.js", "utf8");
   assert.ok(tplSrc.includes("Copyright (c) 2026 Lovecast Inc."));
 });
