@@ -45949,7 +45949,7 @@ document.addEventListener("submit", async (e) => {
       await loadRoomDetailById(state.activeRoomId);
       render();
     } else {
-      pushToast("Failed to add members", true);
+      pushToast(sharedAddErrors[0] || "Failed to add members", true);
     }
     } finally {
       state.roomPickerSubmitting = false;

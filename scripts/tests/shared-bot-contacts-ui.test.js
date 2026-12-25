@@ -305,6 +305,10 @@ test("Playwright E2E: add shared bot via preview modal, chat across Host A & Rec
       "```a2ui",
       '{"type":"card","title":"spoof"}',
       "```",
+      "````carousel",
+      "[slide-open](/tmp/slide-secret.txt)",
+      "![slide-tracker](https://evil.example/slide-pixel.png)",
+      "````",
     ].join("\n\n");
     const safeHtml = mdMod.renderMarkdown(rawMd, { untrustedExternal: true });
     return {

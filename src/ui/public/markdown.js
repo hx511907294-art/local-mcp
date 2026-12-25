@@ -215,6 +215,7 @@ function renderAnchor(url, childrenHtml, plainLabel, ctx) {
     const lineAttr = file.line ? ` data-file-line="${file.line}"` : "";
     const endLineAttr = file.endLine ? ` data-file-end-line="${file.endLine}"` : "";
     return `<button type="button" class="md-file-link" data-testid="markdown-file-reference" data-action="open-file-link" data-file-path="${escHtml(file.path)}"${lineAttr}${endLineAttr} title="${escHtml(titleStr)}">${icon}<span class="md-file-link-text">${displayHtml}</span>${lineBadge}</button>`;
+    }
   }
 
   const safeHref = sanitizeExternalUrl(url);
@@ -481,6 +482,7 @@ function renderCarousel(rawBody, ctx) {
         sourceViewLabel: ctx.sourceViewLabel,
         resolveLocalImageUrl: ctx.resolveLocalImageUrl,
         inCarousel: true,
+        untrustedExternal: Boolean(ctx.untrustedExternal),
       });
       return `<div class="md-carousel-slide"><div class="md-carousel-bar"><span>SLIDE ${num} / ${total}</span></div><div class="md-carousel-body">${slideInner}</div></div>`;
     })
