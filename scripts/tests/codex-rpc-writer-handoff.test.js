@@ -22,7 +22,7 @@ function fixture(t) {
   });
   const threadId = randomUUID();
   const requests = [];
-  const state = { active: false, turn: 0, other: [], processClosed: false };
+  const state = { active: false, turn: 0, other: [], processClosed: false, readError: null };
   child.stdin.on("finish", () => { state.processClosed = true; });
   const pool = createCodexAppServerPool({
     homeDir: home,
@@ -76,6 +76,7 @@ function fixture(t) {
         return ok({ data: other, nextCursor: null });
       }
       case "thread/read":
+        if (state.readError) return out({ id: msg.id, error: state.readError });
         return ok({ thread: state.other.find((item) => item.id === msg.params.threadId) ?? thread() });
       case "thread/resume":
         if (msg.params.threadId !== threadId) return ok({ thread: { id: msg.params.threadId, status: { type: "idle" } } });
@@ -182,6 +183,41 @@ test("an unrelated busy sibling does not keep another writer open", async (t) =>
   notify("thread/closed", { threadId: state.other[0].id });
   await flush();
   assert.equal(state.processClosed, true);
+});
+
+test("a fresh loaded-thread snapshot prunes a sibling that disappeared", async (t) => {
+  const { send, complete, state, calls } = fixture(t);
+  await send("first");
+  const siblingId = randomUUID();
+  state.other.push({ id: siblingId, sessionId: randomUUID(), status: { type: "idle" } });
+  complete();
+  await flush();
+  assert.equal(state.processClosed, false, "the loaded sibling keeps the shared process alive");
+
+  state.other = [];
+  await send("second");
+  complete("turn-2");
+  await flush();
+  assert.equal(calls("thread/loaded/list").length, 2);
+  assert.equal(state.processClosed, true, "the next full snapshot removes the stale sibling");
+});
+
+test("an unsupported writer-release RPC stops retrying without claiming release", async (t) => {
+  const { send, complete, state, calls, pool, threadId } = fixture(t);
+  await send("first");
+  state.readError = { code: -32601, message: "method not found" };
+  complete();
+  await flush();
+  const status = pool.getSessionStatus(threadId);
+  assert.equal(status.status, "unknown");
+  assert.equal(status.busy, false);
+  assert.equal(status.writerReleased, false);
+  assert.equal(pool.writerReleased({ taskId: "first", sessionId: threadId }), false);
+  assert.equal(pool.listActiveSessions().get(threadId).writerReleased, false);
+  const readsAtStop = calls("thread/read").length;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(calls("thread/read").length, readsAtStop, "unsupported RPCs do not spin in the background");
+  assert.equal(state.processClosed, true, "an unconfirmed handoff does not pin the idle app-server process");
 });
 
 test("thread/loaded/list follows nextCursor and releases after checking the last page", async (t) => {

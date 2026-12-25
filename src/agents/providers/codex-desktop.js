@@ -10,6 +10,7 @@ import { createJsonlRpcProcess } from "./jsonl-rpc.js";
 export const DESKTOP_WAKE = "codex_desktop_wake";
 const CLAIM_TIMEOUT_MS = 90_000;
 const VSCODE_WAKE_DELAY_MS = 15_000;
+const VSCODE_WAKE_WINDOW_MS = 5_000;
 const STOP_HINT = "The original Codex client owns this turn. Stop it there; LocalMCP cannot confirm remote interruption. Tracking continues.";
 const PAUSED_QUEUE_HINT = "The original Codex client pauses queued follow-ups after an interrupted turn. Send a new message in that client first; opening the thread link alone does not resume the queue.";
 
@@ -188,13 +189,21 @@ export function createDesktopDispatch({
     const checkedAt = now();
     if (checkedAt - lastLiveStatusReadAt < 1000) return active;
     lastLiveStatusReadAt = checkedAt;
-    for (const [id, { until, messageId }] of active) {
+    for (const [id, { until, messageId, taskId }] of active) {
       try {
         const turn = messageId ? read(home, id, messageId) : null;
-        if (turn && ["completed", "failed", "interrupted", "cancelled"].includes(turn.status)) active.delete(id);
-        else if (!turn && Date.now() >= until) active.delete(id);
+        if (turn && ["completed", "failed", "interrupted", "cancelled"].includes(turn.status)) {
+          active.delete(id);
+          vscodeWakeAttempted.delete(taskId || messageId);
+        } else if (!turn && now() >= until) {
+          active.delete(id);
+          vscodeWakeAttempted.delete(taskId || messageId);
+        }
       } catch {
-        if (Date.now() >= until) active.delete(id);
+        if (now() >= until) {
+          active.delete(id);
+          vscodeWakeAttempted.delete(taskId || messageId);
+        }
       }
     }
     return active;
@@ -322,7 +331,8 @@ export function createDesktopDispatch({
   }
 
   async function inspect(task) {
-    const elapsed = Date.now() - task.desktopQueuedAt;
+    const elapsed = now() - task.desktopQueuedAt;
+    const claimDeadline = Math.min(CLAIM_TIMEOUT_MS, (task.ttlMs || Infinity) / 2);
     const wakeKey = task.taskId || task.desktopMessageId;
     let turn;
     try {
@@ -336,7 +346,10 @@ export function createDesktopDispatch({
     // completion is still valid after a reload or a stale UI verification marker.
     const settled = terminalReceipt(task, turn);
     if (settled) return settled;
-    if (!turn && task.ttlMs && Date.now() + 2000 >= Date.parse(task.createdAt) + task.ttlMs) {
+    if (!turn && task.desktopQueueRemovalUnconfirmed) {
+      return { statusMessage: "Queue removal outcome is unknown; do not resend this message yet." };
+    }
+    if (!turn && task.ttlMs && now() + 2000 >= Date.parse(task.createdAt) + task.ttlMs) {
       untrack(task);
       return failure("Desktop tracking timed out. Check the original thread before retrying.");
     }
@@ -344,7 +357,15 @@ export function createDesktopDispatch({
       if (task.desktopQueuePauseReason === "previous_turn_interrupted") return null;
       const cancelled = await cancel(task, { queueOnly: true });
       // A matching turn may have started while the queue was being checked.
-      turn = read(home, task.sessionId, task.desktopMessageId);
+      try {
+        turn = read(home, task.sessionId, task.desktopMessageId);
+      } catch {
+        return {
+          desktopQueuePauseReason: "queue_removal_unconfirmed",
+          desktopQueueRemovalUnconfirmed: true,
+          statusMessage: "Queue removal outcome is unknown; do not resend this message yet.",
+        };
+      }
       const completedDuringCheck = terminalReceipt(task, turn);
       if (completedDuringCheck) return completedDuringCheck;
       if (cancelled.ok && !turn) return failure(PAUSED_QUEUE_HINT + " This queued message was removed without sending.");
@@ -356,21 +377,28 @@ export function createDesktopDispatch({
       }
     }
     let wakePatch = null;
-    if (!turn && platform === "win32" && elapsed >= VSCODE_WAKE_DELAY_MS && elapsed < CLAIM_TIMEOUT_MS &&
+    const wakeDelay = Math.min(VSCODE_WAKE_DELAY_MS, Math.max(0, claimDeadline - VSCODE_WAKE_WINDOW_MS));
+    if (!turn && platform === "win32" && elapsed >= wakeDelay && elapsed + VSCODE_WAKE_WINDOW_MS <= claimDeadline &&
       !task.desktopVSCodeWakeAttemptedAt && !vscodeWakeAttempted.has(wakeKey)) {
-      vscodeWakeAttempted.add(wakeKey);
-      wakePatch = { desktopVSCodeWakeAttemptedAt: Date.now() };
-      try {
-        const requested = await wakeVSCode(task.sessionId, platform, config);
-        wakePatch.desktopVSCodeWakeStatus = requested ? "requested" : "not_running";
-        if (requested) wakePatch.statusMessage = "Waiting for the original Codex client; VS Code may require permission to open the thread link.";
-      } catch (err) {
-        wakePatch.desktopVSCodeWakeStatus = "failed";
-        wakePatch.desktopVSCodeWakeError = sanitizeSensitiveText(String(err?.message || err)).slice(0, 500);
-        wakePatch.statusMessage = "VS Code wake failed; still checking the original queued message.";
+      const desktopAvailable = await online(platform).catch(() => false);
+      if (!desktopAvailable) {
+        const vscodeAvailable = await vscodeOnline(platform).catch(() => false);
+        if (vscodeAvailable) {
+          vscodeWakeAttempted.add(wakeKey);
+          wakePatch = { desktopVSCodeWakeAttemptedAt: now() };
+          try {
+            const requested = await wakeVSCode(task.sessionId, platform, config);
+            wakePatch.desktopVSCodeWakeStatus = requested ? "requested" : "not_running";
+            if (requested) wakePatch.statusMessage = "Waiting for the original Codex client; VS Code may require permission to open the thread link.";
+          } catch (err) {
+            wakePatch.desktopVSCodeWakeStatus = "failed";
+            wakePatch.desktopVSCodeWakeError = sanitizeSensitiveText(String(err?.message || err)).slice(0, 500);
+            wakePatch.statusMessage = "VS Code wake failed; still checking the original queued message.";
+          }
+        }
       }
     }
-    if (!turn && elapsed < Math.min(CLAIM_TIMEOUT_MS, (task.ttlMs || Infinity) / 2)) return wakePatch;
+    if (!turn && elapsed < claimDeadline) return wakePatch;
     if (turn?.status === "inProgress") {
       track(task, task.taskId);
       if (isResultVerificationOnlyTask(task)) return {
@@ -384,7 +412,15 @@ export function createDesktopDispatch({
     untrack(task);
     if (!turn) {
       const cancelled = await cancel(task, { queueOnly: true });
-      const claimed = read(home, task.sessionId, task.desktopMessageId);
+      let claimed;
+      try {
+        claimed = read(home, task.sessionId, task.desktopMessageId);
+      } catch {
+        return {
+          desktopQueueRemovalUnconfirmed: true,
+          statusMessage: "Queue removal outcome is unknown; do not resend this message yet.",
+        };
+      }
       const completedDuringCheck = terminalReceipt(task, claimed);
       if (completedDuringCheck) return completedDuringCheck;
       if (claimed) { track(task, task.taskId); return null; }

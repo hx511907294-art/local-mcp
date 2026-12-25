@@ -20,6 +20,7 @@ import {
 const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
 const INIT_TIMEOUT_MS = 12_000;
 const MAX_LOADED_PAGES = 20;
+const MAX_WRITER_RELEASE_FAILURES = 4;
 const APP_SERVER_ARGS = ["app-server", "-c", "thread_unload_delay_secs=0"];
 const DESKTOP_ORIGINATOR = "Codex Desktop";
 
@@ -285,6 +286,7 @@ export function createCodexAppServerPool({
   const pendingApprovals = new Map();
   const startsByThread = new Map();
   const handoffs = new Map();
+  const unconfirmedHandoffs = new Map();
   const releasedTasks = new Map();
   const pastTurns = new Set();
   const pendingStarts = new Map();
@@ -389,6 +391,7 @@ export function createCodexAppServerPool({
     state.closed?.();
     handoffs.delete(threadId);
     if (state.released && state.taskId) {
+      unconfirmedHandoffs.delete(threadId);
       releasedTasks.set(state.taskId, threadId);
       if (releasedTasks.size > 512) releasedTasks.delete(releasedTasks.keys().next().value);
       try {
@@ -477,6 +480,12 @@ export function createCodexAppServerPool({
         }
       }
     } while (size !== family.size);
+    for (const trackedId of entry.otherThreads) {
+      const listed = threads.find((thread) => thread.id === trackedId);
+      if (!listed || listed.status?.type === "notLoaded" || family.has(trackedId)) {
+        entry.otherThreads.delete(trackedId);
+      }
+    }
     // A server-side sibling can exist without a LocalMCP task. It must not
     // block this writer's unsubscribe, but it still needs the shared process.
     for (const thread of threads) {
@@ -554,14 +563,25 @@ export function createCodexAppServerPool({
     function tick() {
       clearTimeout(state.timer);
       state.timer = null;
-      state.busy = check().catch(() => {
+      state.busy = check().catch((err) => {
         if (!owns()) return;
-        return defer("Could not confirm Codex writer release", Math.min(5000, 500 * ++state.failures));
+        state.failures += 1;
+        if (err?.code === -32601 || state.failures >= MAX_WRITER_RELEASE_FAILURES) {
+          const reason = err?.code === -32601
+            ? "Codex RPC method unavailable; writer release unconfirmed"
+            : "Repeated Codex RPC errors; writer release unconfirmed";
+          state.log?.("writer_release", reason);
+          unconfirmedHandoffs.set(threadId, { taskId: state.taskId, reason });
+          if (unconfirmedHandoffs.size > 512) unconfirmedHandoffs.delete(unconfirmedHandoffs.keys().next().value);
+          clearHandoff(threadId, state);
+          return;
+        }
+        return defer("Could not confirm Codex writer release", Math.min(5000, 500 * state.failures));
       }).then((delay) => {
         if (delay && owns()) {
           state.timer = setTimeout(tick, delay);
           state.timer.unref?.();
-        } else {
+        } else if (handoffs.get(threadId) === state) {
           clearHandoff(threadId, state);
         }
       });
@@ -1527,8 +1547,19 @@ export function createCodexAppServerPool({
     const pending = handoffs.get(clean);
     if (pending && !pending.released) {
       return {
-        status: "busy", busy: true, waiting: false, taskId: pending.taskId,
+        status: "busy",
+        busy: true,
+        waiting: false,
+        writerReleased: false,
+        taskId: pending.taskId,
         reason: pending.reason || "Codex writer release pending",
+      };
+    }
+    const unconfirmed = unconfirmedHandoffs.get(clean);
+    if (unconfirmed) {
+      return {
+        status: "unknown", busy: false, waiting: false, writerReleased: false,
+        taskId: unconfirmed.taskId, reason: unconfirmed.reason,
       };
     }
     return { status: "idle", busy: false, waiting: false };
@@ -1538,6 +1569,10 @@ export function createCodexAppServerPool({
     const out = new Map();
     for (const [sessionId, state] of handoffs) {
       if (state.released) continue;
+      out.set(sessionId, { sessionId, ...getSessionStatus(sessionId), running: false, writerReleased: false });
+    }
+    for (const [sessionId, state] of unconfirmedHandoffs) {
+      if (out.has(sessionId)) continue;
       out.set(sessionId, { sessionId, ...getSessionStatus(sessionId), running: false, writerReleased: false });
     }
     for (const run of activeRunsByThreadId.values()) {

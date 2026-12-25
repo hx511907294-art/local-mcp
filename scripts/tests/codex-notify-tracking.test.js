@@ -104,6 +104,19 @@ test("A terminal task invalidates only its own live overlay, preserving a newer 
   assert.equal(calibrate({ ...stale, _liveTaskId: "new" }), "running");
 });
 
+test("an old failed task clears its own stale running overlay and preserves a newer task overlay", () => {
+  const now = Date.now();
+  const failed = {
+    taskId: "failed-old", engine: "codex", sessionId: threadId, status: "failed",
+    createdAt: new Date(now - 400_000).toISOString(), lastUpdatedAt: new Date(now - 400_000).toISOString(),
+  };
+  const running = { status: "running", _liveAuthoritative: true, _liveTaskId: failed.taskId };
+  const newer = { ...running, _liveTaskId: "newer-task" };
+  const calibrate = existing => resolveSessionTaskCalibration({}, () => {}, [failed], null, existing, now).effStatus;
+  assert.equal(calibrate(running), "ready");
+  assert.equal(calibrate(newer), "running");
+});
+
 test("Direct session completion releases every registered alias only after the last active turn", async t => {
   const f = await statusFixture(t);
   for (const agentId of ["muse-route", "tablet-route"]) {
@@ -161,7 +174,29 @@ test("VS Code wake records failure and survives reload without repeating permiss
   assert.equal(attempts, 1);
 });
 
-async function fixture(t, { desktopOnline = async () => true, vscodeOnline = async () => true, loseQueueReceipt = false } = {}) {
+test("a short TTL does not open VS Code when too little claim time remains", async () => {
+  let wakes = 0;
+  const nowMs = Date.now();
+  const task = {
+    taskId: "short-ttl", sessionId: threadId, desktopMessageId: "short-client",
+    desktopQueuedAt: nowMs - 9500, ttlMs: 20_000, createdAt: new Date(nowMs).toISOString(),
+  };
+  const desktop = createDesktopDispatch({
+    platform: "win32", homeDir: os.homedir(), env: {}, findBin: () => "unused",
+    online: async () => false, vscodeOnline: async () => true,
+    wakeVSCode: async () => { wakes++; return true; },
+    read: () => null, now: () => nowMs,
+  });
+  await desktop.inspect(task);
+  assert.equal(wakes, 0);
+});
+
+async function fixture(t, {
+  desktopOnline = async () => true,
+  vscodeOnline = async () => true,
+  loseQueueReceipt = false,
+  failReadsAfterQueueDelete = false,
+} = {}) {
   const dir = await temporary(t);
   const queue = [];
   const requests = [];
@@ -170,10 +205,12 @@ async function fixture(t, { desktopOnline = async () => true, vscodeOnline = asy
   let wakes = 0;
   let desktopWakes = 0;
   let nowMs = Date.now();
+  let failReads = false;
   const desktop = createDesktopDispatch({
     platform: "win32", homeDir: os.homedir(), env: {}, findBin: () => "unused",
     online: desktopOnline, vscodeOnline, wake: async () => { desktopWakes++; },
-    wakeVSCode: async () => { wakes++; return true; }, read: () => turn,
+    wakeVSCode: async () => { wakes++; return true; },
+    read: () => { if (failReads) throw new Error("SQLite busy"); return turn; },
     readLatest: () => latest,
     now: () => nowMs,
     server: async (_options, fn) => fn({
@@ -190,6 +227,7 @@ async function fixture(t, { desktopOnline = async () => true, vscodeOnline = asy
         if (method === "thread/queue/delete") {
           const i = queue.findIndex(q => q.id === params.queuedSubmissionId);
           if (i >= 0) queue.splice(i, 1);
+          if (failReadsAfterQueueDelete) failReads = true;
           return { deleted: i >= 0 };
         }
         throw new Error(`Unexpected RPC ${method}`);
@@ -210,6 +248,7 @@ async function fixture(t, { desktopOnline = async () => true, vscodeOnline = asy
     advance: ms => { nowMs += ms; },
     setTurn: value => { turn = value; },
     setLatest: value => { latest = value; },
+    allowReads: () => { failReads = false; },
     wakes: () => wakes,
     desktopWakes: () => desktopWakes,
   };
@@ -278,8 +317,71 @@ test("An unknown VS Code queue acknowledgement stays tracked without resubmissio
   assert.equal(f.requests.filter(r => r.method === "thread/queue/add" && r.params.threadId).length, 1);
 });
 
-test("Codex notify persists the same-thread queue receipt, monitors wake and requires an actual reply", async t => {
+test("a Codex approval reply without task_id resolves the waiting interaction", async t => {
   const f = await fixture(t);
+  const pending = f.hub.store.createTask({
+    engine: "codex", sessionId: threadId, prompt: "approval fixture", status: "working",
+    transport: "codex_app_server",
+  });
+  f.hub.store.updateTask(pending.taskId, {
+    status: "input_required", inputRequests: { acp_permission: { requestId: "permission-1", options: [] } },
+  });
+  const resolved = [];
+  f.hub.respondToAcpPermission = async (input) => { resolved.push(input); return { ok: true }; };
+
+  const reply = await f.hub.notifyOrInbox({ action: "send", to_agent: `codex:${threadId}`, message: "allow" });
+  assert.equal(reply.task.taskId, pending.taskId);
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].taskId, pending.taskId);
+  assert.equal(resolved[0].allow, true);
+  assert.equal(f.queue.length, 0, "an approval reply never becomes a normal queued message");
+});
+
+test("Codex notify preserves slash-leading text and omitted wait cursors", async t => {
+  const f = await fixture(t);
+  let captured = null;
+  f.hub.dispatchTask = async (input) => {
+    captured = input;
+    return { task: { taskId: "captured-task", sessionId: threadId }, delivery: "queue", transport: "fixture" };
+  };
+  await f.hub.notifyOrInbox({
+    action: "send", to_agent: `codex:${threadId}`, message: "/plan leave this literal",
+  });
+  assert.equal(captured.prompt, "/plan leave this literal");
+  assert.equal(captured._preservePrompt, true);
+  assert.equal(Object.hasOwn(captured, "wait_ms"), false);
+  assert.equal(Object.hasOwn(captured, "after_seq"), false);
+});
+
+test("an unconfirmed queue removal is not retried after a transient history read error", async t => {
+  const f = await fixture(t, { failReadsAfterQueueDelete: true });
+  const sent = await f.hub.notifyOrInbox({ action: "send", to_agent: `codex:${threadId}`, message: "check removal receipt" });
+  f.hub.store.updateTask(sent.task.taskId, { desktopQueuedAt: Date.now() - 100_000 });
+  const uncertain = await f.hub._refreshTask(sent.task.taskId);
+  assert.equal(uncertain.status, "working");
+  assert.equal(uncertain.desktopQueueRemovalUnconfirmed, true);
+  assert.match(uncertain.statusMessage, /do not resend/i);
+  assert.equal(f.requests.filter(r => r.method === "thread/queue/delete").length, 1);
+
+  f.allowReads();
+  await f.hub._refreshTask(sent.task.taskId);
+  assert.equal(f.requests.filter(r => r.method === "thread/queue/delete").length, 1);
+});
+
+test("VS Code is not opened when the independent Codex Desktop client is still online", async t => {
+  const f = await fixture(t, {
+    desktopOnline: async () => true,
+    vscodeOnline: async () => true,
+  });
+  const sent = await f.hub.notifyOrInbox({ action: "send", to_agent: `codex:${threadId}`, message: "leave the existing desktop client in control" });
+  f.advance(20_000);
+  await f.hub._refreshTask(sent.task.taskId);
+  assert.equal(f.desktopWakes(), 1);
+  assert.equal(f.wakes(), 0);
+});
+
+test("Codex notify persists the same-thread queue receipt, monitors wake and requires an actual reply", async t => {
+  const f = await fixture(t, { desktopOnline: async () => false, vscodeOnline: async () => true });
   const sent = await f.hub.notifyOrInbox({ action: "send", to_agent: `codex:${threadId}`, message: "test follow-up" });
   assert.equal(sent.sessionId, threadId);
   assert.ok(sent.task.taskId);

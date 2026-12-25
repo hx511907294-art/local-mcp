@@ -3494,10 +3494,28 @@ test("Windows verbatim prefix stripping, SemVer Codex binary ranking, and active
   const launchableFallback = pickNewestCodexBin(
     { path: oldBin, onPath: true, source: "path" },
     [newBin],
-    { probeVersionFn: (p) => (p === newBin ? { major: 0, minor: 180, patch: 0, prerelease: ["alpha", "5"] } : null) }
+    { probeVersionFn: (p, options) => {
+      if (p === oldBin) options.onProbeError({ code: "EPERM" });
+      return p === newBin ? { major: 0, minor: 180, patch: 0, prerelease: ["alpha", "5"] } : null;
+    } }
   );
   assert.equal(launchableFallback.path, newBin);
   assert.equal(launchableFallback.source, "host_bundled_verified");
+  const keepsUnversionedWrapper = pickNewestCodexBin(
+    { path: oldBin, onPath: true, source: "path" },
+    [newBin],
+    { probeVersionFn: (p) => (p === newBin ? { major: 0, minor: 180, patch: 0, prerelease: [] } : null) }
+  );
+  assert.equal(keepsUnversionedWrapper.path, oldBin);
+  const keepsTimedOutWrapper = pickNewestCodexBin(
+    { path: oldBin, onPath: true, source: "path" },
+    [newBin],
+    { probeVersionFn: (p, options) => {
+      if (p === oldBin) options.onProbeError({ code: "ETIMEDOUT" });
+      return p === newBin ? { major: 0, minor: 180, patch: 0, prerelease: [] } : null;
+    } }
+  );
+  assert.equal(keepsTimedOutWrapper.path, oldBin);
 
   // 3. codex-rpc surfaces CODEX_ACTIVE_WRITER instead of misleading "thread not found" and pushMessage queues to desktop
   const threadUuid = "01234567-89ab-cdef-0123-456789abcdef";

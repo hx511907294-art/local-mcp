@@ -864,7 +864,12 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
       }
     }
   } else if (rawUiStatus === "error") {
-    effStatus = nowMs - taskUpdatedMs < 300_000 ? "error" : existing?.status || "ready";
+    const staleTaskOwnsRunningOverlay = existing?.status === "running" && existing?._liveTaskId === authTask.taskId;
+    effStatus = nowMs - taskUpdatedMs < 300_000
+      ? "error"
+      : staleTaskOwnsRunningOverlay
+      ? "ready"
+      : existing?.status || "ready";
   } else {
     const isCompletedSteerOnly = Boolean(
       authTask.status === "completed" && authTask.result?.steered
