@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -62,10 +62,16 @@ test("bot share modal enforces risk acknowledgement, creates/revokes shares, and
   const bin = path.join(engineBinDir, process.platform === "win32" ? "codex.cmd" : "codex");
   writeFileSync(bin, process.platform === "win32" ? "@echo off\r\nexit /b 0\r\n" : "#!/bin/sh\nexit 0\n");
   if (process.platform !== "win32") chmodSync(bin, 0o755);
+  const agyBin = path.join(engineBinDir, process.platform === "win32" ? "agy.cmd" : "agy");
+  writeFileSync(agyBin, process.platform === "win32" ? "@echo off\r\nexit /b 1\r\n" : "#!/bin/sh\nexit 1\n");
+  if (process.platform !== "win32") chmodSync(agyBin, 0o755);
   const childEnv = { ...process.env };
   const inheritedPath = childEnv.PATH || childEnv.Path || "";
-  for (const key of Object.keys(childEnv)) if (key.toUpperCase() === "PATH") delete childEnv[key];
+  for (const key of Object.keys(childEnv)) {
+    if (key.toUpperCase() === "PATH" || key.toUpperCase() === "AGY_BIN") delete childEnv[key];
+  }
   childEnv.PATH = `${engineBinDir}${path.delimiter}${inheritedPath}`;
+  childEnv.AGY_BIN = agyBin;
 
   const server = net.createServer();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -92,14 +98,30 @@ test("bot share modal enforces risk acknowledgement, creates/revokes shares, and
       ALLOW_AGENTS: "1",
     },
   });
+  let context;
   let browser;
   t.after(async () => {
-    await browser?.close();
-    if (child.exitCode === null) {
-      child.kill();
-      await new Promise((resolve) => child.once("exit", resolve));
+    await context?.close().catch(() => {});
+    await browser?.close().catch(() => {});
+    if (child.exitCode === null && child.signalCode === null) {
+      if (process.platform === "win32" && child.pid) {
+        try {
+          spawnSync("taskkill.exe", ["/F", "/T", "/PID", String(child.pid)], { windowsHide: true, timeout: 5000 });
+        } catch {}
+      }
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.kill(); } catch {}
+      }
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 5000);
+        timer.unref?.();
+        child.once("exit", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
     }
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   const origin = `http://127.0.0.1:${port}`;
@@ -131,7 +153,7 @@ test("bot share modal enforces risk acknowledgement, creates/revokes shares, and
   }
   if (!browser) return skipOrFailPlaywright(t, "Chromium is unavailable");
 
-  const context = await browser.newContext({ locale: "zh-CN", viewport: { width: 1440, height: 900 } });
+  context = await browser.newContext({ locale: "zh-CN", viewport: { width: 1440, height: 900 } });
   await context.addInitScript(() => localStorage.setItem("lmcp_ui_lang", "zh"));
   await context.addCookies([{ name: cookiePair[0], value: cookiePair.slice(1).join("="), url: origin }]);
   const page = await context.newPage();
@@ -141,8 +163,34 @@ test("bot share modal enforces risk acknowledgement, creates/revokes shares, and
     if (msg.type() === "error" && !/ERR_CONNECTION_RESET/.test(msg.text())) errors.push(msg.text());
   });
 
+  const initialBotsResp = page.waitForResponse(
+    (res) => {
+      try {
+        return new URL(res.url()).pathname === "/api/ui/bots" && res.request().method() === "GET" && res.status() === 200;
+      } catch {
+        return false;
+      }
+    },
+    { timeout: 15000 }
+  );
+  initialBotsResp.catch(() => {});
   await page.goto(`${origin}/remote/chat`, { waitUntil: "domcontentloaded" });
-  await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((btn) => btn.click());
+  await page.locator("#desktop-left-rail, #mobile-bottom-nav").first().waitFor({ state: "visible", timeout: 15000 });
+  await initialBotsResp;
+  const contactsTab = page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]:visible').first();
+  await contactsTab.waitFor({ state: "visible", timeout: 15000 });
+  let contactsActive = false;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await contactsTab.click();
+    const panelVisible = await page.locator('[data-tab-panel="contacts"]').waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false);
+    const selected = await contactsTab.getAttribute("aria-selected").catch(() => null);
+    if (panelVisible && selected === "true") {
+      contactsActive = true;
+      break;
+    }
+    await page.waitForTimeout(150);
+  }
+  assert.equal(contactsActive, true, "contacts tab did not become active");
   const botRow = page.locator(`[data-contact-key="bot:${botId}"] .mobile-contact-main-btn`).first();
   await botRow.waitFor({ state: "visible", timeout: 15000 });
   await botRow.click();
