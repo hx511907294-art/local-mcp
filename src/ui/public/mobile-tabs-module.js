@@ -1822,6 +1822,7 @@ export function renderDesktopContactDetailMarkup({
     if (!isExternal && canManageBots) {
       actionsHtml = `
         <button type="button" class="btn btn-gold" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${icons.messageSquare || ""}<span>${esc(c.botChat || "Chat")}</span></button>
+        <button type="button" class="btn" data-action="open-bot-share-modal" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${icons.share || icons.link || ""}<span>${esc(c.botShareBtn || "Share Bot")}</span></button>
         <button type="button" class="btn" data-action="edit-bot" data-bot-id="${esc(bot.botId)}">${icons.settings || icons.sliders || ""}<span>${esc(c.botEdit || "Edit Bot")}</span></button>
       `;
     } else if (isExternal && canManageBots) {

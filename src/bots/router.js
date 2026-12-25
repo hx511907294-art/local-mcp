@@ -13,12 +13,17 @@ import { buildBotPreamble, engineSupportsNativeLocalMcp, renderBotContext, resol
 import { sendExternalDirectMessage, stripDirectBotContext } from "./direct-inbox.js";
 import { attachExternalContactProfile } from "./contact-profile.js";
 import {
+  BOT_SHARE_DEFAULT_TTL_HOURS,
+  BOT_SHARE_MAX_TTL_MS,
+  BOT_SHARE_RISK_ACK_VERSION,
+} from "./share-auth.js";
+import {
   MEMORY_CONSOLIDATE_AUTOMATION_ID,
   buildSystemMemoryConsolidateAutomation,
   resolveTerminalDeliveryStatusFromTask,
 } from "./store.js";
 
-export { renderBotContext };
+export { renderBotContext, buildBotDispatchContext };
 
 function deliveryResult(delivery) {
   const status = delivery.status === "running" && !delivery.task_id ? "uncertain" : delivery.status;
@@ -41,7 +46,7 @@ function buildBotDispatchContext(store, id, { engine = "", preamble = "", config
   };
 }
 
-export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdapter = null, sessionCtl, config = null, getTask = () => null, peekTask = null, recoverPrivateMemory = null, summarizeMemory = null, resolveAllowedPath = null, listLocalSkills = null, removeBotFromRooms = null, broadcastBotUpdate = null, readJsonBody, sendJson }) {
+export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdapter = null, getBotShareService = null, sessionCtl, config = null, getTask = () => null, peekTask = null, recoverPrivateMemory = null, summarizeMemory = null, resolveAllowedPath = null, listLocalSkills = null, removeBotFromRooms = null, broadcastBotUpdate = null, readJsonBody, sendJson }) {
   const distillers = new WeakMap();
   function reconcileBotDeliveries(store, botId) {
     if (typeof store?.reconcileOpenDeliveries !== "function") return 0;
@@ -414,6 +419,121 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           return true;
         }
       }
+      const shareRouteMatch = pathname.match(/^\/api\/ui\/bots\/([^/]+)\/shares(?:\/([^/]+)(?:\/(revoke))?)?$/);
+      if (shareRouteMatch) {
+        const id = decodeURIComponent(shareRouteMatch[1]);
+        const shareId = shareRouteMatch[2] ? decodeURIComponent(shareRouteMatch[2]).toLowerCase() : "";
+        const subAction = shareRouteMatch[3] || "";
+        const bot = store.get(id);
+        if (!bot) { sendJson(res, 404, { ok: false, error: "Bot not found." }); return true; }
+        if (bot.runtimeKind === "external") {
+          sendJson(res, 400, { ok: false, code: "BOT_UNAVAILABLE", error: "External bots cannot be re-shared." });
+          return true;
+        }
+        const buildShareUrls = (targetShareId, token = "") => {
+          let baseOrigin = "";
+          try {
+            if (config?.state?.publicMcpUrl) baseOrigin = new URL(config.state.publicMcpUrl).origin;
+          } catch {}
+          if (!baseOrigin) {
+            const port = Number(config?.state?.port || 0);
+            const host = req.headers?.host || (port ? `127.0.0.1:${port}` : "");
+            if (host) baseOrigin = `http://${host}`;
+          }
+          const mcpPath = String(config?.state?.mcpPath || "/mcp");
+          const previewPath = `/api/bot-shares/${encodeURIComponent(targetShareId)}/preview`;
+          const messagesPath = `/api/bot-shares/${encodeURIComponent(targetShareId)}/messages`;
+          return {
+            shareBaseUrl: baseOrigin,
+            mcpPath,
+            previewPath,
+            messagesPath,
+            ...(baseOrigin ? { previewUrl: `${baseOrigin}${previewPath}`, mcpUrl: `${baseOrigin}${mcpPath}` } : {}),
+            ...(baseOrigin && token ? { mcpQueryUrl: `${baseOrigin}${mcpPath}?secret-key=${encodeURIComponent(token)}` } : {}),
+          };
+        };
+        if (!shareId && req.method === "GET") {
+          const publicSharingBlocked = Boolean(store.hasPendingMemoryPrivacy?.() || store.listPendingPrivateTasks().length > 0);
+          const shares = store.listShares(id).map((item) => ({ ...item, ...buildShareUrls(item.shareId) }));
+          const urls = buildShareUrls("00000000-0000-0000-0000-000000000000");
+          sendJson(res, 200, {
+            ok: true,
+            botId: id,
+            botName: bot.name || id,
+            publicSharingBlocked,
+            riskAckVersion: BOT_SHARE_RISK_ACK_VERSION,
+            shareBaseUrl: urls.shareBaseUrl,
+            mcpPath: urls.mcpPath,
+            shares,
+          });
+          return true;
+        }
+        if (!shareId && req.method === "POST") {
+          const body = await readJsonBody(req, 16 * 1024);
+          if (body?.riskAccepted !== true) {
+            sendJson(res, 400, {
+              ok: false,
+              code: "RISK_ACK_REQUIRED",
+              error: "Explicit risk acknowledgement is required before sharing this Bot.",
+            });
+            return true;
+          }
+          const nowMs = Date.now();
+          let expiresAt = 0;
+          if (body?.expiresAt !== undefined && body?.expiresAt !== null && body?.expiresAt !== "") {
+            expiresAt = Math.trunc(Number(body.expiresAt));
+          } else {
+            const rawHours = Number(body?.ttlHours);
+            const ttlHours = Number.isFinite(rawHours) && rawHours > 0 ? Math.min(30 * 24, rawHours) : BOT_SHARE_DEFAULT_TTL_HOURS;
+            expiresAt = nowMs + Math.trunc(ttlHours * 3600_000);
+          }
+          if (!Number.isSafeInteger(expiresAt) || expiresAt <= nowMs || expiresAt > nowMs + BOT_SHARE_MAX_TTL_MS) {
+            sendJson(res, 400, { ok: false, code: "INVALID_EXPIRY", error: "Share expiry must be within 30 days." });
+            return true;
+          }
+          try {
+            const created = store.createShare(id, {
+              expiresAt,
+              scope: "message",
+              label: body?.label || "",
+              riskAckAt: nowMs,
+              riskAckVersion: BOT_SHARE_RISK_ACK_VERSION,
+              rateLimitPerHour: body?.rateLimitPerHour ?? 30,
+              requireRiskAck: true,
+            });
+            try { broadcastBotUpdate?.(); } catch {}
+            const urls = buildShareUrls(created.shareId, created.shareToken);
+            sendJson(res, 201, {
+              ok: true,
+              share: {
+                shareId: created.shareId,
+                botId: created.botId,
+                scope: created.scope,
+                label: created.label,
+                expiresAt: created.expiresAt,
+                riskAckAt: created.riskAckAt,
+                riskAckVersion: created.riskAckVersion,
+                rateLimitPerHour: created.rateLimitPerHour,
+                createdAt: created.createdAt,
+                status: "active",
+                shareToken: created.shareToken,
+                ...urls,
+              },
+            });
+          } catch (err) {
+            sendJson(res, Number(err?.status) || 400, { ok: false, ...(err?.code ? { code: err.code } : {}), error: err?.message || "Failed to create Bot share." });
+          }
+          return true;
+        }
+        if (shareId && ((req.method === "POST" && subAction === "revoke") || (req.method === "DELETE" && !subAction))) {
+          const service = typeof getBotShareService === "function" ? await getBotShareService() : null;
+          const revoked = service ? await service.revokeShare(id, shareId) : store.revokeShare(id, shareId);
+          sendJson(res, revoked ? 200 : 404, { ok: Boolean(revoked), shareId, revoked: Boolean(revoked) });
+          return true;
+        }
+        sendJson(res, 405, { ok: false, error: "Method not allowed." });
+        return true;
+      }
       const match = pathname.match(/^\/api\/ui\/bots\/([^/]+)(?:\/(documents|automations|connectors|workers|move|bind|session|messages|handoff))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]);
@@ -603,7 +723,8 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           const sessionKey = `${runtime.engine}:${runtime.sessionId}`;
           const detail = sessionCtl.getSessionDetail(sessionKey, { rawSegment: true });
           if (!detail?.session) throw new Error("Bound session not found.");
-          sendJson(res, 200, { ok: true, sessionKey, pointerRevision: runtime.pointerRevision, ...detail });
+          const shareDeliveries = typeof store.listBotShareDeliveries === "function" ? store.listBotShareDeliveries(id, { limit: 200 }) : [];
+          sendJson(res, 200, { ok: true, sessionKey, pointerRevision: runtime.pointerRevision, shareDeliveries, ...detail });
           return true;
         }
         if (match[2] === "session" && req.method === "POST") {

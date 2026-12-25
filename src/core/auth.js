@@ -1369,6 +1369,9 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
   }
 
   function requireReadAuth(authContext) {
+    if (authContext?.kind === "bot-share") {
+      throw new Error("Bot share read authorization is unavailable.");
+    }
     if (authContext?.kind === "external-bot") {
       if (authContext.externalReadAuthorized === true) return;
       throw new Error("Bot read authorization required.");
@@ -1397,6 +1400,9 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
   }
 
   function requireControlAuth(controlPin, authContext) {
+    if (authContext?.kind === "bot-share") {
+      throw new Error("Bot share control authorization is unavailable.");
+    }
     if (authContext?.kind === "external-bot") {
       if (authContext.externalControlAuthorized === true) return;
       throw new Error("Bot control authorization is unavailable.");

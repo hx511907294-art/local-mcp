@@ -24,6 +24,11 @@ import {
 } from "/assets/bot-avatar.js";
 import { renderBotProfileModalMarkup } from "/assets/bot-profile-module.js";
 import {
+  parseExternalBotShareEnvelope,
+  renderBotShareModalMarkup,
+  renderExternalShareRouteHeaderMarkup,
+} from "/assets/bot-share-ui.js";
+import {
   BOT_TEMPLATES as BUILTIN_ORCA_BOT_TEMPLATES,
   localizeBotTemplate,
 } from "/assets/bot-templates-catalog.js";
@@ -1463,6 +1468,8 @@ const state = {
   externalContactInviteCopied: false,
   botManagerOpen: false,
   botProfile: null,
+  botShareModal: null,
+  botShareDeliveriesByBot: new Map(),
   botEditor: null,
   botCreateView: "form",
   orcaBotTemplates: BUILTIN_ORCA_BOT_TEMPLATES,
@@ -7886,6 +7893,7 @@ function hasAnyOpenModal() {
       state.showAddExternalContactModal ||
       state.botManagerOpen ||
       state.botProfile ||
+      state.botShareModal ||
       state.showAppInstallModal ||
       state.roomModal ||
       state.filesDeleteModal ||
@@ -8008,7 +8016,7 @@ function closeAllTransientMenus({ patch = true } = {}) {
 }
 
 function closeActiveModal({ patch = true } = {}) {
-  if (state.filesDeleteModal?.deleting || state.shareModal?.busy || state.addingExternalContact || state.botSaving) return false;
+  if (state.filesDeleteModal?.deleting || state.shareModal?.busy || state.addingExternalContact || state.botSaving || state.botShareModal?.saving) return false;
   if (!hasAnyOpenModal()) return false;
   const wasPeersOpen = Boolean(state.showPeersModal);
   state.showCreateModal = false;
@@ -8021,6 +8029,7 @@ function closeActiveModal({ patch = true } = {}) {
   stopExternalContactCamera();
   state.botManagerOpen = false;
   state.botProfile = null;
+  state.botShareModal = null;
   state.botEditor = null;
   state.botChat = null;
   state.externalBotCreate = null;
@@ -23287,7 +23296,28 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     const stripped = stripLeadingHandoffShortcutUi(item.text);
     const afterHandoffText = stripped.text || String(item.text || "");
     const replyEnv = stripExternalReplyEnvelopeUi(afterHandoffText);
-    const displayText = replyEnv.matched ? replyEnv.text : afterHandoffText;
+    const afterReplyText = replyEnv.matched ? replyEnv.text : afterHandoffText;
+    const shareLinkedBotId = String(
+      (typeof findLinkedBotForSessionId === "function" ? findLinkedBotForSessionId(detailId)?.botId : "") ||
+        state.activeDetail?.botId ||
+        ""
+    ).trim();
+    const shareDeliveryMap = shareLinkedBotId ? state.botShareDeliveriesByBot.get(shareLinkedBotId) || null : null;
+    const botShareEnv = !replyEnv.matched && afterReplyText.startsWith("[EXTERNAL_BOT_SHARE ")
+      ? parseExternalBotShareEnvelope(afterReplyText, shareDeliveryMap)
+      : { matched: false, verified: false, text: afterReplyText };
+    if (shareLinkedBotId && afterReplyText.startsWith("[EXTERNAL_BOT_SHARE ") && !shareDeliveryMap) {
+      void loadBotShareDeliveries(shareLinkedBotId);
+    }
+    const displayText = botShareEnv.matched ? botShareEnv.text : afterReplyText;
+    const botShareRouteHtml = botShareEnv.matched
+      ? renderExternalShareRouteHeaderMarkup(botShareEnv, {
+          botName: findBotById(botShareEnv.botId || shareLinkedBotId)?.name || state.activeDetail?.title || "Bot",
+          copy: roomCopy(),
+          esc,
+          icons: ICONS,
+        })
+      : "";
     if (replyEnv.matched) {
       const k = getActiveRtKey();
       if (k && !state.rt.by.has(k)) void loadReplyTickets(k);
@@ -23402,8 +23432,9 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       ? `<div class="turn-user-bubble has-skills${userBodyText ? "" : " is-skills-only"}" data-user-sig="${esc(userSig)}">${userBodyText ? `<div class="turn-user-body">${userBodyHtml}</div>` : ""}${skillsBlockHtml}</div>`
       : `<div class="turn-user-bubble" data-user-sig="${esc(userSig)}">${userBodyHtml}</div>`;
     return `
-      <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${replyEnv.matched ? " has-reply-ticket" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}${isOptAnswered ? " is-optimistic-answered" : ""}${isWaitingSignalPoll ? " is-waiting-signal-poll" : ""}${isQueuedNotWoken ? " is-queued-not-woken" : ""}${isExtTimedOut ? " is-external-timed-out" : ""}${isExtFailed ? " is-external-failed" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}" data-delivery-notice="${esc(deliveryNotice)}" data-failure-reason="${esc(item.failureReason || "")}">
+      <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${replyEnv.matched ? " has-reply-ticket" : ""}${botShareEnv.matched ? " has-bot-share-inbound" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}${isOptAnswered ? " is-optimistic-answered" : ""}${isWaitingSignalPoll ? " is-waiting-signal-poll" : ""}${isQueuedNotWoken ? " is-queued-not-woken" : ""}${isExtTimedOut ? " is-external-timed-out" : ""}${isExtFailed ? " is-external-failed" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}" data-delivery-notice="${esc(deliveryNotice)}" data-failure-reason="${esc(item.failureReason || "")}">
         ${inboundHtml}
+        ${botShareRouteHtml}
         ${replyBadgeHtml}
         ${handoffTagHtml}
         ${attachmentsHtml}
@@ -25566,7 +25597,7 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
         ? state.externalBotCaps
           ? `<button type="button" class="btn btn-icon" data-action="open-external-bot-details" data-bot-id="${esc(detail.botId)}" data-tip="${esc(c.externalBotDetails || "Details")}" aria-label="${esc(c.externalBotDetails || "Details")}">${ICONS.settings || ICONS.moreHorizontal}</button>`
           : ""
-        : `<button type="button" class="btn btn-icon" data-action="edit-bot" data-bot-id="${esc(detail.botId)}" data-tip="${esc(c.botEdit || "Edit Bot")}" aria-label="${esc(c.botEdit || "Edit Bot")}">${ICONS.settings || ICONS.moreHorizontal}</button>`
+        : `<button type="button" class="btn btn-icon" data-action="open-bot-share-modal" data-bot-id="${esc(detail.botId)}" data-tip="${esc(c.botShareBtn || "Share Bot")}" aria-label="${esc(c.botShareBtn || "Share Bot")}">${ICONS.share || ICONS.link}</button><button type="button" class="btn btn-icon" data-action="edit-bot" data-bot-id="${esc(detail.botId)}" data-tip="${esc(c.botEdit || "Edit Bot")}" aria-label="${esc(c.botEdit || "Edit Bot")}">${ICONS.settings || ICONS.moreHorizontal}</button>`
       : "";
     return `
       <div class="detail-header-left">
@@ -32475,7 +32506,12 @@ async function refreshBotChat() {
       chat.permissionReady = Boolean(permission.ok && permission.data?.available && permission.data?.live && selected && permission.data.mode === selected && permission.data.options?.some((item) => item.id === selected));
       const detail = await apiFetch(`${base}/session`);
       if (!stillCurrent() || (state.activeDeviceId || state.deviceId || "") !== deviceId) return;
-      if (detail.ok && detail.data?.session) chat.timeline = detail.data.session.timeline || [];
+      if (detail.ok && detail.data?.session) {
+        chat.timeline = detail.data.session.timeline || [];
+        if (Array.isArray(detail.data.shareDeliveries)) {
+          cacheBotShareDeliveries(chat.id, detail.data.shareDeliveries);
+        }
+      }
     } else chat.permissionReady = true;
     if (chat.pending) {
       const pending = chat.pending;
@@ -32863,7 +32899,91 @@ async function loadBotPermissionOptions(engine, selected = "") {
   if (currentSave) currentSave.disabled = state.botSaving || (!current.value && !canPreserve);
 }
 
+function cacheBotShareDeliveries(botId, list) {
+  const id = String(botId || "").trim();
+  if (!id) return;
+  const map = new Map();
+  for (const item of Array.isArray(list) ? list : []) {
+    if (item?.deliveryId) map.set(String(item.deliveryId), item);
+  }
+  state.botShareDeliveriesByBot.set(id, map);
+}
+
+const botShareDeliveryInflight = new Set();
+async function loadBotShareDeliveries(botId) {
+  const id = String(botId || "").trim();
+  if (!id || botShareDeliveryInflight.has(id) || isRemoteDeviceSelected()) return;
+  botShareDeliveryInflight.add(id);
+  try {
+    const res = await apiFetch(`/api/ui/bots/${encodeURIComponent(id)}/session`);
+    if (res.ok && Array.isArray(res.data?.shareDeliveries)) {
+      cacheBotShareDeliveries(id, res.data.shareDeliveries);
+      patchLiveRegions({ timelineChanged: true });
+    } else {
+      state.botShareDeliveriesByBot.set(id, new Map());
+    }
+  } catch {
+    state.botShareDeliveriesByBot.set(id, new Map());
+  } finally {
+    botShareDeliveryInflight.delete(id);
+  }
+}
+
+async function openBotShareModal(botId) {
+  const id = String(botId || "").trim();
+  if (!id || isRemoteDeviceSelected()) return;
+  const bot = findBotById(id);
+  state.botProfile = null;
+  state.botShareModal = {
+    botId: id,
+    botName: bot?.name || id,
+    shares: [],
+    createdShare: null,
+    publicSharingBlocked: false,
+    loading: true,
+    saving: false,
+    error: "",
+    labelDraft: "",
+    ttlHoursDraft: 168,
+    rateLimitDraft: 30,
+    riskAcceptedDraft: false,
+  };
+  render({ skipHistorySync: true });
+  await refreshBotShareModal(id);
+}
+
+async function refreshBotShareModal(botId) {
+  const id = String(botId || state.botShareModal?.botId || "").trim();
+  if (!id || !state.botShareModal || state.botShareModal.botId !== id) return;
+  try {
+    const res = await apiFetch(`/api/ui/bots/${encodeURIComponent(id)}/shares`);
+    if (!state.botShareModal || state.botShareModal.botId !== id) return;
+    state.botShareModal.loading = false;
+    if (res.ok && res.data?.ok) {
+      state.botShareModal.botName = res.data.botName || state.botShareModal.botName;
+      state.botShareModal.publicSharingBlocked = Boolean(res.data.publicSharingBlocked);
+      state.botShareModal.shares = Array.isArray(res.data.shares) ? res.data.shares : [];
+    } else {
+      state.botShareModal.error = res.data?.error || roomCopy().botUnavailable || "Failed to load shares";
+    }
+  } catch (err) {
+    if (state.botShareModal && state.botShareModal.botId === id) {
+      state.botShareModal.loading = false;
+      state.botShareModal.error = err?.message || "Failed to load shares";
+    }
+  }
+  render({ skipHistorySync: true });
+}
+
 function renderModalsMarkup() {
+  if (state.botShareModal) {
+    return renderBotShareModalMarkup({
+      modal: state.botShareModal,
+      copy: roomCopy(),
+      esc,
+      icons: ICONS,
+    });
+  }
   if (state.botProfile) {
     const c = roomCopy();
     const profBot = findBotById(state.botProfile.botId) || state.botProfile.bot || { botId: state.botProfile.botId };
@@ -38011,6 +38131,51 @@ document.addEventListener("click", async (e) => {
     } finally {
       state.botSaving = false;
       render({ skipHistorySync: true });
+    }
+    return;
+  }
+
+  if (action === "open-bot-share-modal") {
+    const id = String(actionEl.dataset.botId || "").trim();
+    if (!id) return;
+    await openBotShareModal(id);
+    return;
+  }
+
+  if (action === "bot-share-revoke") {
+    const id = String(actionEl.dataset.botId || state.botShareModal?.botId || "").trim();
+    const shareId = String(actionEl.dataset.shareId || "").trim();
+    if (!id || !shareId) return;
+    if (state.botShareModal && state.botShareModal.botId === id) {
+      state.botShareModal.saving = true;
+      state.botShareModal.error = "";
+      render({ skipHistorySync: true });
+    }
+    try {
+      const res = await apiFetch(`/api/ui/bots/${encodeURIComponent(id)}/shares/${encodeURIComponent(shareId)}/revoke`, { method: "POST" });
+      if (!res.ok || !res.data?.ok) {
+        const msg = res.data?.error || "Failed to revoke share";
+        if (state.botShareModal && state.botShareModal.botId === id) state.botShareModal.error = msg;
+        pushToast(msg, true);
+      } else {
+        pushToast(roomCopy().botShareRevoked || "Revoked");
+        if (state.botShareModal && state.botShareModal.botId === id) {
+          if (state.botShareModal.createdShare?.shareId === shareId) state.botShareModal.createdShare = null;
+          await refreshBotShareModal(id);
+        }
+        const map = state.botShareDeliveriesByBot.get(id);
+        if (map) {
+          for (const [did, rec] of map.entries()) {
+            if (rec?.shareId === shareId) map.set(did, { ...rec, shareRevoked: true });
+          }
+          patchLiveRegions({ timelineChanged: true });
+        }
+      }
+    } finally {
+      if (state.botShareModal && state.botShareModal.botId === id) {
+        state.botShareModal.saving = false;
+        render({ skipHistorySync: true });
+      }
     }
     return;
   }
@@ -44588,6 +44753,50 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
 document.addEventListener("submit", async (e) => {
   if (e.target?.classList?.contains?.("a2ui-form")) {
     e.preventDefault();
+    return;
+  }
+  if (e.target.id === "bot-share-create-form") {
+    e.preventDefault();
+    const modal = state.botShareModal;
+    if (!modal || modal.saving || modal.publicSharingBlocked) return;
+    const fd = new FormData(e.target);
+    const label = String(fd.get("label") || "").trim();
+    const ttlHours = Number(fd.get("ttlHours") || 168) || 168;
+    const rateLimitPerHour = Math.min(600, Math.max(1, Math.trunc(Number(fd.get("rateLimitPerHour") || 30) || 30)));
+    const riskAccepted = fd.get("riskAccepted") === "on";
+    modal.labelDraft = label;
+    modal.ttlHoursDraft = ttlHours;
+    modal.rateLimitDraft = rateLimitPerHour;
+    modal.riskAcceptedDraft = riskAccepted;
+    if (!riskAccepted) {
+      modal.error = roomCopy().botShareRiskRequired || "Confirm the risk notice first.";
+      render({ skipHistorySync: true });
+      return;
+    }
+    modal.saving = true;
+    modal.error = "";
+    render({ skipHistorySync: true });
+    try {
+      const res = await apiFetch(`/api/ui/bots/${encodeURIComponent(modal.botId)}/shares`, {
+        method: "POST",
+        body: JSON.stringify({ label, ttlHours, rateLimitPerHour, riskAccepted: true }),
+      });
+      if (!res.ok || !res.data?.ok || !res.data?.share) {
+        modal.error = res.data?.error || roomCopy().botUnavailable || "Failed to create share";
+      } else {
+        modal.createdShare = res.data.share;
+        modal.labelDraft = "";
+        modal.riskAcceptedDraft = false;
+        await refreshBotShareModal(modal.botId);
+      }
+    } catch (err) {
+      modal.error = err?.message || "Failed to create share";
+    } finally {
+      if (state.botShareModal === modal) {
+        modal.saving = false;
+        render({ skipHistorySync: true });
+      }
+    }
     return;
   }
   if (e.target.id === "bot-chat-form") {

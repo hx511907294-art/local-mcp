@@ -157,8 +157,33 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
   );
   CREATE TABLE IF NOT EXISTS bot_shares (
     share_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, token_digest TEXT NOT NULL UNIQUE,
-    scope TEXT NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER, created_at INTEGER NOT NULL
+    scope TEXT NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER, created_at INTEGER NOT NULL,
+    label TEXT NOT NULL DEFAULT '', risk_ack_at INTEGER, risk_ack_version TEXT NOT NULL DEFAULT '',
+    rate_limit_per_hour INTEGER NOT NULL DEFAULT 30, last_used_at INTEGER, use_count INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS bot_share_deliveries (
+    delivery_id TEXT PRIMARY KEY,
+    share_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL,
+    channel TEXT NOT NULL DEFAULT 'https',
+    sender_label TEXT NOT NULL DEFAULT '',
+    caller_ref TEXT NOT NULL DEFAULT '',
+    content_hash TEXT NOT NULL,
+    request_preview TEXT NOT NULL DEFAULT '',
+    pending_text TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'queued',
+    task_id TEXT NOT NULL DEFAULT '',
+    session_key TEXT NOT NULL DEFAULT '',
+    baseline_assistant_count INTEGER NOT NULL DEFAULT 0,
+    reply_text TEXT NOT NULL DEFAULT '',
+    error_message TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    completed_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_bot_share_deliveries_share ON bot_share_deliveries(share_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_bot_share_deliveries_bot_status ON bot_share_deliveries(bot_id, status, created_at ASC);
+  CREATE INDEX IF NOT EXISTS idx_bot_share_deliveries_task ON bot_share_deliveries(task_id) WHERE task_id != '';
   CREATE TABLE IF NOT EXISTS bot_private_sessions (
     bot_id TEXT NOT NULL, engine TEXT NOT NULL, session_id TEXT NOT NULL,
     created_at INTEGER NOT NULL, PRIMARY KEY (bot_id, engine, session_id)
@@ -183,6 +208,19 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     }
   }
   if (!db.prepare("PRAGMA table_info(bot_private_pending)").all().some((column) => column.name === "task_id")) db.exec("ALTER TABLE bot_private_pending ADD COLUMN task_id TEXT NOT NULL DEFAULT ''");
+  const shareCols = new Set(db.prepare("PRAGMA table_info(bot_shares)").all().map((column) => column.name));
+  for (const [colName, ddl] of [
+    ["label", "TEXT NOT NULL DEFAULT ''"],
+    ["risk_ack_at", "INTEGER"],
+    ["risk_ack_version", "TEXT NOT NULL DEFAULT ''"],
+    ["rate_limit_per_hour", "INTEGER NOT NULL DEFAULT 30"],
+    ["last_used_at", "INTEGER"],
+    ["use_count", "INTEGER NOT NULL DEFAULT 0"],
+  ]) {
+    if (!shareCols.has(colName)) {
+      db.exec(`ALTER TABLE bot_shares ADD COLUMN ${colName} ${ddl}`);
+    }
+  }
   const dir = (id) => path.join(root, validId(id));
   const folders = createBotFolderStore({ dataDir, now });
   const workers = createBotWorkerRegistry({ db, dataDir, now });
@@ -719,36 +757,276 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       return next;
     });
   }
-  function createShare(id, { expiresAt, scope = "message" } = {}) {
+  function createShare(id, { expiresAt, scope = "message", label = "", riskAckAt = null, riskAckVersion = "", rateLimitPerHour = 30, requireRiskAck = false } = {}) {
     return withWriteLock(() => {
-      requireHome(get(id));
+      const bot = get(id);
+      requireHome(bot);
       const current = now();
       if (scope !== "message" || !Number.isSafeInteger(expiresAt) || expiresAt <= current || expiresAt > current + 30 * 86400000) throw new Error("Invalid share scope or expiry");
+      if (requireRiskAck) {
+        if (bot.runtimeKind === "external") {
+          const err = new Error("External bots cannot be re-shared.");
+          err.code = "BOT_UNAVAILABLE";
+          err.status = 400;
+          throw err;
+        }
+        if (!Number.isSafeInteger(riskAckAt) || riskAckAt <= 0 || typeof riskAckVersion !== "string" || !riskAckVersion.trim()) {
+          const err = new Error("Explicit risk acknowledgement is required to share a Bot.");
+          err.code = "RISK_ACK_REQUIRED";
+          err.status = 400;
+          throw err;
+        }
+        if (db.prepare("SELECT 1 FROM bot_private_pending LIMIT 1").get()) {
+          const err = new Error("Bot sharing is blocked until pending private memory tasks are recovered.");
+          err.code = "PUBLIC_SHARING_BLOCKED";
+          err.status = 409;
+          throw err;
+        }
+      }
+      const cleanLabel = String(label || "").replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+      const parsedRate = Number(rateLimitPerHour);
+      const safeRate = Number.isFinite(parsedRate) ? Math.min(600, Math.max(1, Math.trunc(parsedRate))) : 30;
+      const safeRiskAckAt = Number.isSafeInteger(riskAckAt) && riskAckAt > 0 ? riskAckAt : null;
+      const safeRiskAckVersion = safeRiskAckAt ? String(riskAckVersion || "").trim().slice(0, 64) : "";
       const shareId = randomUUID();
       const token = randomBytes(32).toString("base64url");
-      db.prepare("INSERT INTO bot_shares (share_id, bot_id, token_digest, scope, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(shareId, id, fingerprint(token), scope, expiresAt, current);
-      return { shareId, botId: id, scope, expiresAt, token };
+      db.prepare("INSERT INTO bot_shares (share_id, bot_id, token_digest, scope, expires_at, created_at, label, risk_ack_at, risk_ack_version, rate_limit_per_hour) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(shareId, id, fingerprint(token), scope, expiresAt, current, cleanLabel, safeRiskAckAt, safeRiskAckVersion, safeRate);
+      return {
+        shareId,
+        botId: id,
+        scope,
+        expiresAt,
+        token,
+        shareToken: `lmcp_bs_${shareId}_${token}`,
+        label: cleanLabel,
+        riskAckAt: safeRiskAckAt,
+        riskAckVersion: safeRiskAckVersion,
+        rateLimitPerHour: safeRate,
+        createdAt: current,
+      };
     });
   }
   function verifyShare(shareId, token) {
     if (typeof shareId !== "string" || !/^[a-f0-9-]{36}$/i.test(shareId) || typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
-    const row = db.prepare("SELECT share_id, bot_id, scope, expires_at FROM bot_shares WHERE share_id = ? AND token_digest = ? AND revoked_at IS NULL AND expires_at > ?")
+    const row = db.prepare("SELECT share_id, bot_id, scope, expires_at, label, rate_limit_per_hour, risk_ack_at, risk_ack_version, created_at FROM bot_shares WHERE share_id = ? AND token_digest = ? AND revoked_at IS NULL AND expires_at > ?")
       .get(shareId, fingerprint(token), now());
     if (!row) return null;
     const bot = get(row.bot_id);
-    if (!bot?.enabled || bot.homeDeviceId !== deviceId) return null;
-    return { shareId: row.share_id, botId: row.bot_id, scope: row.scope, expiresAt: row.expires_at };
+    if (!bot?.enabled || bot.homeDeviceId !== deviceId || bot.runtimeKind === "external") return null;
+    return {
+      shareId: row.share_id,
+      botId: row.bot_id,
+      botName: bot.name || row.bot_id,
+      scope: row.scope,
+      expiresAt: row.expires_at,
+      label: row.label || "",
+      rateLimitPerHour: row.rate_limit_per_hour || 30,
+      riskAckAt: row.risk_ack_at || null,
+      riskAckVersion: row.risk_ack_version || "",
+      createdAt: row.created_at,
+    };
+  }
+  function getShareMetaById(shareId) {
+    if (typeof shareId !== "string" || !/^[a-f0-9-]{36}$/i.test(shareId)) return null;
+    const row = db.prepare("SELECT share_id, bot_id, scope, expires_at, revoked_at, created_at, label, risk_ack_at, risk_ack_version, rate_limit_per_hour, last_used_at, use_count FROM bot_shares WHERE share_id = ?")
+      .get(shareId);
+    if (!row) return null;
+    return {
+      shareId: row.share_id,
+      botId: row.bot_id,
+      scope: row.scope,
+      expiresAt: row.expires_at,
+      revokedAt: row.revoked_at,
+      createdAt: row.created_at,
+      label: row.label || "",
+      riskAckAt: row.risk_ack_at || null,
+      riskAckVersion: row.risk_ack_version || "",
+      rateLimitPerHour: row.rate_limit_per_hour || 30,
+      lastUsedAt: row.last_used_at || null,
+      useCount: row.use_count || 0,
+    };
+  }
+  function getSharePublicInfo(shareId) {
+    const meta = getShareMetaById(shareId);
+    if (!meta) return null;
+    const bot = get(meta.botId);
+    if (!bot || bot.homeDeviceId !== deviceId || bot.runtimeKind === "external") return null;
+    const privacyBlocked = Boolean(db.prepare("SELECT 1 FROM bot_private_pending LIMIT 1").get());
+    const current = now();
+    let status = "active";
+    if (meta.revokedAt !== null) status = "revoked";
+    else if (meta.expiresAt <= current) status = "expired";
+    else if (privacyBlocked || !bot.enabled) status = "blocked";
+    return {
+      shareId: meta.shareId,
+      botId: meta.botId,
+      name: String(bot.name || meta.botId),
+      avatar: bot.avatar || "",
+      description: String(bot.description || bot.purpose || "").slice(0, 500),
+      label: meta.label,
+      status,
+      scope: "message",
+      expiresAt: meta.expiresAt,
+    };
   }
   function listShares(id) {
     requireHome(get(id));
-    return db.prepare("SELECT share_id, scope, expires_at, revoked_at, created_at FROM bot_shares WHERE bot_id = ? ORDER BY created_at DESC, share_id").all(id)
-      .map((row) => ({ shareId: row.share_id, scope: row.scope, expiresAt: row.expires_at, revokedAt: row.revoked_at, createdAt: row.created_at }));
+    const current = now();
+    return db.prepare("SELECT share_id, scope, expires_at, revoked_at, created_at, label, risk_ack_at, risk_ack_version, rate_limit_per_hour, last_used_at, use_count FROM bot_shares WHERE bot_id = ? ORDER BY created_at DESC, share_id").all(id)
+      .map((row) => {
+        let status = "active";
+        if (row.revoked_at !== null) status = "revoked";
+        else if (row.expires_at <= current) status = "expired";
+        return {
+          shareId: row.share_id,
+          scope: row.scope,
+          expiresAt: row.expires_at,
+          revokedAt: row.revoked_at,
+          createdAt: row.created_at,
+          label: row.label || "",
+          riskAckAt: row.risk_ack_at || null,
+          riskAckVersion: row.risk_ack_version || "",
+          rateLimitPerHour: row.rate_limit_per_hour || 30,
+          lastUsedAt: row.last_used_at || null,
+          useCount: row.use_count || 0,
+          status,
+        };
+      });
+  }
+  function recordShareUsage(shareId) {
+    if (typeof shareId !== "string" || !/^[a-f0-9-]{36}$/i.test(shareId)) return false;
+    return db.prepare("UPDATE bot_shares SET use_count = use_count + 1, last_used_at = ? WHERE share_id = ?").run(now(), shareId).changes === 1;
   }
   function revokeShare(id, shareId) {
     return withWriteLock(() => {
       requireHome(get(id));
       return db.prepare("UPDATE bot_shares SET revoked_at = ? WHERE bot_id = ? AND share_id = ? AND revoked_at IS NULL").run(now(), id, shareId).changes === 1;
+    });
+  }
+  function createShareDelivery({ deliveryId, shareId, botId, channel = "https", senderLabel = "", callerRef = "", contentHash, requestPreview = "", pendingText = "" }) {
+    return withWriteLock(() => {
+      const existing = db.prepare("SELECT * FROM bot_share_deliveries WHERE delivery_id = ?").get(deliveryId);
+      if (existing) {
+        if (existing.share_id !== shareId || existing.content_hash !== contentHash) {
+          throw new Error("deliveryId already used for a different request");
+        }
+        return { inserted: false, delivery: existing };
+      }
+      const ts = now();
+      db.prepare(`INSERT INTO bot_share_deliveries (
+        delivery_id, share_id, bot_id, channel, sender_label, caller_ref, content_hash,
+        request_preview, pending_text, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`)
+        .run(
+          deliveryId,
+          shareId,
+          botId,
+          String(channel || "https").slice(0, 32),
+          String(senderLabel || "").slice(0, 80),
+          String(callerRef || "").slice(0, 128),
+          contentHash,
+          String(requestPreview || "").slice(0, 160),
+          String(pendingText || "").slice(0, 8000),
+          ts,
+          ts
+        );
+      return { inserted: true, delivery: db.prepare("SELECT * FROM bot_share_deliveries WHERE delivery_id = ?").get(deliveryId) };
+    });
+  }
+  function getShareDelivery(shareId, deliveryId) {
+    return db.prepare("SELECT * FROM bot_share_deliveries WHERE share_id = ? AND delivery_id = ?").get(shareId, deliveryId) || null;
+  }
+  function getShareDeliveryAnyShare(deliveryId) {
+    return db.prepare("SELECT * FROM bot_share_deliveries WHERE delivery_id = ?").get(deliveryId) || null;
+  }
+  function getShareDeliveryByTask(taskId) {
+    if (!taskId) return null;
+    return db.prepare("SELECT * FROM bot_share_deliveries WHERE task_id = ?").get(String(taskId)) || null;
+  }
+  function consumeShareDeliveryPendingText(deliveryId) {
+    return withWriteLock(() => {
+      const row = db.prepare("SELECT pending_text FROM bot_share_deliveries WHERE delivery_id = ?").get(deliveryId);
+      if (!row) return "";
+      const text = String(row.pending_text || "");
+      if (text) {
+        db.prepare("UPDATE bot_share_deliveries SET pending_text = '', updated_at = ? WHERE delivery_id = ?").run(now(), deliveryId);
+      }
+      return text;
+    });
+  }
+  function listQueuedShareDeliveries(botId) {
+    validId(botId);
+    return db.prepare("SELECT * FROM bot_share_deliveries WHERE bot_id = ? AND status = 'queued' ORDER BY created_at ASC, rowid ASC").all(botId);
+  }
+  function listRunningShareDeliveries(botId) {
+    validId(botId);
+    return db.prepare("SELECT * FROM bot_share_deliveries WHERE bot_id = ? AND status = 'running' ORDER BY created_at ASC, rowid ASC").all(botId);
+  }
+  function countActiveShareDeliveries(botId, shareId) {
+    validId(botId);
+    const botCount = Number(db.prepare("SELECT COUNT(*) AS cnt FROM bot_share_deliveries WHERE bot_id = ? AND status IN ('queued', 'running')").get(botId)?.cnt || 0);
+    const shareCount = Number(db.prepare("SELECT COUNT(*) AS cnt FROM bot_share_deliveries WHERE share_id = ? AND status IN ('queued', 'running')").get(shareId)?.cnt || 0);
+    return { botCount, shareCount };
+  }
+  function listBotShareDeliveries(botId, { limit = 200 } = {}) {
+    validId(botId);
+    const safeLimit = Math.max(1, Math.min(500, Math.trunc(Number(limit) || 200)));
+    return db.prepare(`SELECT d.delivery_id, d.share_id, d.bot_id, d.channel, d.sender_label, d.status, d.created_at, d.updated_at, d.completed_at,
+      s.label AS share_label, s.revoked_at AS share_revoked_at, s.expires_at AS share_expires_at
+      FROM bot_share_deliveries d
+      LEFT JOIN bot_shares s ON s.share_id = d.share_id
+      WHERE d.bot_id = ?
+      ORDER BY d.created_at DESC, d.rowid DESC
+      LIMIT ?`).all(botId, safeLimit).map((row) => ({
+      deliveryId: row.delivery_id,
+      shareId: row.share_id,
+      botId: row.bot_id,
+      channel: row.channel || "https",
+      senderLabel: row.sender_label || "",
+      shareLabel: row.share_label || "",
+      status: row.status,
+      shareRevoked: row.share_revoked_at !== null && row.share_revoked_at !== undefined,
+      shareExpired: Boolean(row.share_expires_at && Number(row.share_expires_at) <= now()),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      completedAt: row.completed_at || null,
+    }));
+  }
+  function updateShareDelivery(deliveryId, patch = {}) {
+    return withWriteLock(() => {
+      const cur = db.prepare("SELECT * FROM bot_share_deliveries WHERE delivery_id = ?").get(deliveryId);
+      if (!cur) return null;
+      const sets = ["updated_at = ?"];
+      const params = [now()];
+      for (const [key, col] of [
+        ["status", "status"],
+        ["taskId", "task_id"],
+        ["sessionKey", "session_key"],
+        ["baselineAssistantCount", "baseline_assistant_count"],
+        ["replyText", "reply_text"],
+        ["errorMessage", "error_message"],
+        ["completedAt", "completed_at"],
+        ["pendingText", "pending_text"],
+      ]) {
+        if (Object.hasOwn(patch, key)) {
+          sets.push(`${col} = ?`);
+          params.push(patch[key]);
+        }
+      }
+      params.push(deliveryId);
+      db.prepare(`UPDATE bot_share_deliveries SET ${sets.join(", ")} WHERE delivery_id = ?`).run(...params);
+      return db.prepare("SELECT * FROM bot_share_deliveries WHERE delivery_id = ?").get(deliveryId) || null;
+    });
+  }
+  function cancelQueuedShareDeliveriesForShare(shareId, reason = "Bot share revoked.") {
+    return withWriteLock(() => {
+      const rows = db.prepare("SELECT * FROM bot_share_deliveries WHERE share_id = ? AND status = 'queued'").all(shareId);
+      if (!rows.length) return [];
+      const ts = now();
+      db.prepare("UPDATE bot_share_deliveries SET status = 'cancelled', pending_text = '', error_message = ?, updated_at = ?, completed_at = ? WHERE share_id = ? AND status = 'queued'")
+        .run(String(reason || "Bot share revoked.").slice(0, 500), ts, ts, shareId);
+      return rows.map((row) => db.prepare("SELECT * FROM bot_share_deliveries WHERE delivery_id = ?").get(row.delivery_id)).filter(Boolean);
     });
   }
   // Transport callers must authenticate that snapshots and proposals come from an owned device.
@@ -833,6 +1111,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
         "bot_deliveries",
         "bot_merge_receipts",
         "bot_shares",
+        "bot_share_deliveries",
         "bot_private_sessions",
         "bot_private_pending",
         "bot_create_requests",
@@ -847,7 +1126,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
   }
   return {
     dataDir,
-    create, findByRequestId, get, update, remove, writeDocument, compareAndSetMemory, globalMemoryPath, readGlobalMemory, compareAndSetGlobalMemory, bumpAllContextGenerations, migrateHomeDevice, createShare, verifyShare, listShares, revokeShare, cacheSnapshot, queueMemoryProposal, listMemoryProposals, mergeMemoryProposal, runtime, switchPointer, markContextInjected, recordInteraction, readMemoryState, writeMemoryState, recordUserInteraction, recordMemoryStatus, beginPrivateMemory, recordPrivateSession, attachPrivateTask, resolvePrivateTask, beginDelivery, bindCreatedTask, completeDeliveryByTask, reconcileOpenDeliveries, enqueueDelivery, getDelivery, claimDelivery, reserveNextDelivery, attachDeliveryTask, completeDelivery, failUnsentDelivery,
+    create, findByRequestId, get, update, remove, writeDocument, compareAndSetMemory, globalMemoryPath, readGlobalMemory, compareAndSetGlobalMemory, bumpAllContextGenerations, migrateHomeDevice, createShare, verifyShare, getShareMetaById, getSharePublicInfo, listShares, recordShareUsage, revokeShare, createShareDelivery, getShareDelivery, getShareDeliveryAnyShare, getShareDeliveryByTask, consumeShareDeliveryPendingText, listQueuedShareDeliveries, listRunningShareDeliveries, countActiveShareDeliveries, listBotShareDeliveries, updateShareDelivery, cancelQueuedShareDeliveriesForShare, cacheSnapshot, queueMemoryProposal, listMemoryProposals, mergeMemoryProposal, runtime, switchPointer, markContextInjected, recordInteraction, readMemoryState, writeMemoryState, recordUserInteraction, recordMemoryStatus, beginPrivateMemory, recordPrivateSession, attachPrivateTask, resolvePrivateTask, beginDelivery, bindCreatedTask, completeDeliveryByTask, reconcileOpenDeliveries, enqueueDelivery, getDelivery, claimDelivery, reserveNextDelivery, attachDeliveryTask, completeDelivery, failUnsentDelivery,
     listPendingPrivateTasks() { return db.prepare("SELECT id, bot_id, task_id, created_at FROM bot_private_pending ORDER BY created_at, id").all(); },
     hasPendingMemoryPrivacy() { return Boolean(db.prepare("SELECT 1 FROM bot_private_pending LIMIT 1").get()); },
     isPrivateSession(key) {

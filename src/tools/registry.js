@@ -17,6 +17,7 @@ import { createWindowsGuiTools } from "./gui-windows.js";
 import { createPortProxyTools } from "./port-proxy.js";
 import { createSystemTools } from "./system.js";
 import { createExternalBotTools, createOwnerBotTool } from "./external-bot.js";
+import { createBotShareTools } from "./bot-share.js";
 import {
   BOT_COLLAB_TOOLS,
   BOT_FORBIDDEN_FULL_ACCESS_TOOLS,
@@ -108,6 +109,7 @@ export function createToolRegistry({
   peerGateway = null,
   getExternalAuthority = null,
   getExternalBotAdapter = null,
+  getBotShareService = null,
   getBotStore = null,
   getOwnerId = null,
   onBotsChanged = null,
@@ -162,6 +164,9 @@ export function createToolRegistry({
   const agentTools = createAgentTools({ config, auth, audit, agentHub, getAgentHub, ensureRoomService, getSessionController, getExternalAuthority, getExternalBotAdapter, getBotStore, onBotsChanged, replyTicketStore, onReplyTicketsChanged });
   const proxyTools = createPortProxyTools({ config, auth, portProxy });
   const botTools = createExternalBotTools({ getExternalAuthority, projectBotReply, ensureRoomService, getBotStore, onBotsChanged, broadcastEvent });
+  const botShareTools = createBotShareTools({ getBotShareService });
+  const botShareByName = new Map(botShareTools.map((tool) => [tool.name, tool]));
+  const botShareToolNames = new Set(botShareTools.map((tool) => tool.name));
   const ownerBotTool = getExternalBotAdapter ? createOwnerBotTool({ getExternalBotAdapter, getBotStore, getSessionController, getAgentHub, agentHub, getOwnerId, onBotsChanged, config }) : null;
   const botToolNames = new Set(botTools.map((tool) => tool.name));
 
@@ -235,6 +240,10 @@ export function createToolRegistry({
   }
 
   function descriptorsFor(authContext) {
+    if (authContext?.kind === "bot-share") {
+      if (config.state.allowAgents === false || authContext.scope !== "message") return [];
+      return botShareTools.map(({ handler: _handler, ...descriptor }) => descriptor);
+    }
     if (authContext?.kind === "external-bot") {
       if (config.state.allowAgents === false) return [];
       const scopes = Array.isArray(authContext.scopes) ? authContext.scopes : [];
@@ -317,6 +326,9 @@ export function createToolRegistry({
   }
 
   function getInstructions(authContext = null) {
+    if (authContext?.kind === "bot-share") {
+      return "Use shared_bot_chat to send a message to the shared Bot and shared_bot_status to check a delivery created with this token.";
+    }
     if (authContext?.kind === "external-bot") {
       const scopes = Array.isArray(authContext.scopes) ? authContext.scopes : [];
       const base = "Claim the referenced delivery, process it, then submit the final result with bot_reply.";
@@ -430,6 +442,76 @@ export function createToolRegistry({
   async function callTool(request, authContext) {
     const toolName = String(request.params?.name || "");
     const args = request.params?.arguments === undefined ? {} : request.params.arguments;
+    if (authContext?.kind === "bot-share") {
+      const startedShare = Date.now();
+      const shareReqBytes = safeJsonByteLength(args);
+      const shareTool = config.state.allowAgents !== false && authContext.scope === "message" && botShareToolNames.has(toolName)
+        ? botShareByName.get(toolName)
+        : null;
+      if (!shareTool) {
+        const denied = errorResult(new Error("Tool is not authorized."));
+        await audit?.record?.({
+          tool: toolName,
+          ok: false,
+          denied: true,
+          errorCode: "BOT_SHARE_TOOL_DENIED",
+          authKind: "bot-share",
+          shareId: String(authContext.shareId || ""),
+          botId: String(authContext.botId || ""),
+          durationMs: Date.now() - startedShare,
+          ...(shareReqBytes !== undefined ? { reqBytes: shareReqBytes } : {}),
+          resBytes: safeJsonByteLength(denied),
+        });
+        return denied;
+      }
+      const validateShare = await getToolValidator(shareTool);
+      if (!validateShare(args)) {
+        const errRes = errorResult(new Error(formatAjvValidationError(toolName, validateShare.errors)));
+        await audit?.record?.({
+          tool: toolName,
+          ok: false,
+          errorCode: "INVALID_ARGUMENTS",
+          authKind: "bot-share",
+          shareId: String(authContext.shareId || ""),
+          botId: String(authContext.botId || ""),
+          durationMs: Date.now() - startedShare,
+          ...(shareReqBytes !== undefined ? { reqBytes: shareReqBytes } : {}),
+          resBytes: safeJsonByteLength(errRes),
+        });
+        return errRes;
+      }
+      try {
+        const shareResult = await shareTool.handler(args, { authContext });
+        await audit?.record?.({
+          tool: toolName,
+          ok: !shareResult?.isError,
+          authKind: "bot-share",
+          shareId: String(authContext.shareId || ""),
+          botId: String(authContext.botId || ""),
+          durationMs: Date.now() - startedShare,
+          ...(shareReqBytes !== undefined ? { reqBytes: shareReqBytes } : {}),
+          resBytes: safeJsonByteLength(shareResult),
+        });
+        return shareResult;
+      } catch (error) {
+        const errRes = errorResult(error);
+        await audit?.record?.({
+          tool: toolName,
+          ok: false,
+          ...(typeof error?.code === "string" ? { errorCode: error.code } : {}),
+          authKind: "bot-share",
+          shareId: String(authContext.shareId || ""),
+          botId: String(authContext.botId || ""),
+          durationMs: Date.now() - startedShare,
+          ...(shareReqBytes !== undefined ? { reqBytes: shareReqBytes } : {}),
+          resBytes: safeJsonByteLength(errRes),
+        });
+        return errRes;
+      }
+    }
+    if (botShareToolNames.has(toolName)) {
+      return errorResult(new Error("Tool is not authorized."));
+    }
     let tool = byName.get(toolName);
     let argsToValidate = args;
     if (authContext?.kind === "external-bot") {
