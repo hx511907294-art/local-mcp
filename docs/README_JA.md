@@ -2,7 +2,7 @@
 
 <a href="https://localmcp.net/ja/"><img src="https://localmcp.net/favicon.svg" width="56" height="56" alt="LocalMCP" /></a>
 
-<h1>LocalMCP</h1>
+<h1><a href="https://localmcp.net/ja/">LocalMCP</a></h1>
 
 <p><strong>ゼロ中央サーバー LocalMCP — 全端末からローカル AI へ。</strong></p>
 
@@ -22,7 +22,7 @@
   <a href="https://github.com/ssesweb/local-mcp/stargazers"><img src="https://img.shields.io/github/stars/ssesweb/local-mcp?style=flat&color=dfb053&labelColor=151412" alt="GitHub Stars" /></a>
 </p>
 
-<p><a href="../README.md">English</a> · <a href="README_ZH.md">简体中文</a> · <a href="README_ZH_HANT.md">繁體中文</a> · <strong>日本語</strong> · <a href="README_ES.md">Español</a> · <a href="README_KO.md">한국어</a> · <a href="README_FR.md">Français</a> · <a href="README_DE.md">Deutsch</a> · <a href="README_PT.md">Português</a> · <a href="https://localmcp.net/ja/"><strong>localmcp.net</strong></a></p>
+<p><a href="../README.md">English</a> · <a href="README_ZH.md">简体中文</a> · <a href="README_ZH_HANT.md">繁體中文</a> · <strong>日本語</strong> · <a href="README_ES.md">Español</a> · <a href="README_KO.md">한국어</a> · <a href="README_FR.md">Français</a> · <a href="README_DE.md">Deutsch</a> · <a href="README_PT.md">Português</a></p>
 
 </div>
 
@@ -33,7 +33,7 @@
     <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-ja-dark.webp?v=20261219v3" width="900" alt="1つの基盤で繋がる PC・Mac・スマホ・サーバー" />
   </picture></a>
 </p>
-<p align="center"><sub><strong>1つの基盤で繋がる PC・Mac・スマホ・サーバー</strong> — LAN と暗号化トンネルで手元の端末へ直結。アカウント不要・中継ゼロ。</sub></p>
+<p align="center"><sub>全デバイス対応 · 自前トンネル · 0 テレメトリ</sub></p>
 
 ## ダウンロード
 
@@ -111,8 +111,8 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を
 <p align="center"><sub>許可フォルダ制限 · 鍵の即時無効化。</sub></p>
 
 - **この PC を操作**：高速ファイル検索、読み書き・編集、コマンド実行、バックグラウンド操作、ファイルやローカル Web の共有。
-- **手元の AI を一括管理**：Claude Code、Codex、Cursor、Gemini CLI など 60+ のツールを既存の契約のまま 1 画面で利用。
-- **スマホからもブラウザからも**：Web や Android から接続して画像・動画を確認し、AI 同士に作業を引き継げます。
+- **ローカル AI 同士が連携**：Claude Code、Codex、Cursor、Gemini CLI など 60+ の AI が相互にメッセージ送信・タスク委任・リレー作業。
+- **スマホからもブラウザからも**：Web や Android から接続して画像・動画を確認し、メッセージを送受信。
 - **いつものルールを同期**：個人ルールと内蔵スキル（連携・カレンダー・PowerShell）を自動同期。
 
 <details>

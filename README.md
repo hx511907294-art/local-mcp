@@ -2,7 +2,7 @@
 
 <a href="https://localmcp.net"><img src="https://localmcp.net/favicon.svg" width="56" height="56" alt="LocalMCP" /></a>
 
-<h1>LocalMCP</h1>
+<h1><a href="https://localmcp.net">LocalMCP</a></h1>
 
 <p><strong>Zero-server LocalMCP — for every local AI.</strong></p>
 
@@ -22,7 +22,7 @@
   <a href="https://github.com/ssesweb/local-mcp/stargazers"><img src="https://img.shields.io/github/stars/ssesweb/local-mcp?style=flat&color=dfb053&labelColor=151412" alt="GitHub Stars" /></a>
 </p>
 
-<p><strong>English</strong> · <a href="docs/README_ZH.md">简体中文</a> · <a href="docs/README_ZH_HANT.md">繁體中文</a> · <a href="docs/README_JA.md">日本語</a> · <a href="docs/README_ES.md">Español</a> · <a href="docs/README_KO.md">한국어</a> · <a href="docs/README_FR.md">Français</a> · <a href="docs/README_DE.md">Deutsch</a> · <a href="docs/README_PT.md">Português</a> · <a href="https://localmcp.net"><strong>localmcp.net</strong></a></p>
+<p><strong>English</strong> · <a href="docs/README_ZH.md">简体中文</a> · <a href="docs/README_ZH_HANT.md">繁體中文</a> · <a href="docs/README_JA.md">日本語</a> · <a href="docs/README_ES.md">Español</a> · <a href="docs/README_KO.md">한국어</a> · <a href="docs/README_FR.md">Français</a> · <a href="docs/README_DE.md">Deutsch</a> · <a href="docs/README_PT.md">Português</a></p>
 
 </div>
 
@@ -33,7 +33,7 @@
     <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-en-dark.webp?v=20261219v3" width="900" alt="One runtime across PC, Mac, Phone & Server" />
   </picture></a>
 </p>
-<p align="center"><sub><strong>One runtime across PC, Mac, Phone & Server</strong> — Direct LAN and encrypted tunnels to hardware you own—zero accounts, zero cloud relay.</sub></p>
+<p align="center"><sub>All devices · Self-hosted tunnels · 0 telemetry</sub></p>
 
 ## Download
 
@@ -111,8 +111,8 @@ Open **Workbench** after connecting and scan via camera for web, or tap **Scan Q
 <p align="center"><sub>Folder allowlists · 1-click key reset.</sub></p>
 
 - **Control your computer**: Find files fast, read and edit docs or code, run commands, operate apps in the background, and share files or local web apps.
-- **Manage local AI in one place**: Bring Claude Code, Codex, Cursor, Gemini CLI, and 60+ other tools together with your existing accounts.
-- **Access from web or phone**: Connect via browser or Android to view media and hand tasks off between AI sessions.
+- **Local agent mesh**: Claude Code, Codex, Cursor, Gemini CLI, and 60+ local AIs message, delegate, and collaborate directly.
+- **Access from web or phone**: Connect via browser or Android to view media and send or receive messages.
 - **Keep your habits**: Auto-sync personal rules and built-in skills (mesh, calendar & PowerShell).
 
 <details>

@@ -2,7 +2,7 @@
 
 <a href="https://localmcp.net/ko/"><img src="https://localmcp.net/favicon.svg" width="56" height="56" alt="LocalMCP" /></a>
 
-<h1>LocalMCP</h1>
+<h1><a href="https://localmcp.net/ko/">LocalMCP</a></h1>
 
 <p><strong>중앙 서버 없는 LocalMCP — 모든 로컬 AI를 하나로.</strong></p>
 
@@ -22,7 +22,7 @@
   <a href="https://github.com/ssesweb/local-mcp/stargazers"><img src="https://img.shields.io/github/stars/ssesweb/local-mcp?style=flat&color=dfb053&labelColor=151412" alt="GitHub Stars" /></a>
 </p>
 
-<p><a href="../README.md">English</a> · <a href="README_ZH.md">简体中文</a> · <a href="README_ZH_HANT.md">繁體中文</a> · <a href="README_JA.md">日本語</a> · <a href="README_ES.md">Español</a> · <strong>한국어</strong> · <a href="README_FR.md">Français</a> · <a href="README_DE.md">Deutsch</a> · <a href="README_PT.md">Português</a> · <a href="https://localmcp.net/ko/"><strong>localmcp.net</strong></a></p>
+<p><a href="../README.md">English</a> · <a href="README_ZH.md">简体中文</a> · <a href="README_ZH_HANT.md">繁體中文</a> · <a href="README_JA.md">日本語</a> · <a href="README_ES.md">Español</a> · <strong>한국어</strong> · <a href="README_FR.md">Français</a> · <a href="README_DE.md">Deutsch</a> · <a href="README_PT.md">Português</a></p>
 
 </div>
 
@@ -33,7 +33,7 @@
     <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-ko-dark.webp?v=20261219v3" width="900" alt="하나의 런타임으로 연결되는 PC · Mac · 모바일 · 서버" />
   </picture></a>
 </p>
-<p align="center"><sub><strong>하나의 런타임으로 연결되는 PC · Mac · 모바일 · 서버</strong> — 내 하드웨어로 직접 이어지는 LAN 및 암호화 터널. 계정 불필요, 클라우드 중계 제로.</sub></p>
+<p align="center"><sub>모든 기기 지원 · 자체 터널 · 0 텔레메트리</sub></p>
 
 ## 다운로드
 
@@ -111,8 +111,8 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 문
 <p align="center"><sub>허용 폴더 제한 · 원클릭 키 폐기.</sub></p>
 
 - **이 컴퓨터 제어**: 빠른 파일 검색, 읽기·편집, 명령 실행, 백그라운드 앱 조작, 파일 및 로컬 웹 공유.
-- **로컬 AI 한곳에 관리**: Claude Code, Codex, Cursor, Gemini CLI 등 60+ 도구를 기존 구독 그대로 통합.
-- **웹과 휴대폰에서 연결**: 브라우저나 Android로 접속해 미디어 확인과 AI 간 작업 인계를 처리.
+- **로컬 AI 상호 연동**: Claude Code, Codex, Cursor, Gemini CLI 등 60+ AI가 서로 메시지를 주고받고 작업을 위임·협업.
+- **웹과 휴대폰에서 연결**: 브라우저나 Android로 접속해 미디어 확인과 메시지 송수신을 처리.
 - **내 규칙 유지**: 개인 규칙과 내장 스킬(협업, 캘린더, PowerShell)을 자동 동기화.
 
 <details>

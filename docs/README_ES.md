@@ -2,7 +2,7 @@
 
 <a href="https://localmcp.net/es/"><img src="https://localmcp.net/favicon.svg" width="56" height="56" alt="LocalMCP" /></a>
 
-<h1>LocalMCP</h1>
+<h1><a href="https://localmcp.net/es/">LocalMCP</a></h1>
 
 <p><strong>Sin servidor LocalMCP — para cada IA local.</strong></p>
 
@@ -22,7 +22,7 @@
   <a href="https://github.com/ssesweb/local-mcp/stargazers"><img src="https://img.shields.io/github/stars/ssesweb/local-mcp?style=flat&color=dfb053&labelColor=151412" alt="GitHub Stars" /></a>
 </p>
 
-<p><a href="../README.md">English</a> · <a href="README_ZH.md">简体中文</a> · <a href="README_ZH_HANT.md">繁體中文</a> · <a href="README_JA.md">日本語</a> · <strong>Español</strong> · <a href="README_KO.md">한국어</a> · <a href="README_FR.md">Français</a> · <a href="README_DE.md">Deutsch</a> · <a href="README_PT.md">Português</a> · <a href="https://localmcp.net/es/"><strong>localmcp.net</strong></a></p>
+<p><a href="../README.md">English</a> · <a href="README_ZH.md">简体中文</a> · <a href="README_ZH_HANT.md">繁體中文</a> · <a href="README_JA.md">日本語</a> · <strong>Español</strong> · <a href="README_KO.md">한국어</a> · <a href="README_FR.md">Français</a> · <a href="README_DE.md">Deutsch</a> · <a href="README_PT.md">Português</a></p>
 
 </div>
 
@@ -33,7 +33,7 @@
     <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-es-dark.webp?v=20261219v3" width="900" alt="Un solo runtime en PC, Mac, Móvil y Servidor" />
   </picture></a>
 </p>
-<p align="center"><sub><strong>Un solo runtime en PC, Mac, Móvil y Servidor</strong> — LAN directa y túneles cifrados hacia tu propio hardware: cero cuentas y cero relés en la nube.</sub></p>
+<p align="center"><sub>Todos los dispositivos · Túneles propios · 0 telemetría</sub></p>
 
 ## Descarga
 
@@ -111,8 +111,8 @@ Tras conectar, abre **Consola** y escanea con la cámara para abrir la web, o pu
 <p align="center"><sub>Carpetas permitidas · revocación de clave en 1 clic.</sub></p>
 
 - **Controla tu equipo**: Busca archivos al instante, lee y edita contenido, ejecuta comandos, opera apps en segundo plano y comparte archivos o webs locales.
-- **Unifica tus IA locales**: Reúne Claude Code, Codex, Cursor, Gemini CLI y 60+ herramientas más usando tus suscripciones actuales.
-- **Desde web o móvil**: Conéctate desde el navegador o Android para ver archivos multimedia y pasar tareas entre sesiones de IA.
+- **Agentes locales conectados**: Claude Code, Codex, Cursor, Gemini CLI y 60+ IAs se envían mensajes, delegan tareas y colaboran entre sí.
+- **Desde web o móvil**: Conéctate desde el navegador o Android para ver multimedia y enviar o recibir mensajes.
 - **Recuerda tus reglas**: Sincroniza automáticamente tus reglas personales y skills integradas (malla, calendario y PowerShell).
 
 <details>

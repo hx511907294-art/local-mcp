@@ -2,7 +2,7 @@
 
 <a href="https://localmcp.net/zh/"><img src="https://localmcp.net/favicon.svg" width="56" height="56" alt="LocalMCP" /></a>
 
-<h1>LocalMCP</h1>
+<h1><a href="https://localmcp.net/zh/">LocalMCP</a></h1>
 
 <p><strong>零中心服务器 LocalMCP — 全端直连本机 AI 与工具。</strong></p>
 
@@ -22,7 +22,7 @@
   <a href="https://github.com/ssesweb/local-mcp/stargazers"><img src="https://img.shields.io/github/stars/ssesweb/local-mcp?style=flat&color=dfb053&labelColor=151412" alt="GitHub Stars" /></a>
 </p>
 
-<p><a href="../README.md">English</a> · <strong>简体中文</strong> · <a href="README_ZH_HANT.md">繁體中文</a> · <a href="README_JA.md">日本語</a> · <a href="README_ES.md">Español</a> · <a href="README_KO.md">한국어</a> · <a href="README_FR.md">Français</a> · <a href="README_DE.md">Deutsch</a> · <a href="README_PT.md">Português</a> · <a href="https://localmcp.net/zh/"><strong>localmcp.net</strong></a></p>
+<p><a href="../README.md">English</a> · <strong>简体中文</strong> · <a href="README_ZH_HANT.md">繁體中文</a> · <a href="README_JA.md">日本語</a> · <a href="README_ES.md">Español</a> · <a href="README_KO.md">한국어</a> · <a href="README_FR.md">Français</a> · <a href="README_DE.md">Deutsch</a> · <a href="README_PT.md">Português</a></p>
 
 </div>
 
@@ -33,7 +33,7 @@
     <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-zh-dark.webp?v=20261219v3" width="900" alt="一套底座贯穿 PC · Mac · 手机 · 服务器" />
   </picture></a>
 </p>
-<p align="center"><sub><strong>一套底座贯穿 PC · Mac · 手机 · 服务器</strong> — 局域网与加密隧道直连自有硬件，零账号、零云端中转留存。</sub></p>
+<p align="center"><sub>全设备支持 · 自建隧道 · 0 遥测</sub></p>
 
 ## 下载与安装
 
@@ -111,8 +111,8 @@
 <p align="center"><sub>目录白名单 · 密钥一键作废。</sub></p>
 
 - **操控这台电脑**：秒搜文件、读写改内容、跑命令、后台点按软件、分享文件和本机网页。
-- **统一管本地 AI**：把电脑上已装的 Claude Code、Codex、Cursor、Gemini CLI 等 60+ 工具收进一个界面。
-- **手机网页都能连**：用浏览器或 Android 随时连上电脑、看图片视频、让不同 AI 接力干活。
+- **本地智能体互通**：Claude Code、Codex、Cursor、Gemini CLI 等 60+ 本地 AI 互相发消息、派任务、接力协作。
+- **手机网页都能连**：用浏览器或 Android 随时连上电脑、看图片视频、收发消息。
 - **记住你的习惯**：自动同步个人规则与内置技能（协作、日历、PowerShell）。
 
 <details>
