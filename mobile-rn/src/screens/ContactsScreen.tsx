@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { Plus, X } from "lucide-react-native";
@@ -28,6 +28,8 @@ export function ContactsScreen() {
     openSharedBotChat,
     previewSharedBot,
     addSharedBot,
+    pendingDeepLinkBotShare,
+    consumePendingDeepLinkBotShare,
     showToast,
   } = useAppStore();
   const rooms = copy.workbench.rooms;
@@ -37,6 +39,15 @@ export function ContactsScreen() {
   const [noteInput, setNoteInput] = useState("");
   const [previewInfo, setPreviewInfo] = useState<string>("");
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!pendingDeepLinkBotShare) return;
+    const raw = consumePendingDeepLinkBotShare();
+    if (raw) {
+      setShareInput(raw);
+      setAddOpen(true);
+    }
+  }, [pendingDeepLinkBotShare, consumePendingDeepLinkBotShare]);
 
   const items = useMemo<ContactItem[]>(() => {
     const out: ContactItem[] = [];

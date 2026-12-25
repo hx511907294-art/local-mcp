@@ -54,6 +54,7 @@ import { VideoPlayerModal } from "../components/VideoPlayerModal";
 import { WorkspaceDrawer } from "../components/WorkspaceDrawer";
 import { LmcpBridge, type PickedFileResult } from "../native/bridge";
 import { useAppStore } from "../state/AppStore";
+import { parseExternalBotShareEnvelope, peekExternalBotShareDeliveryId } from "../utils/botShare";
 
 interface PendingUploadItem {
   readonly localId: string;
@@ -75,6 +76,25 @@ function resolveAbsoluteMediaUrl(rawUrl: string, origin: string): string {
   return clean;
 }
 
+function buildSameOriginImageSource(
+  absUrl: string,
+  creds: { origin: string; bearer: string; peer: string; deviceId: string }
+): { uri: string; headers?: Record<string, string> } {
+  const cleanUrl = String(absUrl || "").trim();
+  const cleanOrigin = String(creds.origin || "").trim().replace(/\/+$/, "");
+  const isSameOrigin = Boolean(
+    cleanOrigin && (cleanUrl === cleanOrigin || cleanUrl.startsWith(`${cleanOrigin}/`))
+  );
+  if (!isSameOrigin) return { uri: cleanUrl };
+  const headers: Record<string, string> = {
+    "X-LocalMCP-Client": "mobile-rn",
+  };
+  if (creds.bearer) headers.Authorization = `Bearer ${creds.bearer}`;
+  if (creds.peer) headers["x-peer-token"] = creds.peer;
+  if (creds.deviceId) headers["X-LocalMCP-Device"] = creds.deviceId;
+  return { uri: cleanUrl, headers };
+}
+
 export function ChatScreen() {
   const {
     copy,
@@ -85,6 +105,8 @@ export function ChatScreen() {
     skills,
     capabilities,
     quotaTelemetry,
+    botShareDeliveries,
+    ensureBotShareDelivery,
     loadingOlder,
     sending,
     stopping,
@@ -254,10 +276,49 @@ export function ChatScreen() {
 
   const linkedBot = useMemo(
     () =>
-      bots.find(
-        (b) => b.botId === activeDetail?.botId || b.runtime?.sessionId === activeDetail?.id
-      ) ?? null,
+      bots.find((b) => {
+        if (b.botId === activeDetail?.botId) return true;
+        const rtSid = String(b.runtime?.sessionId || "").trim();
+        const rtEng = String(b.runtime?.engine || "").trim();
+        if (!rtSid || !activeDetail?.id) return false;
+        return rtSid === activeDetail.id || (Boolean(rtEng) && `${rtEng}:${rtSid}` === activeDetail.id);
+      }) ?? null,
     [bots, activeDetail?.botId, activeDetail?.id]
+  );
+
+  useEffect(() => {
+    if (!activeDetail?.id) {
+      setPermState(null);
+      return;
+    }
+    let cancelled = false;
+    void getPermissionMode(activeDetail.id, activeDetail.engine || "").then((st) => {
+      if (!cancelled) setPermState(st);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDetail?.id, activeDetail?.engine, getPermissionMode]);
+
+  const readyUploadedAttachments = useMemo(
+    () =>
+      pendingUploads
+        .filter((u) => u.status === "done" && u.uploadedAttachment)
+        .map((u) => u.uploadedAttachment!),
+    [pendingUploads]
+  );
+
+  const handoffCandidates = useMemo(
+    () =>
+      engines
+        .filter((e) => e.available !== false && e.engine !== activeDetail?.engine)
+        .slice(0, 12)
+        .map((e) => ({
+          engine: e.engine,
+          label: e.label || e.engine,
+          ...(e.defaultModel ? { defaultModel: e.defaultModel } : {}),
+        })),
+    [engines, activeDetail?.engine]
   );
 
   const engineCatalog = useMemo(
@@ -289,11 +350,15 @@ export function ChatScreen() {
         engines,
         openCombo: plusOpen ? "plus" : "",
         selectedSkills,
+        attachments: readyUploadedAttachments,
         sending,
         stopping,
         hasActiveWorkspaceCwd: Boolean(activeDetail?.cwd),
+        permMode: permState,
         selectedModel,
+        selectedEffort,
         engineCatalog,
+        handoffCandidates,
         quotaTelemetry,
       }),
     [
@@ -303,10 +368,14 @@ export function ChatScreen() {
       engines,
       plusOpen,
       selectedSkills,
+      readyUploadedAttachments,
       sending,
       stopping,
+      permState,
       selectedModel,
+      selectedEffort,
       engineCatalog,
+      handoffCandidates,
       quotaTelemetry,
     ]
   );
@@ -505,6 +574,31 @@ export function ChatScreen() {
     if (item.kind === "process_group" || item.kind === "tool_group") {
       const key = `${item.seq ?? index}`;
       const expanded = expandedSteps.has(key);
+      const rawSteps = Array.isArray(item.steps)
+        ? (item.steps as readonly Record<string, unknown>[])
+        : Array.isArray(item.tools)
+          ? (item.tools as readonly Record<string, unknown>[])
+          : [];
+      const latestSum = item.latestSummary as { text?: string } | undefined;
+      const summaryLine = String(latestSum?.text || item.text || "").trim();
+      const stepCount = Number(item.stepCount ?? item.count ?? rawSteps.length) || 0;
+      const durationMs = Number(item.durationMs ?? 0) || 0;
+      const isRunningGroup = Boolean(item.active);
+      const isFailedGroup = Boolean(item.unrecoveredError);
+      const stateLabel = isRunningGroup
+        ? copy.session.processRunning
+        : isFailedGroup
+          ? copy.session.processFailed
+          : copy.session.processCompleted;
+      const durationText =
+        durationMs >= 1000 ? `${copy.session.processTookPrefix}${(durationMs / 1000).toFixed(1)}s` : "";
+      const metaSummary = [
+        stateLabel,
+        stepCount > 0 ? `${stepCount} ${copy.session.processStepUnit}` : "",
+        durationText,
+      ]
+        .filter(Boolean)
+        .join(" · ");
       return (
         <Pressable
           onPress={() =>
@@ -524,17 +618,63 @@ export function ChatScreen() {
               <ChevronRight size={13} color={tokens.textSecondary} />
             )}
             <Text style={[styles.toolText, { color: tokens.textSecondary }]} numberOfLines={1}>
-              {expanded ? copy.session.collapseSteps : copy.session.expandSteps}
+              {`${expanded ? copy.session.collapseSteps : copy.session.expandSteps} · ${metaSummary}`}
             </Text>
           </View>
-          <Text style={[styles.toolText, { color: tokens.textPrimary }]} numberOfLines={expanded ? 40 : 2}>
-            {item.text || copy.session.processCompleted}
-          </Text>
+          {expanded && rawSteps.length > 0 ? (
+            <View style={{ gap: 4, paddingTop: 2 }}>
+              {rawSteps.slice(0, 32).map((step, sIdx) => {
+                const title = String(step.headline || step.title || step.toolName || step.name || step.stepKind || "");
+                const detailLine = String(step.preview || step.outputPreview || step.text || "").trim();
+                const stColor = step.status === "error" ? tokens.statusError : step.status === "running" ? tokens.statusRunning : tokens.textSecondary;
+                return (
+                  <View key={`st_${sIdx}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+                    <View style={{ width: 5, height: 5, borderRadius: 2, marginTop: 6, backgroundColor: stColor }} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      {title ? (
+                        <Text style={[styles.toolText, { color: tokens.textPrimary }]} numberOfLines={1}>
+                          {title}
+                        </Text>
+                      ) : null}
+                      {detailLine ? (
+                        <Text style={[styles.toolText, { color: tokens.textSecondary }]} numberOfLines={3}>
+                          {detailLine}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          ) : (
+            <Text style={[styles.toolText, { color: tokens.textPrimary }]} numberOfLines={expanded ? 40 : 2}>
+              {summaryLine || stateLabel}
+            </Text>
+          )}
         </Pressable>
       );
     }
 
     const creds = getActiveCredentials();
+    const rawText = String(item.text || "");
+    const shareLinkedBotId = String(linkedBot?.botId || activeDetail?.botId || "").trim();
+    const shareMap = shareLinkedBotId ? botShareDeliveries.get(shareLinkedBotId) ?? null : null;
+    const peekedDeliveryId = isUser && rawText.startsWith("[EXTERNAL_BOT_SHARE ")
+      ? peekExternalBotShareDeliveryId(rawText)
+      : "";
+    if (isUser && shareLinkedBotId && peekedDeliveryId && (!shareMap || !shareMap.has(peekedDeliveryId))) {
+      void ensureBotShareDelivery(shareLinkedBotId, peekedDeliveryId);
+    }
+    const botShareParsed = isUser && rawText.startsWith("[EXTERNAL_BOT_SHARE ")
+      ? parseExternalBotShareEnvelope(rawText, shareMap)
+      : { matched: false, verified: false, text: rawText };
+    const displayText = botShareParsed.matched ? botShareParsed.text : rawText;
+    const shareChannelLabel =
+      botShareParsed.channel === "mcp"
+        ? copy.workbench.rooms.botShareChannelMcp
+        : botShareParsed.channel === "contact"
+          ? copy.workbench.rooms.botShareChannelContact
+          : copy.workbench.rooms.botShareChannelHttps;
     return (
       <View
         style={[
@@ -544,8 +684,25 @@ export function ChatScreen() {
             : [styles.assistantBubble, { backgroundColor: tokens.bgPanel, borderColor: tokens.border }],
         ]}
       >
+        {botShareParsed.matched && botShareParsed.verified ? (
+          <View style={[styles.shareRouteBar, { borderColor: tokens.accentBorder, backgroundColor: tokens.bgSecondary }]}>
+            <Text style={[styles.shareRouteBadge, { color: tokens.accentText }]}>
+              {copy.workbench.rooms.botShareExternalInbound}
+            </Text>
+            <Text style={[styles.toolText, { color: tokens.textPrimary, flex: 1 }]} numberOfLines={1}>
+              {`${botShareParsed.senderLabel || copy.workbench.rooms.sharedBotBadge} -> ${linkedBot?.name || activeDetail?.title || copy.workbench.rooms.sharedBotBadge}`}
+            </Text>
+            <Text style={[styles.toolText, { color: tokens.textSecondary }]}>
+              {botShareParsed.shareRevoked
+                ? copy.workbench.rooms.botShareRevoked
+                : botShareParsed.shareExpired
+                  ? copy.workbench.rooms.botShareExpired
+                  : shareChannelLabel}
+            </Text>
+          </View>
+        ) : null}
         <MarkdownView
-          text={String(item.text || "")}
+          text={displayText}
           tokens={tokens}
           copyLabel={copy.session.copyCode}
           codeLabel={copy.workbench.attachmentKindCode}
@@ -575,14 +732,15 @@ export function ChatScreen() {
                     } else if (isImg) {
                       setPreviewImgUrl(absUrl);
                     } else {
-                      void LmcpBridge.downloadToDownloads(absUrl, att.name, creds.bearer, creds.deviceId, creds.origin);
-                      showToast(copy.workbench.filesDownload);
+                      void LmcpBridge.downloadToDownloads(absUrl, att.name, creds.bearer, creds.peer, creds.deviceId, creds.origin).then((ok) => {
+                        showToast(ok ? copy.workbench.filesDownload : copy.workbench.errorGeneric);
+                      });
                     }
                   }}
                   style={[styles.attChip, { borderColor: tokens.border, backgroundColor: tokens.bgApp }]}
                 >
                   {isImg && absUrl ? (
-                    <Image source={{ uri: absUrl }} style={styles.attThumb} />
+                    <Image source={buildSameOriginImageSource(absUrl, creds)} style={styles.attThumb} />
                   ) : (
                     <Download size={12} color={tokens.textSecondary} />
                   )}
@@ -991,7 +1149,13 @@ export function ChatScreen() {
       {/* Inline image preview modal */}
       <Modal visible={Boolean(previewImgUrl)} animationType="fade" transparent onRequestClose={() => setPreviewImgUrl("")}>
         <Pressable style={styles.modalBackdrop} onPress={() => setPreviewImgUrl("")}>
-          {previewImgUrl ? <Image source={{ uri: previewImgUrl }} style={styles.fullImage} resizeMode="contain" /> : null}
+          {previewImgUrl ? (
+            <Image
+              source={buildSameOriginImageSource(previewImgUrl, getActiveCredentials())}
+              style={styles.fullImage}
+              resizeMode="contain"
+            />
+          ) : null}
         </Pressable>
       </Modal>
 
@@ -1292,5 +1456,19 @@ const styles = StyleSheet.create({
   fullImage: {
     width: "100%",
     height: "80%",
+  },
+  shareRouteBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    marginBottom: 6,
+    borderWidth: 1,
+    borderRadius: 3,
+  },
+  shareRouteBadge: {
+    fontSize: DESIGN_METRICS.minFontSizePx,
+    fontFamily: "ChakraPetch-Bold",
   },
 });

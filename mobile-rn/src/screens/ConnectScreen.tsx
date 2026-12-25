@@ -24,6 +24,8 @@ export function ConnectScreen() {
     removeDevice,
     pairDevice,
     probeConnection,
+    pendingDeepLinkPair,
+    consumePendingDeepLinkPair,
     showToast,
   } = useAppStore();
   const rooms = copy.workbench.rooms;
@@ -34,6 +36,15 @@ export function ConnectScreen() {
   const [manualKey, setManualKey] = useState("");
   const [manualBusy, setManualBusy] = useState(false);
   const [probing, setProbing] = useState(false);
+
+  useEffect(() => {
+    if (!pendingDeepLinkPair) return;
+    const raw = consumePendingDeepLinkPair();
+    if (raw) {
+      setManualUrl(raw);
+      setManualOpen(true);
+    }
+  }, [pendingDeepLinkPair, consumePendingDeepLinkPair]);
 
   useEffect(() => {
     void LmcpBridge.startLanDiscovery();
@@ -115,7 +126,9 @@ export function ConnectScreen() {
         <View style={styles.diagRow}>
           <View style={[styles.diagChip, { borderColor: tokens.border, backgroundColor: tokens.bgApp }]}>
             <Text style={[styles.rowMeta, { color: tokens.textSecondary }]}>
-              {`${copy.workbench.rttModeLabel}: ${liveMode.toUpperCase()}`}
+              {`${copy.workbench.rttModeLabel}: ${
+                liveMode === "ws" ? "WS" : liveMode === "sse" ? "SSE" : copy.workbench.rttOffline
+              }`}
             </Text>
           </View>
           <View style={[styles.diagChip, { borderColor: tokens.border, backgroundColor: tokens.bgApp }]}>

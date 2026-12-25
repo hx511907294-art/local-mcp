@@ -41,6 +41,7 @@ export function VideoPlayerModal({
       sourceUri,
       title || "video.mp4",
       creds.bearer,
+      creds.peer,
       creds.deviceId,
       creds.origin
     );

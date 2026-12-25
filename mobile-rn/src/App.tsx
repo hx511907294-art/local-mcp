@@ -21,6 +21,7 @@ function RootShell() {
     selectedSessionId,
     activeTab,
     setActiveTab,
+    closeActiveSession,
     authError,
     reconnectNow,
     toastText,
@@ -62,7 +63,10 @@ function RootShell() {
             </Text>
           </Pressable>
           <Pressable
-            onPress={() => setActiveTab("connect")}
+            onPress={() => {
+              closeActiveSession();
+              setActiveTab("connect");
+            }}
             style={[styles.authBtn, { borderColor: tokens.border, backgroundColor: tokens.bgPanel }]}
           >
             <Text style={[styles.authBtnText, { color: tokens.textPrimary }]}>

@@ -46,6 +46,7 @@ import {
   type DisplayInfo,
   type SharedFileItem,
 } from "../native/bridge";
+import type { BotShareDeliveryRecord } from "../utils/botShare";
 
 export const BOT_EXTERNAL_PREFIX = "__bot_external__:";
 export const ROOM_SESSION_PREFIX = "__room__:";
@@ -71,19 +72,33 @@ export interface AppUpdateSnapshot {
   readonly [key: string]: unknown;
 }
 
+interface QuotaBucketRaw {
+  readonly remainingFraction?: number | null;
+  readonly remaining_fraction?: number | null;
+  readonly remainingPercent?: number | null;
+  readonly remainingPct?: number | null;
+  readonly usedPercent?: number | null;
+  readonly usedPct?: number | null;
+}
+
+interface QuotaEngineRaw {
+  readonly engine?: string;
+  readonly quotaPct?: number | null;
+  readonly usedPct?: number | null;
+  readonly remainingPct?: number | null;
+  readonly statusText?: string;
+  readonly quotaStatus?: string;
+  readonly status?: string;
+  readonly groups?: readonly { readonly buckets?: readonly QuotaBucketRaw[] }[];
+  readonly buckets?: readonly QuotaBucketRaw[];
+  readonly tiers?: readonly QuotaBucketRaw[];
+  readonly providers?: readonly { readonly buckets?: readonly QuotaBucketRaw[]; readonly quotaText?: string; readonly name?: string; readonly id?: string }[];
+  readonly windows?: readonly QuotaBucketRaw[];
+}
+
 interface QuotaApiPayload {
   readonly ok?: boolean;
-  readonly engines?: readonly {
-    readonly engine?: string;
-    readonly quotaPct?: number | null;
-    readonly usedPct?: number | null;
-    readonly remainingPct?: number | null;
-    readonly statusText?: string;
-    readonly windows?: readonly {
-      readonly usedPct?: number | null;
-      readonly remainingPct?: number | null;
-    }[];
-  }[];
+  readonly engines?: readonly QuotaEngineRaw[];
 }
 
 export interface AppStoreValue {
@@ -128,6 +143,9 @@ export interface AppStoreValue {
   readonly workspace: WorkspaceDrawerState;
   readonly pendingCitePath: string;
   readonly pendingShareIntake: PendingShareIntake | null;
+  readonly pendingDeepLinkPair: string;
+  readonly pendingDeepLinkBotShare: string;
+  readonly botShareDeliveries: ReadonlyMap<string, ReadonlyMap<string, BotShareDeliveryRecord>>;
   readonly toastText: string;
   readonly setActiveTab: (tab: MobileTabId) => void;
   readonly setThemePref: (pref: ThemePreference) => void;
@@ -175,6 +193,9 @@ export interface AppStoreValue {
   readonly closeWorkspace: () => void;
   readonly consumePendingCitePath: () => string;
   readonly consumePendingShareIntake: () => PendingShareIntake | null;
+  readonly consumePendingDeepLinkPair: () => string;
+  readonly consumePendingDeepLinkBotShare: () => string;
+  readonly ensureBotShareDelivery: (botId: string, deliveryId?: string) => Promise<void>;
   readonly getDraft: (sessionKey: string) => string;
   readonly setDraft: (sessionKey: string, value: string) => void;
   readonly showToast: (text: string) => void;
@@ -195,6 +216,62 @@ function makeClientMsgId(prefix = "rn"): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function resolveQuotaBucketFraction(bucket: QuotaBucketRaw | null | undefined): number | null {
+  if (!bucket || typeof bucket !== "object") return null;
+  const rawFrac = bucket.remainingFraction ?? bucket.remaining_fraction;
+  if (rawFrac !== undefined && rawFrac !== null && Number.isFinite(Number(rawFrac))) {
+    return Math.max(0, Math.min(1, Number(rawFrac)));
+  }
+  const rawRemPct = bucket.remainingPercent ?? bucket.remainingPct;
+  if (rawRemPct !== undefined && rawRemPct !== null && Number.isFinite(Number(rawRemPct))) {
+    return Math.max(0, Math.min(1, Number(rawRemPct) / 100));
+  }
+  const rawUsedPct = bucket.usedPercent ?? bucket.usedPct;
+  if (rawUsedPct !== undefined && rawUsedPct !== null && Number.isFinite(Number(rawUsedPct))) {
+    return Math.max(0, Math.min(1, 1 - Number(rawUsedPct) / 100));
+  }
+  return null;
+}
+
+function mergeModelsByEngineIntoEngines(
+  engines: readonly EngineCatalogEntry[],
+  modelsByEngine: Readonly<Record<string, unknown>> | null
+): readonly EngineCatalogEntry[] {
+  if (!modelsByEngine || typeof modelsByEngine !== "object") return engines;
+  return engines.map((entry) => {
+    const rawCat = modelsByEngine[entry.engine] as Record<string, unknown> | undefined;
+    if (!rawCat || typeof rawCat !== "object") return entry;
+    const catModels = Array.isArray(rawCat.models) ? rawCat.models : null;
+    const catEfforts = Array.isArray(rawCat.efforts)
+      ? rawCat.efforts.map((e) => String(e)).filter(Boolean)
+      : entry.efforts;
+    const defaultModel = typeof rawCat.defaultModel === "string" && rawCat.defaultModel
+      ? rawCat.defaultModel
+      : entry.defaultModel;
+    const defaultEffort = typeof rawCat.defaultEffort === "string" && rawCat.defaultEffort
+      ? rawCat.defaultEffort
+      : entry.defaultEffort;
+    const models = catModels
+      ? catModels
+          .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === "object" && (m as Record<string, unknown>).id))
+          .map((m) => ({
+            id: String(m.id),
+            ...(m.label ? { label: String(m.label) } : {}),
+            ...(m.description ? { description: String(m.description) } : {}),
+            ...(m.tag ? { tag: String(m.tag) } : {}),
+            ...(Array.isArray(m.efforts) ? { efforts: m.efforts.map((ef) => String(ef)).filter(Boolean) } : {}),
+          }))
+      : entry.models;
+    return {
+      ...entry,
+      ...(defaultModel ? { defaultModel } : {}),
+      ...(defaultEffort ? { defaultEffort } : {}),
+      ...(models ? { models } : {}),
+      ...(catEfforts ? { efforts: catEfforts } : {}),
+    };
+  });
+}
+
 function computeQuotaTelemetry(
   detail: SessionDetail | null,
   quotaPayload: QuotaApiPayload | null
@@ -206,37 +283,74 @@ function computeQuotaTelemetry(
 
   let quotaPct: number | null = null;
   let quotaStatusText = "";
-  const directUsagePct = Number((usage as { quotaPct?: unknown } | undefined)?.quotaPct);
-  if (Number.isFinite(directUsagePct) && directUsagePct >= 0) {
-    quotaPct = Math.min(100, Math.max(0, Math.round(directUsagePct)));
-  } else if (quotaPayload?.engines && quotaPayload.engines.length > 0) {
-    const targetEng = String(detail?.engine || "").trim().toLowerCase();
-    const matched =
-      quotaPayload.engines.find((e) => String(e.engine || "").trim().toLowerCase() === targetEng) ??
-      quotaPayload.engines.find((e) => typeof e.quotaPct === "number" || typeof e.usedPct === "number");
-    if (matched) {
-      if (typeof matched.quotaPct === "number" && Number.isFinite(matched.quotaPct)) {
-        quotaPct = Math.min(100, Math.max(0, Math.round(matched.quotaPct)));
-      } else if (typeof matched.usedPct === "number" && Number.isFinite(matched.usedPct)) {
-        quotaPct = Math.min(100, Math.max(0, Math.round(matched.usedPct)));
-      } else if (typeof matched.remainingPct === "number" && Number.isFinite(matched.remainingPct)) {
-        quotaPct = Math.min(100, Math.max(0, Math.round(100 - matched.remainingPct)));
-      } else if (Array.isArray(matched.windows) && matched.windows.length > 0) {
-        const w = matched.windows[0];
-        if (typeof w?.usedPct === "number" && Number.isFinite(w.usedPct)) {
-          quotaPct = Math.min(100, Math.max(0, Math.round(w.usedPct)));
-        } else if (typeof w?.remainingPct === "number" && Number.isFinite(w.remainingPct)) {
-          quotaPct = Math.min(100, Math.max(0, Math.round(100 - w.remainingPct)));
+  const targetEng = String(detail?.engine || "").trim().toLowerCase();
+  const item = (quotaPayload?.engines ?? []).find(
+    (e) => String(e?.engine || "").trim().toLowerCase() === targetEng
+  ) ?? null;
+
+  if (item) {
+    if (Array.isArray(item.groups) && item.groups.length > 0) {
+      for (const grp of item.groups) {
+        for (const b of grp?.buckets ?? []) {
+          const frac = resolveQuotaBucketFraction(b);
+          if (frac === null) continue;
+          const pct = Math.round(frac * 100);
+          if (quotaPct === null || pct < quotaPct) quotaPct = pct;
         }
       }
-      quotaStatusText = String(matched.statusText || "");
+    } else if (Array.isArray(item.buckets) && item.buckets.length > 0) {
+      for (const b of item.buckets) {
+        const frac = resolveQuotaBucketFraction(b);
+        if (frac === null) continue;
+        quotaPct = Math.round(frac * 100);
+        break;
+      }
+    } else if (Array.isArray(item.tiers) && item.tiers.length > 0) {
+      for (const t of item.tiers) {
+        const frac = resolveQuotaBucketFraction(t);
+        if (frac === null) continue;
+        const pct = Math.round(frac * 100);
+        if (quotaPct === null || pct < quotaPct) quotaPct = pct;
+      }
+    } else if (Array.isArray(item.providers) && item.providers.length > 0) {
+      const surfaced = item.providers.find((p) => Array.isArray(p?.buckets) && p.buckets.length > 0);
+      if (surfaced?.buckets) {
+        for (const b of surfaced.buckets) {
+          const frac = resolveQuotaBucketFraction(b);
+          if (frac === null) continue;
+          quotaPct = Math.round(frac * 100);
+          break;
+        }
+      } else if (item.providers[0]?.quotaText) {
+        quotaStatusText = String(item.providers[0].quotaText);
+      }
+    }
+    if (quotaPct === null) {
+      if (typeof item.remainingPct === "number" && Number.isFinite(item.remainingPct)) {
+        quotaPct = Math.min(100, Math.max(0, Math.round(item.remainingPct)));
+      } else if (typeof item.usedPct === "number" && Number.isFinite(item.usedPct)) {
+        quotaPct = Math.min(100, Math.max(0, Math.round(100 - item.usedPct)));
+      } else if (typeof item.quotaPct === "number" && Number.isFinite(item.quotaPct)) {
+        quotaPct = Math.min(100, Math.max(0, Math.round(item.quotaPct)));
+      } else if (Array.isArray(item.windows) && item.windows.length > 0) {
+        const frac = resolveQuotaBucketFraction(item.windows[0]);
+        if (frac !== null) quotaPct = Math.round(frac * 100);
+      }
+    }
+    if (!quotaStatusText) quotaStatusText = String(item.statusText || "");
+  }
+
+  if (quotaPct === null) {
+    const directUsagePct = Number((usage as { quotaPct?: unknown } | undefined)?.quotaPct);
+    if (Number.isFinite(directUsagePct) && directUsagePct >= 0) {
+      quotaPct = Math.min(100, Math.max(0, Math.round(directUsagePct)));
     }
   }
   if (ctxPct === null && quotaPct === null && !quotaStatusText) return null;
   return { ctxTokens, ctxWindow, ctxPct, quotaPct, quotaStatusText };
 }
 
-function createRnEventSource(url: string, bearerToken: string): EventSourceLike {
+function createRnEventSource(url: string, bearerToken: string, peerToken = ""): EventSourceLike {
   let closed = false;
   let lastOffset = 0;
   let remainder = "";
@@ -307,6 +421,9 @@ function createRnEventSource(url: string, bearerToken: string): EventSourceLike 
   if (bearerToken) {
     xhr.setRequestHeader("Authorization", `Bearer ${bearerToken}`);
   }
+  if (peerToken) {
+    xhr.setRequestHeader("x-peer-token", peerToken);
+  }
   xhr.send();
   return adapter;
 }
@@ -359,10 +476,14 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
   const [pendingQuestions, setPendingQuestions] = useState<readonly PendingAskQuestion[]>([]);
   const [stats, setStats] = useState<SessionStats | null>(null);
   const [engines, setEngines] = useState<readonly EngineCatalogEntry[]>([]);
+  const [modelsByEngine, setModelsByEngine] = useState<Readonly<Record<string, unknown>> | null>(null);
   const [skills, setSkills] = useState<readonly LocalSkillEntry[]>([]);
   const [capabilities, setCapabilities] = useState<ClientCapabilities>(DEFAULT_CAPS);
   const [quotaApiData, setQuotaApiData] = useState<QuotaApiPayload | null>(null);
   const [appUpdateState, setAppUpdateState] = useState<AppUpdateSnapshot>({});
+  const [botShareDeliveries, setBotShareDeliveries] = useState<
+    ReadonlyMap<string, ReadonlyMap<string, BotShareDeliveryRecord>>
+  >(() => new Map());
 
   const [pinnedBotsCollapsed, setPinnedBotsCollapsed] = useState(false);
   const [collapsedFolderIds, setCollapsedFolderIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -377,6 +498,8 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
   const [workspace, setWorkspace] = useState<WorkspaceDrawerState>({ open: false, tab: "files" });
   const [pendingCitePath, setPendingCitePath] = useState("");
   const [pendingShareIntake, setPendingShareIntake] = useState<PendingShareIntake | null>(null);
+  const [pendingDeepLinkPair, setPendingDeepLinkPair] = useState("");
+  const [pendingDeepLinkBotShare, setPendingDeepLinkBotShare] = useState("");
   const [toastText, setToastText] = useState("");
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -384,7 +507,10 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
   const liveRef = useRef<LmcpLiveTransport | null>(null);
   const activeDeviceRef = useRef<DeviceRecord | null>(null);
   const selectedSessionRef = useRef("");
+  const activeDetailRef = useRef<SessionDetail | null>(null);
   const detailReqSeqRef = useRef(0);
+  const botShareInflightRef = useRef<Set<string>>(new Set());
+  const botShareProbedRef = useRef<Set<string>>(new Set());
   const optimisticMapRef = useRef<Map<string, OptimisticTurn[]>>(new Map());
   const draftsMapRef = useRef<Map<string, string>>(new Map());
   const pendingJobsRef = useRef<Array<() => void>>([]);
@@ -416,8 +542,14 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
     [activeDetail, quotaApiData]
   );
 
+  const mergedEngines = useMemo(
+    () => mergeModelsByEngineIntoEngines(engines, modelsByEngine),
+    [engines, modelsByEngine]
+  );
+
   activeDeviceRef.current = activeDevice;
   selectedSessionRef.current = selectedSessionId;
+  activeDetailRef.current = activeDetail;
 
   useEffect(() => {
     const coalescer = coalescerRef.current;
@@ -460,6 +592,9 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
     if (Array.isArray(payload.botFolders)) setBotFolders(payload.botFolders as BotFolder[]);
     if (Array.isArray(payload.rooms)) setRooms(payload.rooms as RoomSummary[]);
     if (Array.isArray(payload.engines)) setEngines(payload.engines as EngineCatalogEntry[]);
+    if (payload.modelsByEngine && typeof payload.modelsByEngine === "object") {
+      setModelsByEngine(payload.modelsByEngine as Readonly<Record<string, unknown>>);
+    }
     if (Array.isArray(payload.pendingQuestions)) {
       setPendingQuestions(payload.pendingQuestions as PendingAskQuestion[]);
     }
@@ -474,13 +609,59 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
     }
     const initDetail = (payload.initialDetail ?? payload.detail) as SessionDetail | undefined;
     if (initDetail && typeof initDetail === "object" && !selectedSessionRef.current) {
-      setActiveDetail((prev) => prev ?? initDetail);
+      if (!activeDetailRef.current) {
+        activeDetailRef.current = initDetail;
+        setActiveDetail(initDetail);
+      }
     }
   }, []);
+
+  const cacheBotShareDeliveriesList = useCallback((botId: string, list: unknown) => {
+    const id = String(botId || "").trim();
+    if (!id || !Array.isArray(list)) return;
+    const inner = new Map<string, BotShareDeliveryRecord>();
+    for (const raw of list) {
+      if (!raw || typeof raw !== "object") continue;
+      const item = raw as BotShareDeliveryRecord;
+      if (item.deliveryId) inner.set(String(item.deliveryId), item);
+    }
+    setBotShareDeliveries((prev) => {
+      const next = new Map(prev);
+      next.set(id, inner);
+      return next;
+    });
+  }, []);
+
+  const ensureBotShareDelivery = useCallback(
+    async (botId: string, deliveryId = "") => {
+      const client = apiRef.current;
+      const id = String(botId || "").trim();
+      if (!client || !id || botShareInflightRef.current.has(id)) return;
+      const probeKey = deliveryId ? `${id}:${deliveryId}` : `${id}:*`;
+      if (botShareProbedRef.current.has(probeKey)) return;
+      botShareProbedRef.current.add(probeKey);
+      if (botShareProbedRef.current.size > 1024) botShareProbedRef.current.clear();
+      botShareInflightRef.current.add(id);
+      try {
+        const res = await client.requestJson<Record<string, unknown>>(
+          `/api/ui/bots/${encodeURIComponent(id)}/session`
+        );
+        if (res.ok && Array.isArray(res.data?.shareDeliveries)) {
+          cacheBotShareDeliveriesList(id, res.data.shareDeliveries);
+        }
+      } finally {
+        botShareInflightRef.current.delete(id);
+      }
+    },
+    [cacheBotShareDeliveriesList]
+  );
 
   const resetSessionData = useCallback(() => {
     detailReqSeqRef.current += 1;
     optimisticMapRef.current.clear();
+    botShareInflightRef.current.clear();
+    botShareProbedRef.current.clear();
+    activeDetailRef.current = null;
     setSessions([]);
     setBots([]);
     setBotFolders([]);
@@ -489,6 +670,8 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
     setPendingQuestions([]);
     setStats(null);
     setEngines([]);
+    setModelsByEngine(null);
+    setBotShareDeliveries(new Map());
     setSkills([]);
     setQuotaApiData(null);
     setSelectedSessionId("");
@@ -524,13 +707,17 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
           optsList.length > 0
             ? reconcileOptimisticTimeline(raw, optsList).detail
             : raw;
+        if (nextDetail.botId && Array.isArray((res.data as Record<string, unknown>).shareDeliveries)) {
+          cacheBotShareDeliveriesList(nextDetail.botId, (res.data as Record<string, unknown>).shareDeliveries);
+        }
+        activeDetailRef.current = nextDetail;
         setActiveDetail(nextDetail);
       } else if (res.status === 401 || res.status === 403) {
         setAuthError(copy.auth.sessionExpired);
       }
       if (!opts?.silent) setLoadingDetail(false);
     },
-    [copy.auth.sessionExpired]
+    [cacheBotShareDeliveriesList, copy.auth.sessionExpired]
   );
 
   const openBotChat = useCallback(
@@ -581,6 +768,9 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
           `/api/ui/bots/${encodeURIComponent(bot.botId)}/session`
         );
         if (reqSeq !== detailReqSeqRef.current) return;
+        if (botSesRes.ok && Array.isArray(botSesRes.data?.shareDeliveries)) {
+          cacheBotShareDeliveriesList(bot.botId, botSesRes.data.shareDeliveries);
+        }
         const sk = String(botSesRes.data?.sessionKey || "");
         if (botSesRes.ok && sk) {
           await openSessionInternal(sk);
@@ -589,7 +779,7 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
       }
       const draftId = `__bot_draft__:${bot.botId}`;
       setSelectedSessionId(draftId);
-      setActiveDetail({
+      const draftDetail: SessionDetail = {
         id: draftId,
         engine: bot.defaultEngine || bot.runtime?.engine || "codex",
         title: bot.name || bot.botId,
@@ -598,9 +788,11 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
         runtimeKind: bot.runtimeKind || "local",
         status: "ready",
         timeline: [],
-      });
+      };
+      activeDetailRef.current = draftDetail;
+      setActiveDetail(draftDetail);
     },
-    [openSessionInternal]
+    [cacheBotShareDeliveriesList, openSessionInternal]
   );
 
   const openRoomChat = useCallback(async (room: RoomSummary) => {
@@ -737,6 +929,9 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
         targetDeviceId: forwardDeviceId,
         clientName: "mobile-rn",
         onTokenRenewed: (newTok) => {
+          if (activeDeviceRef.current?.deviceId === device.deviceId) {
+            activeDeviceRef.current = { ...activeDeviceRef.current, token: newTok };
+          }
           liveRef.current?.setBearerToken(newTok);
           void LmcpBridge.updateRenewedToken(device.deviceId, newTok);
           LmcpBridge.setActiveWorkspaceSession(origin, newTok, device.peerToken || "", forwardDeviceId);
@@ -752,7 +947,12 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
         origin,
         bearerToken: device.token || "",
         wsFactory: (url, protocols) => new WebSocket(url, protocols) as unknown as never,
-        sseFactory: (url) => createRnEventSource(url, device.token || ""),
+        sseFactory: (url) =>
+          createRnEventSource(
+            url,
+            activeDeviceRef.current?.token || "",
+            activeDeviceRef.current?.peerToken || ""
+          ),
         subscribeSsePost: async (clientId, sub) => {
           await client.requestJson("/api/ui/stream/subscribe", {
             method: "POST",
@@ -767,6 +967,9 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
           setLastRttMs(ms);
         },
         onTokenRenewed: (newTok) => {
+          if (activeDeviceRef.current?.deviceId === device.deviceId) {
+            activeDeviceRef.current = { ...activeDeviceRef.current, token: newTok };
+          }
           client.setBearerToken(newTok);
           void LmcpBridge.updateRenewedToken(device.deviceId, newTok);
           LmcpBridge.setActiveWorkspaceSession(origin, newTok, device.peerToken || "", forwardDeviceId);
@@ -792,23 +995,24 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
             }
             const curSid = selectedSessionRef.current;
             if (kind === "session_delta" && evt.sessionId === curSid) {
-              let needsCatchup = false;
-              setActiveDetail((prev) => {
-                if (!prev) return prev;
-                const applied = applySessionDeltaPure(
-                  prev,
-                  evt as unknown as SessionDeltaPayload,
-                  { optimisticTurns: optimisticMapRef.current.get(curSid) ?? [] }
-                );
-                if (applied.needsFullCatchup) {
-                  needsCatchup = true;
-                  return prev;
-                }
-                return applied.detail;
-              });
-              if (needsCatchup) {
-                void openSessionInternal(curSid, { silent: true });
+              const prev = activeDetailRef.current;
+              if (!prev || prev.id !== curSid) return;
+              const applied = applySessionDeltaPure(
+                prev,
+                evt as unknown as SessionDeltaPayload,
+                { optimisticTurns: optimisticMapRef.current.get(curSid) ?? [] }
+              );
+              if (applied.remainingOptimistic.length > 0) {
+                optimisticMapRef.current.set(curSid, [...applied.remainingOptimistic]);
+              } else {
+                optimisticMapRef.current.delete(curSid);
               }
+              if (applied.needsFullCatchup) {
+                void openSessionInternal(curSid, { silent: true });
+                return;
+              }
+              activeDetailRef.current = applied.detail;
+              setActiveDetail(applied.detail);
             }
           });
           coalescerRef.current.schedule();
@@ -875,16 +1079,29 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
     };
   }, [syncMirror]);
 
+  const closeActiveSession = useCallback(() => {
+    detailReqSeqRef.current += 1;
+    activeDetailRef.current = null;
+    setSelectedSessionId("");
+    setActiveDetail(null);
+    setWorkspace((prev) => ({ ...prev, open: false, openFilePath: undefined }));
+    liveRef.current?.updateSubscription({ sessionId: "" });
+  }, []);
+
   const handleDeepLink = useCallback(
     async (rawLink: string) => {
       const clean = String(rawLink || "").trim();
       if (!clean) return;
       if (clean.startsWith("localmcp://bot-share")) {
+        closeActiveSession();
+        setPendingDeepLinkBotShare(clean);
         setActiveTab("contacts");
         showToast(copy.workbench.rooms.sharedBotAddTitle);
         return;
       }
       if (clean.startsWith("localmcp://pair") || clean.includes("origin=")) {
+        closeActiveSession();
+        setPendingDeepLinkPair(clean);
         setActiveTab("connect");
         showToast(copy.workbench.rooms.connectScanBtn);
         return;
@@ -894,7 +1111,13 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
         await openSessionInternal(decodeURIComponent(m[1]));
       }
     },
-    [copy.workbench.rooms.connectScanBtn, copy.workbench.rooms.sharedBotAddTitle, openSessionInternal, showToast]
+    [
+      closeActiveSession,
+      copy.workbench.rooms.connectScanBtn,
+      copy.workbench.rooms.sharedBotAddTitle,
+      openSessionInternal,
+      showToast,
+    ]
   );
 
   // Consume initial Android intent payload (deepLink, notification tap, ACTION_SEND share intake)
@@ -951,7 +1174,15 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
     return () => {
       liveRef.current?.stop();
     };
-  }, [ready, activeDevice?.deviceId, activeDevice?.origin, activeDevice?.lastWorkingOrigin, reconnectEpoch]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [
+    ready,
+    activeDevice?.deviceId,
+    activeDevice?.origin,
+    activeDevice?.lastWorkingOrigin,
+    activeDevice?.token,
+    activeDevice?.peerToken,
+    reconnectEpoch,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Subscribe to native workspace, deep-link, notification, share-intake, and update events
   useEffect(() => {
@@ -1043,14 +1274,6 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
     setLoadingOlder(false);
   }, [activeDetail, copy.session.retryOlderTurns, loadingOlder, showToast]);
 
-  const closeActiveSession = useCallback(() => {
-    detailReqSeqRef.current += 1;
-    setSelectedSessionId("");
-    setActiveDetail(null);
-    setWorkspace((prev) => ({ ...prev, open: false, openFilePath: undefined }));
-    liveRef.current?.updateSubscription({ sessionId: "" });
-  }, []);
-
   const sendMessage = useCallback(
     async (
       text: string,
@@ -1087,6 +1310,7 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
 
       setSending(true);
       let ok = false;
+      let botSessionPending = false;
       let nextTargetSession = "";
 
       if (detail.id.startsWith("__bot_draft__:")) {
@@ -1102,13 +1326,21 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
             }),
           }
         );
-        ok = res.ok;
+        const isPending =
+          res.status === 202 ||
+          res.data?.status === "uncertain" ||
+          res.data?.sessionPending === true;
+        ok = res.ok || isPending;
+        botSessionPending = isPending;
         const rt = res.data?.runtime as { engine?: string; sessionId?: string } | undefined;
         nextTargetSession = String(
           res.data?.nextSessionKey ||
             res.data?.sessionKey ||
             (rt?.engine && rt?.sessionId ? `${rt.engine}:${rt.sessionId}` : "")
         );
+        if (isPending) {
+          void refreshAll(false);
+        }
       } else if (detail.id.startsWith(BOT_EXTERNAL_PREFIX)) {
         const botId = detail.id.slice(BOT_EXTERNAL_PREFIX.length);
         const res = await client.requestJson<Record<string, unknown>>(
@@ -1200,8 +1432,11 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
         return false;
       }
 
-      optimisticMapRef.current.delete(detail.id);
+      if (!botSessionPending) {
+        optimisticMapRef.current.delete(detail.id);
+      }
       if (nextTargetSession && !nextTargetSession.startsWith("__bot_draft__:")) {
+        optimisticMapRef.current.delete(detail.id);
         await openSessionInternal(nextTargetSession, { silent: true });
       }
       return true;
@@ -1213,6 +1448,7 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
       openBotChat,
       openSessionInternal,
       openSharedBotChat,
+      refreshAll,
       sharedBotContacts,
       showToast,
     ]
@@ -1232,10 +1468,17 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
   const getPermissionMode = useCallback(async (sessionId: string, engine: string): Promise<PermModeState | null> => {
     const client = apiRef.current;
     if (!client || !sessionId) return null;
-    const res = await client.requestJson<PermModeState>(
+    const res = await client.requestJson<Record<string, unknown>>(
       `/api/ui/sessions/permission-mode?id=${encodeURIComponent(sessionId)}&engine=${encodeURIComponent(engine)}`
     );
-    return res.ok && res.data ? res.data : null;
+    if (!res.ok || !res.data) return null;
+    const d = res.data;
+    return {
+      mode: String(d.mode || ""),
+      options: Array.isArray(d.options) ? (d.options as PermModeState["options"]) : [],
+      supported: Boolean(d.available ?? d.supported),
+      ...(typeof d.loadedAt === "number" ? { loadedAt: d.loadedAt } : {}),
+    };
   }, []);
 
   const setPermissionMode = useCallback(
@@ -1379,10 +1622,15 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
           method: "POST",
           body: JSON.stringify({ key: token }),
         });
-        if (!loginRes.ok && loginRes.status === 401) {
-          const bootCheck = await tempClient.fetchBoot({ limit: 5, force: true });
-          if (!bootCheck.ok) {
-            return { ok: false, error: copy.auth.invalidKey };
+        if (!loginRes.ok) {
+          if (loginRes.status === 401) {
+            const bootCheck = await tempClient.fetchBoot({ limit: 5, force: true });
+            if (!bootCheck.ok) {
+              return { ok: false, error: copy.auth.invalidKey };
+            }
+          } else {
+            const errMsg = String((loginRes.data as { error?: string } | null)?.error || copy.auth.invalidKey);
+            return { ok: false, error: errMsg };
           }
         }
         const effectiveToken = (loginRes.ok && loginRes.data?.token) || token;
@@ -1398,10 +1646,12 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
           lastActiveAt: Date.now(),
         };
         await LmcpBridge.upsertDevice(JSON.stringify(rec), true, false);
+        resetSessionData();
         const nextDevices = [rec, ...devices.filter((d) => d.deviceId !== rec.deviceId)];
         setDevices(nextDevices);
         setActiveDeviceId(rec.deviceId);
         setAuthError("");
+        setReconnectEpoch((n) => n + 1);
         syncMirror(themePref, localePref, sessionView, notifMode, nextDevices, rec.deviceId);
         showToast(copy.workbench.rooms.connectPairSuccess);
         return { ok: true };
@@ -1419,14 +1669,27 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
         lastActiveAt: Date.now(),
       };
       await LmcpBridge.upsertDevice(JSON.stringify(rec), true, false);
+      resetSessionData();
       const nextDevices = [rec, ...devices.filter((d) => d.deviceId !== rec.deviceId)];
       setDevices(nextDevices);
       setActiveDeviceId(rec.deviceId);
       setAuthError("");
+      setReconnectEpoch((n) => n + 1);
       syncMirror(themePref, localePref, sessionView, notifMode, nextDevices, rec.deviceId);
       return { ok: true };
     },
-    [copy.auth.invalidKey, copy.workbench.rooms, devices, localePref, notifMode, sessionView, showToast, syncMirror, themePref]
+    [
+      copy.auth.invalidKey,
+      copy.workbench.rooms,
+      devices,
+      localePref,
+      notifMode,
+      resetSessionData,
+      sessionView,
+      showToast,
+      syncMirror,
+      themePref,
+    ]
   );
 
   const switchDevice = useCallback(
@@ -1558,6 +1821,18 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
     return val;
   }, [pendingShareIntake]);
 
+  const consumePendingDeepLinkPair = useCallback(() => {
+    const val = pendingDeepLinkPair;
+    if (val) setPendingDeepLinkPair("");
+    return val;
+  }, [pendingDeepLinkPair]);
+
+  const consumePendingDeepLinkBotShare = useCallback(() => {
+    const val = pendingDeepLinkBotShare;
+    if (val) setPendingDeepLinkBotShare("");
+    return val;
+  }, [pendingDeepLinkBotShare]);
+
   const getDraft = useCallback((sessionKey: string) => draftsMapRef.current.get(sessionKey) ?? "", []);
   const setDraft = useCallback((sessionKey: string, value: string) => {
     if (!sessionKey) return;
@@ -1591,7 +1866,7 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
       rooms,
       pendingQuestions,
       stats,
-      engines,
+      engines: mergedEngines,
       skills,
       capabilities,
       quotaTelemetry,
@@ -1608,6 +1883,9 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
       workspace,
       pendingCitePath,
       pendingShareIntake,
+      pendingDeepLinkPair,
+      pendingDeepLinkBotShare,
+      botShareDeliveries,
       toastText,
       setActiveTab,
       setThemePref,
@@ -1646,6 +1924,9 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
       closeWorkspace,
       consumePendingCitePath,
       consumePendingShareIntake,
+      consumePendingDeepLinkPair,
+      consumePendingDeepLinkBotShare,
+      ensureBotShareDelivery,
       getDraft,
       setDraft,
       showToast,
@@ -1682,7 +1963,7 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
       rooms,
       pendingQuestions,
       stats,
-      engines,
+      mergedEngines,
       skills,
       capabilities,
       quotaTelemetry,
@@ -1699,6 +1980,9 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
       workspace,
       pendingCitePath,
       pendingShareIntake,
+      pendingDeepLinkPair,
+      pendingDeepLinkBotShare,
+      botShareDeliveries,
       toastText,
       setThemePref,
       setLocalePref,
@@ -1735,6 +2019,9 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
       closeWorkspace,
       consumePendingCitePath,
       consumePendingShareIntake,
+      consumePendingDeepLinkPair,
+      consumePendingDeepLinkBotShare,
+      ensureBotShareDelivery,
       getDraft,
       setDraft,
       showToast,

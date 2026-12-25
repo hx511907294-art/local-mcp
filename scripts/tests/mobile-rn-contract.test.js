@@ -125,6 +125,91 @@ test("mobile-rn enforces real backend protocol and native security invariants (P
   assert.doesNotMatch(connect, /copy\.connection\.connected/);
 });
 
+test("mobile-rn Round 3 closure invariants (P0-1..P0-2, P1-1..P1-8, P2)", () => {
+  const javaDir = path.join(rnRoot, "android", "app", "src", "main", "java", "net", "localmcp", "mobile");
+  const wsHost = fs.readFileSync(path.join(javaDir, "LmcpWorkspaceHost.kt"), "utf8");
+  const nativeMod = fs.readFileSync(path.join(javaDir, "LmcpNativeModule.kt"), "utf8");
+  const videoMgr = fs.readFileSync(path.join(javaDir, "LmcpVideoViewManager.kt"), "utf8");
+  const wsJs = fs.readFileSync(path.join(rnRoot, "android", "app", "src", "main", "assets", "workspace", "workspace-drawer.js"), "utf8");
+  const wsCss = fs.readFileSync(path.join(rnRoot, "android", "app", "src", "main", "assets", "workspace", "workspace-drawer.css"), "utf8");
+  const appStore = fs.readFileSync(path.join(rnRoot, "src", "state", "AppStore.tsx"), "utf8");
+  const chat = fs.readFileSync(path.join(rnRoot, "src", "screens", "ChatScreen.tsx"), "utf8");
+  const connect = fs.readFileSync(path.join(rnRoot, "src", "screens", "ConnectScreen.tsx"), "utf8");
+  const contacts = fs.readFileSync(path.join(rnRoot, "src", "screens", "ContactsScreen.tsx"), "utf8");
+  const messages = fs.readFileSync(path.join(rnRoot, "src", "screens", "MessagesScreen.tsx"), "utf8");
+  const rootApp = fs.readFileSync(path.join(rnRoot, "src", "App.tsx"), "utf8");
+  const bridge = fs.readFileSync(path.join(rnRoot, "src", "native", "bridge.ts"), "utf8");
+  const videoModal = fs.readFileSync(path.join(rnRoot, "src", "components", "VideoPlayerModal.tsx"), "utf8");
+  const zhFlutter = JSON.parse(fs.readFileSync(path.join(repoRoot, "mobile", "assets", "i18n", "zh.json"), "utf8"));
+
+  // P0-1: Flutter 9-locale copy mirror stays synchronized
+  assert.ok(zhFlutter.workbench && zhFlutter.workbench.filesKindFolder, "zh.json must include filesKindFolder");
+  assert.ok(zhFlutter.workbench && zhFlutter.workbench.diffUntracked, "zh.json must include diffUntracked");
+
+  // P0-2: applySessionDeltaPure runs outside setActiveDetail updater & keeps remainingOptimistic
+  assert.match(appStore, /activeDetailRef\.current/);
+  assert.match(appStore, /applied\.remainingOptimistic/);
+  assert.doesNotMatch(appStore, /let needsCatchup = false;/);
+
+  // P1-1: Consistent Uri/URL authority validation & pre-trim control-char check
+  assert.match(wsHost, /isSafeHttpUrlWithConsistentAuthority/);
+  assert.match(wsHost, /java\.net\.URL/);
+  assert.match(wsHost, /rawPathname != decodedPath/);
+  assert.match(videoMgr, /isSafeHttpUrlWithConsistentAuthority/);
+
+  // P1-2: No DownloadManager; manual HttpURLConnection with no redirects and x-peer-token
+  assert.doesNotMatch(nativeMod, /DownloadManager/);
+  assert.match(nativeMod, /instanceFollowRedirects\s*=\s*false/);
+  assert.match(nativeMod, /MediaStore\.Downloads/);
+  assert.match(nativeMod, /isSafeHttpUrlWithConsistentAuthority/);
+  assert.match(bridge, /downloadToDownloads\([^)]*peerToken/);
+  assert.match(videoModal, /creds\.peer/);
+  assert.match(chat, /LmcpBridge\.downloadToDownloads\([^)]*creds\.peer[^)]*\)\.then\(\(ok\)/);
+
+  // P1-3 & P1-4: Single onNewIntent entry & volatile initialIntentConsumed guard
+  assert.doesNotMatch(nativeMod, /override fun onNewIntent[\s\S]{0,200}captureLaunchIntent/);
+  assert.match(nativeMod, /@Volatile[\s\S]{0,80}initialIntentConsumed/);
+
+  // P1-5: Real backend permission/models/quota/process_group/botShare fields
+  assert.match(appStore, /Boolean\(d\.available \?\? d\.supported\)/);
+  assert.match(appStore, /payload\.modelsByEngine/);
+  assert.match(appStore, /remainingFraction/);
+  assert.match(appStore, /item\.groups/);
+  assert.match(appStore, /item\.tiers/);
+  assert.match(appStore, /item\.providers/);
+  assert.match(appStore, /shareDeliveries/);
+  assert.match(chat, /permMode:/);
+  assert.match(chat, /handoffCandidates/);
+  assert.match(chat, /parseExternalBotShareEnvelope/);
+  assert.match(chat, /latestSummary/);
+
+  // P1-6: Reject non-401 login failures, dynamic SSE token read, bot session pending
+  assert.match(appStore, /activeDeviceRef\.current\?\.token/);
+  assert.match(appStore, /sessionPending === true/);
+  assert.match(appStore, /activeDevice\?\.token/);
+  assert.match(appStore, /setReconnectEpoch\(\(n\) => n \+ 1\)/);
+
+  // P1-7: Close active session on authBanner/deepLink, prefill pair/bot-share, auth Image headers
+  assert.match(rootApp, /closeActiveSession\(\);\s*setActiveTab\("connect"\)/);
+  assert.match(connect, /pendingDeepLinkPair/);
+  assert.match(contacts, /pendingDeepLinkBotShare/);
+  assert.match(chat, /buildSameOriginImageSource/);
+  assert.match(chat, /attachments:/);
+
+  // P1-8: Localized offline badge instead of CLOSED & interpolated workspace toasts
+  assert.doesNotMatch(connect, /liveMode\.toUpperCase\(\)/);
+  assert.match(connect, /copy\.workbench\.rttOffline/);
+  assert.match(bridge, /filesCreatedFileToast/);
+  assert.match(bridge, /filesCreatedFolderToast/);
+  assert.match(wsJs, /\.replace\("\{name\}",\s*name\)/);
+  assert.match(wsJs, /\.replace\("\{count\}",\s*"1"\)/);
+
+  // P2: Search race guard, composite linkedBot, visible diff scrollbar
+  assert.match(messages, /serverSearchQuery === searchQuery\.trim\(\)/);
+  assert.match(wsCss, /scrollbar-width:\s*thin/);
+  assert.match(nativeMod, /while\s*\(offset < chunkSize\)/);
+});
+
 test("root 0.3.0 lock, 9 runtime deps, and Flutter mobile/ remain intact during Phase 2", () => {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
   const rootVer = JSON.parse(fs.readFileSync(path.join(repoRoot, "version.json"), "utf8"));

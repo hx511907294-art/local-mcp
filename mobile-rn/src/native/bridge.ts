@@ -109,6 +109,7 @@ interface LmcpNativeInterface {
     url: string,
     rawName: string,
     token: string,
+    peerToken: string,
     deviceId: string,
     trustedOrigin: string
   ): Promise<boolean>;
@@ -143,7 +144,8 @@ export function buildWorkspaceCopyDict(copy: UiCopy): Record<string, string> {
     delete: wb.filesDelete,
     deleted: wb.filesDeletedToast,
     deleteFailed: wb.filesDeleteFailed,
-    created: wb.filesCreatedFileToast,
+    createdFile: wb.filesCreatedFileToast,
+    createdFolder: wb.filesCreatedFolderToast,
     createFailed: wb.filesCreateFailed,
     noWorkspace: wb.filesNoCwd,
     loading: wb.filesLoading,
@@ -375,9 +377,12 @@ export const LmcpBridge = {
     url: string,
     rawName: string,
     token: string,
+    peerToken: string,
     deviceId: string,
     trustedOrigin: string
   ): Promise<boolean> {
-    return nativeMod ? nativeMod.downloadToDownloads(url, rawName, token, deviceId, trustedOrigin) : false;
+    return nativeMod
+      ? nativeMod.downloadToDownloads(url, rawName, token, peerToken, deviceId, trustedOrigin)
+      : false;
   },
 };

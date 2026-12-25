@@ -292,9 +292,11 @@
       showBanner(resolveErrorText(res, "createFailed"), "error");
       return;
     }
+    var createdKind = state.createKind;
     state.createOpen = false;
     state.createName = "";
-    showBanner(tr("created"), "ok");
+    var createdMsg = tr(createdKind === "dir" ? "createdFolder" : "createdFile").replace("{name}", name);
+    showBanner(createdMsg, "ok");
     await loadFiles(state.cwd, state.sub);
   }
 
@@ -310,7 +312,7 @@
       renderFilesPane();
       return;
     }
-    showBanner(tr("deleted"), "ok");
+    showBanner(tr("deleted").replace("{count}", "1"), "ok");
     await loadFiles(state.cwd, state.sub);
   }
 

@@ -392,10 +392,25 @@ body {
   border-radius: 3px;
   background: var(--bg-panel);
   overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--accent-border) var(--bg-secondary);
   margin-bottom: 10px;
   font-family: ui-monospace, "Cascadia Mono", monospace;
   font-size: 13px;
   line-height: 1.45;
+}
+
+.ws-diff-block::-webkit-scrollbar {
+  height: 6px;
+}
+
+.ws-diff-block::-webkit-scrollbar-track {
+  background: var(--bg-secondary);
+}
+
+.ws-diff-block::-webkit-scrollbar-thumb {
+  background: var(--accent-border);
+  border-radius: 3px;
 }
 
 .ws-diff-line {

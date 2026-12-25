@@ -2,9 +2,9 @@ package net.localmcp.mobile
 
 import android.Manifest
 import android.app.Activity
-import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -174,6 +174,7 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
         pendingSessionId = ""
         pendingShareText = ""
         pendingShareFilesJson = ""
+        initialIntentConsumed = true
         promise.resolve(out.toString())
     }
 
@@ -642,8 +643,13 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
                 val encUploadId = URLEncoder.encode(uploadId, StandardCharsets.UTF_8.name())
                 FileInputStream(candidate).use { fis ->
                     while (true) {
-                        val read = fis.read(buf)
-                        if (read <= 0) break
+                        var offset = 0
+                        while (offset < chunkSize) {
+                            val read = fis.read(buf, offset, chunkSize - offset)
+                            if (read <= 0) break
+                            offset += read
+                        }
+                        if (offset <= 0) break
                         val chunkUrl = "$normOrigin/api/ui/attachments/upload/chunk?uploadId=$encUploadId&chunkIndex=$chunkIndex"
                         val chunkOk = postBinaryChunkSameOrigin(
                             targetUrl = chunkUrl,
@@ -654,7 +660,7 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
                             uploadId = uploadId,
                             chunkIndex = chunkIndex,
                             bytes = buf,
-                            length = read,
+                            length = offset,
                         )
                         if (!chunkOk.first) {
                             promise.resolve(JSONObject().put("ok", false).put("code", "ERR_CHUNK_FAILED").toString())
@@ -785,36 +791,128 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    /**
+     * Downloads with redirects strictly disabled (blocks 3xx header leaks) and sends
+     * Authorization / x-peer-token / X-LocalMCP-Device only when exact origin matches.
+     */
     @ReactMethod
     fun downloadToDownloads(
         url: String,
         rawName: String,
         token: String,
+        peerToken: String,
         deviceId: String,
         trustedOrigin: String,
         promise: Promise,
     ) {
-        val ok = runCatching {
-            val cleanUrl = url.trim()
-            val parsed = Uri.parse(cleanUrl)
-            val scheme = parsed.scheme?.lowercase().orEmpty()
-            if (scheme != "http" && scheme != "https") return@runCatching false
-            if (!EndpointPolicy.isAllowedNetworkUrl(cleanUrl)) return@runCatching false
-            val safeName = sanitizeUploadFilename(rawName.ifBlank { "localmcp_download_${System.currentTimeMillis()}" })
-            val dm = reactContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-                ?: return@runCatching false
-            val allowAuth = LmcpWorkspaceHost.isSameOriginExact(cleanUrl, trustedOrigin)
-            val req = DownloadManager.Request(parsed).apply {
-                setTitle(safeName)
-                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
-                if (allowAuth && token.isNotBlank()) addRequestHeader("Authorization", "Bearer $token")
-                if (allowAuth && deviceId.isNotBlank()) addRequestHeader("X-LocalMCP-Device", deviceId)
+        val cleanUrl = url.trim()
+        if (!LmcpWorkspaceHost.isSafeHttpUrlWithConsistentAuthority(cleanUrl)) {
+            promise.resolve(false)
+            return
+        }
+        val safeName = sanitizeUploadFilename(rawName.ifBlank { "localmcp_download_${System.currentTimeMillis()}" })
+        val allowAuth = LmcpWorkspaceHost.isSameOriginExact(cleanUrl, trustedOrigin)
+        ioExecutor.execute {
+            var conn: HttpURLConnection? = null
+            var pendingMediaUri: Uri? = null
+            var legacyTarget: File? = null
+            try {
+                conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10_000
+                    readTimeout = 30_000
+                    instanceFollowRedirects = false
+                    setRequestProperty("X-LocalMCP-Client", "mobile-rn")
+                    if (allowAuth) {
+                        if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+                        if (peerToken.isNotBlank()) setRequestProperty("x-peer-token", peerToken)
+                        if (deviceId.isNotBlank()) setRequestProperty("X-LocalMCP-Device", deviceId)
+                    }
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    promise.resolve(false)
+                    return@execute
+                }
+                val contentType = conn.contentType?.substringBefore(';')?.trim().orEmpty()
+                    .ifBlank { "application/octet-stream" }
+                val buf = ByteArray(16 * 1024)
+                var total = 0L
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val resolver = reactContext.contentResolver
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                        put(MediaStore.Downloads.MIME_TYPE, contentType)
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: run {
+                            promise.resolve(false)
+                            return@execute
+                        }
+                    pendingMediaUri = uri
+                    val out = resolver.openOutputStream(uri)
+                        ?: run {
+                            resolver.delete(uri, null, null)
+                            pendingMediaUri = null
+                            promise.resolve(false)
+                            return@execute
+                        }
+                    out.use { output ->
+                        conn.inputStream.use { input ->
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                total += n
+                                if (total > MAX_DOWNLOAD_BYTES) {
+                                    throw IllegalStateException("ERR_DOWNLOAD_SIZE")
+                                }
+                                output.write(buf, 0, n)
+                            }
+                            output.flush()
+                        }
+                    }
+                    val doneVals = ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }
+                    resolver.update(uri, doneVals, null, null)
+                    pendingMediaUri = null
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    if (!dir.exists()) dir.mkdirs()
+                    val dst = File(dir, safeName)
+                    legacyTarget = dst
+                    FileOutputStream(dst).use { output ->
+                        conn.inputStream.use { input ->
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                total += n
+                                if (total > MAX_DOWNLOAD_BYTES) {
+                                    throw IllegalStateException("ERR_DOWNLOAD_SIZE")
+                                }
+                                output.write(buf, 0, n)
+                            }
+                            output.flush()
+                        }
+                    }
+                    legacyTarget = null
+                }
+                promise.resolve(true)
+            } catch (_: Exception) {
+                pendingMediaUri?.let { uri ->
+                    runCatching { reactContext.contentResolver.delete(uri, null, null) }
+                }
+                legacyTarget?.let { f ->
+                    runCatching { f.delete() }
+                }
+                promise.resolve(false)
+            } finally {
+                conn?.disconnect()
             }
-            dm.enqueue(req)
-            true
-        }.getOrDefault(false)
-        promise.resolve(ok)
+        }
     }
 
     override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
@@ -866,7 +964,7 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
     }
 
     override fun onNewIntent(intent: Intent) {
-        captureLaunchIntent(reactContext.applicationContext, intent, deliverLive = true)
+        // Handled solely by MainActivity.onNewIntent to prevent duplicate warm-launch delivery.
     }
 
     companion object {
@@ -879,6 +977,7 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
         private const val REQ_CAMERA_PERM = 4204
         private const val MAX_SHARE_FILES = 10
         private const val MAX_UPLOAD_FILE_BYTES = 50L * 1024L * 1024L
+        private const val MAX_DOWNLOAD_BYTES = 250L * 1024L * 1024L
         private const val MAX_STAGING_TOTAL_BYTES = 120L * 1024L * 1024L
         private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
         private val STAGING_SUBDIRS = listOf("picked", "camera", "shared_intake")
@@ -899,6 +998,8 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
         private var pendingShareText: String = ""
         @Volatile
         private var pendingShareFilesJson: String = ""
+        @Volatile
+        private var initialIntentConsumed: Boolean = false
 
         fun getPendingCameraPath(): String = activeModuleRef?.pendingCameraFile?.absolutePath.orEmpty()
 
@@ -1009,6 +1110,7 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
 
         fun captureLaunchIntent(appContext: Context, intent: Intent?, deliverLive: Boolean) {
             if (intent == null) return
+            if (!deliverLive) initialIntentConsumed = false
             val link = intent.dataString?.trim().orEmpty()
             val sid = intent.getStringExtra(MainActivity.EXTRA_SESSION_ID)?.trim().orEmpty()
             val mod = activeModuleRef
@@ -1056,13 +1158,19 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
                     val res = copyUriToCache(appContext, u, "shared_intake")
                     if (!res.optBoolean("ok", false)) continue
                     val sz = res.optLong("size", 0L)
-                    if (totalBytes + sz > MAX_STAGING_TOTAL_BYTES) break
+                    if (totalBytes + sz > MAX_STAGING_TOTAL_BYTES) {
+                        val orphanPath = res.optString("path", "")
+                        if (orphanPath.isNotEmpty()) {
+                            runCatching { File(orphanPath).delete() }
+                        }
+                        break
+                    }
                     totalBytes += sz
                     filesArr.put(res)
                 }
                 val payload = JSONObject().put("text", sharedText).put("files", filesArr).toString()
                 val curMod = activeModuleRef
-                if (deliverLive && curMod != null) {
+                if ((deliverLive || initialIntentConsumed) && curMod != null) {
                     curMod.emitEvent("lmcpShareIntake", payload)
                 } else {
                     pendingShareText = sharedText

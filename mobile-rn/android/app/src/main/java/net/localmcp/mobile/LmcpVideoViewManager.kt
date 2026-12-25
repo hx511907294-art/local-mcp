@@ -52,7 +52,7 @@ private class SameOriginNoRedirectDataSource(
             throw IOException("Unsupported video URL scheme")
         }
         val rawUrl = uri.toString()
-        if (!EndpointPolicy.isAllowedNetworkUrl(rawUrl)) {
+        if (!LmcpWorkspaceHost.isSafeHttpUrlWithConsistentAuthority(rawUrl)) {
             throw IOException("Blocked video URL")
         }
         val allowAuth = LmcpWorkspaceHost.isSameOriginExact(rawUrl, trustedOrigin)

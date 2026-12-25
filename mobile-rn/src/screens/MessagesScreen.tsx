@@ -91,6 +91,7 @@ export function MessagesScreen() {
   } = useAppStore();
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [serverSearchQuery, setServerSearchQuery] = useState("");
   const [serverSearchResults, setServerSearchResults] = useState<readonly SessionSummary[] | null>(null);
   const [runningOnly, setRunningOnly] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("");
@@ -112,13 +113,17 @@ export function MessagesScreen() {
   useEffect(() => {
     const clean = searchQuery.trim();
     if (!clean) {
+      setServerSearchQuery("");
       setServerSearchResults(null);
       return;
     }
     let cancelled = false;
     const timer = setTimeout(() => {
       void searchSessionsServer(clean).then((res) => {
-        if (!cancelled) setServerSearchResults(res);
+        if (!cancelled) {
+          setServerSearchQuery(clean);
+          setServerSearchResults(res);
+        }
       });
     }, 260);
     return () => {
@@ -136,7 +141,9 @@ export function MessagesScreen() {
     [botFolders, collapsedFolderIds]
   );
 
-  const serverSearchActive = Boolean(searchQuery.trim() && serverSearchResults !== null);
+  const serverSearchActive = Boolean(
+    searchQuery.trim() && serverSearchResults !== null && serverSearchQuery === searchQuery.trim()
+  );
   const effectiveSessions = serverSearchActive && serverSearchResults ? serverSearchResults : sessions;
 
   const model = useMemo(

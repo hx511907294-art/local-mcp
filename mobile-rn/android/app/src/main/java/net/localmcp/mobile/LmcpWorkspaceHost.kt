@@ -97,26 +97,76 @@ object LmcpWorkspaceHost {
         targetDeviceId = ""
     }
 
-    fun isSameOriginExact(rawUrl: String, baseOrigin: String): Boolean {
-        val normTarget = EndpointPolicy.normalizeOrigin(rawUrl) ?: return false
-        val normBase = EndpointPolicy.normalizeOrigin(baseOrigin) ?: return false
-        return normTarget.equals(normBase, ignoreCase = true)
+    private fun normalizeHostValue(rawHost: String?): String {
+        return rawHost?.trim()?.lowercase(java.util.Locale.US)?.trim('[', ']').orEmpty()
     }
 
-    private fun isAllowedWorkspaceApiPath(rawPath: String): Boolean {
-        val clean = rawPath.trim()
-        if (clean.isEmpty() || !clean.startsWith("/")) return false
-        if (clean.startsWith("//") || clean.contains("://") || clean.contains('\\')) return false
-        if (clean.contains('\r') || clean.contains('\n') || clean.contains('\u0000')) return false
-        val pathname = clean.substringBefore('?').substringBefore('#')
-        val decodedPath = try {
-            URLDecoder.decode(pathname, StandardCharsets.UTF_8.name())
+    private fun effectivePort(scheme: String, port: Int): Int {
+        if (port > 0) return port
+        return if (scheme == "https") 443 else 80
+    }
+
+    fun isSafeHttpUrlWithConsistentAuthority(rawUrl: String?): Boolean {
+        if (rawUrl == null || rawUrl.isEmpty()) return false
+        for (ch in rawUrl) {
+            if (ch == '\\' || ch.code <= 0x20 || ch.code == 0x7F) return false
+        }
+        val uri = try {
+            Uri.parse(rawUrl)
         } catch (_: Exception) {
             return false
         }
-        if (decodedPath.contains("..") || decodedPath.contains('\\') || decodedPath.contains('\u0000')) {
+        val url = try {
+            URL(rawUrl)
+        } catch (_: Exception) {
             return false
         }
+        if (!uri.userInfo.isNullOrEmpty() || !url.userInfo.isNullOrEmpty()) return false
+        val uriScheme = uri.scheme?.lowercase(java.util.Locale.US).orEmpty()
+        val urlScheme = url.protocol?.lowercase(java.util.Locale.US).orEmpty()
+        if ((uriScheme != "http" && uriScheme != "https") || uriScheme != urlScheme) return false
+        val uriHost = normalizeHostValue(uri.host)
+        val urlHost = normalizeHostValue(url.host)
+        if (uriHost.isEmpty() || urlHost.isEmpty() || uriHost != urlHost) return false
+        if (effectivePort(uriScheme, uri.port) != effectivePort(urlScheme, url.port)) return false
+        if (urlScheme == "http" && !EndpointPolicy.isPrivateOrLoopbackHost(urlHost)) return false
+        return EndpointPolicy.isAllowedNetworkUrl(rawUrl)
+    }
+
+    fun isSameOriginExact(rawUrl: String, baseOrigin: String): Boolean {
+        if (!isSafeHttpUrlWithConsistentAuthority(rawUrl) || !isSafeHttpUrlWithConsistentAuthority(baseOrigin)) {
+            return false
+        }
+        val target = try { URL(rawUrl) } catch (_: Exception) { return false }
+        val base = try { URL(baseOrigin) } catch (_: Exception) { return false }
+        val tScheme = target.protocol.lowercase(java.util.Locale.US)
+        val bScheme = base.protocol.lowercase(java.util.Locale.US)
+        if (tScheme != bScheme) return false
+        if (normalizeHostValue(target.host) != normalizeHostValue(base.host)) return false
+        return effectivePort(tScheme, target.port) == effectivePort(bScheme, base.port)
+    }
+
+    private fun isAllowedWorkspaceApiPath(rawPath: String): Boolean {
+        if (rawPath.isEmpty()) return false
+        if (rawPath.contains('\r') || rawPath.contains('\n') || rawPath.contains('\u0000') || rawPath.contains('\\')) {
+            return false
+        }
+        val clean = rawPath.trim()
+        if (clean.isEmpty() || !clean.startsWith("/")) return false
+        if (clean.startsWith("//") || clean.contains("://")) return false
+        val rawPathname = clean.substringBefore('?').substringBefore('#')
+        if (rawPathname.contains("..") || rawPathname.contains('\\') || rawPathname.contains('\u0000') || rawPathname.contains("//") || rawPathname.contains("://")) {
+            return false
+        }
+        val decodedPath = try {
+            URLDecoder.decode(rawPathname, StandardCharsets.UTF_8.name())
+        } catch (_: Exception) {
+            return false
+        }
+        if (decodedPath.contains("..") || decodedPath.contains('\\') || decodedPath.contains('\u0000') || decodedPath.contains("//") || decodedPath.contains("://")) {
+            return false
+        }
+        if (rawPathname != decodedPath) return false
         return ALLOWED_WORKSPACE_PATHS.contains(decodedPath)
     }
 
