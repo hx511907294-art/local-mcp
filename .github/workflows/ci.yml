@@ -110,10 +110,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build desktop renderer UI & Web bundle
+      - name: Build desktop renderer UI, Web bundle & client-core
         run: |
           npm run desktop:ui
           npm run ui:web
+          npm run client-core:build
 
       - name: Upload prebuilt UI bundles
         uses: actions/upload-artifact@v7
@@ -122,6 +123,7 @@ jobs:
           path: |
             desktop/renderer-dist
             src/ui/public-dist
+            packages/client-core/dist
           include-hidden-files: true
           retention-days: 1
           if-no-files-found: error

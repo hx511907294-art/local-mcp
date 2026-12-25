@@ -674,7 +674,20 @@ function installReproducibleProdDependencies({ rootDir, destDir } = {}) {
   try {
     fs.copyFileSync(rootPkgPath, path.join(tmpDir, "package.json"));
     fs.copyFileSync(lockPath, path.join(tmpDir, "package-lock.json"));
-    execSync("npm ci --omit=dev --ignore-scripts --no-audit --no-fund", {
+    // Keep workspace manifests aligned with root package-lock.json while installing only root prod dependencies.
+    const rootPkgMeta = JSON.parse(fs.readFileSync(rootPkgPath, "utf8"));
+    const packagesDir = path.join(rootDir, "packages");
+    if (Array.isArray(rootPkgMeta?.workspaces) && rootPkgMeta.workspaces.length > 0 && fs.existsSync(packagesDir)) {
+      for (const entry of fs.readdirSync(packagesDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const wsPkgPath = path.join(packagesDir, entry.name, "package.json");
+        if (!fs.existsSync(wsPkgPath)) continue;
+        const tmpWsDir = path.join(tmpDir, "packages", entry.name);
+        fs.mkdirSync(tmpWsDir, { recursive: true });
+        fs.copyFileSync(wsPkgPath, path.join(tmpWsDir, "package.json"));
+      }
+    }
+    execSync("npm ci --omit=dev --workspaces=false --ignore-scripts --no-audit --no-fund", {
       cwd: tmpDir,
       stdio: "inherit",
       windowsHide: true,
@@ -682,6 +695,11 @@ function installReproducibleProdDependencies({ rootDir, destDir } = {}) {
     const srcModules = path.join(tmpDir, "node_modules");
     if (!fs.existsSync(srcModules)) {
       throw new Error("npm ci did not produce node_modules in temporary directory.");
+    }
+    // Remove workspace symlink scopes so desktop bundles never copy dangling links.
+    const wsScopeDir = path.join(srcModules, "@localmcp");
+    if (fs.existsSync(wsScopeDir)) {
+      fs.rmSync(wsScopeDir, { recursive: true, force: true });
     }
     const destModules = path.join(destDir, "node_modules");
     fs.rmSync(destModules, { recursive: true, force: true });

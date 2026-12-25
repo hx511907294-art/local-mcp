@@ -1,0 +1,64 @@
+{
+  "name": "@localmcp/client-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Shared TypeScript single source of truth for LocalMCP Web, Electron React, and React Native clients.",
+  "exports": {
+    ".": {
+      "react-native": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./i18n": {
+      "react-native": "./src/i18n/runtime.ts",
+      "types": "./dist/i18n/runtime.d.ts",
+      "import": "./dist/i18n/runtime.js",
+      "default": "./dist/i18n/runtime.js"
+    },
+    "./theme": {
+      "react-native": "./src/theme/tokens.ts",
+      "types": "./dist/theme/tokens.d.ts",
+      "import": "./dist/theme/tokens.js",
+      "default": "./dist/theme/tokens.js"
+    },
+    "./migration": {
+      "react-native": "./src/migration/device-store-migration.ts",
+      "types": "./dist/migration/device-store-migration.d.ts",
+      "import": "./dist/migration/device-store-migration.js",
+      "default": "./dist/migration/device-store-migration.js"
+    },
+    "./home-list": {
+      "react-native": "./src/orchestration/home-list.ts",
+      "types": "./dist/orchestration/home-list.d.ts",
+      "import": "./dist/orchestration/home-list.js",
+      "default": "./dist/orchestration/home-list.js"
+    },
+    "./chat-chrome": {
+      "react-native": "./src/contracts/chat-chrome.ts",
+      "types": "./dist/contracts/chat-chrome.d.ts",
+      "import": "./dist/contracts/chat-chrome.js",
+      "default": "./dist/contracts/chat-chrome.js"
+    },
+    "./transport": {
+      "react-native": "./src/runtime/transport.ts",
+      "types": "./dist/runtime/transport.d.ts",
+      "import": "./dist/runtime/transport.js",
+      "default": "./dist/runtime/transport.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "main": "./dist/index.js",
+  "scripts": {
+    "codegen": "node scripts/generate-i18n.mjs",
+    "codegen:check": "node scripts/generate-i18n.mjs --check",
+    "typecheck": "node scripts/build.mjs --typecheck-only",
+    "build": "node scripts/build.mjs"
+  },
+  "dependencies": {},
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}
