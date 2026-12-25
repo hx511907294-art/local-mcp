@@ -161,17 +161,18 @@ test("VS Code wake records failure and survives reload without repeating permiss
   assert.equal(attempts, 1);
 });
 
-async function fixture(t) {
+async function fixture(t, { desktopOnline = async () => true, vscodeOnline = async () => true, loseQueueReceipt = false } = {}) {
   const dir = await temporary(t);
   const queue = [];
   const requests = [];
   let turn = null;
   let latest = null;
   let wakes = 0;
+  let desktopWakes = 0;
   let nowMs = Date.now();
   const desktop = createDesktopDispatch({
     platform: "win32", homeDir: os.homedir(), env: {}, findBin: () => "unused",
-    online: async () => true, wake: async () => {},
+    online: desktopOnline, vscodeOnline, wake: async () => { desktopWakes++; },
     wakeVSCode: async () => { wakes++; return true; }, read: () => turn,
     readLatest: () => latest,
     now: () => nowMs,
@@ -182,6 +183,7 @@ async function fixture(t) {
           if (!params.threadId) throw Object.assign(new Error("missing field `threadId`"), { code: -32602 });
           const item = { id: `queue-${queue.length}`, clientUserMessageId: params.clientUserMessageId };
           queue.push(item);
+          if (loseQueueReceipt) throw new Error("connection lost after queue submission");
           return { queuedSubmission: item };
         }
         if (method === "thread/queue/list") return { data: queue };
@@ -203,8 +205,78 @@ async function fixture(t) {
   };
   const hub = createAgentHub({ baseDir: path.join(dir, "hub"), homeDir: dir, defaultCwd: dir, providers: new Map([["codex", provider]]) });
   t.after(() => hub.close());
-  return { hub, desktop, queue, requests, advance: ms => { nowMs += ms; }, setTurn: value => { turn = value; }, setLatest: value => { latest = value; }, wakes: () => wakes };
+  return {
+    hub, desktop, queue, requests,
+    advance: ms => { nowMs += ms; },
+    setTurn: value => { turn = value; },
+    setLatest: value => { latest = value; },
+    wakes: () => wakes,
+    desktopWakes: () => desktopWakes,
+  };
 }
+
+test("LocalMCP queues into the existing VS Code Codex thread when independent Codex Desktop is offline", async t => {
+  let desktopChecks = 0;
+  let vscodeChecks = 0;
+  const f = await fixture(t, {
+    desktopOnline: async () => { desktopChecks++; return false; },
+    vscodeOnline: async () => { vscodeChecks++; return true; },
+  });
+  f.setLatest({ id: "existing-writer-turn", status: "inProgress" });
+
+  const sent = await f.hub.notifyOrInbox({ action: "send", to_agent: `codex:${threadId}`, message: "VS Code follow-up" });
+  const task = f.hub.store.getTask(sent.task.taskId);
+  assert.equal(desktopChecks, 1);
+  assert.equal(vscodeChecks, 1);
+  assert.equal(task.sessionId, threadId);
+  assert.equal(task.status, "working");
+  assert.equal(task.result, undefined, "queue acceptance is not a reply");
+  assert.equal(task.desktopVSCodeWakeStatus, "requested");
+  assert.ok(task.desktopVSCodeWakeAttemptedAt);
+  assert.equal(f.wakes(), 1);
+  assert.equal(f.desktopWakes(), 0);
+  assert.equal(f.queue.length, 1);
+  assert.equal(f.queue[0].clientUserMessageId, task.desktopMessageId);
+  assert.equal(f.requests.filter(r => r.method === "thread/queue/add" && r.params.threadId).length, 1);
+  assert.equal(f.requests.some(r => r.method === "thread/start"), false);
+  assert.equal(f.requests.some(r => r.method === "turn/interrupt"), false, "the current writer stays in control");
+
+  f.hub.store.updateTask(sent.task.taskId, { desktopQueuedAt: Date.now() - 20_000 });
+  const stillWaiting = await f.hub._refreshTask(sent.task.taskId);
+  assert.equal(stillWaiting.status, "working");
+  assert.equal(f.wakes(), 1, "tracking does not repeat the VS Code open request");
+  assert.equal(f.requests.filter(r => r.method === "thread/queue/add" && r.params.threadId).length, 1);
+
+  f.setTurn({ id: "vscode-reply", status: "completed", text: "reply from VS Code" });
+  const completed = await f.hub._refreshTask(sent.task.taskId);
+  assert.equal(completed.status, "completed");
+  assert.equal(completed.result.summary, "reply from VS Code");
+});
+
+test("An unknown VS Code queue acknowledgement stays tracked without resubmission", async t => {
+  const f = await fixture(t, {
+    desktopOnline: async () => false,
+    vscodeOnline: async () => true,
+    loseQueueReceipt: true,
+  });
+
+  const sent = await f.hub.notifyOrInbox({ action: "send", to_agent: `codex:${threadId}`, message: "preserve the original submission" });
+  const task = f.hub.store.getTask(sent.task.taskId);
+  assert.equal(task.status, "working");
+  assert.equal(task.result, undefined);
+  assert.match(task.statusMessage, /acknowledgement unknown/i);
+  assert.equal(task.desktopQueueId, undefined);
+  assert.equal(f.queue.length, 1);
+  assert.equal(f.wakes(), 1);
+  assert.equal(f.desktopWakes(), 0);
+
+  f.hub.store.updateTask(sent.task.taskId, { desktopQueuedAt: Date.now() - 20_000 });
+  const stillWaiting = await f.hub._refreshTask(sent.task.taskId);
+  assert.equal(stillWaiting.status, "working");
+  assert.equal(f.queue.length, 1);
+  assert.equal(f.wakes(), 1);
+  assert.equal(f.requests.filter(r => r.method === "thread/queue/add" && r.params.threadId).length, 1);
+});
 
 test("Codex notify persists the same-thread queue receipt, monitors wake and requires an actual reply", async t => {
   const f = await fixture(t);

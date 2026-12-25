@@ -141,7 +141,8 @@ function failure(message) {
 
 export function createDesktopDispatch({
   config, env, homeDir, findBin, platform = process.platform, online = desktopRunning,
-  wake = wakeDesktopThread, wakeVSCode = wakeVSCodeCodexThread, server = withServer, read = readDesktopTurn,
+  wake = wakeDesktopThread, wakeVSCode = wakeVSCodeCodexThread, vscodeOnline = vscodeCodexRunning,
+  server = withServer, read = readDesktopTurn,
   readLatest = readDesktopLatestTurn, now = Date.now,
 }) {
   const home = path.resolve(homeDir, ".codex");
@@ -199,13 +200,14 @@ export function createDesktopDispatch({
     return active;
   }
 
-  async function enqueueAndWake({ threadId, opts, prompt, taskId, store, checkQueueSupport = false }) {
+  async function enqueueAndWake({ threadId, opts, prompt, taskId, store, checkQueueSupport = false, vscodeOnly = false }) {
     const clientId = randomUUID();
     const meta = {
       sessionId: threadId, transport: DESKTOP_WAKE, foregroundVisible: false, remoteStopSupported: false,
       desktopMessageId: clientId, desktopQueuedAt: Date.now(),
+      ...(vscodeOnly ? { desktopVSCodeWakeAttemptedAt: Date.now() } : {}),
     };
-    let statusMessage = "Waiting for Codex Desktop";
+    let statusMessage = vscodeOnly ? "Waiting for the original thread's reply" : "Waiting for Codex Desktop";
     let submitted = false;
     let unsupported = false;
     try {
@@ -230,10 +232,28 @@ export function createDesktopDispatch({
     if (unsupported) return { fallbackReason: "queue_unsupported" };
     track(store?.getTask?.(taskId) || meta, taskId);
     try {
-      await wake(threadId, platform, config);
+      const requested = vscodeOnly
+        ? await wakeVSCode(threadId, platform, config)
+        : await wake(threadId, platform, config);
+      if (vscodeOnly) {
+        meta.desktopVSCodeWakeStatus = requested ? "requested" : "not_running";
+        store?.updateTask(taskId, { desktopVSCodeWakeStatus: meta.desktopVSCodeWakeStatus });
+        if (!requested) statusMessage = "Queued in the original thread; VS Code could not be opened. Waiting for its reply.";
+      }
     } catch (err) {
-      statusMessage = sanitizeSensitiveText("Wake failed. Checking desktop queue: " + err.message);
+      if (vscodeOnly) {
+        meta.desktopVSCodeWakeStatus = "failed";
+        meta.desktopVSCodeWakeError = sanitizeSensitiveText(String(err?.message || err)).slice(0, 500);
+        store?.updateTask(taskId, {
+          desktopVSCodeWakeStatus: meta.desktopVSCodeWakeStatus,
+          desktopVSCodeWakeError: meta.desktopVSCodeWakeError,
+        });
+        statusMessage = "Queued in the original thread; VS Code wake failed. Waiting for its reply.";
+      } else {
+        statusMessage = sanitizeSensitiveText("Wake failed. Checking desktop queue: " + err.message);
+      }
     }
+    store?.updateTask(taskId, { status: "working", statusMessage });
     return { ...meta, delivered: Boolean(meta.desktopQueueId), queued: true, status: "working", statusMessage };
   }
 
@@ -272,7 +292,21 @@ export function createDesktopDispatch({
   async function pushExisting({ threadId, cwd, prompt, taskId, store }) {
     if (!isUuid(threadId)) return { fallbackReason: "invalid_thread_id" };
     const notReady = await checkDesktopReady();
-    if (notReady) return { fallbackReason: notReady };
+    let vscodeOnly = false;
+    if (notReady === "desktop_offline") {
+      if (platform !== "win32") return { fallbackReason: notReady };
+      let vscodeAvailable = false;
+      try { vscodeAvailable = await vscodeOnline(platform); } catch {}
+      if (!vscodeAvailable) return { fallbackReason: notReady };
+      try {
+        read(home, randomUUID(), randomUUID());
+      } catch {
+        return { fallbackReason: "desktop_history_unavailable" };
+      }
+      vscodeOnly = true;
+    } else if (notReady) {
+      return { fallbackReason: notReady };
+    }
     // The first-party queue intentionally pauses after an interrupted turn.
     // A deep link navigates but cannot acknowledge that pause. Fail before
     // enqueueing or opening another permission dialog, never replay via exec.
@@ -284,7 +318,7 @@ export function createDesktopDispatch({
       });
     }
     const opts = { ...options(), cwd: cwd || homeDir };
-    return enqueueAndWake({ threadId, opts, prompt, taskId, store, checkQueueSupport: true });
+    return enqueueAndWake({ threadId, opts, prompt, taskId, store, checkQueueSupport: true, vscodeOnly });
   }
 
   async function inspect(task) {
