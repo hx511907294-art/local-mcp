@@ -4,10 +4,12 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/app_copy.dart';
+import '../../models/session_models.dart';
 import '../../services/native_host.dart';
 import '../../state/app_controller.dart';
 import '../../theme/lmcp_theme.dart';
 import '../../widgets/session_action_sheet.dart';
+import 'chat/bot_chat_screen.dart';
 import 'chat/draft_session_screen.dart';
 import 'chat/session_detail_screen.dart';
 import 'tabs/connect_tab.dart';
@@ -185,6 +187,52 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
           initialEngine: initialEngine,
           initialProjectPath: projectPath,
           initialProjectName: projectName,
+        ),
+      ),
+    );
+  }
+
+  void _openBotChat(BotInfo bot) {
+    if (!bot.enabled && !bot.isExternal) return;
+    if (bot.hasBoundSession) {
+      final fullId = '${bot.engine}:${bot.sessionId}';
+      final matched = widget.controller.sessionsState.value.sessions.where((s) => s.id == fullId).firstOrNull;
+      final summary = matched ??
+          SessionSummary(
+            id: fullId,
+            engine: bot.engine,
+            sessionId: bot.sessionId,
+            title: bot.name,
+            status: 'ready',
+            preview: bot.description,
+            cwd: bot.defaultCwd,
+            projectKey: bot.defaultCwd.isEmpty ? '__ungrouped__' : bot.defaultCwd,
+            projectName: bot.defaultCwd.isEmpty ? '' : bot.defaultCwd.split(RegExp(r'[\\/]')).last,
+            updatedAt: DateTime.now().toIso8601String(),
+            canReply: true,
+            canStop: false,
+            queuedCount: 0,
+            pinned: false,
+            archived: false,
+            runningSubagentCount: 0,
+            botId: bot.botId,
+          );
+      widget.controller.openSession(summary);
+      Navigator.of(context).push(
+        CupertinoPageRoute<void>(
+          builder: (_) => SessionDetailScreen(
+            controller: widget.controller,
+            initialSummary: summary,
+          ),
+        ),
+      );
+      return;
+    }
+    Navigator.of(context).push(
+      CupertinoPageRoute<void>(
+        builder: (_) => BotChatScreen(
+          controller: widget.controller,
+          bot: bot,
         ),
       ),
     );
@@ -472,6 +520,7 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
                     child: ContactsTab(
                       controller: widget.controller,
                       onStartEngineChat: (eng) => _openDraftSession(initialEngine: eng),
+                      onOpenBotChat: _openBotChat,
                     ),
                   ),
                   RepaintBoundary(

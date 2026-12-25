@@ -717,6 +717,12 @@ class BotInfo {
     required this.sessionId,
     required this.runtimeKind,
     required this.defaultCwd,
+    this.defaultEngine = '',
+    this.enabled = true,
+    this.source = '',
+    this.avatarState = '',
+    this.note = '',
+    this.deviceId = '',
   });
 
   final String botId;
@@ -726,6 +732,38 @@ class BotInfo {
   final String sessionId;
   final String runtimeKind;
   final String defaultCwd;
+  final String defaultEngine;
+  final bool enabled;
+  final String source;
+  final String avatarState;
+  final String note;
+  final String deviceId;
+
+  bool get isExternal => runtimeKind.trim().toLowerCase() == 'external';
+  String get effectiveEngine => engine.isNotEmpty ? engine : defaultEngine;
+  bool get hasBoundSession => !isExternal && engine.isNotEmpty && sessionId.isNotEmpty;
+
+  String get dotStatus {
+    if (!enabled) return 'offline';
+    switch (avatarState.trim().toLowerCase()) {
+      case 'working':
+      case 'thinking':
+      case 'running':
+        return 'running';
+      case 'waiting':
+        return 'waiting';
+      case 'blocked':
+      case 'error':
+      case 'failed':
+        return 'error';
+      case 'idle':
+      case 'online':
+      case 'ready':
+        return 'online';
+      default:
+        return isExternal ? 'waiting' : 'online';
+    }
+  }
 
   static BotInfo fromJson(Map<String, dynamic> j) {
     final rt = j['runtime'] is Map ? Map<String, dynamic>.from(j['runtime'] as Map) : const <String, dynamic>{};
@@ -737,6 +775,12 @@ class BotInfo {
       sessionId: (rt['sessionId'] ?? '').toString(),
       runtimeKind: (j['runtimeKind'] ?? '').toString(),
       defaultCwd: (j['defaultCwd'] ?? '').toString(),
+      defaultEngine: (j['defaultEngine'] ?? '').toString(),
+      enabled: j['enabled'] != false,
+      source: (j['source'] ?? '').toString(),
+      avatarState: (j['avatarState'] ?? '').toString(),
+      note: (j['note'] ?? '').toString(),
+      deviceId: (rt['deviceId'] ?? '').toString(),
     );
   }
 }
