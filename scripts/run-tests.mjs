@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -90,8 +90,84 @@ const SERIAL_TAIL_FAST_TESTS = new Set([
   "scripts/tests/external-bot-server.test.js",
 ]);
 
+export const TEST_MANIFEST_REL_PATH = "scripts/test-manifest.json";
+
 function normalizeRelTestPath(filePath) {
   return String(filePath || "").replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+export function readTestManifestEntries(cwd = process.cwd()) {
+  const manifestPath = path.resolve(cwd, TEST_MANIFEST_REL_PATH);
+  if (!existsSync(manifestPath)) {
+    return { exists: false, manifestPath, entries: [], duplicates: [], invalidEntries: [] };
+  }
+  const parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
+  if (!Array.isArray(parsed)) {
+    throw new Error(`${TEST_MANIFEST_REL_PATH} must be a JSON array of test file paths.`);
+  }
+  const entries = [];
+  const duplicates = [];
+  const invalidEntries = [];
+  const seen = new Set();
+  for (const item of parsed) {
+    if (typeof item !== "string" || !item.trim()) {
+      invalidEntries.push(item);
+      continue;
+    }
+    const normalized = normalizeRelTestPath(item.trim());
+    if (!/^scripts\/.*\.test\.js$/.test(normalized)) {
+      invalidEntries.push(item);
+      continue;
+    }
+    entries.push(normalized);
+    if (seen.has(normalized)) {
+      duplicates.push(normalized);
+    } else {
+      seen.add(normalized);
+    }
+  }
+  return { exists: true, manifestPath, entries, duplicates, invalidEntries };
+}
+
+export function loadRegisteredTestFiles(cwd = process.cwd(), { pkg = null } = {}) {
+  const registered = [];
+  const seen = new Set();
+  const pushUnique = (raw) => {
+    const normalized = normalizeRelTestPath(String(raw || "").trim());
+    if (!normalized || seen.has(normalized)) return;
+    seen.add(normalized);
+    registered.push(normalized);
+  };
+
+  const manifest = readTestManifestEntries(cwd);
+  if (manifest.exists) {
+    for (const entry of manifest.entries) {
+      pushUnique(entry);
+    }
+  }
+
+  let effectivePkg = pkg;
+  if (!effectivePkg) {
+    const pkgPath = path.resolve(cwd, "package.json");
+    if (existsSync(pkgPath)) {
+      try {
+        effectivePkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+      } catch {
+        effectivePkg = null;
+      }
+    }
+  }
+
+  const scriptTokens = String(effectivePkg?.scripts?.test || "")
+    .trim()
+    .split(/\s+/)
+    .map((s) => normalizeRelTestPath(s))
+    .filter((s) => /^scripts\/.*\.test\.js$/.test(s));
+  for (const token of scriptTokens) {
+    pushUnique(token);
+  }
+
+  return registered;
 }
 
 export function isBrowserTestFile(filePath, cwd = process.cwd()) {
@@ -328,7 +404,15 @@ async function main() {
   }
 
   if (files.length === 0) {
-    console.error("[test-runner] No test files specified.");
+    try {
+      files.push(...loadRegisteredTestFiles(process.cwd()));
+    } catch (err) {
+      console.error(`[test-runner] Failed to load ${TEST_MANIFEST_REL_PATH}: ${err.message}`);
+      process.exit(1);
+    }
+  }
+  if (files.length === 0) {
+    console.error(`[test-runner] No test files specified and none registered in ${TEST_MANIFEST_REL_PATH}.`);
     process.exit(1);
   }
 

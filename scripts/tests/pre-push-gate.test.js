@@ -27,7 +27,12 @@ import {
   shouldRunBrowserTestsInPrePush,
   writePrePushStamp,
 } from "../git-hook.mjs";
-import { partitionTestFiles, sortFilesByLpt } from "../run-tests.mjs";
+import {
+  TEST_MANIFEST_REL_PATH,
+  loadRegisteredTestFiles,
+  partitionTestFiles,
+  sortFilesByLpt,
+} from "../run-tests.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -143,6 +148,7 @@ test("real .githooks/pre-push blocks failing tests, check failures, lockfile/dir
   mkdirSync(path.join(workDir, "src", "ui", "public"), { recursive: true });
   copyFileSync(path.join(REPO_ROOT, ".githooks", "pre-push"), path.join(workDir, ".githooks", "pre-push"));
   copyFileSync(path.join(REPO_ROOT, "scripts", "git-hook.mjs"), path.join(workDir, "scripts", "git-hook.mjs"));
+  copyFileSync(path.join(REPO_ROOT, "scripts", "run-tests.mjs"), path.join(workDir, "scripts", "run-tests.mjs"));
   writeFileSync(path.join(workDir, "src", "ui", "public", "app.js"), "export const v = 1;\n", "utf8");
 
   const hookRes = ensureGitHooksConfigured(workDir);
@@ -503,4 +509,56 @@ test("test stamps are scope-specific and legacy stamps cannot authorize a releas
   assert.equal(readValidPrePushStamp({ gitCommonDir: dir, treeSha, scope: "full" }), null);
   writePrePushStamp({ gitCommonDir: dir, treeSha, scope: "full" });
   assert.ok(readValidPrePushStamp({ gitCommonDir: dir, treeSha, scope: "full" }));
+});
+
+test("test-manifest.json SSOT guards Windows cmd.exe length limit and pre-push browser routing", (t) => {
+  const pkg = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+  assert.ok(
+    String(pkg.scripts?.test || "").length < 4000,
+    `package.json scripts.test must stay below 4000 chars (got ${String(pkg.scripts?.test || "").length})`
+  );
+
+  const registered = loadRegisteredTestFiles(REPO_ROOT);
+  assert.ok(registered.length >= 190, `expected >= 190 registered tests, got ${registered.length}`);
+  assert.equal(new Set(registered).size, registered.length, "registered test list must be deduplicated");
+  assert.ok(registered.includes("scripts/tests/handoff-path-traversal.test.js"));
+  assert.ok(registered.includes("scripts/tests/peer-inbound-ui-subpath-traversal.test.js"));
+  assert.ok(registered.includes("scripts/tests/peer-gateway-remote-authz.test.js"));
+
+  assert.equal(shouldRunBrowserTestsInPrePush([TEST_MANIFEST_REL_PATH], { env: {} }), false);
+  assert.equal(
+    shouldRunBrowserTestsInPrePush([TEST_MANIFEST_REL_PATH, "scripts/tests/pre-push-gate.test.js"], { env: {} }),
+    false
+  );
+  assert.equal(
+    shouldRunBrowserTestsInPrePush([TEST_MANIFEST_REL_PATH, "scripts/ui-layout-gate.test.js"], { env: {} }),
+    true
+  );
+
+  // Legacy fixture without scripts/test-manifest.json still loads inline scripts.test tokens
+  const legacyDir = makeTempDir(t, "lmcp-legacy-manifest-");
+  writeFileSync(
+    path.join(legacyDir, "package.json"),
+    JSON.stringify({
+      name: "legacy-fixture",
+      scripts: {
+        test: "node scripts/run-tests.mjs ./scripts/a.test.js scripts\\tests\\b.test.js scripts/a.test.js",
+      },
+    }),
+    "utf8"
+  );
+  assert.deepEqual(loadRegisteredTestFiles(legacyDir), ["scripts/a.test.js", "scripts/tests/b.test.js"]);
+
+  // Manifest + inline scripts.test are merged and deduplicated cleanly
+  mkdirSync(path.join(legacyDir, "scripts"), { recursive: true });
+  writeFileSync(
+    path.join(legacyDir, TEST_MANIFEST_REL_PATH),
+    JSON.stringify(["./scripts/tests/b.test.js", "scripts/tests/c.test.js"], null, 2) + "\n",
+    "utf8"
+  );
+  assert.deepEqual(loadRegisteredTestFiles(legacyDir), [
+    "scripts/tests/b.test.js",
+    "scripts/tests/c.test.js",
+    "scripts/a.test.js",
+  ]);
 });

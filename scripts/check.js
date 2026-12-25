@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { verifyDesktopModuleGraph } from "./desktop-integrity.mjs";
 import { validateServerManifest } from "./mcp-registry.mjs";
+import { TEST_MANIFEST_REL_PATH, loadRegisteredTestFiles, readTestManifestEntries } from "./run-tests.mjs";
 import { SUPPORTED_UI_LOCALES } from "../src/ui/copy.js";
 
 const require = createRequire(import.meta.url);
@@ -41,27 +42,49 @@ await Promise.all(Array.from({ length: Math.min(4, files.length) }, () => checkS
 if (syntaxFailed) process.exit(1);
 
 const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+const testScriptText = String(pkg.scripts?.test || "");
+if (testScriptText.length > 4000) {
+  console.error(
+    `Test Registration Gate failed: package.json scripts.test length is ${testScriptText.length} (> 4000 chars; Windows cmd.exe fails above 8,191 chars). Register test files in ${TEST_MANIFEST_REL_PATH} instead of inlining them in package.json scripts.test.`
+  );
+  process.exit(1);
+}
+let manifestInfo;
+try {
+  manifestInfo = readTestManifestEntries(process.cwd());
+} catch (err) {
+  console.error(`Test Registration Gate failed: invalid ${TEST_MANIFEST_REL_PATH}: ${err.message}`);
+  process.exit(1);
+}
+if (manifestInfo.exists && manifestInfo.invalidEntries.length > 0) {
+  console.error(
+    `Test Registration Gate failed: ${TEST_MANIFEST_REL_PATH} contains invalid test entry(s):\n  - ${manifestInfo.invalidEntries.map((v) => JSON.stringify(v)).join("\n  - ")}`
+  );
+  process.exit(1);
+}
+if (manifestInfo.exists && manifestInfo.duplicates.length > 0) {
+  console.error(
+    `Test Registration Gate failed: duplicate test entry(s) in ${TEST_MANIFEST_REL_PATH}:\n  - ${[...new Set(manifestInfo.duplicates)].join("\n  - ")}`
+  );
+  process.exit(1);
+}
 const discoveredTestFiles = sources("scripts")
   .map((f) => f.replace(/\\/g, "/"))
   .filter((f) => /\.test\.js$/.test(f))
   .sort();
-const testScriptTokens = String(pkg.scripts?.test || "")
-  .trim()
-  .split(/\s+/)
-  .map((s) => s.replace(/\\/g, "/").replace(/^\.\//, ""))
-  .filter((s) => /^scripts\/.*\.test\.js$/.test(s));
-const registeredTestSet = new Set(testScriptTokens);
+const registeredTestFiles = loadRegisteredTestFiles(process.cwd(), { pkg });
+const registeredTestSet = new Set(registeredTestFiles);
 const unregisteredTests = discoveredTestFiles.filter((f) => !registeredTestSet.has(f));
 if (unregisteredTests.length > 0) {
   console.error(
-    `Test Registration Gate failed: unregistered .test.js file(s) missing from package.json scripts.test:\n  - ${unregisteredTests.join("\n  - ")}`
+    `Test Registration Gate failed: unregistered .test.js file(s) missing from ${TEST_MANIFEST_REL_PATH}:\n  - ${unregisteredTests.join("\n  - ")}`
   );
   process.exit(1);
 }
-const missingRegisteredTests = testScriptTokens.filter((f) => !existsSync(f));
+const missingRegisteredTests = registeredTestFiles.filter((f) => !existsSync(f));
 if (missingRegisteredTests.length > 0) {
   console.error(
-    `Test Registration Gate failed: package.json scripts.test references missing file(s):\n  - ${missingRegisteredTests.join("\n  - ")}`
+    `Test Registration Gate failed: ${TEST_MANIFEST_REL_PATH} / package.json scripts.test references missing file(s):\n  - ${missingRegisteredTests.join("\n  - ")}`
   );
   process.exit(1);
 }

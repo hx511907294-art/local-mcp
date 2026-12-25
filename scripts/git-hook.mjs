@@ -2,6 +2,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadRegisteredTestFiles } from "./run-tests.mjs";
 
 export const DOC_ACK_ENV_VAR = "LOCALMCP_DOC_ACK";
 export const PRE_PUSH_STAMP_PREFIX = ".prepush-verified-";
@@ -723,7 +724,7 @@ function defaultLog(line) {
 const BROWSER_IMPACT_FILE_RE =
   /^(?:src\/ui\/(?:public\/|public-dist\/|markdown-src\/|copy\.js$)|src\/core\/(?:portal-page|auth-page)\.js$|desktop\/(?!build\/)|desktop\/build\/vite\.config\.[^/]+$|android\/|package\.json$|package-lock\.json$|\.githooks\/|\.github\/(?!workflows\/))/;
 const NON_BROWSER_INFRA_FILE_RE =
-  /^(?:\.github\/workflows\/[^/]+\.ya?ml$|desktop\/build\/(?!vite\.config\.)|scripts\/(?:run-tests\.mjs|ci-timing-report\.mjs)$)/;
+  /^(?:\.github\/workflows\/[^/]+\.ya?ml$|desktop\/build\/(?!vite\.config\.)|scripts\/(?:run-tests\.mjs|test-manifest\.json|ci-timing-report\.mjs)$)/;
 const BROWSER_TEST_CONTENT_RE = /\b(?:playwright|sync_playwright|async_playwright|chromium\.launch|findBrowserExecutable|launchBrowser|spawnElectron|electronExe|verifyPackagedHotRelaunchBootLifecycle)\b/i;
 
 export function shouldRunBrowserTestsInPrePush(changedFiles = [], { rootDir = REPO_ROOT, forceVerify = false, env = process.env } = {}) {
@@ -949,7 +950,7 @@ export function checkPrePushGate({
     return { ok: true, skipped: true, reason: "delete_only" };
   }
 
-  const registeredTests = new Set(String(pkg.scripts?.test || "").split(/\s+/).map((f) => f.replace(/\\/g, "/").replace(/^\.\//, "")));
+  const registeredTests = new Set(loadRegisteredTestFiles(rootDir, { pkg }));
   const extraTests = changedFiles.filter((f) => /\.(?:test|spec)\.[cm]?js$/i.test(f) && existsSync(path.join(rootDir, f)) && !registeredTests.has(f));
   for (const file of extraTests) {
     log(`[pre-push] 执行变更的额外测试: ${file}`);
