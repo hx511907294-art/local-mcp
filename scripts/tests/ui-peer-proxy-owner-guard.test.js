@@ -436,3 +436,101 @@ test("handleP2pHttpRequest preserves peer scope, blocks cross-device P2P proxy f
   assert.equal(h.proxyCalls.length, 1);
   assert.equal(h.proxyCalls[0].authed, true);
 });
+
+test("non-owner readonly/readwrite ws-ticket cannot bypass cross-device HTTP stream or WS proxy owner guard", async (t) => {
+  const h = createHarness(t, { connectionMode: "tunnel" });
+  h.peerStore.upsertPeer({
+    deviceId: "dev_readwrite_peer",
+    alias: "Readwrite Device",
+    permission: "readwrite",
+    peerToken: "lmcp_pt_readwrite_token_001",
+    outboundToken: "lmcp_pt_readwrite_out_001",
+  });
+  const { port, origin } = await h.start();
+  t.after(async () => h.cleanup());
+
+  const issueWsTicket = async (headers) => {
+    const res = await fetch(`${origin}/api/ui/ws-ticket`, {
+      method: "POST",
+      headers: { origin, ...headers },
+    });
+    assert.equal(res.status, 200, `ws-ticket issuance failed: ${res.status}`);
+    const body = await res.json();
+    assert.ok(body.ticket && body.ticket.startsWith("lmcp_wst_"));
+    return body.ticket;
+  };
+
+  const nonOwnerCallers = [
+    {
+      label: "readonly-peer-token",
+      headers: { "x-peer-token": "lmcp_pt_readonly_token_001", "x-peer-device": "dev_readonly_peer" },
+    },
+    {
+      label: "readwrite-peer-token",
+      headers: { "x-peer-token": "lmcp_pt_readwrite_token_001", "x-peer-device": "dev_readwrite_peer" },
+    },
+  ];
+
+  h.proxyCalls.length = 0;
+  h.wsProxyCalls.length = 0;
+
+  for (const caller of nonOwnerCallers) {
+    // 1. Cross-device HTTP SSE stream proxy via /api/peers/:id/ui/stream?ticket=
+    const ssePathTicket = await issueWsTicket(caller.headers);
+    const ssePathRes = await fetch(
+      `${origin}/api/peers/dev_target_b/ui/stream?ticket=${encodeURIComponent(ssePathTicket)}`
+    );
+    assert.equal(ssePathRes.status, 403, `${caller.label}: /api/peers/:id/ui/stream?ticket= must return 403`);
+    assert.equal((await ssePathRes.json()).code, "OWNER_REQUIRED");
+
+    // 2. Cross-device HTTP SSE stream proxy via /api/ui/stream?device=...&ticket=
+    const sseSelTicket = await issueWsTicket(caller.headers);
+    const sseSelRes = await fetch(
+      `${origin}/api/ui/stream?device=dev_target_b&ticket=${encodeURIComponent(sseSelTicket)}`
+    );
+    assert.equal(sseSelRes.status, 403, `${caller.label}: /api/ui/stream?device=&ticket= must return 403`);
+    assert.equal((await sseSelRes.json()).code, "OWNER_REQUIRED");
+
+    // 3. Cross-device WS proxy via /api/peers/:id/ui/ws?ticket=
+    const wsPathTicket = await issueWsTicket(caller.headers);
+    const wsPathRes = await attemptWsUpgrade(
+      port,
+      `/api/peers/dev_target_b/ui/ws?ticket=${encodeURIComponent(wsPathTicket)}`,
+      { origin }
+    );
+    assert.equal(wsPathRes.statusCode, 403, `${caller.label}: /api/peers/:id/ui/ws?ticket= must return 403`);
+    assert.equal(JSON.parse(wsPathRes.body).code, "OWNER_REQUIRED");
+
+    // 4. Cross-device WS proxy via /api/ui/ws?device=...&ticket=
+    const wsSelTicket = await issueWsTicket(caller.headers);
+    const wsSelRes = await attemptWsUpgrade(
+      port,
+      `/api/ui/ws?device=dev_target_b&ticket=${encodeURIComponent(wsSelTicket)}`,
+      { origin }
+    );
+    assert.equal(wsSelRes.statusCode, 403, `${caller.label}: /api/ui/ws?device=&ticket= must return 403`);
+    assert.equal(JSON.parse(wsSelRes.body).code, "OWNER_REQUIRED");
+  }
+
+  assert.equal(h.proxyCalls.length, 0, "Non-owner ws-ticket HTTP proxy requests must never reach peerGateway");
+  assert.equal(h.wsProxyCalls.length, 0, "Non-owner ws-ticket WS proxy upgrades must never reach peerGateway");
+
+  // 5. Owner ws-ticket continues to proxy HTTP SSE stream and WS upgrades normally
+  const ownerSseTicket = await issueWsTicket({ "x-secret-key": h.secretKey });
+  const ownerSseRes = await fetch(
+    `${origin}/api/peers/dev_target_b/ui/stream?ticket=${encodeURIComponent(ownerSseTicket)}`
+  );
+  assert.equal(ownerSseRes.status, 200);
+  assert.equal((await ownerSseRes.json()).proxied, true);
+  assert.equal(h.proxyCalls.length, 1);
+
+  const ownerWsTicket = await issueWsTicket({ "x-secret-key": h.secretKey });
+  const ownerWsRes = await attemptWsUpgrade(
+    port,
+    `/api/peers/dev_target_b/ui/ws?ticket=${encodeURIComponent(ownerWsTicket)}`,
+    { origin }
+  );
+  assert.equal(ownerWsRes.statusCode, 101);
+  assert.equal(h.wsProxyCalls.length, 1);
+  assert.equal(h.wsProxyCalls[0].authed, true);
+});

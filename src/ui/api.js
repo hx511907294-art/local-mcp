@@ -1702,6 +1702,7 @@ export function createUiRouter({
   function isOwnerUiAuthenticated(req, url) {
     const authState = resolveUiAuth(req, url);
     if (!authState.authenticated || authState.session?.kind === "peer") return false;
+    if (authState.via === "ws-ticket" && !authState.wsTicketIsOwner) return false;
     if (authState.via === "local" && auth.authenticatePeer?.(req, url)) return false;
     return true;
   }
@@ -2992,16 +2993,29 @@ export function createUiRouter({
       const proxyAuth = isPeerUiPath
         ? resolveUiAuth(req, url, { allowWsTicket: allowProxyTicket, allowMediaTicket: allowProxyMediaTicket })
         : null;
+      const proxyWsTicketPeerAuth =
+        proxyAuth?.via === "ws-ticket" && !proxyAuth.wsTicketIsOwner
+          ? proxyAuth.wsTicketPeerAuth || { permission: "readonly" }
+          : null;
       const directProxyPeerAuth =
         isPeerUiPath && (!proxyAuth?.authenticated || proxyAuth.via === "local")
           ? auth.authenticatePeer?.(req, url) || null
           : null;
       const isProxyOwner =
         Boolean(internalP2pAuth) ||
-        Boolean(proxyAuth?.authenticated && proxyAuth.session?.kind !== "peer" && !directProxyPeerAuth);
+        Boolean(
+          proxyAuth?.authenticated &&
+            proxyAuth.session?.kind !== "peer" &&
+            (proxyAuth.via !== "ws-ticket" || proxyAuth.wsTicketIsOwner) &&
+            !directProxyPeerAuth
+        );
       const isProxyPeerCaller =
         !isProxyOwner &&
-        Boolean((proxyAuth?.authenticated && proxyAuth.session?.kind === "peer") || directProxyPeerAuth);
+        Boolean(
+          (proxyAuth?.authenticated && proxyAuth.session?.kind === "peer") ||
+            proxyWsTicketPeerAuth ||
+            directProxyPeerAuth
+        );
       const isConnectionInfoProxy = /^\/api\/peers\/[^/]+\/ui\/connection-info\/?$/.test(pathname) ||
         /^\/api\/peers\/[^/]+\/ui\/direct-session\/?$/.test(pathname) ||
         ((pathname === "/api/ui/connection-info" || pathname === "/api/ui/direct-session") && isPeerUiPath);
@@ -3031,7 +3045,12 @@ export function createUiRouter({
         checkSameOriginPost: (r) => checkSameOriginMutation(r, proxyAuth || resolveUiAuth(r, url)),
         isUiAuthenticated: (r, u) =>
           Boolean(internalP2pAuth) ||
-          Boolean(proxyAuth?.authenticated && proxyAuth.session?.kind !== "peer" && !directProxyPeerAuth) ||
+          Boolean(
+            proxyAuth?.authenticated &&
+              proxyAuth.session?.kind !== "peer" &&
+              (proxyAuth.via !== "ws-ticket" || proxyAuth.wsTicketIsOwner) &&
+              !directProxyPeerAuth
+          ) ||
           isOwnerUiAuthenticated(r, u),
         handleLocalUi: (localReq, localRes, localUrl) =>
           handle(localReq, localRes, localUrl, { peerContext: null, internalP2pAuth, skipPeerProxy: true }),
@@ -8578,17 +8597,22 @@ export function createUiRouter({
       syncSecretRotationState();
       const proxyWsAuth = resolveUiAuth(req, url, { allowWsSubprotocol: true, allowWsTicket: true });
       const proxyWsPeerAuth =
-        proxyWsAuth.authenticated && proxyWsAuth.session?.kind === "peer"
-          ? {
-              deviceId: proxyWsAuth.session.peerDeviceId,
-              alias: proxyWsAuth.session.peerAlias,
-              permission: proxyWsAuth.session.permission,
-            }
-          : !proxyWsAuth.authenticated || proxyWsAuth.via === "local"
-            ? auth.authenticatePeer?.(req, url) || null
-            : null;
+        proxyWsAuth.via === "ws-ticket" && !proxyWsAuth.wsTicketIsOwner
+          ? proxyWsAuth.wsTicketPeerAuth || { permission: "readonly" }
+          : proxyWsAuth.authenticated && proxyWsAuth.session?.kind === "peer"
+            ? {
+                deviceId: proxyWsAuth.session.peerDeviceId,
+                alias: proxyWsAuth.session.peerAlias,
+                permission: proxyWsAuth.session.permission,
+              }
+            : !proxyWsAuth.authenticated || proxyWsAuth.via === "local"
+              ? auth.authenticatePeer?.(req, url) || null
+              : null;
       const isProxyWsOwner = Boolean(
-        proxyWsAuth.authenticated && proxyWsAuth.session?.kind !== "peer" && !proxyWsPeerAuth
+        proxyWsAuth.authenticated &&
+          proxyWsAuth.session?.kind !== "peer" &&
+          (proxyWsAuth.via !== "ws-ticket" || proxyWsAuth.wsTicketIsOwner) &&
+          !proxyWsPeerAuth
       );
       if (!isProxyWsOwner && proxyWsPeerAuth) {
         try {
