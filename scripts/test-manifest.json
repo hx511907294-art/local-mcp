@@ -150,6 +150,7 @@
   "scripts/tests/reply-ticket.test.js",
   "scripts/tests/right-pane-browser.test.js",
   "scripts/tests/search-dir-filter.test.js",
+  "scripts/tests/search-files-symlink-sensitive-guard.test.js",
   "scripts/tests/send-idempotency-and-bg-keepalive.test.js",
   "scripts/tests/server-lazy-mem.test.js",
   "scripts/tests/session-fts-search.test.js",
