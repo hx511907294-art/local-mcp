@@ -71,6 +71,26 @@ export function createPiAdapter({
   let closing = false;
   let approvalHandler = typeof onApprovalRequired === "function" ? onApprovalRequired : null;
 
+  function reserveEntry(entry) {
+    if (!entry) return () => {};
+    let released = false;
+    let resolveWait = null;
+    const waitPromise = new Promise((r) => {
+      resolveWait = r;
+    });
+    entry.reserved = true;
+    entry.reservePromise = waitPromise;
+    return () => {
+      if (released) return;
+      released = true;
+      entry.reserved = false;
+      if (entry.reservePromise === waitPromise) {
+        entry.reservePromise = null;
+      }
+      resolveWait?.();
+    };
+  }
+
   function isEntryBusy(entry) {
     return Boolean(
       entry &&
@@ -281,19 +301,31 @@ export function createPiAdapter({
     const existingBusy = isEntryBusy(existing);
     const toolsChanged = Boolean(existing && cleanMode && Boolean(existing.readOnlyTools) !== wantReadOnlyTools);
 
+    // Fail-closed: never reuse a busy Pi session when its tool/permission boundary changed
+    // (e.g. switching a write-capable running session to read-only mode).
+    if (cleanSid && existing && !existing.rpc.closed && toolsChanged && existingBusy) {
+      throw new Error("Cannot change Pi session tool permission mode while a turn is active.");
+    }
+
     // For a fresh dispatch without sessionId, never reuse or close a busy session on the same cwd/bot;
     // isolate concurrent new dispatches into separate Pi RPC processes so activeRun is never clobbered.
     const canReuseExisting = Boolean(
       existing &&
         !existing.rpc.closed &&
-        (cleanSid ? !toolsChanged || existingBusy : !toolsChanged && !existingBusy)
+        (cleanSid ? !toolsChanged : !toolsChanged && !existingBusy)
     );
     if (canReuseExisting) {
-      if (reserveForNewRun) existing.reserved = true;
+      // If a concurrent dispatch() is still preparing this idle session (e.g. awaiting set_model),
+      // wait for its activeRun to be installed so pushMessage cannot race and get overwritten.
+      if (!reserveForNewRun && existing.reservePromise) {
+        await existing.reservePromise;
+      }
+      const releaseReserve = reserveForNewRun ? reserveEntry(existing) : null;
+      const busyNow = isEntryBusy(existing) && !reserveForNewRun;
       clearIdleTimer(existing);
       try {
-        if (cleanMode && !existingBusy) existing.permissionMode = cleanMode;
-        if (cleanModel && existing.lastModel !== cleanModel && !existingBusy) {
+        if (cleanMode && !busyNow) existing.permissionMode = cleanMode;
+        if (cleanModel && existing.lastModel !== cleanModel && !busyNow) {
           const slashIdx = cleanModel.indexOf("/");
           const setModelCmd =
             slashIdx > 0
@@ -302,13 +334,14 @@ export function createPiAdapter({
           await existing.rpc.command(setModelCmd, 5000).catch(() => {});
           existing.lastModel = cleanModel;
         }
-        if (cleanEffort && existing.lastEffort !== cleanEffort && !existingBusy) {
+        if (cleanEffort && existing.lastEffort !== cleanEffort && !busyNow) {
           await existing.rpc.command({ type: "set_thinking_level", level: cleanEffort }, 5000).catch(() => {});
           existing.lastEffort = cleanEffort;
         }
+        if (releaseReserve) existing._releaseReserve = releaseReserve;
         return existing;
       } catch (err) {
-        if (reserveForNewRun) existing.reserved = false;
+        releaseReserve?.();
         throw err;
       }
     }
@@ -379,11 +412,16 @@ export function createPiAdapter({
       permissionMode: cleanMode || "default",
       readOnlyTools: wantReadOnlyTools,
       isStreaming: false,
-      reserved: Boolean(reserveForNewRun),
+      reserved: false,
+      reservePromise: null,
+      _releaseReserve: null,
       idleTimer: null,
       activeRun: null,
       rpc: null,
     };
+    if (reserveForNewRun) {
+      entry._releaseReserve = reserveEntry(entry);
+    }
 
     const spawnWrapped =
       typeof spawnRpcOverride === "function"
@@ -402,7 +440,8 @@ export function createPiAdapter({
       onExit: ({ error }) => {
         runCleanups();
         entry.isStreaming = false;
-        entry.reserved = false;
+        entry._releaseReserve?.();
+        entry._releaseReserve = null;
         unregisterEntry(entry);
         if (entry.activeRun && !entry.activeRun.settled) {
           finishRun(entry.activeRun, {
@@ -522,7 +561,8 @@ export function createPiAdapter({
           settlePromise,
         };
         entry.activeRun = run;
-        entry.reserved = false;
+        entry._releaseReserve?.();
+        entry._releaseReserve = null;
         activeRunsByTaskId.set(run.taskId, run);
 
         if (store && taskId) {
@@ -538,7 +578,8 @@ export function createPiAdapter({
           });
         }
       } catch (err) {
-        entry.reserved = false;
+        entry._releaseReserve?.();
+        entry._releaseReserve = null;
         throw err;
       }
 

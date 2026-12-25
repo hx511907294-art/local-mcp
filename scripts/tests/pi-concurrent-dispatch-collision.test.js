@@ -177,3 +177,40 @@ test("Pi pushMessage routes via follow_up/steer before agent_start arrives (isSt
   assert.equal(r1.status, "completed");
   assert.equal(r1.result?.summary, "Reply(FIRST_TURN)");
 });
+
+test("Pi rejects switching a busy write-capable session to read-only mode instead of reusing write tools", async (t) => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "lmcp-pi-ro-busy-"));
+  const prevRuntimeDir = process.env.LOCALMCP_RUNTIME_DIR;
+  process.env.LOCALMCP_RUNTIME_DIR = path.join(tmp, "runtime");
+
+  const factory = createFakePiProcessFactory({ replyDelayMs: 120 });
+  const adapter = createPiAdapter({
+    findBin: () => "/usr/bin/pi",
+    spawnRpc: factory.spawnRpc,
+    checkQuarantine: () => ({ quarantined: false }),
+  });
+  t.after(async () => {
+    await adapter.close();
+    if (prevRuntimeDir === undefined) delete process.env.LOCALMCP_RUNTIME_DIR;
+    else process.env.LOCALMCP_RUNTIME_DIR = prevRuntimeDir;
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const store = new AgentStore(path.join(tmp, "store"));
+  const t1 = store.createTask({ engine: "pi", targetAgent: "pi", title: "writable-turn" });
+  const d1 = await adapter.dispatch({ prompt: "WRITE_TURN", cwd: tmp, mode: "auto", taskId: t1.taskId, store });
+
+  await assert.rejects(
+    () =>
+      adapter.pushMessage({
+        targetId: d1.sessionId,
+        message: "read only please",
+        cwd: tmp,
+        mode: "read-only",
+      }),
+    /permission mode while a turn is active/i
+  );
+
+  const r1 = await waitForTask(store, t1.taskId);
+  assert.equal(r1.status, "completed");
+});
