@@ -625,32 +625,53 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
     }
   }
 
+  function isGrantRecordRevoked(item) {
+    return Boolean(item && Number.isFinite(item.revokedAt) && item.revokedAt > 0);
+  }
+
+  function isGrantExpiredForPrune(item, nowMs) {
+    if (!item || !(item.expiresAt > 0)) return false;
+    const effectiveNow = Math.min(nowMs, Date.now());
+    return item.expiresAt <= effectiveNow;
+  }
+
   function pruneGrantMap(map, nowMs = now()) {
     for (const [gid, item] of map) {
       if (!item) {
         map.delete(gid);
         continue;
       }
-      if (item.expiresAt > 0 && item.expiresAt <= nowMs && Number.isFinite(item.revokedAt)) {
+      if (isGrantRecordRevoked(item) && isGrantExpiredForPrune(item, nowMs)) {
         map.delete(gid);
       }
     }
-    if (map.size <= MAX_OAUTH_GRANTS) return;
-    const ordered = Array.from(map.values()).sort((a, b) => {
-      const aRev = Number.isFinite(a.revokedAt) ? 0 : 1;
-      const bRev = Number.isFinite(b.revokedAt) ? 0 : 1;
-      if (aRev !== bRev) return aRev - bRev;
+    // Never evict unexpired revoked grants: stateless OAuth tokens/codes carry grantId
+    // and rely on persisted revocation tombstones until their cryptographic expiry.
+    const nonRevoked = [];
+    for (const item of map.values()) {
+      if (!isGrantRecordRevoked(item)) {
+        nonRevoked.push(item);
+      }
+    }
+    if (nonRevoked.length <= MAX_OAUTH_GRANTS) return;
+    nonRevoked.sort((a, b) => {
+      const aExp = isGrantExpiredForPrune(a, nowMs) ? 0 : 1;
+      const bExp = isGrantExpiredForPrune(b, nowMs) ? 0 : 1;
+      if (aExp !== bExp) return aExp - bExp;
       return (a.lastUsedAt || a.createdAt || 0) - (b.lastUsedAt || b.createdAt || 0);
     });
-    const toRemove = map.size - MAX_OAUTH_GRANTS;
-    for (let i = 0; i < toRemove && i < ordered.length; i += 1) {
-      map.delete(ordered[i].grantId);
+    const toRemove = nonRevoked.length - MAX_OAUTH_GRANTS;
+    for (let i = 0; i < toRemove && i < nonRevoked.length; i += 1) {
+      map.delete(nonRevoked[i].grantId);
     }
   }
 
   function savePersistedGrants() {
     const storePath = getGrantsStorePath();
-    if (!storePath) return true;
+    if (!storePath) {
+      pruneGrantMap(oauthGrants, now());
+      return true;
+    }
     try {
       const merged = new Map();
       for (const item of readGrantsFromDisk(storePath)) {
