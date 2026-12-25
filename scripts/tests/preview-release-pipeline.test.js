@@ -258,6 +258,10 @@ test("preview-release.yml & release.yml cover all 4 platforms, lock npm --tag pr
   assert.match(androidWf, /^  pull_request:/m);
   assert.match(androidWf, /dist-android-sidecars/);
 
+  assert.match(previewWf, /subosito\/flutter-action@v2/);
+  assert.match(previewWf, /java-version:\s*"21"/);
+  assert.match(previewWf, /mobile\/build\/app\/outputs\/flutter-apk\/app-release\.apk/);
+  assert.match(previewWf, /liblocalmcp-node\.so libtsfunnel\.so libcloudflared\.so libfrpc\.so/);
   assert.match(previewWf, /EDGEONE_PURGE_BASE_URL:/);
   assert.match(readFileSync(path.join(REPO_ROOT, "scripts", "sync-r2-mirror.mjs"), "utf8"), /warmEdgeOneCache\(/);
 });
@@ -759,6 +763,16 @@ test("preview release notes emit 3 structured user-facing sections, domain group
   assert.doesNotMatch(zhUserFacing, /fix\(ui\):|feat\(remote-desktop\):|\[skip ci\]|\(8af7b46\)|\uFEFF/);
   assert.match(zhUserFacing, /##### 其它改进[\s\S]*CMS Webhook/);
   assert.match(androidChangelog.markdownI18n.zh, /<summary><b>完整提交明细 \(Technical Details\)<\/b><\/summary>/);
+
+  const flutterMobileChangelog = buildPreviewChangelogNotes({
+    commits: commits.slice(0, 3),
+    previewVersion: "0.3.1-beta.16",
+    shortSha: "a1b2c3d",
+    prevTag: "v0.3.1-beta.15",
+    changedFiles: ["mobile/lib/state/app_controller.dart"],
+  });
+  assert.equal(flutterMobileChangelog.androidChanged, true);
+  assert.equal(flutterMobileChangelog.hotDeltaEligible, false);
 
   const pureUiChangelog = buildPreviewChangelogNotes({
     commits: commits.slice(0, 3),

@@ -242,7 +242,10 @@ test("Android manifest, network security config, and Gradle build satisfy ultra-
   assert.match(previewReleaseWf, /ANDROID_VERSION_CODE/);
   assert.match(previewReleaseWf, /ANDROID_APP_SHA256_CERT_FINGERPRINTS/);
   assert.match(previewReleaseWf, /rm -f "\$\{RUNNER_TEMP\}\/localmcp-release\.jks"/);
-  assert.match(previewReleaseWf, /testReleaseUnitTest\s+assembleRelease/);
+  assert.match(previewReleaseWf, /flutter build apk --release --target-platform android-arm64/);
+  assert.match(previewReleaseWf, /flutter test/);
+  assert.match(previewReleaseWf, /100 \* 1024 \* 1024/);
+  assert.match(previewReleaseWf, /liblocalmcp-node\.so/);
 });
 
 test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, App Links deep routing, LAN AirDrop, back-stack and notification contracts", () => {
