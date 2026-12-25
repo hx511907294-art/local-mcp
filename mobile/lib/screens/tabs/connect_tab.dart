@@ -53,19 +53,30 @@ class _ConnectTabState extends State<ConnectTab> {
   @override
   void initState() {
     super.initState();
-    widget.controller.startLanDiscovery();
     widget.controller.refreshStandaloneNodeStatus();
     _cfHostCtrl.text = widget.controller.standaloneNode.value.cfHostname;
   }
 
   @override
   void dispose() {
-    widget.controller.stopLanDiscovery();
+    if (_addExpanded) {
+      widget.controller.stopLanDiscovery();
+    }
     _endpointCtrl.dispose();
     _manualKeyCtrl.dispose();
     _cfHostCtrl.dispose();
     _cfTokenCtrl.dispose();
     super.dispose();
+  }
+
+  void _setAddExpanded(bool next) {
+    if (_addExpanded == next) return;
+    setState(() => _addExpanded = next);
+    if (next) {
+      widget.controller.startLanDiscovery();
+    } else {
+      widget.controller.stopLanDiscovery();
+    }
   }
 
   void _copy(String value) {
@@ -103,7 +114,7 @@ class _ConnectTabState extends State<ConnectTab> {
         _endpointCtrl.clear();
         _manualKeyCtrl.clear();
         _manualError = '';
-        _addExpanded = false;
+        _setAddExpanded(false);
       } else {
         _manualError = err;
       }
@@ -121,16 +132,21 @@ class _ConnectTabState extends State<ConnectTab> {
     for (final d in saved) {
       seenIds.add(d.id);
       if (d.deviceId.isNotEmpty) seenIds.add(d.deviceId);
+      final matchedPeer = peers.where((pe) =>
+          (d.deviceId.isNotEmpty && pe.deviceId == d.deviceId) ||
+          (d.origin.isNotEmpty && pe.origin == d.origin)).firstOrNull;
+      final isActive = d.id == activeDev?.id && activePeerId.isEmpty;
       items.add(
         _DisplayDeviceItem(
           id: d.id,
           alias: d.alias,
           origin: d.origin,
           osKey: resolveDeviceOsKey(deviceId: d.deviceId, alias: d.alias),
-          online: d.id == activeDev?.id && activePeerId.isEmpty,
-          active: d.id == activeDev?.id && activePeerId.isEmpty,
-          latencyMs: 0,
+          online: isActive || (matchedPeer?.online == true),
+          active: isActive,
+          latencyMs: matchedPeer?.latencyMs ?? 0,
           savedProfile: d,
+          peerInfo: matchedPeer,
         ),
       );
     }
@@ -231,7 +247,7 @@ class _ConnectTabState extends State<ConnectTab> {
                                   InkWell(
                                     onTap: () {
                                       if (_isAndroid) {
-                                        setState(() => _addExpanded = !_addExpanded);
+                                        _setAddExpanded(!_addExpanded);
                                       } else {
                                         widget.onAddComputer();
                                       }

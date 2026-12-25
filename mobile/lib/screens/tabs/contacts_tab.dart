@@ -1,3 +1,5 @@
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -7,6 +9,7 @@ import '../../state/app_controller.dart';
 import '../../theme/lmcp_theme.dart';
 import '../../widgets/lmcp_widgets.dart';
 import '../../widgets/status_dot.dart';
+import '../chat/room_detail_screen.dart';
 
 /// Contacts tab aligned 1:1 with `renderMobileContactsTabMarkup` in
 /// src/ui/public/mobile-tabs-module.js:
@@ -47,6 +50,463 @@ class _ContactsTabState extends State<ContactsTab> {
     await widget.controller.api.stopEngine(eng);
     await widget.controller.refreshBootstrap(force: true);
     if (mounted) setState(() => _stopping.remove(eng));
+  }
+
+  void _toast(String msg) {
+    if (!mounted || msg.isEmpty) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  void _openCreateBotSheet(AppCopy copy, List<EngineInfo> engines) {
+    final p = context.lmcp;
+    final isZh = copy.localeCode.startsWith('zh');
+    final nameCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
+    final ready = engines.where((e) => e.available || e.running).toList(growable: false);
+    var selectedEng = ready.isNotEmpty ? ready.first.engine : 'antigravity';
+    var busy = false;
+    var errText = '';
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.surface,
+      isScrollControlled: true,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(LmcpTheme.radiusMd)),
+        side: BorderSide(color: p.borderStrong),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(16, 14, 16, MediaQuery.viewInsetsOf(ctx).bottom + 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  copy.text('rooms.botCreate', isZh ? '创建 Bot' : 'Create Bot'),
+                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600, color: p.fg),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: InputDecoration(
+                    hintText: isZh ? 'Bot 名称' : 'Bot name',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: descCtrl,
+                  decoration: InputDecoration(
+                    hintText: isZh ? '职责简介（可选）' : 'Description (optional)',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: selectedEng,
+                  decoration: InputDecoration(labelText: isZh ? '默认引擎' : 'Engine'),
+                  items: [
+                    for (final e in (ready.isNotEmpty ? ready : engines))
+                      DropdownMenuItem(value: e.engine, child: Text(EngineBadge.displayName(e.engine))),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setSheetState(() => selectedEng = v);
+                  },
+                ),
+                if (errText.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(errText, style: TextStyle(fontSize: 13, color: p.err)),
+                ],
+                const SizedBox(height: 12),
+                ElevatedButton(
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          final name = nameCtrl.text.trim();
+                          if (name.isEmpty) {
+                            setSheetState(() => errText = isZh ? '请输入 Bot 名称' : 'Enter a Bot name');
+                            return;
+                          }
+                          setSheetState(() {
+                            busy = true;
+                            errText = '';
+                          });
+                          final res = await widget.controller.api.createBot(
+                            name: name,
+                            defaultEngine: selectedEng,
+                            description: descCtrl.text.trim(),
+                          );
+                          if (!ctx.mounted) return;
+                          if (res.ok) {
+                            Navigator.of(ctx).pop();
+                            await widget.controller.refreshContacts();
+                            _toast(isZh ? '已创建 Bot：$name' : 'Created Bot: $name');
+                          } else {
+                            setSheetState(() {
+                              busy = false;
+                              errText = res.error.isNotEmpty ? res.error : 'Create failed';
+                            });
+                          }
+                        },
+                  child: Text(isZh ? '创建' : 'Create'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ).whenComplete(() {
+      nameCtrl.dispose();
+      descCtrl.dispose();
+    });
+  }
+
+  void _openBotShareSheet(BotInfo bot, AppCopy copy) {
+    final p = context.lmcp;
+    final isZh = copy.localeCode.startsWith('zh');
+    var riskAck = false;
+    var busy = false;
+    var loading = true;
+    var errText = '';
+    var shares = <Map<String, dynamic>>[];
+
+    Future<void> reload(StateSetter setSheetState) async {
+      final res = await widget.controller.api.listBotShares(bot.botId);
+      setSheetState(() {
+        loading = false;
+        shares = res.data ?? const <Map<String, dynamic>>[];
+        if (!res.ok && res.error.isNotEmpty) errText = res.error;
+      });
+    }
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.surface,
+      isScrollControlled: true,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(LmcpTheme.radiusMd)),
+        side: BorderSide(color: p.borderStrong),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          if (loading) {
+            loading = false;
+            reload(setSheetState);
+          }
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.72),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      isZh ? '分享 Bot · ${bot.name}' : 'Share Bot · ${bot.name}',
+                      style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600, color: p.fg),
+                    ),
+                    const SizedBox(height: 8),
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      value: riskAck,
+                      onChanged: (v) => setSheetState(() => riskAck = v == true),
+                      title: Text(
+                        isZh
+                            ? '我确认外部访客可向此 Bot 发消息（受限隔离作用域）'
+                            : 'I acknowledge external users can message this Bot (isolated scope)',
+                        style: TextStyle(fontSize: 13, color: p.fg),
+                      ),
+                    ),
+                    ElevatedButton(
+                      onPressed: (!riskAck || busy)
+                          ? null
+                          : () async {
+                              setSheetState(() {
+                                busy = true;
+                                errText = '';
+                              });
+                              final res = await widget.controller.api.createBotShare(
+                                bot.botId,
+                                riskAccepted: true,
+                                label: '${bot.name} share',
+                              );
+                              if (!ctx.mounted) return;
+                              if (res.ok && res.data?['share'] is Map) {
+                                final sMap = Map<String, dynamic>.from(res.data!['share'] as Map);
+                                final uri = (sMap['shareUri'] ?? sMap['previewUrl'] ?? '').toString();
+                                if (uri.isNotEmpty) {
+                                  await Clipboard.setData(ClipboardData(text: uri));
+                                  _toast(isZh ? '已生成并复制 Bot 分享链接' : 'Bot share link copied');
+                                }
+                                await reload(setSheetState);
+                              } else {
+                                setSheetState(() => errText = res.error.isNotEmpty ? res.error : 'Share failed');
+                              }
+                              setSheetState(() => busy = false);
+                            },
+                      child: Text(isZh ? '生成分享链接' : 'Create Share Link'),
+                    ),
+                    if (errText.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(errText, style: TextStyle(fontSize: 13, color: p.err)),
+                    ],
+                    if (shares.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Divider(color: p.border, height: 1),
+                      const SizedBox(height: 8),
+                      Flexible(
+                        child: ListView(
+                          shrinkWrap: true,
+                          children: [
+                            for (final sh in shares)
+                              ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(
+                                  (sh['label'] ?? sh['shareId'] ?? 'share').toString(),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 13.5, color: p.fg),
+                                ),
+                                subtitle: Text(
+                                  (sh['status'] ?? 'active').toString(),
+                                  style: TextStyle(fontSize: 13, color: p.muted),
+                                ),
+                                trailing: TextButton(
+                                  onPressed: () async {
+                                    final sid = (sh['shareId'] ?? '').toString();
+                                    if (sid.isEmpty) return;
+                                    await widget.controller.api.revokeBotShare(bot.botId, sid);
+                                    await reload(setSheetState);
+                                  },
+                                  child: Text(isZh ? '吊销' : 'Revoke', style: TextStyle(color: p.err, fontSize: 13)),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _openAddSharedBotSheet(AppCopy copy) {
+    final p = context.lmcp;
+    final isZh = copy.localeCode.startsWith('zh');
+    final linkCtrl = TextEditingController();
+    final noteCtrl = TextEditingController();
+    var busy = false;
+    var errText = '';
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.surface,
+      isScrollControlled: true,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(LmcpTheme.radiusMd)),
+        side: BorderSide(color: p.borderStrong),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(16, 14, 16, MediaQuery.viewInsetsOf(ctx).bottom + 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  isZh ? '添加外部共享 Bot' : 'Add Shared Bot',
+                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600, color: p.fg),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: linkCtrl,
+                  decoration: InputDecoration(
+                    hintText: isZh ? '粘贴 localmcp://bot-share 或分享链接' : 'Paste Bot share URI or link',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: noteCtrl,
+                  decoration: InputDecoration(
+                    hintText: isZh ? '备注（可选）' : 'Note (optional)',
+                  ),
+                ),
+                if (errText.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(errText, style: TextStyle(fontSize: 13, color: p.err)),
+                ],
+                const SizedBox(height: 12),
+                ElevatedButton(
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          final raw = linkCtrl.text.trim();
+                          if (raw.isEmpty) return;
+                          setSheetState(() {
+                            busy = true;
+                            errText = '';
+                          });
+                          final res = await widget.controller.api.addSharedBotContact(raw, note: noteCtrl.text.trim());
+                          if (!ctx.mounted) return;
+                          if (res.ok) {
+                            Navigator.of(ctx).pop();
+                            await widget.controller.refreshContacts();
+                            _toast(isZh ? '已添加外部共享 Bot' : 'Shared Bot added');
+                          } else {
+                            setSheetState(() {
+                              busy = false;
+                              errText = res.error.isNotEmpty ? res.error : 'Failed to add';
+                            });
+                          }
+                        },
+                  child: Text(isZh ? '添加' : 'Add'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ).whenComplete(() {
+      linkCtrl.dispose();
+      noteCtrl.dispose();
+    });
+  }
+
+  void _openSharedBotChatSheet(Map<String, dynamic> contact, AppCopy copy) {
+    final p = context.lmcp;
+    final isZh = copy.localeCode.startsWith('zh');
+    final cid = (contact['id'] ?? contact['contactId'] ?? '').toString();
+    final name = (contact['name'] ?? contact['botName'] ?? contact['alias'] ?? 'Shared Bot').toString();
+    final msgCtrl = TextEditingController();
+    var msgs = <Map<String, dynamic>>[];
+    var initLoad = true;
+    var sending = false;
+
+    Future<void> reload(StateSetter setSheetState) async {
+      final res = await widget.controller.api.fetchSharedBotMessages(cid);
+      setSheetState(() {
+        msgs = res.data ?? const <Map<String, dynamic>>[];
+      });
+    }
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.surface,
+      isScrollControlled: true,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(LmcpTheme.radiusMd)),
+        side: BorderSide(color: p.borderStrong),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          if (initLoad) {
+            initLoad = false;
+            reload(setSheetState);
+          }
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(12, 12, 12, MediaQuery.viewInsetsOf(ctx).bottom + 12),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.72),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(name, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: p.fg)),
+                        ),
+                        IconButton(
+                          icon: Icon(LucideIcons.refreshCw, size: 16, color: p.muted),
+                          onPressed: () => reload(setSheetState),
+                        ),
+                        IconButton(
+                          icon: Icon(LucideIcons.x, size: 18, color: p.muted),
+                          onPressed: () => Navigator.of(ctx).pop(),
+                        ),
+                      ],
+                    ),
+                    Divider(color: p.border, height: 1),
+                    Flexible(
+                      child: msgs.isEmpty
+                          ? Padding(
+                              padding: const EdgeInsets.all(20),
+                              child: Text(isZh ? '暂无消息' : 'No messages yet', textAlign: TextAlign.center, style: TextStyle(color: p.muted)),
+                            )
+                          : ListView.builder(
+                              shrinkWrap: true,
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              itemCount: msgs.length,
+                              itemBuilder: (_, i) {
+                                final m = msgs[i];
+                                final role = (m['role'] ?? m['direction'] ?? '').toString();
+                                final isOut = role == 'user' || role == 'outbound';
+                                return Align(
+                                  alignment: isOut ? Alignment.centerRight : Alignment.centerLeft,
+                                  child: Container(
+                                    margin: const EdgeInsets.symmetric(vertical: 3),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                    decoration: BoxDecoration(
+                                      color: isOut ? p.elevated : p.bg,
+                                      border: Border.all(color: isOut ? p.gold : p.border),
+                                      borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                                    ),
+                                    child: Text((m['content'] ?? m['text'] ?? '').toString(), style: TextStyle(fontSize: 13.5, color: p.fg)),
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: msgCtrl,
+                            decoration: InputDecoration(hintText: copy.sendPlaceholder),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton(
+                          onPressed: sending
+                              ? null
+                              : () async {
+                                  final txt = msgCtrl.text.trim();
+                                  if (txt.isEmpty) return;
+                                  setSheetState(() => sending = true);
+                                  final res = await widget.controller.api.sendSharedBotMessage(cid, txt);
+                                  if (res.ok) {
+                                    msgCtrl.clear();
+                                    await reload(setSheetState);
+                                  } else {
+                                    _toast(res.error.isNotEmpty ? res.error : 'Send failed');
+                                  }
+                                  setSheetState(() => sending = false);
+                                },
+                          child: Text(isZh ? '发送' : 'Send'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    ).whenComplete(msgCtrl.dispose);
   }
 
   @override
@@ -109,7 +569,7 @@ class _ContactsTabState extends State<ContactsTab> {
                             padding: const EdgeInsets.symmetric(horizontal: 10),
                             minimumSize: const Size(0, 30),
                           ),
-                          onPressed: () => widget.onStartEngineChat?.call('antigravity'),
+                          onPressed: () => _openCreateBotSheet(copy, st.engines),
                           icon: Icon(LucideIcons.plus, size: 13, color: p.goldFg),
                           label: Text(
                             copy.text('rooms.botCreate', '创建 Bot'),
@@ -132,10 +592,123 @@ class _ContactsTabState extends State<ContactsTab> {
                     )
                   else
                     for (final b in st.bots) ...[
-                      _BotCard(bot: b, copy: copy),
+                      _BotCard(
+                        bot: b,
+                        copy: copy,
+                        onChat: () => widget.onStartEngineChat?.call(b.engine.isNotEmpty ? b.engine : 'antigravity'),
+                        onShare: () => _openBotShareSheet(b, copy),
+                      ),
                       const SizedBox(height: 8),
                     ],
                   const SizedBox(height: 14),
+                  // Group Chats section opening real RoomDetailScreen
+                  ValueListenableBuilder<SessionsViewState>(
+                    valueListenable: widget.controller.sessionsState,
+                    builder: (context, sessSt, _) {
+                      if (sessSt.rooms.isEmpty) return const SizedBox.shrink();
+                      final isZh = copy.localeCode.startsWith('zh');
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          LmcpKickerLabel('[ ${isZh ? '协作群聊' : 'Group Chats'} · ${sessSt.rooms.length} ]'),
+                          const SizedBox(height: 8),
+                          for (final rm in sessSt.rooms) ...[
+                            LmcpCard(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                              child: InkWell(
+                                onTap: () => Navigator.of(context).push(
+                                  CupertinoPageRoute<void>(
+                                    builder: (_) => RoomDetailScreen(
+                                      controller: widget.controller,
+                                      room: rm,
+                                    ),
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(LucideIcons.users, size: 17, color: p.gold),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(rm.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.fg)),
+                                          Text(
+                                            rm.lastMessagePreview.isNotEmpty ? rm.lastMessagePreview : '${rm.memberCount} members',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(fontSize: 13, color: p.muted),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Icon(LucideIcons.chevronRight, size: 16, color: p.muted),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                          const SizedBox(height: 6),
+                        ],
+                      );
+                    },
+                  ),
+                  ValueListenableBuilder<List<Map<String, dynamic>>>(
+                    valueListenable: widget.controller.sharedBotContacts,
+                    builder: (context, sharedBots, _) {
+                      final isZh = copy.localeCode.startsWith('zh');
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              LmcpKickerLabel('[ ${isZh ? '外部共享 Bot' : 'Shared Bots'} · ${sharedBots.length} ]'),
+                              const Spacer(),
+                              TextButton.icon(
+                                onPressed: () => _openAddSharedBotSheet(copy),
+                                icon: Icon(LucideIcons.plus, size: 13, color: p.gold),
+                                label: Text(isZh ? '添加' : 'Add', style: TextStyle(fontSize: 13, color: p.gold)),
+                              ),
+                            ],
+                          ),
+                          for (final sb in sharedBots) ...[
+                            LmcpCard(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                              child: InkWell(
+                                onTap: () => _openSharedBotChatSheet(sb, copy),
+                                child: Row(
+                                  children: [
+                                    Icon(LucideIcons.bot, size: 17, color: p.gold),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        (sb['name'] ?? sb['botName'] ?? sb['alias'] ?? 'Shared Bot').toString(),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.fg),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      icon: Icon(LucideIcons.trash2, size: 15, color: p.err),
+                                      onPressed: () async {
+                                        final cid = (sb['id'] ?? sb['contactId'] ?? '').toString();
+                                        if (cid.isEmpty) return;
+                                        await widget.controller.api.removeSharedBotContact(cid);
+                                        await widget.controller.refreshContacts();
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                          const SizedBox(height: 8),
+                        ],
+                      );
+                    },
+                  ),
                   Row(
                     children: [
                       LmcpKickerLabel(
@@ -164,11 +737,16 @@ class _ContactsTabState extends State<ContactsTab> {
                     height: 38,
                     child: ElevatedButton.icon(
                       onPressed: () {
-                        ScaffoldMessenger.maybeOf(context)
-                          ?..hideCurrentSnackBar()
-                          ..showSnackBar(
-                            SnackBar(content: Text(copy.text('rooms.externalContactShareInviteBtn', '分享邀请链接'))),
-                          );
+                        final origin = widget.controller.api.baseUrl;
+                        final link = origin.isNotEmpty
+                            ? 'localmcp://connect?origin=${Uri.encodeQueryComponent(origin)}'
+                            : '';
+                        if (link.isEmpty) {
+                          _toast(copy.localeCode.startsWith('zh') ? '请先连接设备' : 'Connect to a server first');
+                          return;
+                        }
+                        Clipboard.setData(ClipboardData(text: link));
+                        _toast(copy.copied);
                       },
                       icon: Icon(LucideIcons.share, size: 15, color: p.goldFg),
                       label: Text(
@@ -380,14 +958,22 @@ class _ContactsTabState extends State<ContactsTab> {
 }
 
 class _BotCard extends StatelessWidget {
-  const _BotCard({required this.bot, required this.copy});
+  const _BotCard({
+    required this.bot,
+    required this.copy,
+    this.onChat,
+    this.onShare,
+  });
 
   final BotInfo bot;
   final AppCopy copy;
+  final VoidCallback? onChat;
+  final VoidCallback? onShare;
 
   @override
   Widget build(BuildContext context) {
     final p = context.lmcp;
+    final isZh = copy.localeCode.startsWith('zh');
     return LmcpCard(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
       child: Row(
@@ -410,27 +996,36 @@ class _BotCard extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  bot.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.fg),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  bot.description.isNotEmpty
-                      ? bot.description
-                      : EngineBadge.displayName(bot.engine),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 13, color: p.muted),
-                ),
-              ],
+            child: InkWell(
+              onTap: onChat,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    bot.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.fg),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    bot.description.isNotEmpty
+                        ? bot.description
+                        : EngineBadge.displayName(bot.engine),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13, color: p.muted),
+                  ),
+                ],
+              ),
             ),
           ),
+          if (onShare != null)
+            IconButton(
+              tooltip: isZh ? '分享 Bot' : 'Share Bot',
+              icon: Icon(LucideIcons.share2, size: 16, color: p.gold),
+              onPressed: onShare,
+            ),
         ],
       ),
     );

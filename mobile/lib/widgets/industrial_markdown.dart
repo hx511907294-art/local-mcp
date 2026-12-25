@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:markdown/markdown.dart' as md;
 
+import '../models/device_profile.dart';
 import '../theme/lmcp_theme.dart';
 
 /// High-FPS cached Markdown renderer tailored to docs/DESIGN.md industrial prose:
@@ -15,11 +16,19 @@ class IndustrialMarkdownView extends StatelessWidget {
     required this.data,
     this.copyCodeLabel = 'Copy',
     this.copiedLabel = 'Copied',
+    this.baseUrl = '',
+    this.imageHeaders = const <String, String>{},
+    this.onOpenLink,
+    this.onOpenImage,
   });
 
   final String data;
   final String copyCodeLabel;
   final String copiedLabel;
+  final String baseUrl;
+  final Map<String, String> imageHeaders;
+  final void Function(String url)? onOpenLink;
+  final void Function(String src, String alt)? onOpenImage;
 
   static final Map<String, List<md.Node>> _astCache = <String, List<md.Node>>{};
   static const int _maxAstCache = 320;
@@ -390,16 +399,112 @@ class IndustrialMarkdownView extends StatelessWidget {
             );
             break;
           case 'a':
-            spans.add(
-              TextSpan(
-                children: _buildInlines(p, n.children),
-                style: TextStyle(
-                  color: p.isDark ? p.gold : const Color(0xFF7D5408),
-                  decoration: TextDecoration.underline,
-                  decorationColor: p.isDark ? p.gold : const Color(0xFF7D5408),
+            final href = (n.attributes['href'] ?? '').trim();
+            final linkColor = p.isDark ? p.gold : const Color(0xFF7D5408);
+            final linkLabel = n.textContent;
+            if (href.isNotEmpty && onOpenLink != null) {
+              spans.add(
+                WidgetSpan(
+                  alignment: PlaceholderAlignment.baseline,
+                  baseline: TextBaseline.alphabetic,
+                  child: InkWell(
+                    onTap: () => onOpenLink!(href),
+                    child: Text(
+                      linkLabel,
+                      style: TextStyle(
+                        fontSize: 15,
+                        color: linkColor,
+                        decoration: TextDecoration.underline,
+                        decorationColor: linkColor,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-            );
+              );
+            } else {
+              spans.add(
+                TextSpan(
+                  children: _buildInlines(p, n.children),
+                  style: TextStyle(
+                    color: linkColor,
+                    decoration: TextDecoration.underline,
+                    decorationColor: linkColor,
+                  ),
+                ),
+              );
+            }
+            break;
+          case 'img':
+            final rawSrc = (n.attributes['src'] ?? '').trim();
+            final alt = (n.attributes['alt'] ?? 'image').trim();
+            if (rawSrc.isNotEmpty) {
+              final resolved = EndpointPolicy.resolveSafeHttpUrl(rawSrc, baseUrl);
+              if (resolved == null) {
+                spans.add(
+                  WidgetSpan(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(LucideIcons.image, size: 14, color: p.muted),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(alt, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: p.muted)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+                break;
+              }
+              final safeHeaders = (baseUrl.isNotEmpty &&
+                      imageHeaders.isNotEmpty &&
+                      EndpointPolicy.isSameOrigin(resolved, baseUrl))
+                  ? imageHeaders
+                  : null;
+              spans.add(
+                WidgetSpan(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: InkWell(
+                      onTap: onOpenImage != null ? () => onOpenImage!(resolved, alt) : null,
+                      borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+                        child: Container(
+                          constraints: const BoxConstraints(maxWidth: 280, maxHeight: 200),
+                          decoration: BoxDecoration(
+                            color: p.elevated,
+                            border: Border.all(color: p.borderStrong),
+                            borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+                          ),
+                          child: Image.network(
+                            resolved,
+                            headers: safeHeaders,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(LucideIcons.image, size: 14, color: p.muted),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(alt, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: p.muted)),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
             break;
           case 'br':
             spans.add(const TextSpan(text: '\n'));

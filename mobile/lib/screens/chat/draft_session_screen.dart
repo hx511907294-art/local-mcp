@@ -1,8 +1,11 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/session_models.dart';
+import '../../services/media_pipeline.dart';
+import '../../services/native_host.dart';
 import '../../state/app_controller.dart';
 import '../../theme/lmcp_theme.dart';
 import '../../widgets/lmcp_widgets.dart';
@@ -40,6 +43,11 @@ class _DraftSessionScreenState extends State<DraftSessionScreen> {
   String _permMode = 'balanced';
   bool _creating = false;
   String _error = '';
+  String _pendingClientMsgId = '';
+  final List<String> _pickedSkills = <String>[];
+
+  ValueNotifier<List<PendingAttachment>> get _draftAttNotifier =>
+      widget.controller.attachmentsNotifierFor(AppController.draftSessionKey);
 
   @override
   void initState() {
@@ -394,9 +402,228 @@ class _DraftSessionScreenState extends State<DraftSessionScreen> {
     );
   }
 
+  Future<void> _pickDraftFiles(FileType type, {List<String>? allowedExtensions, bool multi = true}) async {
+    final res = await FilePicker.platform.pickFiles(
+      type: type,
+      allowedExtensions: allowedExtensions,
+      allowMultiple: multi,
+      withData: false,
+    );
+    if (res == null || res.files.isEmpty) return;
+    final paths = res.files.map((f) => f.path).whereType<String>().where((p) => p.isNotEmpty).toList();
+    if (paths.isEmpty) return;
+    await widget.controller.enqueueFilesForUpload(
+      paths,
+      sessionId: AppController.draftSessionKey,
+      cwd: _projectPath,
+    );
+  }
+
+  Future<void> _captureDraftPhoto() async {
+    final res = await NativeHostBridge.capturePhoto();
+    if (!mounted) return;
+    if (res.ok && res.path.isNotEmpty) {
+      await widget.controller.enqueueFilesForUpload(
+        <String>[res.path],
+        sessionId: AppController.draftSessionKey,
+        cwd: _projectPath,
+      );
+      return;
+    }
+    if (res.code != 'CANCELLED') {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(res.error.isNotEmpty ? res.error : 'Camera unavailable')));
+    }
+  }
+
+  void _showDraftPlusSheet() {
+    final p = context.lmcp;
+    final c = widget.controller.copy.value;
+    final isZh = c.localeCode.startsWith('zh');
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(LmcpTheme.radiusMd)),
+        side: BorderSide(color: p.borderStrong),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    c.text('workbench.plusMenuTitle', isZh ? '添加上下文与文件' : 'Add Context & Files'),
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: p.fg),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    icon: Icon(LucideIcons.x, size: 18, color: p.muted),
+                    onPressed: () => Navigator.of(ctx).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              GridView.count(
+                crossAxisCount: 3,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                crossAxisSpacing: 8,
+                mainAxisSpacing: 8,
+                childAspectRatio: 1.08,
+                children: [
+                  _DraftPlusTile(
+                    icon: LucideIcons.upload,
+                    label: c.text('workbench.plusUploadFile', isZh ? '上传文件 / 图片' : 'Upload File'),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      _pickDraftFiles(FileType.any, multi: true);
+                    },
+                  ),
+                  _DraftPlusTile(
+                    icon: LucideIcons.camera,
+                    label: c.text('workbench.plusTakePhoto', isZh ? '拍照' : 'Take Photo'),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      _captureDraftPhoto();
+                    },
+                  ),
+                  _DraftPlusTile(
+                    icon: LucideIcons.atSign,
+                    label: c.text('workbench.plusMentionFile', isZh ? '@ 引用文件' : '@ Cite File'),
+                    enabled: _projectPath.isNotEmpty,
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      _showDraftMentionSheet();
+                    },
+                  ),
+                  _DraftPlusTile(
+                    icon: LucideIcons.sparkles,
+                    label: c.text('workbench.plusSkills', isZh ? '/ 技能' : '/ Skills'),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      _showDraftSkillsSheet();
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showDraftSkillsSheet() {
+    widget.controller.ensureSkillsLoaded();
+    final p = context.lmcp;
+    final c = widget.controller.copy.value;
+    final isZh = c.localeCode.startsWith('zh');
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.surface,
+      isScrollControlled: true,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(LmcpTheme.radiusMd)),
+        side: BorderSide(color: p.borderStrong),
+      ),
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.65),
+          child: ValueListenableBuilder<List<SkillItem>>(
+            valueListenable: widget.controller.skillsList,
+            builder: (context, skills, _) => ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.all(12),
+              children: [
+                Text(isZh ? '可用技能' : 'Skills', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.fg)),
+                const SizedBox(height: 6),
+                for (final sk in skills)
+                  ListTile(
+                    dense: true,
+                    leading: Icon(LucideIcons.sparkles, size: 15, color: p.gold),
+                    title: Text('/${sk.name}', style: TextStyle(fontSize: 14, color: p.fg)),
+                    subtitle: sk.description.isNotEmpty
+                        ? Text(sk.description, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: p.muted))
+                        : null,
+                    onTap: () {
+                      setState(() {
+                        if (!_pickedSkills.contains(sk.name)) _pickedSkills.add(sk.name);
+                      });
+                      Navigator.of(ctx).pop();
+                    },
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showDraftMentionSheet() {
+    final p = context.lmcp;
+    final isZh = widget.controller.copy.value.localeCode.startsWith('zh');
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.surface,
+      isScrollControlled: true,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(LmcpTheme.radiusMd)),
+        side: BorderSide(color: p.borderStrong),
+      ),
+      builder: (ctx) => FutureBuilder(
+        future: widget.controller.api.fetchWorkspaceFiles(cwd: _projectPath),
+        builder: (context, snap) {
+          final files = snap.data?.data ?? const <WorkspaceFileEntry>[];
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.65),
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.all(12),
+                children: [
+                  Text(isZh ? '@ 引用工作区文件' : '@ Cite Workspace File', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.fg)),
+                  const SizedBox(height: 6),
+                  if (!snap.hasData)
+                    const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()))
+                  else
+                    for (final f in files)
+                      ListTile(
+                        dense: true,
+                        leading: Icon(f.isDir ? LucideIcons.folder : LucideIcons.fileCode, size: 15, color: p.muted),
+                        title: Text(f.relPath, maxLines: 1, overflow: TextOverflow.ellipsis, style: LmcpTheme.monoStyle(fontSize: 13, color: p.fg)),
+                        onTap: () {
+                          final cur = _inputCtrl.text;
+                          final insert = cur.isEmpty || cur.endsWith(' ') ? '@${f.relPath} ' : ' @${f.relPath} ';
+                          _inputCtrl.text = '$cur$insert';
+                          Navigator.of(ctx).pop();
+                        },
+                      ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _send() async {
     final prompt = _inputCtrl.text.trim();
-    if (prompt.isEmpty || _creating) return;
+    final readyAtts = _draftAttNotifier.value
+        .where((a) => a.stage == AttachmentStage.ready && a.serverAttachment != null)
+        .map((a) => a.serverAttachment!)
+        .toList(growable: false);
+    if ((prompt.isEmpty && readyAtts.isEmpty) || _creating) return;
+    if (_pendingClientMsgId.isEmpty) {
+      _pendingClientMsgId = 'fl_create_${DateTime.now().microsecondsSinceEpoch}';
+    }
     setState(() {
       _creating = true;
       _error = '';
@@ -406,10 +633,16 @@ class _DraftSessionScreenState extends State<DraftSessionScreen> {
       prompt: prompt,
       cwd: _projectPath,
       model: _selectedModel,
+      clientMsgId: _pendingClientMsgId,
       tempSession: _projectPath.isEmpty,
+      skills: _pickedSkills.isNotEmpty ? List<String>.from(_pickedSkills) : null,
+      attachments: readyAtts.isNotEmpty ? readyAtts : null,
     );
     if (!mounted) return;
     if (res.ok) {
+      _pendingClientMsgId = '';
+      widget.controller.clearReadyAttachmentsForSession(AppController.draftSessionKey);
+      _pickedSkills.clear();
       final sid = res.data ?? '';
       await widget.controller.refreshBootstrap(force: true);
       if (!mounted) return;
@@ -595,6 +828,77 @@ class _DraftSessionScreenState extends State<DraftSessionScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    ValueListenableBuilder<List<PendingAttachment>>(
+                      valueListenable: _draftAttNotifier,
+                      builder: (context, items, _) {
+                        if (items.isEmpty && _pickedSkills.isEmpty) return const SizedBox.shrink();
+                        final isZh = c.localeCode.startsWith('zh');
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final sk in _pickedSkills)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: p.goldSoft,
+                                    border: Border.all(color: p.gold),
+                                    borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text('/$sk', style: LmcpTheme.monoStyle(fontSize: 13, color: p.fg)),
+                                      const SizedBox(width: 4),
+                                      InkWell(
+                                        onTap: () => setState(() => _pickedSkills.remove(sk)),
+                                        child: Icon(LucideIcons.x, size: 12, color: p.muted),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              for (final a in items)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: p.bg,
+                                    border: Border.all(
+                                      color: a.stage == AttachmentStage.error
+                                          ? p.err
+                                          : (a.stage == AttachmentStage.ready ? p.gold : p.borderStrong),
+                                    ),
+                                    borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(a.name, style: TextStyle(fontSize: 13, color: p.fg)),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        a.stage == AttachmentStage.compressing
+                                            ? (isZh ? '压缩中' : 'Compressing')
+                                            : a.stage == AttachmentStage.uploading
+                                                ? '${(a.progress * 100).round()}%'
+                                                : a.stage == AttachmentStage.error
+                                                    ? (isZh ? '失败' : 'Failed')
+                                                    : a.ratioLabel,
+                                        style: LmcpTheme.monoStyle(fontSize: 13, color: a.stage == AttachmentStage.error ? p.err : p.muted),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      InkWell(
+                                        onTap: () => widget.controller.removeAttachment(a.id, sessionId: AppController.draftSessionKey),
+                                        child: Icon(LucideIcons.x, size: 12, color: p.muted),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
                     TextField(
                       controller: _inputCtrl,
                       enabled: !_creating,
@@ -617,7 +921,7 @@ class _DraftSessionScreenState extends State<DraftSessionScreen> {
                       children: [
                         _SquareToolBtn(
                           icon: LucideIcons.plus,
-                          onTap: () {},
+                          onTap: _showDraftPlusSheet,
                         ),
                         const SizedBox(width: 6),
                         InkWell(
@@ -731,15 +1035,63 @@ class _SquareToolBtn extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
       child: Container(
-        width: 32,
-        height: 32,
+        width: 38,
+        height: 38,
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: p.bg,
           border: Border.all(color: p.borderStrong, width: 1),
           borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
         ),
-        child: Icon(icon, size: 16, color: p.fg),
+        child: Icon(icon, size: 17, color: p.fg),
+      ),
+    );
+  }
+}
+
+class _DraftPlusTile extends StatelessWidget {
+  const _DraftPlusTile({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.enabled = true,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.lmcp;
+    return Opacity(
+      opacity: enabled ? 1.0 : 0.45,
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+          decoration: BoxDecoration(
+            color: p.bg,
+            border: Border.all(color: p.borderStrong),
+            borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 20, color: p.gold),
+              const SizedBox(height: 8),
+              Text(
+                label,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: p.fg, height: 1.25),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

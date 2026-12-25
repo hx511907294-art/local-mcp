@@ -1,16 +1,22 @@
 package net.localmcp.mobile
 
 import android.Manifest
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import android.webkit.WebView
 import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -34,12 +40,20 @@ class MainActivity : FlutterActivity() {
 
     private var initialDeepLink: String = ""
     private var initialNotificationSessionId: String = ""
+    private var initialShareIntakeJson: String = ""
     private var pendingQrResult: MethodChannel.Result? = null
+    private var pendingCameraResult: MethodChannel.Result? = null
+    private var pendingCameraFile: File? = null
     private var isActivityForeground: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestHighestRefreshRate()
+
+        val savedCamPath = savedInstanceState?.getString(STATE_PENDING_CAMERA_PATH).orEmpty()
+        if (savedCamPath.isNotEmpty()) {
+            pendingCameraFile = File(savedCamPath)
+        }
 
         deviceStore = SecureDeviceStore(applicationContext)
         notificationHelper = NotificationHelper(applicationContext).also { it.ensureChannels() }
@@ -75,6 +89,14 @@ class MainActivity : FlutterActivity() {
         if (BridgeService.isStandaloneNodeEnabled(this)) {
             KeepAliveService.start(this, "", startNode = true)
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        val camPath = pendingCameraFile?.absolutePath.orEmpty()
+        if (camPath.isNotEmpty()) {
+            outState.putString(STATE_PENDING_CAMERA_PATH, camPath)
+        }
+        super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {
@@ -119,6 +141,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         initialDeepLink = intent?.dataString?.trim().orEmpty()
         initialNotificationSessionId = intent?.getStringExtra(EXTRA_SESSION_ID)?.trim().orEmpty()
+        initialShareIntakeJson = extractShareIntakeJson(intent)
 
         hostChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, HOST_CHANNEL_NAME).also { ch ->
             ch.setMethodCallHandler { call, result ->
@@ -132,6 +155,11 @@ class MainActivity : FlutterActivity() {
                         val sid = initialNotificationSessionId
                         initialNotificationSessionId = ""
                         result.success(sid)
+                    }
+                    "getInitialShareIntake" -> {
+                        val raw = initialShareIntakeJson
+                        initialShareIntakeJson = ""
+                        result.success(raw)
                     }
                     "getDisplayInfo" -> result.success(readDisplayInfo())
                     // Encrypted SecureDeviceStore (seamless upgrade from legacy WebView shell)
@@ -251,6 +279,30 @@ class MainActivity : FlutterActivity() {
                         val target = call.argument<String>("target") ?: ""
                         result.success(openSystemSetting(target))
                     }
+                    "capturePhoto" -> {
+                        handleCapturePhoto(result)
+                    }
+                    "openExternalUrl" -> {
+                        val url = call.argument<String>("url")?.trim().orEmpty()
+                        val ok = runCatching {
+                            val parsed = Uri.parse(url)
+                            val scheme = parsed.scheme?.lowercase().orEmpty()
+                            if (scheme != "http" && scheme != "https") return@runCatching false
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                            true
+                        }.getOrDefault(false)
+                        result.success(ok)
+                    }
+                    "downloadToDownloads" -> {
+                        val url = call.argument<String>("url")?.trim().orEmpty()
+                        val rawName = call.argument<String>("fileName")?.trim().orEmpty()
+                        val token = call.argument<String>("token")?.trim().orEmpty()
+                        val deviceId = call.argument<String>("deviceId")?.trim().orEmpty()
+                        val trustedOrigin = call.argument<String>("trustedOrigin")?.trim().orEmpty()
+                        result.success(enqueueDownloadToDownloads(url, rawName, token, deviceId, trustedOrigin))
+                    }
                     // App Updater & Notifications
                     "getAppVersionInfo" -> result.success(readAppVersionInfo())
                     "getAppUpdateStateJson" -> result.success(appUpdater.getStateJson())
@@ -330,6 +382,130 @@ class MainActivity : FlutterActivity() {
     }
 
     @Suppress("DEPRECATION")
+    private fun handleCapturePhoto(result: MethodChannel.Result) {
+        if (pendingCameraResult != null) {
+            result.success(mapOf("ok" to false, "code" to "BUSY", "error" to "Camera already open"))
+            return
+        }
+        val probeIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+        if (probeIntent.resolveActivity(packageManager) == null) {
+            result.success(mapOf("ok" to false, "code" to "NO_CAMERA_APP", "error" to "No camera app available on this device"))
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            pendingCameraResult = result
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), REQ_CAMERA_PERM)
+            return
+        }
+        launchCameraCapture(result)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchCameraCapture(result: MethodChannel.Result) {
+        runCatching {
+            val camDir = File(cacheDir, "camera").apply { mkdirs() }
+            pruneOldCameraFiles(camDir)
+            val outFile = File(camDir, "photo_${System.currentTimeMillis()}.jpg")
+            val photoUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", outFile)
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            pendingCameraFile = outFile
+            pendingCameraResult = result
+            startActivityForResult(intent, REQ_CAPTURE_PHOTO)
+        }.onFailure { err ->
+            pendingCameraFile = null
+            pendingCameraResult = null
+            result.success(mapOf("ok" to false, "code" to "LAUNCH_FAILED", "error" to (err.message ?: "Failed to launch camera")))
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (requestCode == REQ_CAMERA_PERM) {
+            val pending = pendingCameraResult
+            pendingCameraResult = null
+            if (pending != null) {
+                val ok = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+                if (ok) {
+                    launchCameraCapture(pending)
+                } else {
+                    pending.success(mapOf("ok" to false, "code" to "PERMISSION_DENIED", "error" to "Camera permission denied"))
+                }
+            }
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    private fun pruneOldCameraFiles(camDir: File) {
+        runCatching {
+            val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+            val files = camDir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }
+                ?: return@runCatching
+            files.forEachIndexed { idx, file ->
+                if (idx >= 20 || file.lastModified() < cutoff) {
+                    runCatching { file.delete() }
+                }
+            }
+        }
+    }
+
+    private fun isSameOriginUrl(rawUrl: String, trustedOrigin: String): Boolean {
+        if (rawUrl.isBlank() || trustedOrigin.isBlank()) return false
+        val target = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
+        val trusted = runCatching { Uri.parse(trustedOrigin.trim()) }.getOrNull() ?: return false
+        val targetScheme = target.scheme?.lowercase().orEmpty()
+        val trustedScheme = trusted.scheme?.lowercase().orEmpty()
+        if ((targetScheme != "http" && targetScheme != "https") ||
+            (trustedScheme != "http" && trustedScheme != "https")
+        ) {
+            return false
+        }
+        val targetHost = target.host?.lowercase().orEmpty()
+        val trustedHost = trusted.host?.lowercase().orEmpty()
+        if (targetHost.isEmpty() || trustedHost.isEmpty()) return false
+        val targetPort = if (target.port != -1) target.port else if (targetScheme == "https") 443 else 80
+        val trustedPort = if (trusted.port != -1) trusted.port else if (trustedScheme == "https") 443 else 80
+        return targetScheme == trustedScheme && targetHost == trustedHost && targetPort == trustedPort
+    }
+
+    private fun enqueueDownloadToDownloads(
+        url: String,
+        rawName: String,
+        token: String,
+        deviceId: String,
+        trustedOrigin: String,
+    ): Map<String, Any> {
+        return runCatching {
+            val parsed = Uri.parse(url)
+            val scheme = parsed.scheme?.lowercase().orEmpty()
+            if (scheme != "http" && scheme != "https") {
+                return@runCatching mapOf("ok" to false, "error" to "Unsupported URL scheme")
+            }
+            val safeName = rawName
+                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                .trim()
+                .ifEmpty { "localmcp_download_${System.currentTimeMillis()}" }
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                ?: return@runCatching mapOf("ok" to false, "error" to "DownloadManager unavailable")
+            val allowAuth = isSameOriginUrl(url, trustedOrigin)
+            val req = DownloadManager.Request(parsed).apply {
+                setTitle(safeName)
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
+                if (allowAuth && token.isNotEmpty()) addRequestHeader("Authorization", "Bearer $token")
+                if (allowAuth && deviceId.isNotEmpty()) addRequestHeader("X-LocalMCP-Device", deviceId)
+            }
+            dm.enqueue(req)
+            mapOf("ok" to true, "fileName" to safeName)
+        }.getOrElse { err ->
+            mapOf("ok" to false, "error" to (err.message ?: "Download failed"))
+        }
+    }
+
+    @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == REQ_QR_SCAN) {
             val pending = pendingQrResult
@@ -340,6 +516,19 @@ class MainActivity : FlutterActivity() {
                 ""
             }
             pending?.success(raw)
+            return
+        }
+        if (requestCode == REQ_CAPTURE_PHOTO) {
+            val pending = pendingCameraResult
+            val outFile = pendingCameraFile
+            pendingCameraResult = null
+            pendingCameraFile = null
+            if (resultCode == RESULT_OK && outFile != null && outFile.exists() && outFile.length() > 0L) {
+                pending?.success(mapOf("ok" to true, "path" to outFile.absolutePath))
+            } else {
+                runCatching { outFile?.delete() }
+                pending?.success(mapOf("ok" to false, "code" to "CANCELLED"))
+            }
             return
         }
         super.onActivityResult(requestCode, resultCode, data)
@@ -364,6 +553,65 @@ class MainActivity : FlutterActivity() {
                 initialNotificationSessionId = sessionId
             }
         }
+        val shareJson = extractShareIntakeJson(intent)
+        if (shareJson.isNotEmpty()) {
+            if (hostChannel != null) {
+                hostChannel?.invokeMethod("onSharedIntake", shareJson)
+            } else {
+                initialShareIntakeJson = shareJson
+            }
+        }
+    }
+
+    private fun extractShareIntakeJson(intent: Intent?): String {
+        if (intent == null) return ""
+        val action = intent.action ?: return ""
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return ""
+        val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val paths = mutableListOf<String>()
+        val uris = mutableListOf<Uri>()
+        @Suppress("DEPRECATION")
+        if (action == Intent.ACTION_SEND) {
+            val single = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (single != null) uris.add(single)
+        } else {
+            val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+            }
+            if (list != null) uris.addAll(list)
+        }
+        if (uris.isNotEmpty()) {
+            val dir = File(cacheDir, "shared_intake").apply { mkdirs() }
+            for ((idx, uri) in uris.withIndex()) {
+                runCatching {
+                    val mime = contentResolver.getType(uri).orEmpty()
+                    val ext = when {
+                        mime.startsWith("image/webp") -> ".webp"
+                        mime.startsWith("image/png") -> ".png"
+                        mime.startsWith("image/") -> ".jpg"
+                        mime.startsWith("video/") -> ".mp4"
+                        mime == "application/pdf" -> ".pdf"
+                        else -> ".bin"
+                    }
+                    val dest = File(dir, "share_${System.currentTimeMillis()}_$idx$ext")
+                    contentResolver.openInputStream(uri)?.use { inp ->
+                        dest.outputStream().use { out -> inp.copyTo(out) }
+                    }
+                    if (dest.exists() && dest.length() > 0L) paths.add(dest.absolutePath)
+                }
+            }
+        }
+        if (sharedText.isEmpty() && paths.isEmpty()) return ""
+        return JSONObject().apply {
+            put("text", sharedText)
+            put("paths", JSONArray(paths))
+        }.toString()
     }
 
     private fun readDisplayInfo(): Map<String, Any> = runCatching {
@@ -616,6 +864,10 @@ class MainActivity : FlutterActivity() {
         val pending = pendingQrResult
         pendingQrResult = null
         pending?.success("")
+        val camPending = pendingCameraResult
+        pendingCameraResult = null
+        pendingCameraFile = null
+        camPending?.success(mapOf("ok" to false, "code" to "CANCELLED"))
         KeepAliveService.onExitRequestedListener = null
         if (::lanDiscovery.isInitialized) {
             lanDiscovery.stop()
@@ -636,5 +888,8 @@ class MainActivity : FlutterActivity() {
         private const val MEDIA_CHANNEL_NAME = "net.localmcp.mobile/media"
         private const val REQ_QR_SCAN = 4101
         private const val REQ_STORAGE_PERM = 4102
+        private const val REQ_CAPTURE_PHOTO = 4103
+        private const val REQ_CAMERA_PERM = 4104
+        private const val STATE_PENDING_CAMERA_PATH = "lmcp_pending_camera_path"
     }
 }

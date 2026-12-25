@@ -42,9 +42,34 @@ class _MessagesTabState extends State<MessagesTab> {
   final Set<String> _collapsedGroups = <String>{};
   bool _filterDrawerOpen = false;
   bool _moreMenuOpen = false;
+  bool _inboxExpanded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _filterDrawerOpen = widget.controller.messagesFilterDrawerOpen.value;
+    widget.controller.messagesFilterDrawerOpen.addListener(_onFilterDrawerExternal);
+  }
+
+  void _onFilterDrawerExternal() {
+    final ext = widget.controller.messagesFilterDrawerOpen.value;
+    if (ext != _filterDrawerOpen && mounted) {
+      setState(() => _filterDrawerOpen = ext);
+    }
+  }
+
+  void _setFilterDrawer(bool open) {
+    if (widget.controller.messagesFilterDrawerOpen.value != open) {
+      widget.controller.messagesFilterDrawerOpen.value = open;
+    }
+    if (_filterDrawerOpen != open && mounted) {
+      setState(() => _filterDrawerOpen = open);
+    }
+  }
 
   @override
   void dispose() {
+    widget.controller.messagesFilterDrawerOpen.removeListener(_onFilterDrawerExternal);
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -66,20 +91,20 @@ class _MessagesTabState extends State<MessagesTab> {
   }
 
   List<SessionSummary> _applyFilters(SessionsViewState st, {bool archivedMode = false}) {
-    final q = st.searchQuery.trim().toLowerCase();
     return st.sessions.where((s) {
       if (archivedMode ? !s.archived : s.archived) return false;
       if (st.runningOnly && s.status != 'running' && s.status != 'waiting') return false;
       if (st.statusFilter == 'waiting' && s.status != 'waiting') return false;
       if (st.engineFilters.isNotEmpty && !st.engineFilters.contains(s.engine)) return false;
       if (st.projectFilters.isNotEmpty && !st.projectFilters.contains(s.projectKey)) return false;
-      if (st.deviceFilters.isNotEmpty && s.sourceDeviceId.isNotEmpty && !st.deviceFilters.contains(s.sourceDeviceId)) {
-        return false;
+      if (st.deviceFilters.isNotEmpty) {
+        final effDevId = s.sourceDeviceId.isNotEmpty ? s.sourceDeviceId : st.deviceId;
+        if (effDevId.isEmpty || !st.deviceFilters.contains(effDevId)) {
+          return false;
+        }
       }
-      if (q.isNotEmpty) {
-        final hay = '${s.title} ${s.preview} ${s.projectName} ${s.engine} ${s.cwd}'.toLowerCase();
-        if (!hay.contains(q)) return false;
-      }
+      // Search queries are executed server-side (matching full message body as well
+      // as title/preview); do not re-filter by title/preview alone on the client.
       return true;
     }).toList(growable: false);
   }
@@ -98,8 +123,8 @@ class _MessagesTabState extends State<MessagesTab> {
           )
         : const RelativeRect.fromLTRB(160, 100, 12, 0);
 
+    _setFilterDrawer(false);
     setState(() {
-      _filterDrawerOpen = false;
       _moreMenuOpen = true;
     });
     final pick = await showMenu<String>(
@@ -202,7 +227,7 @@ class _MessagesTabState extends State<MessagesTab> {
       entries: [
         for (final e in items) _MultiOpt(e.key, EngineBadge.displayName(e.key), e.value, engineIcon: e.key),
       ],
-      selected: st.engineFilters,
+      isEngineFilter: true,
       onToggle: widget.controller.toggleEngineFilter,
       onClear: widget.controller.clearEngineFilters,
     );
@@ -221,7 +246,7 @@ class _MessagesTabState extends State<MessagesTab> {
       allLabel: copy.text('session.allProjects', '全部项目'),
       allCount: st.totalMatching > 0 ? st.totalMatching : st.sessions.length,
       entries: entries,
-      selected: st.projectFilters,
+      isEngineFilter: false,
       onToggle: widget.controller.toggleProjectFilter,
       onClear: widget.controller.clearProjectFilters,
     );
@@ -233,7 +258,7 @@ class _MessagesTabState extends State<MessagesTab> {
     required String allLabel,
     required int allCount,
     required List<_MultiOpt> entries,
-    required Set<String> selected,
+    required bool isEngineFilter,
     required ValueChanged<String> onToggle,
     required VoidCallback onClear,
   }) {
@@ -254,9 +279,7 @@ class _MessagesTabState extends State<MessagesTab> {
               ? entries
               : entries.where((e) => e.label.toLowerCase().contains(q) || e.id.toLowerCase().contains(q)).toList(growable: false);
           final localSel = widget.controller.sessionsState.value;
-          final activeSel = title.contains('引擎') || title.toLowerCase().contains('engine')
-              ? localSel.engineFilters
-              : localSel.projectFilters;
+          final activeSel = isEngineFilter ? localSel.engineFilters : localSel.projectFilters;
           return SafeArea(
             child: ConstrainedBox(
               constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.65),
@@ -391,7 +414,7 @@ class _MessagesTabState extends State<MessagesTab> {
                               clipBehavior: Clip.none,
                               children: [
                                 InkWell(
-                                  onTap: () => setState(() => _filterDrawerOpen = !_filterDrawerOpen),
+                                  onTap: () => _setFilterDrawer(!_filterDrawerOpen),
                                   borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
                                   child: Container(
                                     width: 36,
@@ -479,6 +502,75 @@ class _MessagesTabState extends State<MessagesTab> {
                           ],
                         ),
                       ),
+                      // Conditional pending ask_user questions inbox banner
+                      if (!st.showArchived)
+                        Builder(
+                          builder: (context) {
+                            final pendingQs = st.pendingQuestions
+                                .where((q) => q.status == 'pending')
+                                .toList(growable: false);
+                            if (pendingQs.isEmpty) return const SizedBox.shrink();
+                            final isZh = copy.localeCode.startsWith('zh');
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: p.surface,
+                                  border: Border.all(color: p.gold.withValues(alpha: 0.75)),
+                                  borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    InkWell(
+                                      onTap: () => setState(() => _inboxExpanded = !_inboxExpanded),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                        child: Row(
+                                          children: [
+                                            const StatusDot(status: 'waiting', size: 7),
+                                            const SizedBox(width: 8),
+                                            Text(
+                                              isZh ? '待处理提问' : 'Pending Questions',
+                                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.gold),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Text(
+                                              '${pendingQs.length}',
+                                              style: LmcpTheme.monoStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.gold),
+                                            ),
+                                            const Spacer(),
+                                            Icon(
+                                              _inboxExpanded ? LucideIcons.chevronUp : LucideIcons.chevronDown,
+                                              size: 14,
+                                              color: p.gold,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                    if (_inboxExpanded)
+                                      for (final pq in pendingQs)
+                                        _PendingQuestionInboxCard(
+                                          question: pq,
+                                          controller: widget.controller,
+                                          isZh: isZh,
+                                          onJumpToSession: pq.sessionKey.isNotEmpty
+                                              ? () {
+                                                  final matched = st.sessions
+                                                      .where((s) => s.id == pq.sessionKey)
+                                                      .firstOrNull;
+                                                  if (matched != null) _openSession(matched);
+                                                }
+                                              : null,
+                                        ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
                       // Conditional waiting banner (`.status-summary-bar`)
                       if (showWaitingBar && !st.showArchived) ...[
                         const SizedBox(height: 8),
@@ -529,7 +621,7 @@ class _MessagesTabState extends State<MessagesTab> {
                     onPickEngine: () => _openEngineFilterSheet(st, copy),
                     onPickProject: () => _openProjectFilterSheet(st, copy),
                     onAddDevice: () {
-                      setState(() => _filterDrawerOpen = false);
+                      _setFilterDrawer(false);
                       widget.onOpenAddDevice?.call();
                     },
                     onToggleAllCollapse: () {
@@ -584,7 +676,10 @@ class _MessagesTabState extends State<MessagesTab> {
                   child: RefreshIndicator(
                     color: p.gold,
                     backgroundColor: p.surface,
-                    onRefresh: () => widget.controller.refreshBootstrap(force: true),
+                    onRefresh: () async {
+                      await widget.controller.refreshBootstrap(force: true);
+                      await widget.controller.refreshPendingQuestions();
+                    },
                     child: st.loading && st.sessions.isEmpty
                         ? ListView(
                             physics: const AlwaysScrollableScrollPhysics(),
@@ -659,6 +754,35 @@ class _MessagesTabState extends State<MessagesTab> {
                                                       style: TextStyle(fontSize: 13, color: p.muted),
                                                     ),
                                                   ],
+                                                ),
+                                              ),
+                                            ),
+                                          );
+                                        }
+                                        if (row.isProjectLoadMore) {
+                                          final isZh = copy.localeCode.startsWith('zh');
+                                          return Padding(
+                                            padding: const EdgeInsets.fromLTRB(16, 2, 12, 8),
+                                            child: InkWell(
+                                              onTap: st.loadingMore
+                                                  ? null
+                                                  : () => widget.controller.loadMoreProjectSessions(row.projectKey),
+                                              borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                                              child: Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                                decoration: BoxDecoration(
+                                                  color: p.surface,
+                                                  border: Border.all(color: p.border),
+                                                  borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                                                ),
+                                                child: Text(
+                                                  st.loadingMore
+                                                      ? copy.text('workbench.loadingMore', isZh ? '加载中...' : 'Loading...')
+                                                      : (isZh
+                                                          ? '显示更多（剩余 ${row.remainingCount} 条）'
+                                                          : 'Show more (${row.remainingCount} left)'),
+                                                  textAlign: TextAlign.center,
+                                                  style: TextStyle(fontSize: 13, color: p.gold, fontWeight: FontWeight.w500),
                                                 ),
                                               ),
                                             ),
@@ -826,6 +950,12 @@ class _MessagesTabState extends State<MessagesTab> {
           for (final s in items) {
             rows.add(_RowItem.session(s, inProjectGroup: !g.isUngrouped));
           }
+          if (g.totalCount > items.length &&
+              st.engineFilters.isEmpty &&
+              !st.runningOnly &&
+              st.statusFilter.isEmpty) {
+            rows.add(_RowItem.projectLoadMore(g.key, g.totalCount - items.length));
+          }
         }
       }
     } else {
@@ -873,6 +1003,9 @@ class _RowItem {
     this.inProjectGroup = false,
     this.isArchivedToggle = false,
     this.isLoadMore = false,
+    this.isProjectLoadMore = false,
+    this.projectKey = '',
+    this.remainingCount = 0,
   });
 
   final SessionSummary? session;
@@ -880,12 +1013,190 @@ class _RowItem {
   final bool inProjectGroup;
   final bool isArchivedToggle;
   final bool isLoadMore;
+  final bool isProjectLoadMore;
+  final String projectKey;
+  final int remainingCount;
 
   factory _RowItem.session(SessionSummary s, {required bool inProjectGroup}) =>
       _RowItem._(session: s, inProjectGroup: inProjectGroup);
   factory _RowItem.section(_SectionVm vm) => _RowItem._(section: vm);
+  factory _RowItem.projectLoadMore(String key, int remaining) =>
+      _RowItem._(isProjectLoadMore: true, projectKey: key, remainingCount: remaining);
   const _RowItem.archivedToggle() : this._(isArchivedToggle: true);
   const _RowItem.loadMore() : this._(isLoadMore: true);
+}
+
+class _PendingQuestionInboxCard extends StatefulWidget {
+  const _PendingQuestionInboxCard({
+    required this.question,
+    required this.controller,
+    required this.isZh,
+    this.onJumpToSession,
+  });
+
+  final PendingQuestion question;
+  final AppController controller;
+  final bool isZh;
+  final VoidCallback? onJumpToSession;
+
+  @override
+  State<_PendingQuestionInboxCard> createState() => _PendingQuestionInboxCardState();
+}
+
+class _PendingQuestionInboxCardState extends State<_PendingQuestionInboxCard> {
+  final TextEditingController _textCtrl = TextEditingController();
+  final Set<String> _selected = <String>{};
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final text = _textCtrl.text.trim();
+    if (_selected.isEmpty && text.isEmpty) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(widget.isZh ? '请选择选项或输入回复内容' : 'Select an option or enter a reply'),
+          ),
+        );
+      return;
+    }
+    setState(() => _busy = true);
+    final err = await widget.controller.submitPendingQuestionAnswer(
+      widget.question.id,
+      selectedOptions: _selected.toList(growable: false),
+      freeText: text,
+    );
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (err != null) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(err)));
+    }
+  }
+
+  Future<void> _dismiss() async {
+    setState(() => _busy = true);
+    final err = await widget.controller.dismissPendingQuestion(widget.question.id);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (err != null) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(err)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.lmcp;
+    final q = widget.question;
+    return Container(
+      decoration: BoxDecoration(border: Border(top: BorderSide(color: p.border))),
+      padding: const EdgeInsets.all(10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  q.questionText.isNotEmpty ? q.questionText : q.title,
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: p.fg),
+                ),
+              ),
+              if (widget.onJumpToSession != null)
+                IconButton(
+                  tooltip: widget.isZh ? '打开会话' : 'Open chat',
+                  icon: Icon(LucideIcons.arrowUpRight, size: 15, color: p.gold),
+                  onPressed: widget.onJumpToSession,
+                ),
+            ],
+          ),
+          if (q.contextSummary.isNotEmpty) ...[
+            const SizedBox(height: 3),
+            Text(q.contextSummary, style: TextStyle(fontSize: 13, color: p.muted)),
+          ],
+          if (q.options.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final opt in q.options)
+                  InkWell(
+                    onTap: _busy
+                        ? null
+                        : () => setState(() {
+                              if (q.multiSelect) {
+                                if (!_selected.add(opt)) _selected.remove(opt);
+                              } else {
+                                _selected
+                                  ..clear()
+                                  ..add(opt);
+                              }
+                            }),
+                    borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: _selected.contains(opt) ? p.goldSoft : p.bg,
+                        border: Border.all(
+                          color: _selected.contains(opt) ? p.gold : p.borderStrong,
+                        ),
+                        borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                      ),
+                      child: Text(opt, style: TextStyle(fontSize: 13, color: p.fg)),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 6),
+          SizedBox(
+            height: 36,
+            child: TextField(
+              controller: _textCtrl,
+              enabled: !_busy,
+              style: TextStyle(fontSize: 13.5, color: p.fg),
+              decoration: InputDecoration(
+                hintText: widget.isZh ? '可选补充说明...' : 'Optional reply...',
+                contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(0, 34),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                onPressed: _busy ? null : _submit,
+                child: Text(widget.isZh ? '提交回答' : 'Submit', style: const TextStyle(fontSize: 13)),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 34),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+                onPressed: _busy ? null : _dismiss,
+                child: Text(widget.isZh ? '忽略' : 'Dismiss', style: TextStyle(fontSize: 13, color: p.muted)),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _ProjectSectionHeader extends StatelessWidget {

@@ -15,12 +15,14 @@ class WorkspaceWebViewSheet extends StatefulWidget {
     required this.url,
     required this.trustedOrigin,
     required this.bearerToken,
+    this.targetDeviceId = '',
   });
 
   final String title;
   final String url;
   final String trustedOrigin;
   final String bearerToken;
+  final String targetDeviceId;
 
   @override
   State<WorkspaceWebViewSheet> createState() => _WorkspaceWebViewSheetState();
@@ -48,8 +50,10 @@ class _WorkspaceWebViewSheetState extends State<WorkspaceWebViewSheet> {
           },
         ),
       );
+    final sameOrigin = EndpointPolicy.isSameOrigin(widget.url, widget.trustedOrigin);
     final headers = <String, String>{
-      if (widget.bearerToken.isNotEmpty) 'Authorization': 'Bearer ${widget.bearerToken}',
+      if (sameOrigin && widget.bearerToken.isNotEmpty) 'Authorization': 'Bearer ${widget.bearerToken}',
+      if (sameOrigin && widget.targetDeviceId.isNotEmpty) 'X-LocalMCP-Device': widget.targetDeviceId,
     };
     _webCtrl.loadRequest(Uri.parse(widget.url), headers: headers);
   }
@@ -57,7 +61,17 @@ class _WorkspaceWebViewSheetState extends State<WorkspaceWebViewSheet> {
   @override
   Widget build(BuildContext context) {
     final p = context.lmcp;
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        if (await _webCtrl.canGoBack()) {
+          await _webCtrl.goBack();
+        } else if (context.mounted) {
+          Navigator.of(context).pop();
+        }
+      },
+      child: Scaffold(
       backgroundColor: p.bg,
       appBar: AppBar(
         leading: IconButton(
@@ -80,6 +94,7 @@ class _WorkspaceWebViewSheetState extends State<WorkspaceWebViewSheet> {
               backgroundColor: Colors.transparent,
             ),
         ],
+      ),
       ),
     );
   }
