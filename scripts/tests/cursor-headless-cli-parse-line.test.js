@@ -83,7 +83,7 @@ test("Cursor headless CLI dispatch and pushMessage parse stream-json output, per
   t.after(() => {
     if (prevRuntimeDir === undefined) delete process.env.LOCALMCP_RUNTIME_DIR;
     else process.env.LOCALMCP_RUNTIME_DIR = prevRuntimeDir;
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   const store = new AgentStore(path.join(tmp, "store"));

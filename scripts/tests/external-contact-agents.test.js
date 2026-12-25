@@ -164,6 +164,7 @@ test("Contacts tab and room picker separate own devices from external contacts",
     const botAvatarUrl = pathToFileURL(path.resolve("src/ui/public/bot-avatar.js")).href;
     const releaseNotesUrl = pathToFileURL(path.resolve("src/ui/public/release-notes.js")).href;
     const deviceTypesUrl = pathToFileURL(path.resolve("src/ui/public/device-types.js")).href;
+    const sharedBotUiUrl = pathToFileURL(path.resolve("src/ui/public/shared-bot-contacts-ui.js")).href;
     const rawTabs = fs.readFileSync(path.resolve("src/ui/public/mobile-tabs-module.js"), "utf8");
     const patchedTabs = rawTabs
       .replace('"/assets/markdown.js"', JSON.stringify(mdUrl))
@@ -171,7 +172,8 @@ test("Contacts tab and room picker separate own devices from external contacts",
       .replace('"./external-bot-create.js"', JSON.stringify(extCreateUrl))
       .replace('"./bot-avatar.js"', JSON.stringify(botAvatarUrl))
       .replace('"./release-notes.js"', JSON.stringify(releaseNotesUrl))
-      .replace('"./device-types.js"', JSON.stringify(deviceTypesUrl));
+      .replace('"./device-types.js"', JSON.stringify(deviceTypesUrl))
+      .replace('"./shared-bot-contacts-ui.js"', JSON.stringify(sharedBotUiUrl));
     const tmpTabsMod = path.join(tmpDir, "mobile-tabs.mjs");
     fs.writeFileSync(tmpTabsMod, patchedTabs, "utf8");
     const { renderMobileContactsTabMarkup } = await import(pathToFileURL(tmpTabsMod).href);
@@ -179,7 +181,8 @@ test("Contacts tab and room picker separate own devices from external contacts",
     const rawSide = fs.readFileSync(path.resolve("src/ui/public/room-side-module.js"), "utf8");
     const patchedSide = rawSide
       .replace('"/assets/markdown.js"', JSON.stringify(mdUrl))
-      .replace('"./bot-avatar.js"', JSON.stringify(botAvatarUrl));
+      .replace('"./bot-avatar.js"', JSON.stringify(botAvatarUrl))
+      .replace('"./shared-bot-contacts-ui.js"', JSON.stringify(sharedBotUiUrl));
     const tmpSideMod = path.join(tmpDir, "room-side.mjs");
     fs.writeFileSync(tmpSideMod, patchedSide, "utf8");
     const { renderRoomModalsMarkup } = await import(pathToFileURL(tmpSideMod).href);
