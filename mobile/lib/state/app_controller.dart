@@ -181,6 +181,8 @@ class AppController {
   final ValueNotifier<List<PendingAttachment>> composerAttachments =
       ValueNotifier<List<PendingAttachment>>(const <PendingAttachment>[]);
   final ValueNotifier<String> runningSendMode = ValueNotifier<String>('steer'); // steer | queue
+  final ValueNotifier<int> agentIdleStopMinutes = ValueNotifier<int>(0);
+  final ValueNotifier<bool> botMemoryEnabled = ValueNotifier<bool>(true);
   final ValueNotifier<List<NearbyLanPeer>> nearbyLanPeers =
       ValueNotifier<List<NearbyLanPeer>>(const <NearbyLanPeer>[]);
   final ValueNotifier<PhoneNodeStatus> standaloneNode =
@@ -415,6 +417,45 @@ class AppController {
 
   Future<bool> openSystemSetting(String target) => NativeHostBridge.openSystemSetting(target);
 
+  Future<bool> setRunningSendMode(String mode) async {
+    final next = mode == 'queue' ? 'queue' : 'steer';
+    final prev = runningSendMode.value;
+    if (next == prev) return true;
+    runningSendMode.value = next;
+    final res = await api.saveUiPreferences(<String, dynamic>{'runningSendMode': next});
+    if (!res.ok) {
+      runningSendMode.value = prev;
+      return false;
+    }
+    return true;
+  }
+
+  Future<bool> setAgentIdleStopMinutes(int minutes) async {
+    final allowed = const <int>[0, 30, 60, 120];
+    final next = allowed.contains(minutes) ? minutes : 0;
+    final prev = agentIdleStopMinutes.value;
+    if (next == prev) return true;
+    agentIdleStopMinutes.value = next;
+    final res = await api.saveUiPreferences(<String, dynamic>{'agentIdleStopMinutes': next});
+    if (!res.ok) {
+      agentIdleStopMinutes.value = prev;
+      return false;
+    }
+    return true;
+  }
+
+  Future<bool> setBotMemoryEnabled(bool enabled) async {
+    final prev = botMemoryEnabled.value;
+    if (enabled == prev) return true;
+    botMemoryEnabled.value = enabled;
+    final res = await api.saveUiPreferences(<String, dynamic>{'botMemoryEnabled': enabled});
+    if (!res.ok) {
+      botMemoryEnabled.value = prev;
+      return false;
+    }
+    return true;
+  }
+
   Future<void> setUpdateChannel(String channel) async {
     final next = await NativeHostBridge.setUpdateChannel(channel);
     appVersionInfo.value = AppVersionInfo(
@@ -589,6 +630,9 @@ class AppController {
           error: '',
         );
         contactsState.value = contactsState.value.copyWith(engines: cached.engines);
+        runningSendMode.value = cached.runningSendMode;
+        agentIdleStopMinutes.value = cached.agentIdleStopMinutes;
+        botMemoryEnabled.value = cached.botMemoryEnabled;
         _logPerf(
           'LMCP_LATENCY event=bootstrap_first_paint source=cache '
           'ms=${DateTime.now().millisecondsSinceEpoch - _appStartMs} '
@@ -679,6 +723,9 @@ class AppController {
         error: '',
       );
       contactsState.value = contactsState.value.copyWith(engines: b.engines);
+      runningSendMode.value = b.runningSendMode;
+      agentIdleStopMinutes.value = b.agentIdleStopMinutes;
+      botMemoryEnabled.value = b.botMemoryEnabled;
       _logPerf(
         'LMCP_LATENCY event=bootstrap_first_paint source=network '
         'ms=${DateTime.now().millisecondsSinceEpoch - _appStartMs} '
@@ -1408,6 +1455,8 @@ class AppController {
     pendingNavigationSession.dispose();
     composerAttachments.dispose();
     runningSendMode.dispose();
+    agentIdleStopMinutes.dispose();
+    botMemoryEnabled.dispose();
     nearbyLanPeers.dispose();
     standaloneNode.dispose();
     appVersionInfo.dispose();

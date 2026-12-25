@@ -1,3 +1,4 @@
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,9 +7,286 @@ import '../../l10n/app_copy.dart';
 import '../../services/native_host.dart';
 import '../../state/app_controller.dart';
 import '../../theme/lmcp_theme.dart';
+import '../../widgets/lmcp_widgets.dart';
+import 'node_settings_screen.dart';
 
+/// Settings (`me`) tab aligned 1:1 with `renderMobileMeTabMarkup` in
+/// src/ui/public/mobile-tabs-module.js (Telegram-style compact grouped list).
 class SettingsTab extends StatelessWidget {
   const SettingsTab({super.key, required this.controller});
+
+  final AppController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.lmcp;
+    return ValueListenableBuilder<AppCopy>(
+      valueListenable: controller.copy,
+      builder: (context, copy, _) {
+        return ValueListenableBuilder<SessionsViewState>(
+          valueListenable: controller.sessionsState,
+          builder: (context, st, _) {
+            return ValueListenableBuilder<AppUpdateState>(
+              valueListenable: controller.appUpdateState,
+              builder: (context, upd, _) {
+                final versionLabel = st.serverVersion.isNotEmpty
+                    ? 'v${st.serverVersion.replaceFirst(RegExp(r'^v'), '')}'
+                    : (NativeHostBridge.isSupported ? controller.appVersionInfo.value.versionName : '');
+                final hasUpdate = upd.hasUpdate;
+
+                return ListView(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
+                  children: [
+                    LmcpCard(
+                      child: Column(
+                        children: [
+                          _SettingsRow(
+                            icon: LucideIcons.slidersHorizontal,
+                            label: copy.text('rooms.mePolicyTag', 'Collab & Runtime'),
+                            trailingText: copy.text('rooms.mePolicyRuntimeTitle', ''),
+                            onTap: () => Navigator.of(context).push(
+                              CupertinoPageRoute<void>(
+                                builder: (_) => _RuntimeSettingsScreen(controller: controller),
+                              ),
+                            ),
+                          ),
+                          if (NativeHostBridge.isSupported) ...[
+                            Divider(color: p.border, height: 1),
+                            _SettingsRow(
+                              icon: LucideIcons.shield,
+                              label: copy.text('rooms.mePermsRow', 'Permissions & Status'),
+                              onTap: () => Navigator.of(context).push(
+                                CupertinoPageRoute<void>(
+                                  builder: (_) => NodeSettingsScreen(controller: controller),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    LmcpCard(
+                      child: Column(
+                        children: [
+                          _SettingsRow(
+                            icon: LucideIcons.globe,
+                            label: copy.text('rooms.meGeneralTag', 'General'),
+                            onTap: () => Navigator.of(context).push(
+                              CupertinoPageRoute<void>(
+                                builder: (_) => _GeneralSettingsScreen(controller: controller),
+                              ),
+                            ),
+                          ),
+                          Divider(color: p.border, height: 1),
+                          _SettingsRow(
+                            icon: LucideIcons.download,
+                            label: copy.text('rooms.meAboutTag', 'About LocalMCP'),
+                            trailingText: hasUpdate && upd.latestVersionName.isNotEmpty
+                                ? '→ ${upd.latestVersionName}'
+                                : versionLabel,
+                            highlightTrailing: hasUpdate,
+                            onTap: () => Navigator.of(context).push(
+                              CupertinoPageRoute<void>(
+                                builder: (_) => _AboutScreen(controller: controller),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    LmcpCard(
+                      child: _SettingsRow(
+                        icon: LucideIcons.logOut,
+                        label: copy.logout,
+                        isDanger: true,
+                        showChevron: false,
+                        onTap: controller.disconnectCurrent,
+                      ),
+                    ),
+                  ],
+                );
+              },
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _SettingsSubScaffold extends StatelessWidget {
+  const _SettingsSubScaffold({
+    required this.parentLabel,
+    required this.title,
+    required this.body,
+  });
+
+  final String parentLabel;
+  final String title;
+  final Widget body;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.lmcp;
+    return Scaffold(
+      backgroundColor: p.bg,
+      appBar: PreferredSize(
+        preferredSize: const Size.fromHeight(48),
+        child: Container(
+          decoration: BoxDecoration(
+            color: p.rail,
+            border: Border(bottom: BorderSide(color: p.border, width: 1)),
+          ),
+          child: SafeArea(
+            bottom: false,
+            child: SizedBox(
+              height: 48,
+              child: Row(
+                children: [
+                  const SizedBox(width: 6),
+                  InkWell(
+                    onTap: () => Navigator.of(context).maybePop(),
+                    borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(LucideIcons.chevronLeft, size: 18, color: p.fg),
+                          const SizedBox(width: 4),
+                          Text(parentLabel, style: TextStyle(fontSize: 13.5, color: p.muted)),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: Text('/', style: TextStyle(fontSize: 13.5, color: p.muted)),
+                          ),
+                          Text(
+                            title,
+                            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.fg),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+      body: body,
+    );
+  }
+}
+
+class _RuntimeSettingsScreen extends StatelessWidget {
+  const _RuntimeSettingsScreen({required this.controller});
+
+  final AppController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.lmcp;
+    return ValueListenableBuilder<AppCopy>(
+      valueListenable: controller.copy,
+      builder: (context, copy, _) {
+        return _SettingsSubScaffold(
+          parentLabel: copy.tabMe,
+          title: copy.text('rooms.mePolicyTag', 'Collab & Runtime'),
+          body: ListView(
+            padding: const EdgeInsets.fromLTRB(12, 14, 12, 24),
+            children: [
+              LmcpKickerLabel(copy.text('rooms.mePolicyRuntimeTitle', 'Session Runtime'), mono: false),
+              const SizedBox(height: 8),
+              LmcpCard(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Running Send Mode
+                    Text(
+                      copy.text('rooms.meRunningSendTag', 'Send While Replying'),
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.fg),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      copy.text('rooms.meRunningSendHint', 'Steer live or queue next'),
+                      style: TextStyle(fontSize: 13, color: p.muted),
+                    ),
+                    const SizedBox(height: 8),
+                    ValueListenableBuilder<String>(
+                      valueListenable: controller.runningSendMode,
+                      builder: (context, mode, _) => _SegmentedBar<String>(
+                        value: mode,
+                        options: <(String, String)>[
+                          ('steer', copy.text('rooms.meRunningSendSteer', 'Steer Now')),
+                          ('queue', copy.text('rooms.meRunningSendQueue', 'Queue')),
+                        ],
+                        onChanged: (v) => controller.setRunningSendMode(v),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    // Auto-Exit Idle Engine
+                    Text(
+                      copy.text('rooms.meIdleStopTag', 'Auto-Exit Idle Engine'),
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.fg),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      copy.text('rooms.meIdleStopHint', 'Frees RAM when idle'),
+                      style: TextStyle(fontSize: 13, color: p.muted),
+                    ),
+                    const SizedBox(height: 8),
+                    ValueListenableBuilder<int>(
+                      valueListenable: controller.agentIdleStopMinutes,
+                      builder: (context, mins, _) => _SegmentedBar<int>(
+                        value: mins,
+                        options: <(int, String)>[
+                          (0, copy.text('rooms.meIdleStopOff', 'Off')),
+                          (30, copy.text('rooms.meIdleStop30m', '30m')),
+                          (60, copy.text('rooms.meIdleStop60m', '1h')),
+                          (120, copy.text('rooms.meIdleStop120m', '2h')),
+                        ],
+                        onChanged: (v) => controller.setAgentIdleStopMinutes(v),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    // Bot Memory (botMemoryEnabled)
+                    Text(
+                      copy.text('rooms.meBotMemoryTag', 'Bot Memory'),
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.fg),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      copy.text('rooms.meBotMemoryHint', 'Injection & periodic consolidation'),
+                      style: TextStyle(fontSize: 13, color: p.muted),
+                    ),
+                    const SizedBox(height: 8),
+                    ValueListenableBuilder<bool>(
+                      valueListenable: controller.botMemoryEnabled,
+                      builder: (context, enabled, _) => _SegmentedBar<bool>(
+                        value: enabled,
+                        options: <(bool, String)>[
+                          (true, copy.text('rooms.meBotMemoryOn', 'On')),
+                          (false, copy.text('rooms.meBotMemoryOff', 'Off')),
+                        ],
+                        onChanged: (v) => controller.setBotMemoryEnabled(v),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _GeneralSettingsScreen extends StatelessWidget {
+  const _GeneralSettingsScreen({required this.controller});
 
   final AppController controller;
 
@@ -17,27 +295,26 @@ class SettingsTab extends StatelessWidget {
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: p.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(LmcpTheme.radiusMd)),
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(LmcpTheme.radiusMd)),
+        side: BorderSide(color: p.borderStrong),
       ),
-      builder: (ctx) {
-        return SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              for (final entry in AppCopy.nativeLocaleLabels.entries)
-                ListTile(
-                  title: Text(entry.value, style: TextStyle(fontSize: 14.5, color: p.fg)),
-                  trailing: current == entry.key ? Icon(LucideIcons.check, size: 16, color: p.gold) : null,
-                  onTap: () {
-                    controller.setLocalePref(entry.key);
-                    Navigator.of(ctx).pop();
-                  },
-                ),
-            ],
-          ),
-        );
-      },
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (final entry in AppCopy.nativeLocaleLabels.entries)
+              ListTile(
+                title: Text(entry.value, style: TextStyle(fontSize: 14.5, color: p.fg)),
+                trailing: current == entry.key ? Icon(LucideIcons.check, size: 16, color: p.gold) : null,
+                onTap: () {
+                  controller.setLocalePref(entry.key);
+                  Navigator.of(ctx).pop();
+                },
+              ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -53,173 +330,59 @@ class SettingsTab extends StatelessWidget {
             return ValueListenableBuilder<String>(
               valueListenable: controller.localePref,
               builder: (context, localePref, _) {
-                final srvVer = controller.sessionsState.value.serverVersion;
-                return ListView(
-                  padding: const EdgeInsets.all(14),
-                  children: [
-                    _GroupLabel(text: '01 // DISPLAY'),
-                    _SettingsPanel(
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-                          child: Row(
-                            children: [
-                              Icon(LucideIcons.sunMoon, size: 16, color: p.muted),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  copy.text('rooms.meThemeRow', 'Theme'),
-                                  style: TextStyle(fontSize: 14.5, color: p.fg),
-                                ),
-                              ),
-                              _ThemeSegmented(
-                                value: themePref,
-                                onChanged: controller.setThemeModePref,
-                              ),
-                            ],
-                          ),
-                        ),
-                        Divider(color: p.border, height: 1),
-                        ListTile(
-                          dense: true,
-                          leading: Icon(LucideIcons.languages, size: 16, color: p.muted),
-                          title: Text(
-                            copy.text('rooms.meLanguageRow', 'Language'),
-                            style: TextStyle(fontSize: 14.5, color: p.fg),
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                AppCopy.nativeLocaleLabels[localePref] ?? localePref,
-                                style: TextStyle(fontSize: 13.5, color: p.muted),
-                              ),
-                              const SizedBox(width: 4),
-                              Icon(LucideIcons.chevronRight, size: 15, color: p.muted),
-                            ],
-                          ),
-                          onTap: () => _showLanguageSheet(context, localePref),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    if (NativeHostBridge.isSupported) ...[
-                      _GroupLabel(text: '02 // UPDATE'),
-                      ValueListenableBuilder<AppVersionInfo>(
-                        valueListenable: controller.appVersionInfo,
-                        builder: (context, ver, _) {
-                          return ValueListenableBuilder<AppUpdateState>(
-                            valueListenable: controller.appUpdateState,
-                            builder: (context, upd, _) {
-                              final canInstall = upd.status == 'available' || upd.status == 'ready_to_install';
-                              final statusText = upd.status == 'downloading'
-                                  ? '${upd.progress}%'
-                                  : (canInstall && upd.latestVersionName.isNotEmpty)
-                                      ? '→ ${upd.latestVersionName}'
-                                      : (upd.status == 'up_to_date' ? 'Latest' : ver.versionName);
-                              return _SettingsPanel(
+                return _SettingsSubScaffold(
+                  parentLabel: copy.tabMe,
+                  title: copy.text('rooms.meGeneralTag', 'General'),
+                  body: ListView(
+                    padding: const EdgeInsets.fromLTRB(12, 14, 12, 24),
+                    children: [
+                      LmcpCard(
+                        child: Column(
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  Padding(
-                                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-                                    child: Row(
-                                      children: [
-                                        Icon(LucideIcons.gitBranch, size: 16, color: p.muted),
-                                        const SizedBox(width: 10),
-                                        Expanded(
-                                          child: Text('Channel', style: TextStyle(fontSize: 14.5, color: p.fg)),
-                                        ),
-                                        _ChannelSegmented(
-                                          value: ver.channel,
-                                          onChanged: controller.setUpdateChannel,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Divider(color: p.border, height: 1),
-                                  ListTile(
-                                    dense: true,
-                                    leading: Icon(LucideIcons.download, size: 16, color: canInstall ? p.gold : p.muted),
-                                    title: Text(
-                                      canInstall ? 'Update Available' : 'Check for Updates',
-                                      style: TextStyle(fontSize: 14.5, color: p.fg),
-                                    ),
-                                    trailing: Text(
-                                      statusText,
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        fontFamily: 'monospace',
-                                        color: canInstall ? p.gold : p.muted,
+                                  Row(
+                                    children: [
+                                      Icon(
+                                        themePref == 'light' ? LucideIcons.sun : LucideIcons.moon,
+                                        size: 16,
+                                        color: p.muted,
                                       ),
-                                    ),
-                                    onTap: () {
-                                      if (canInstall) {
-                                        controller.startAppUpdate();
-                                      } else {
-                                        controller.checkForAppUpdate(manual: true);
-                                      }
-                                    },
+                                      const SizedBox(width: 10),
+                                      Text(
+                                        copy.text('rooms.meAppearanceTag', 'Appearance'),
+                                        style: TextStyle(fontSize: 14.5, color: p.fg),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                  _SegmentedBar<String>(
+                                    value: themePref,
+                                    options: const <(String, String)>[
+                                      ('auto', 'Auto'),
+                                      ('light', 'ZENITH'),
+                                      ('dark', 'ECLIPSE'),
+                                    ],
+                                    onChanged: controller.setThemeModePref,
                                   ),
                                 ],
-                              );
-                            },
-                          );
-                        },
+                              ),
+                            ),
+                            Divider(color: p.border, height: 1),
+                            _SettingsRow(
+                              icon: LucideIcons.languages,
+                              label: copy.text('rooms.meLanguageTag', 'Language'),
+                              trailingText: AppCopy.nativeLocaleLabels[localePref] ?? localePref,
+                              onTap: () => _showLanguageSheet(context, localePref),
+                            ),
+                          ],
+                        ),
                       ),
-                      const SizedBox(height: 16),
                     ],
-                    _GroupLabel(text: NativeHostBridge.isSupported ? '03 // SYSTEM' : '02 // SYSTEM'),
-                    _SettingsPanel(
-                      children: [
-                        ListTile(
-                          dense: true,
-                          leading: Icon(LucideIcons.cpu, size: 16, color: p.muted),
-                          title: Text('Engine', style: TextStyle(fontSize: 14.5, color: p.fg)),
-                          trailing: Text(
-                            'Flutter Impeller',
-                            style: TextStyle(fontSize: 13.5, fontFamily: 'monospace', color: p.gold),
-                          ),
-                        ),
-                        Divider(color: p.border, height: 1),
-                        ListTile(
-                          dense: true,
-                          leading: Icon(LucideIcons.info, size: 16, color: p.muted),
-                          title: Text(
-                            copy.text('rooms.meAboutRow', 'Version'),
-                            style: TextStyle(fontSize: 14.5, color: p.fg),
-                          ),
-                          trailing: Text(
-                            srvVer.isNotEmpty ? 'v$srvVer' : 'v0.3.1',
-                            style: TextStyle(fontSize: 13.5, fontFamily: 'monospace', color: p.muted),
-                          ),
-                        ),
-                        if (NativeHostBridge.isSupported) ...[
-                          Divider(color: p.border, height: 1),
-                          ListTile(
-                            dense: true,
-                            leading: Icon(LucideIcons.activity, size: 16, color: p.muted),
-                            title: Text('Copy Diagnostics JSON', style: TextStyle(fontSize: 14.5, color: p.fg)),
-                            trailing: Icon(LucideIcons.copy, size: 14, color: p.muted),
-                            onTap: () async {
-                              final raw = await controller.getSanitizedDiagnosticsJson();
-                              await Clipboard.setData(ClipboardData(text: raw));
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context)
-                                  ..hideCurrentSnackBar()
-                                  ..showSnackBar(SnackBar(content: Text(copy.copied)));
-                              }
-                            },
-                          ),
-                        ],
-                        Divider(color: p.border, height: 1),
-                        ListTile(
-                          dense: true,
-                          leading: Icon(LucideIcons.logOut, size: 16, color: p.err),
-                          title: Text(copy.logout, style: TextStyle(fontSize: 14.5, color: p.err)),
-                          onTap: controller.disconnectCurrent,
-                        ),
-                      ],
-                    ),
-                  ],
+                  ),
                 );
               },
             );
@@ -230,62 +393,227 @@ class SettingsTab extends StatelessWidget {
   }
 }
 
-class _GroupLabel extends StatelessWidget {
-  const _GroupLabel({required this.text});
+class _AboutScreen extends StatelessWidget {
+  const _AboutScreen({required this.controller});
 
-  final String text;
+  final AppController controller;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 2, bottom: 6),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 13,
-          fontFamily: 'monospace',
-          fontWeight: FontWeight.w600,
-          color: context.lmcp.muted,
+    final p = context.lmcp;
+    return ValueListenableBuilder<AppCopy>(
+      valueListenable: controller.copy,
+      builder: (context, copy, _) {
+        final srvVer = controller.sessionsState.value.serverVersion;
+        return _SettingsSubScaffold(
+          parentLabel: copy.tabMe,
+          title: copy.text('rooms.meAboutTag', 'About LocalMCP'),
+          body: ValueListenableBuilder<AppVersionInfo>(
+            valueListenable: controller.appVersionInfo,
+            builder: (context, ver, _) {
+              return ValueListenableBuilder<AppUpdateState>(
+                valueListenable: controller.appUpdateState,
+                builder: (context, upd, _) {
+                  final canInstall = upd.status == 'available' || upd.status == 'ready_to_install';
+                  final displayVer = srvVer.isNotEmpty
+                      ? 'v${srvVer.replaceFirst(RegExp(r'^v'), '')}'
+                      : (ver.versionName.isNotEmpty ? ver.versionName : 'v0.3.0');
+                  final statusText = upd.status == 'downloading'
+                      ? '${upd.progress}%'
+                      : (canInstall && upd.latestVersionName.isNotEmpty)
+                          ? '→ ${upd.latestVersionName}'
+                          : (upd.status == 'up_to_date'
+                              ? copy.text('rooms.meUpToDate', 'Up to date')
+                              : '');
+
+                  return ListView(
+                    padding: const EdgeInsets.fromLTRB(12, 14, 12, 24),
+                    children: [
+                      LmcpCard(
+                        padding: const EdgeInsets.all(16),
+                        child: Row(
+                          children: [
+                            const BrandLogo(size: 48, radius: LmcpTheme.radiusMd),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'LocalMCP',
+                                    style: LmcpTheme.displayStyle(fontSize: 18, color: p.fg),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    '$displayVer · ${ver.channel.toUpperCase()}',
+                                    style: LmcpTheme.monoStyle(fontSize: 13, color: p.muted),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (NativeHostBridge.isSupported) ...[
+                        LmcpCard(
+                          child: Column(
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                                child: Row(
+                                  children: [
+                                    Icon(LucideIcons.gitBranch, size: 16, color: p.muted),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        copy.text('rooms.meChannelLabel', 'Channel'),
+                                        style: TextStyle(fontSize: 14.5, color: p.fg),
+                                      ),
+                                    ),
+                                    SizedBox(
+                                      width: 156,
+                                      child: _SegmentedBar<String>(
+                                        value: ver.channel,
+                                        options: const <(String, String)>[
+                                          ('preview', 'Preview'),
+                                          ('stable', 'Stable'),
+                                        ],
+                                        onChanged: controller.setUpdateChannel,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Divider(color: p.border, height: 1),
+                              _SettingsRow(
+                                icon: LucideIcons.download,
+                                label: canInstall
+                                    ? copy.text('rooms.meUpdateAvailable', 'Update Available')
+                                    : copy.text('rooms.meCheckUpdate', 'Check for Updates'),
+                                trailingText: statusText,
+                                highlightTrailing: canInstall,
+                                showChevron: false,
+                                onTap: () {
+                                  if (canInstall) {
+                                    controller.startAppUpdate();
+                                  } else {
+                                    controller.checkForAppUpdate(manual: true);
+                                  }
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      LmcpCard(
+                        child: _SettingsRow(
+                          icon: LucideIcons.copy,
+                          label: copy.text('rooms.meCopyDiagnosticsTitle', 'Copy Diagnostics'),
+                          showChevron: true,
+                          onTap: () async {
+                            final raw = NativeHostBridge.isSupported
+                                ? await controller.getSanitizedDiagnosticsJson()
+                                : '{"app":"LocalMCP","version":"$displayVer","theme":"${p.codeName}"}';
+                            await Clipboard.setData(ClipboardData(text: raw));
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context)
+                                ..hideCurrentSnackBar()
+                                ..showSnackBar(SnackBar(content: Text(copy.copied)));
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _SettingsRow extends StatelessWidget {
+  const _SettingsRow({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.trailingText = '',
+    this.highlightTrailing = false,
+    this.isDanger = false,
+    this.showChevron = true,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final String trailingText;
+  final bool highlightTrailing;
+  final bool isDanger;
+  final bool showChevron;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.lmcp;
+    final fg = isDanger ? p.err : p.fg;
+    final iconColor = isDanger ? p.err : p.muted;
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+        child: Row(
+          children: [
+            Icon(icon, size: 16, color: iconColor),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500, color: fg),
+              ),
+            ),
+            if (trailingText.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              Text(
+                trailingText,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontFamily: highlightTrailing ? LmcpTheme.monoFont : null,
+                  fontWeight: highlightTrailing ? FontWeight.w600 : FontWeight.w400,
+                  color: highlightTrailing ? p.gold : p.muted,
+                ),
+              ),
+            ],
+            if (showChevron) ...[
+              const SizedBox(width: 4),
+              Icon(LucideIcons.chevronRight, size: 15, color: p.muted),
+            ],
+          ],
         ),
       ),
     );
   }
 }
 
-class _SettingsPanel extends StatelessWidget {
-  const _SettingsPanel({required this.children});
+class _SegmentedBar<T> extends StatelessWidget {
+  const _SegmentedBar({
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
 
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.lmcp;
-    return Material(
-      color: p.surface,
-      shape: RoundedRectangleBorder(
-        side: BorderSide(color: p.borderStrong, width: 1),
-        borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(children: children),
-    );
-  }
-}
-
-class _ThemeSegmented extends StatelessWidget {
-  const _ThemeSegmented({required this.value, required this.onChanged});
-
-  final String value;
-  final ValueChanged<String> onChanged;
+  final T value;
+  final List<(T, String)> options;
+  final ValueChanged<T> onChanged;
 
   @override
   Widget build(BuildContext context) {
     final p = context.lmcp;
-    final options = <(String, String)>[
-      ('auto', 'Auto'),
-      ('light', 'ZENITH'),
-      ('dark', 'ECLIPSE'),
-    ];
     return Container(
       decoration: BoxDecoration(
         color: p.bg,
@@ -293,68 +621,31 @@ class _ThemeSegmented extends StatelessWidget {
         borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
       ),
       child: Row(
-        mainAxisSize: MainAxisSize.min,
         children: [
-          for (final (id, label) in options)
-            InkWell(
-              onTap: () => onChanged(id),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                color: value == id ? p.gold : Colors.transparent,
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: value == id ? p.goldFg : p.muted,
+          for (var i = 0; i < options.length; i++) ...[
+            if (i > 0) Container(width: 1, height: 30, color: p.border),
+            Expanded(
+              child: InkWell(
+                onTap: () => onChanged(options[i].$1),
+                child: Container(
+                  height: 30,
+                  alignment: Alignment.center,
+                  color: value == options[i].$1 ? p.gold : Colors.transparent,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Text(
+                    options[i].$2,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: value == options[i].$1 ? FontWeight.w700 : FontWeight.w500,
+                      color: value == options[i].$1 ? p.goldFg : p.muted,
+                    ),
                   ),
                 ),
               ),
             ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ChannelSegmented extends StatelessWidget {
-  const _ChannelSegmented({required this.value, required this.onChanged});
-
-  final String value;
-  final ValueChanged<String> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.lmcp;
-    const options = <(String, String)>[
-      ('preview', 'Preview'),
-      ('stable', 'Stable'),
-    ];
-    return Container(
-      decoration: BoxDecoration(
-        color: p.bg,
-        border: Border.all(color: p.borderStrong, width: 1),
-        borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final (id, label) in options)
-            InkWell(
-              onTap: () => onChanged(id),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                color: value == id ? p.gold : Colors.transparent,
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: value == id ? p.goldFg : p.muted,
-                  ),
-                ),
-              ),
-            ),
+          ],
         ],
       ),
     );

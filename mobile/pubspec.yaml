@@ -32,3 +32,15 @@ flutter:
   uses-material-design: true
   assets:
     - assets/i18n/
+    - assets/brand/
+    - assets/brand/presets/
+    - assets/engines/
+  fonts:
+    - family: ChakraPetch
+      fonts:
+        - asset: assets/fonts/ChakraPetch-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/ChakraPetch-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/ChakraPetch-Bold.ttf
+          weight: 700

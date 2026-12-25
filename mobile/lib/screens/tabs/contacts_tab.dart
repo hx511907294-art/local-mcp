@@ -1,112 +1,291 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/app_copy.dart';
+import '../../models/session_models.dart';
 import '../../state/app_controller.dart';
 import '../../theme/lmcp_theme.dart';
+import '../../widgets/lmcp_widgets.dart';
 import '../../widgets/status_dot.dart';
 
-class ContactsTab extends StatelessWidget {
-  const ContactsTab({super.key, required this.controller});
+/// Contacts tab aligned 1:1 with `renderMobileContactsTabMarkup` in
+/// src/ui/public/mobile-tabs-module.js:
+/// - `[ My Bots · N ]`
+/// - `[ External Agents · N ]`
+/// - `[ Agent Engines · active / total ]` (Ready -> Stopped dashed -> collapsible Not installed)
+/// Uses real official pre-rasterized `EngineBrandIcon` for every engine!
+class ContactsTab extends StatefulWidget {
+  const ContactsTab({
+    super.key,
+    required this.controller,
+    this.onStartEngineChat,
+  });
 
   final AppController controller;
+  final ValueChanged<String>? onStartEngineChat;
+
+  @override
+  State<ContactsTab> createState() => _ContactsTabState();
+}
+
+class _ContactsTabState extends State<ContactsTab> {
+  bool _uninstalledOpen = false;
+  final Set<String> _launching = <String>{};
+  final Set<String> _stopping = <String>{};
+
+  Future<void> _launchEngine(String eng) async {
+    if (_launching.contains(eng)) return;
+    setState(() => _launching.add(eng));
+    await widget.controller.api.launchEngine(eng);
+    await widget.controller.refreshBootstrap(force: true);
+    if (mounted) setState(() => _launching.remove(eng));
+  }
+
+  Future<void> _stopEngine(String eng) async {
+    if (_stopping.contains(eng)) return;
+    setState(() => _stopping.add(eng));
+    await widget.controller.api.stopEngine(eng);
+    await widget.controller.refreshBootstrap(force: true);
+    if (mounted) setState(() => _stopping.remove(eng));
+  }
 
   @override
   Widget build(BuildContext context) {
     final p = context.lmcp;
     return ValueListenableBuilder<AppCopy>(
-      valueListenable: controller.copy,
+      valueListenable: widget.controller.copy,
       builder: (context, copy, _) {
         return ValueListenableBuilder<ContactsViewState>(
-          valueListenable: controller.contactsState,
+          valueListenable: widget.controller.contactsState,
           builder: (context, st, _) {
-            final externalPeers = st.peers.where((d) => d.contactType == 'contact').toList(growable: false);
+            final externalPeers =
+                st.peers.where((d) => d.contactType == 'contact').toList(growable: false);
+            final readyEngines = st.engines.where((e) => e.available || e.running).toList(growable: false);
+            final stoppedEngines =
+                st.engines.where((e) => !e.available && !e.running && e.installed).toList(growable: false);
+            final uninstalledEngines =
+                st.engines.where((e) => !e.available && !e.running && !e.installed).toList(growable: false);
+            final activeCount = readyEngines.length + stoppedEngines.length;
+            final totalCount = st.engines.length;
+            final countLabel = totalCount > activeCount ? '$activeCount / $totalCount' : '$activeCount';
+
             return RefreshIndicator(
               color: p.gold,
+              backgroundColor: p.surface,
               onRefresh: () async {
-                await controller.refreshBootstrap(force: true);
-                await controller.refreshContacts();
+                await widget.controller.refreshBootstrap(force: true);
+                await widget.controller.refreshContacts();
               },
-              child: CustomScrollView(
+              child: ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
-                slivers: [
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
+                children: [
                   if (st.bots.isNotEmpty) ...[
-                    _SectionSliverHeader(title: copy.text('rooms.contactsBotsTag', 'Bots')),
-                    SliverList.builder(
-                      itemCount: st.bots.length,
-                      itemBuilder: (context, i) {
-                        final b = st.bots[i];
-                        return RepaintBoundary(
-                          child: _ContactRow(
-                            icon: LucideIcons.bot,
-                            title: b.name,
-                            subtitle: b.description.isNotEmpty ? b.description : EngineBadge.displayName(b.engine),
-                            status: 'online',
-                          ),
-                        );
-                      },
+                    LmcpKickerLabel(
+                      '[ ${copy.text('rooms.contactsMyBotsTag', 'My Bots')} · ${st.bots.length} ]',
                     ),
+                    const SizedBox(height: 8),
+                    for (final b in st.bots) ...[
+                      _BotCard(bot: b, copy: copy),
+                      const SizedBox(height: 8),
+                    ],
+                    const SizedBox(height: 8),
                   ],
-                  if (externalPeers.isNotEmpty) ...[
-                    _SectionSliverHeader(title: copy.text('rooms.contactsExternalTag', 'External Agents')),
-                    SliverList.builder(
-                      itemCount: externalPeers.length,
-                      itemBuilder: (context, i) {
-                        final peer = externalPeers[i];
-                        return RepaintBoundary(
-                          child: _ContactRow(
-                            icon: LucideIcons.userCheck,
-                            title: peer.alias,
-                            subtitle: peer.deviceId,
-                            status: peer.online ? 'online' : 'offline',
-                          ),
-                        );
-                      },
-                    ),
-                  ],
-                  _SectionSliverHeader(title: copy.text('rooms.contactsEnginesTag', 'AI Engines')),
-                  if (st.engines.isEmpty)
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.all(20),
+                  LmcpKickerLabel(
+                    '[ ${copy.text('rooms.contactsExternalTag', 'External Agents')} · ${externalPeers.length} ]',
+                  ),
+                  const SizedBox(height: 8),
+                  if (externalPeers.isEmpty)
+                    LmcpDashedCard(
+                      padding: const EdgeInsets.all(14),
+                      child: Center(
                         child: Text(
-                          copy.text('rooms.noInstalledEnginesHint', 'No installed AI engines available'),
-                          style: TextStyle(fontSize: 14, color: p.muted),
+                          copy.text('rooms.emptyExternalContacts', 'No external agents yet'),
+                          style: TextStyle(fontSize: 13.5, color: p.muted),
                         ),
                       ),
                     )
                   else
-                    SliverList.builder(
-                      itemCount: st.engines.length,
-                      itemBuilder: (context, i) {
-                        final e = st.engines[i];
-                        final statusStr = e.available || e.running ? 'online' : (e.installed ? 'waiting' : 'offline');
-                        return RepaintBoundary(
-                          child: _ContactRow(
-                            icon: LucideIcons.cpu,
-                            title: EngineBadge.displayName(e.engine),
-                            subtitle: e.available
-                                ? copy.text('rooms.contactsOnlineTag', 'Ready')
-                                : (e.issue.isNotEmpty ? e.issue : copy.text('rooms.contactsOfflineTag', 'Stopped')),
-                            status: statusStr,
-                            trailing: (!e.available && e.canLaunch)
-                                ? OutlinedButton(
-                                    style: OutlinedButton.styleFrom(
-                                      minimumSize: const Size(0, 32),
-                                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    for (final peer in externalPeers) ...[
+                      LmcpCard(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 34,
+                              height: 34,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: p.elevated,
+                                border: Border.all(color: p.borderStrong),
+                                borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+                              ),
+                              child: Text(
+                                peer.alias.characters.take(2).toString().toUpperCase(),
+                                style: LmcpTheme.monoStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.fg),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    peer.alias,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.fg),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Row(
+                                    children: [
+                                      StatusDot(status: peer.online ? 'online' : 'offline', size: 6.5),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        peer.online
+                                            ? copy.text('rooms.contactsOnlineTag', 'Online')
+                                            : copy.text('rooms.contactsOfflineTag', 'Offline'),
+                                        style: TextStyle(fontSize: 13, color: p.muted),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                  const SizedBox(height: 12),
+                  LmcpKickerLabel(
+                    '[ ${copy.text('rooms.contactsBotsTag', 'Agent Engines')} · $countLabel ]',
+                  ),
+                  const SizedBox(height: 8),
+                  if (activeCount == 0 && uninstalledEngines.isEmpty)
+                    LmcpDashedCard(
+                      padding: const EdgeInsets.all(14),
+                      child: Center(
+                        child: Text(
+                          copy.text('rooms.noInstalledEnginesHint', 'No installed AI engines available'),
+                          style: TextStyle(fontSize: 13.5, color: p.muted),
+                        ),
+                      ),
+                    )
+                  else ...[
+                    for (final e in readyEngines) ...[
+                      _ReadyEngineRow(
+                        engine: e,
+                        copy: copy,
+                        stopping: _stopping.contains(e.engine),
+                        onChat: () => widget.onStartEngineChat?.call(e.engine),
+                        onStop: (e.canStopDesktop || e.remoteLaunched) ? () => _stopEngine(e.engine) : null,
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    for (final e in stoppedEngines) ...[
+                      _StoppedEngineRow(
+                        engine: e,
+                        copy: copy,
+                        launching: _launching.contains(e.engine),
+                        onLaunch: e.canLaunch ? () => _launchEngine(e.engine) : null,
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    if (uninstalledEngines.isNotEmpty) ...[
+                      LmcpCard(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            InkWell(
+                              onTap: () => setState(() => _uninstalledOpen = !_uninstalledOpen),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      _uninstalledOpen ? LucideIcons.chevronDown : LucideIcons.chevronRight,
+                                      size: 14,
+                                      color: p.muted,
                                     ),
-                                    onPressed: () async {
-                                      await controller.api.launchEngine(e.engine);
-                                      await controller.refreshBootstrap(force: true);
-                                    },
-                                    child: Text(copy.text('rooms.launchEngineBtn', 'Launch')),
-                                  )
-                                : null,
-                          ),
-                        );
-                      },
-                    ),
-                  const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      copy.fmt(
+                                        'rooms.uninstalledEnginesLabel',
+                                        <String, Object>{'n': uninstalledEngines.length},
+                                        'Not installed (${uninstalledEngines.length})',
+                                      ),
+                                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: p.muted),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            if (_uninstalledOpen) ...[
+                              for (final e in uninstalledEngines) ...[
+                                Divider(color: p.border, height: 1),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                  child: Opacity(
+                                    opacity: 0.72,
+                                    child: Row(
+                                      children: [
+                                        EngineBrandIcon(
+                                          engine: e.engine,
+                                          size: 18,
+                                          framed: true,
+                                          frameSize: 34,
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                EngineBadge.displayName(e.engine),
+                                                style: TextStyle(
+                                                  fontSize: 14,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: p.fg,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                [
+                                                  copy.text('rooms.engineNotInstalledTag', 'Not installed'),
+                                                  if (e.vendor.isNotEmpty) e.vendor,
+                                                ].join(' · '),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(fontSize: 13, color: p.muted),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        if (e.acpCapable)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: p.elevated,
+                                              border: Border.all(color: p.border),
+                                              borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                                            ),
+                                            child: Text(
+                                              'ACP',
+                                              style: LmcpTheme.monoStyle(fontSize: 13, color: p.muted),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
                 ],
               ),
             );
@@ -117,24 +296,146 @@ class ContactsTab extends StatelessWidget {
   }
 }
 
-class _SectionSliverHeader extends StatelessWidget {
-  const _SectionSliverHeader({required this.title});
+class _BotCard extends StatelessWidget {
+  const _BotCard({required this.bot, required this.copy});
 
-  final String title;
+  final BotInfo bot;
+  final AppCopy copy;
 
   @override
   Widget build(BuildContext context) {
     final p = context.lmcp;
-    return SliverToBoxAdapter(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 14, 12, 6),
-        child: Text(
-          title.toUpperCase(),
-          style: TextStyle(
-            fontSize: 13,
-            fontFamily: 'monospace',
-            fontWeight: FontWeight.w600,
-            color: p.muted,
+    return LmcpCard(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      child: Row(
+        children: [
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              EngineBrandIcon(
+                engine: bot.engine,
+                size: 18,
+                framed: true,
+                frameSize: 34,
+              ),
+              const Positioned(
+                right: -2,
+                bottom: -2,
+                child: StatusDot(status: 'online', size: 8.5),
+              ),
+            ],
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  bot.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.fg),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  bot.description.isNotEmpty
+                      ? bot.description
+                      : EngineBadge.displayName(bot.engine),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, color: p.muted),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ReadyEngineRow extends StatelessWidget {
+  const _ReadyEngineRow({
+    required this.engine,
+    required this.copy,
+    required this.stopping,
+    required this.onChat,
+    this.onStop,
+  });
+
+  final EngineInfo engine;
+  final AppCopy copy;
+  final bool stopping;
+  final VoidCallback onChat;
+  final VoidCallback? onStop;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.lmcp;
+    final meta = engine.remoteLaunched
+        ? copy.text('rooms.remoteLaunchedMeta', 'Remotely started')
+        : copy.text('rooms.contactsReadyTag', 'Ready');
+
+    return LmcpCard(
+      child: InkWell(
+        onTap: onChat,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          child: Row(
+            children: [
+              EngineBrandIcon(
+                engine: engine.engine,
+                size: 18,
+                framed: true,
+                frameSize: 34,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      EngineBadge.displayName(engine.engine),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.fg),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      meta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13, color: p.muted),
+                    ),
+                  ],
+                ),
+              ),
+              if (onStop != null) ...[
+                const SizedBox(width: 6),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(56, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: stopping ? null : onStop,
+                  child: Text(
+                    stopping
+                        ? copy.text('rooms.stoppingEngineBtn', '...')
+                        : copy.text('rooms.stopEngineBtn', 'Stop'),
+                    style: TextStyle(fontSize: 13, color: p.muted),
+                  ),
+                ),
+              ],
+              const SizedBox(width: 8),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(72, 32),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+                onPressed: onChat,
+                child: Text(copy.text('rooms.startDirectBtn', 'Chat')),
+              ),
+            ],
           ),
         ),
       ),
@@ -142,75 +443,84 @@ class _SectionSliverHeader extends StatelessWidget {
   }
 }
 
-class _ContactRow extends StatelessWidget {
-  const _ContactRow({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.status,
-    this.trailing,
+class _StoppedEngineRow extends StatelessWidget {
+  const _StoppedEngineRow({
+    required this.engine,
+    required this.copy,
+    required this.launching,
+    this.onLaunch,
   });
 
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final String status;
-  final Widget? trailing;
+  final EngineInfo engine;
+  final AppCopy copy;
+  final bool launching;
+  final VoidCallback? onLaunch;
 
   @override
   Widget build(BuildContext context) {
     final p = context.lmcp;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: p.surface,
-        border: Border(bottom: BorderSide(color: p.border, width: 0.7)),
-      ),
+    final meta = launching
+        ? copy.text('rooms.launchingEngineBtn', 'Starting...')
+        : (engine.issue.isNotEmpty
+            ? engine.issue
+            : copy.text('rooms.installedNotRunningTag', 'Installed · Stopped'));
+
+    return LmcpDashedCard(
+      color: launching ? p.goldSoft : p.surface,
+      borderColor: launching ? p.gold : p.borderStrong,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
       child: Row(
         children: [
-          Container(
-            width: 34,
-            height: 34,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: p.elevated,
-              border: Border.all(color: p.borderStrong, width: 1),
-              borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
-            ),
-            child: Icon(icon, size: 16, color: p.fg),
+          EngineBrandIcon(
+            engine: engine.engine,
+            size: 18,
+            framed: true,
+            frameSize: 34,
           ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text(
+                  EngineBadge.displayName(engine.engine),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.fg),
+                ),
+                const SizedBox(height: 2),
                 Row(
                   children: [
-                    StatusDot(status: status, size: 7),
-                    const SizedBox(width: 6),
-                    Expanded(
+                    StatusDot(status: launching ? 'running' : 'waiting', size: 6.5),
+                    const SizedBox(width: 5),
+                    Flexible(
                       child: Text(
-                        title,
+                        meta,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.fg),
+                        style: TextStyle(fontSize: 13, color: p.muted),
                       ),
                     ),
                   ],
                 ),
-                if (subtitle.isNotEmpty)
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 13, color: p.muted),
-                  ),
               ],
             ),
           ),
-          if (trailing != null) ...[
+          if (onLaunch != null) ...[
             const SizedBox(width: 8),
-            trailing!,
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size(76, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+              onPressed: launching ? null : onLaunch,
+              icon: Icon(LucideIcons.play, size: 12, color: p.goldFg),
+              label: Text(
+                launching
+                    ? copy.text('rooms.launchingEngineBtn', '...')
+                    : copy.text('rooms.launchEngineBtn', 'Launch'),
+              ),
+            ),
           ],
         ],
       ),
