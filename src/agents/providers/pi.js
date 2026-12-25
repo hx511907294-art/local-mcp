@@ -91,10 +91,14 @@ export function createPiAdapter({
     };
   }
 
+  function isEntryClosed(entry) {
+    return Boolean(!entry || entry.exited || entry.rpc?.closed);
+  }
+
   function isEntryBusy(entry) {
     return Boolean(
       entry &&
-        !entry.rpc?.closed &&
+        !isEntryClosed(entry) &&
         (entry.reserved || entry.isStreaming || (entry.activeRun && !entry.activeRun.settled))
     );
   }
@@ -106,6 +110,24 @@ export function createPiAdapter({
     }
     if (entry.sessionId && sessions.get(`sid:${entry.sessionId}`) === entry) {
       sessions.delete(`sid:${entry.sessionId}`);
+    }
+  }
+
+  function rollbackUnstartedRun(entry, run) {
+    if (run && !run.settled) {
+      run.settled = true;
+      activeRunsByTaskId.delete(run.taskId);
+      if (entry && entry.activeRun === run) {
+        entry.activeRun = null;
+        entry.isStreaming = false;
+      }
+      run.diskLogger?.logExit?.({ code: 1, status: "failed" });
+      run.settleResolve?.("failed");
+    }
+    if (entry) {
+      entry._releaseReserve?.();
+      entry._releaseReserve = null;
+      touchIdleTimer(entry);
     }
   }
 
@@ -298,56 +320,69 @@ export function createPiAdapter({
     const botId = String(botContext?.botId || "").trim();
     const poolKey = cleanSid ? `sid:${cleanSid}` : botId ? `bot:${botId}::${cwd}` : `cwd:${cwd}`;
     const existing = sessions.get(poolKey);
-    const existingBusy = isEntryBusy(existing);
-    const toolsChanged = Boolean(existing && cleanMode && Boolean(existing.readOnlyTools) !== wantReadOnlyTools);
+    if (!reserveForNewRun && existing) {
+      // Wait for any in-flight idle-session reservation (from dispatch or another pushMessage)
+      // to finish installing its activeRun or fail/exit before deciding how to proceed.
+      while (existing.reservePromise && !isEntryClosed(existing)) {
+        await existing.reservePromise;
+      }
+      if (isEntryClosed(existing)) {
+        unregisterEntry(existing);
+      }
+    }
+    const liveExisting = existing && !isEntryClosed(existing) ? existing : null;
+    const existingBusy = isEntryBusy(liveExisting);
+    const toolsChanged = Boolean(liveExisting && cleanMode && Boolean(liveExisting.readOnlyTools) !== wantReadOnlyTools);
 
     // Fail-closed: never reuse a busy Pi session when its tool/permission boundary changed
     // (e.g. switching a write-capable running session to read-only mode).
-    if (cleanSid && existing && !existing.rpc.closed && toolsChanged && existingBusy) {
+    if (cleanSid && liveExisting && toolsChanged && existingBusy) {
       throw new Error("Cannot change Pi session tool permission mode while a turn is active.");
     }
 
     // For a fresh dispatch without sessionId, never reuse or close a busy session on the same cwd/bot;
     // isolate concurrent new dispatches into separate Pi RPC processes so activeRun is never clobbered.
     const canReuseExisting = Boolean(
-      existing &&
-        !existing.rpc.closed &&
+      liveExisting &&
         (cleanSid ? !toolsChanged : !toolsChanged && !existingBusy)
     );
     if (canReuseExisting) {
-      // If a concurrent dispatch() is still preparing this idle session (e.g. awaiting set_model),
-      // wait for its activeRun to be installed so pushMessage cannot race and get overwritten.
-      if (!reserveForNewRun && existing.reservePromise) {
-        await existing.reservePromise;
-      }
-      const releaseReserve = reserveForNewRun ? reserveEntry(existing) : null;
-      const busyNow = isEntryBusy(existing) && !reserveForNewRun;
-      clearIdleTimer(existing);
+      // Reserve any idle session (for BOTH dispatch and pushMessage) before awaiting async
+      // set_model/set_thinking_level so concurrent dispatch/pushMessage cannot race and clobber activeRun.
+      const shouldReserve = !existingBusy;
+      const releaseReserve = shouldReserve ? reserveEntry(liveExisting) : null;
+      const busyNow = !shouldReserve;
+      clearIdleTimer(liveExisting);
       try {
-        if (cleanMode && !busyNow) existing.permissionMode = cleanMode;
-        if (cleanModel && existing.lastModel !== cleanModel && !busyNow) {
+        if (cleanMode && !busyNow) liveExisting.permissionMode = cleanMode;
+        if (cleanModel && liveExisting.lastModel !== cleanModel && !busyNow) {
           const slashIdx = cleanModel.indexOf("/");
           const setModelCmd =
             slashIdx > 0
               ? { type: "set_model", provider: cleanModel.slice(0, slashIdx), modelId: cleanModel.slice(slashIdx + 1) }
               : { type: "set_model", modelId: cleanModel };
-          await existing.rpc.command(setModelCmd, 5000).catch(() => {});
-          existing.lastModel = cleanModel;
+          await liveExisting.rpc.command(setModelCmd, 5000).catch(() => {});
+          liveExisting.lastModel = cleanModel;
         }
-        if (cleanEffort && existing.lastEffort !== cleanEffort && !busyNow) {
-          await existing.rpc.command({ type: "set_thinking_level", level: cleanEffort }, 5000).catch(() => {});
-          existing.lastEffort = cleanEffort;
+        if (cleanEffort && liveExisting.lastEffort !== cleanEffort && !busyNow) {
+          await liveExisting.rpc.command({ type: "set_thinking_level", level: cleanEffort }, 5000).catch(() => {});
+          liveExisting.lastEffort = cleanEffort;
         }
-        if (releaseReserve) existing._releaseReserve = releaseReserve;
-        return existing;
+        if (isEntryClosed(liveExisting)) {
+          releaseReserve?.();
+          unregisterEntry(liveExisting);
+        } else {
+          if (releaseReserve) liveExisting._releaseReserve = releaseReserve;
+          return liveExisting;
+        }
       } catch (err) {
         releaseReserve?.();
         throw err;
       }
     }
-    if (existing && !existingBusy) {
-      unregisterEntry(existing);
-      await existing.rpc.close().catch(() => {});
+    if (liveExisting && !existingBusy) {
+      unregisterEntry(liveExisting);
+      await liveExisting.rpc.close().catch(() => {});
     }
 
     const args = ["--mode", "rpc"];
@@ -412,6 +447,7 @@ export function createPiAdapter({
       permissionMode: cleanMode || "default",
       readOnlyTools: wantReadOnlyTools,
       isStreaming: false,
+      exited: false,
       reserved: false,
       reservePromise: null,
       _releaseReserve: null,
@@ -419,9 +455,7 @@ export function createPiAdapter({
       activeRun: null,
       rpc: null,
     };
-    if (reserveForNewRun) {
-      entry._releaseReserve = reserveEntry(entry);
-    }
+    entry._releaseReserve = reserveEntry(entry);
 
     const spawnWrapped =
       typeof spawnRpcOverride === "function"
@@ -439,6 +473,7 @@ export function createPiAdapter({
       onEvent: (evt) => handlePiEvent(entry, evt),
       onExit: ({ error }) => {
         runCleanups();
+        entry.exited = true;
         entry.isStreaming = false;
         entry._releaseReserve?.();
         entry._releaseReserve = null;
@@ -561,8 +596,6 @@ export function createPiAdapter({
           settlePromise,
         };
         entry.activeRun = run;
-        entry._releaseReserve?.();
-        entry._releaseReserve = null;
         activeRunsByTaskId.set(run.taskId, run);
 
         if (store && taskId) {
@@ -577,9 +610,10 @@ export function createPiAdapter({
             ...(diskLogger?.logPath ? { logPath: diskLogger.logPath } : {}),
           });
         }
-      } catch (err) {
         entry._releaseReserve?.();
         entry._releaseReserve = null;
+      } catch (err) {
+        rollbackUnstartedRun(entry, run);
         throw err;
       }
 
@@ -653,21 +687,29 @@ export function createPiAdapter({
       const resolvedCwd = resolveCwdPath(cwd) || effectiveHome;
       const entry = await acquireSession({ bin, cwd: resolvedCwd, sessionId: targetId, model, effort, mode, botContext, config: dispatchConfig || config || null, runtimeBaseDir: store?.baseDir || "" });
 
-      const diskLogger =
-        taskId && store
-          ? createTaskDiskLogger({
-              taskId,
-              bin,
-              args: ["--mode", "rpc"],
-              cwd: resolvedCwd,
-              store,
-              homeDir: effectiveHome,
-              transport: "pi_rpc",
-            })
-          : null;
-      diskLogger?.logStart?.({ pid: entry.rpc.pid || null });
+      let diskLogger = null;
+      try {
+        diskLogger =
+          taskId && store
+            ? createTaskDiskLogger({
+                taskId,
+                bin,
+                args: ["--mode", "rpc"],
+                cwd: resolvedCwd,
+                store,
+                homeDir: effectiveHome,
+                transport: "pi_rpc",
+              })
+            : null;
+        diskLogger?.logStart?.({ pid: entry.rpc.pid || null });
+      } catch (err) {
+        rollbackUnstartedRun(entry, null);
+        throw err;
+      }
 
       if (entry.activeRun && !entry.activeRun.settled) {
+        entry._releaseReserve?.();
+        entry._releaseReserve = null;
         if (deliveryMode === "queue") {
           try {
             await entry.rpc.command({ type: "follow_up", message }, 10_000);
@@ -738,37 +780,45 @@ export function createPiAdapter({
         };
       }
 
-      let settleResolve = null;
-      const settlePromise = new Promise((r) => {
-        settleResolve = r;
-      });
-      const run = {
-        taskId: taskId || `pi_rpc_${Date.now()}`,
-        sessionId: entry.sessionId,
-        entry,
-        store,
-        diskLogger,
-        outputText: "",
-        hasStreamedDeltas: false,
-        lastError: "",
-        settled: false,
-        settleResolve,
-        settlePromise,
-      };
-      entry.activeRun = run;
-      activeRunsByTaskId.set(run.taskId, run);
-
-      if (store && taskId) {
-        store.updateTask(taskId, {
-          sessionId: entry.sessionId,
-          pid: entry.rpc.pid || null,
-          status: "working",
-          statusMessage: `Pi RPC follow-up sent (${entry.sessionId.slice(0, 8)})`,
-          transport: "pi_rpc",
-          foregroundVisible: false,
-          remoteStopSupported: true,
-          ...(diskLogger?.logPath ? { logPath: diskLogger.logPath } : {}),
+      let run = null;
+      try {
+        let settleResolve = null;
+        const settlePromise = new Promise((r) => {
+          settleResolve = r;
         });
+        run = {
+          taskId: taskId || `pi_rpc_${Date.now()}`,
+          sessionId: entry.sessionId,
+          entry,
+          store,
+          diskLogger,
+          outputText: "",
+          hasStreamedDeltas: false,
+          lastError: "",
+          settled: false,
+          settleResolve,
+          settlePromise,
+        };
+        entry.activeRun = run;
+        activeRunsByTaskId.set(run.taskId, run);
+
+        if (store && taskId) {
+          store.updateTask(taskId, {
+            sessionId: entry.sessionId,
+            pid: entry.rpc.pid || null,
+            status: "working",
+            statusMessage: `Pi RPC follow-up sent (${entry.sessionId.slice(0, 8)})`,
+            transport: "pi_rpc",
+            foregroundVisible: false,
+            remoteStopSupported: true,
+            ...(diskLogger?.logPath ? { logPath: diskLogger.logPath } : {}),
+          });
+        }
+        entry._releaseReserve?.();
+        entry._releaseReserve = null;
+      } catch (err) {
+        rollbackUnstartedRun(entry, run);
+        throw err;
       }
 
       await entry.rpc.command({ type: "prompt", message, streamingBehavior: "followUp" }, null).catch((err) => {
