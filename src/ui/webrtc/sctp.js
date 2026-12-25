@@ -29,6 +29,14 @@ const DCEP_DATA_CHANNEL_OPEN = 0x03;
 const DEFAULT_A_RWND = 262144;
 const MAX_CHUNK_USER_DATA = 1024;
 const MAX_REASSEMBLY_BYTES = 2 * 1024 * 1024;
+const MAX_TOTAL_REASSEMBLY_BYTES = 4 * 1024 * 1024;
+const MAX_REASSEMBLY_STREAMS = 64;
+const MAX_ORDERED_PENDING_PER_STREAM = 256;
+const MAX_ORDERED_PENDING_STREAMS = 64;
+const MAX_TOTAL_ORDERED_PENDING_BYTES = 4 * 1024 * 1024;
+const MAX_OUT_OF_ORDER_TSNS = 4096;
+const MAX_OUT_OF_ORDER_WINDOW = 65535;
+const MAX_SACK_GAP_BLOCKS = 256;
 
 const CRC32C_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -130,8 +138,10 @@ export class SctpAssociation {
     this.inflight = new Map();
     this.pendingQueue = [];
     this.reassemblyByStream = new Map();
+    this.totalReassemblyBytes = 0;
     this.recvSeqByStream = new Map();
     this.orderedPendingByStream = new Map();
+    this.totalOrderedPendingBytes = 0;
     this.rtoTimer = null;
     this.paceTimer = null;
     this.rtoMs = 300;
@@ -534,13 +544,21 @@ export class SctpAssociation {
       return;
     }
 
-    if (tsn === ((this.peerCumulativeTsn + 1) >>> 0)) {
+    const tsnOffset = (tsn - this.peerCumulativeTsn) >>> 0;
+    if (tsnOffset === 0 || tsnOffset > MAX_OUT_OF_ORDER_WINDOW) {
+      return;
+    }
+
+    if (tsnOffset === 1) {
       this.peerCumulativeTsn = tsn;
       while (this.receivedOutOfOrder.has((this.peerCumulativeTsn + 1) >>> 0)) {
         this.peerCumulativeTsn = (this.peerCumulativeTsn + 1) >>> 0;
         this.receivedOutOfOrder.delete(this.peerCumulativeTsn);
       }
     } else {
+      if (this.receivedOutOfOrder.size >= MAX_OUT_OF_ORDER_TSNS) {
+        return;
+      }
       this.receivedOutOfOrder.add(tsn);
     }
 
@@ -555,11 +573,21 @@ export class SctpAssociation {
 
     let bucket = this.reassemblyByStream.get(streamId);
     if (!bucket) {
+      if (this.reassemblyByStream.size >= MAX_REASSEMBLY_STREAMS) {
+        return;
+      }
+      if (this.totalReassemblyBytes + userData.length > MAX_TOTAL_REASSEMBLY_BYTES) {
+        return;
+      }
       bucket = { chunksByTsn: new Map(), totalBytes: 0 };
       this.reassemblyByStream.set(streamId, bucket);
     }
     if (bucket.totalBytes + userData.length > MAX_REASSEMBLY_BYTES) {
+      this.totalReassemblyBytes = Math.max(0, this.totalReassemblyBytes - bucket.totalBytes);
       this.reassemblyByStream.delete(streamId);
+      return;
+    }
+    if (this.totalReassemblyBytes + userData.length > MAX_TOTAL_REASSEMBLY_BYTES) {
       return;
     }
     bucket.chunksByTsn.set(tsn, {
@@ -572,6 +600,7 @@ export class SctpAssociation {
       data: Buffer.from(userData),
     });
     bucket.totalBytes += userData.length;
+    this.totalReassemblyBytes += userData.length;
     this._tryReassembleStream(streamId, bucket);
   }
 
@@ -601,7 +630,10 @@ export class SctpAssociation {
       if (complete) {
         for (const u of usedTsns) {
           const item = bucket.chunksByTsn.get(u);
-          if (item) bucket.totalBytes = Math.max(0, bucket.totalBytes - item.data.length);
+          if (item) {
+            bucket.totalBytes = Math.max(0, bucket.totalBytes - item.data.length);
+            this.totalReassemblyBytes = Math.max(0, this.totalReassemblyBytes - item.data.length);
+          }
           bucket.chunksByTsn.delete(u);
         }
         if (bucket.chunksByTsn.size === 0) {
@@ -634,6 +666,7 @@ export class SctpAssociation {
         while (!this.closed && pending.has(expected)) {
           const next = pending.get(expected);
           pending.delete(expected);
+          this.totalOrderedPendingBytes = Math.max(0, this.totalOrderedPendingBytes - next.payload.length);
           expected = (expected + 1) & 0xffff;
           this.recvSeqByStream.set(streamId, expected);
           this._deliverUserMessage(streamId, next.ppid, next.payload);
@@ -648,11 +681,23 @@ export class SctpAssociation {
     if (diff > 0 && diff < 0x8000) {
       let pending = this.orderedPendingByStream.get(streamId);
       if (!pending) {
+        if (this.orderedPendingByStream.size >= MAX_ORDERED_PENDING_STREAMS) {
+          return;
+        }
+        if (this.totalOrderedPendingBytes + payload.length > MAX_TOTAL_ORDERED_PENDING_BYTES) {
+          return;
+        }
         pending = new Map();
         this.orderedPendingByStream.set(streamId, pending);
       }
-      if (pending.size < 256) {
-        pending.set(seq, { ppid, payload: Buffer.from(payload) });
+      if (
+        !pending.has(seq) &&
+        pending.size < MAX_ORDERED_PENDING_PER_STREAM &&
+        this.totalOrderedPendingBytes + payload.length <= MAX_TOTAL_ORDERED_PENDING_BYTES
+      ) {
+        const copy = Buffer.from(payload);
+        pending.set(seq, { ppid, payload: copy });
+        this.totalOrderedPendingBytes += copy.length;
       }
     }
   }
@@ -737,19 +782,53 @@ export class SctpAssociation {
     if (val.length < 12) return;
     const cumAck = val.readUInt32BE(0);
     this.peerArwnd = Math.max(16384, val.readUInt32BE(4));
-    const numGaps = val.readUInt16BE(8);
+    const rawNumGaps = val.readUInt16BE(8);
+    const maxGapsInBuf = Math.floor((val.length - 12) / 4);
+    const numGaps = Math.min(rawNumGaps, maxGapsInBuf, MAX_SACK_GAP_BLOCKS);
 
-    const gapAcked = new Set();
+    const rawBlocks = [];
     let highestGapTsn = cumAck;
-    for (let i = 0; i < numGaps && 12 + i * 4 + 4 <= val.length; i += 1) {
+    for (let i = 0; i < numGaps; i += 1) {
       const start = val.readUInt16BE(12 + i * 4);
       const end = val.readUInt16BE(14 + i * 4);
-      for (let off = start; off <= end; off += 1) {
-        const t = (cumAck + off) >>> 0;
-        gapAcked.add(t);
-        if (tsnGt(t, highestGapTsn)) highestGapTsn = t;
+      if (start === 0 || end < start) continue;
+      rawBlocks.push({ start, end });
+      const endTsn = (cumAck + end) >>> 0;
+      if (tsnGt(endTsn, highestGapTsn)) highestGapTsn = endTsn;
+    }
+
+    const gapIntervals = [];
+    if (rawBlocks.length > 0) {
+      rawBlocks.sort((a, b) => a.start - b.start || a.end - b.end);
+      for (const blk of rawBlocks) {
+        const last = gapIntervals[gapIntervals.length - 1];
+        if (last && blk.start <= last.end + 1) {
+          if (blk.end > last.end) last.end = blk.end;
+        } else {
+          gapIntervals.push({ start: blk.start, end: blk.end });
+        }
       }
     }
+
+    const isGapAckedTsn = (tsn) => {
+      if (gapIntervals.length === 0) return false;
+      const off = (tsn - cumAck) >>> 0;
+      if (off === 0 || off > 0xffff) return false;
+      let lo = 0;
+      let hi = gapIntervals.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        const iv = gapIntervals[mid];
+        if (off < iv.start) {
+          hi = mid - 1;
+        } else if (off > iv.end) {
+          lo = mid + 1;
+        } else {
+          return true;
+        }
+      }
+      return false;
+    };
 
     const now = Date.now();
     let cumAckAdvanced = false;
@@ -763,12 +842,12 @@ export class SctpAssociation {
         ackedBytes += item.bytes;
         this.inflight.delete(tsn);
         cumAckAdvanced = true;
-      } else if (gapAcked.has(tsn)) {
+      } else if (isGapAckedTsn(tsn)) {
         if (!item.gapAcked) {
           item.gapAcked = true;
           ackedBytes += item.bytes;
         }
-      } else if (numGaps > 0 && tsnGt(highestGapTsn, tsn)) {
+      } else if (gapIntervals.length > 0 && tsnGt(highestGapTsn, tsn)) {
         item.gapAcked = false;
         item.gapMisses = (item.gapMisses || 0) + 1;
         if (item.gapMisses === 3) {
@@ -834,8 +913,10 @@ export class SctpAssociation {
     this.inflight.clear();
     this.pendingQueue = [];
     this.reassemblyByStream.clear();
+    this.totalReassemblyBytes = 0;
     this.recvSeqByStream.clear();
     this.orderedPendingByStream.clear();
+    this.totalOrderedPendingBytes = 0;
     this.receivedOutOfOrder.clear();
     this._notifyDrainWaiters();
     this.onClose?.(reason);
