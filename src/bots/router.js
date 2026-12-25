@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createBotMemoryDistiller } from "./distill.js";
 import { mapBotRuntimeToAvatarState, validateAvatarUpload } from "./avatar.js";
@@ -209,23 +210,47 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         sendJson(res, 200, { ok: true, sources, exportPrompt: BOT_IMPORT_EXPORT_PROMPT });
         return true;
       }
+      const expandLeadingTilde = (p) => {
+        if (p === "~") return os.homedir();
+        if (p.startsWith("~/") || p.startsWith("~\\")) {
+          return path.join(os.homedir(), p.slice(2));
+        }
+        return p;
+      };
+      const normalizeDirMatchKey = (p) => {
+        const resolved = path.resolve(p);
+        let canonical = resolved;
+        try {
+          canonical = realpathSync(resolved);
+        } catch {}
+        return {
+          canonical,
+          key: process.platform === "win32" ? canonical.toLowerCase() : canonical,
+        };
+      };
       const resolveImportFolder = async (rawPath) => {
         const clean = String(rawPath || "").trim();
         if (!clean) throw new Error("Import folder path is required.");
+        const expandedClean = expandLeadingTilde(clean);
         const discovered = findBotImportSources({ existingBots: store.list() });
-        const resolvedClean = path.resolve(clean);
-        const matchKey = process.platform === "win32" ? resolvedClean.toLowerCase() : resolvedClean;
+        const target = normalizeDirMatchKey(expandedClean);
         for (const src of discovered) {
           for (const b of src.bots || []) {
-            const candidate = path.resolve(String(b.folderPath || ""));
-            const candKey = process.platform === "win32" ? candidate.toLowerCase() : candidate;
-            if (candKey && candKey === matchKey) return candidate;
+            const rawCandidate = String(b?.absolutePath || b?.folderPath || "").trim();
+            if (!rawCandidate) continue;
+            const resolvedCandidate = path.resolve(expandLeadingTilde(rawCandidate));
+            const cand = normalizeDirMatchKey(resolvedCandidate);
+            if (cand.key === target.key) {
+              try {
+                if (statSync(cand.canonical).isDirectory()) return resolvedCandidate;
+              } catch {}
+            }
           }
         }
         if (typeof resolveAllowedPath === "function") {
-          return await resolveAllowedPath(clean, { mustExist: true });
+          return await resolveAllowedPath(expandedClean, { mustExist: true });
         }
-        return resolvedClean;
+        return target.canonical;
       };
       if (pathname === "/api/ui/bots/import/plan" && req.method === "POST") {
         const body = await readJsonBody(req, 64 * 1024);
