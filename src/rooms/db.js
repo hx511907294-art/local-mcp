@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 
 export const ROOM_MODES = Object.freeze(["locked_master", "open_mention"]);
 export const MEMBER_ROLES = Object.freeze(["owner", "admin", "member", "master", "worker", "arbiter"]);
-export const MEMBER_KINDS = Object.freeze(["human", "bound_session", "template_session"]);
+export const MEMBER_KINDS = Object.freeze(["human", "bound_session", "template_session", "shared_bot_contact"]);
 export const HUMAN_MEMBER_ROLES = Object.freeze(["owner", "admin", "member"]);
 
 export function isHumanMember(member) {
@@ -238,6 +238,7 @@ export function initGroupMeshTables(db) {
   ensureColumn("bot_templates", "restricted_sandbox", "restricted_sandbox INTEGER NOT NULL DEFAULT 0");
   ensureColumn("collab_room_members", "restricted_sandbox", "restricted_sandbox INTEGER NOT NULL DEFAULT 0");
   ensureColumn("collab_room_members", "bot_id", "bot_id TEXT NOT NULL DEFAULT ''");
+  ensureColumn("collab_room_members", "shared_contact_id", "shared_contact_id TEXT NOT NULL DEFAULT ''");
   ensureColumn("collab_room_members", "owner_id", "owner_id TEXT NOT NULL DEFAULT ''");
   ensureColumn("collab_room_members", "nickname", "nickname TEXT NOT NULL DEFAULT ''");
   ensureColumn("collab_room_members", "member_origin", "member_origin TEXT NOT NULL DEFAULT 'local'");
@@ -338,6 +339,7 @@ function rowToMember(row) {
     nickname: row.nickname || "",
     ownerId: row.owner_id || "",
     botId: row.bot_id || "",
+    sharedContactId: row.shared_contact_id || "",
     kind: row.kind || "bound_session",
     role: row.role || "worker",
     memberOrigin: row.member_origin || "local",
@@ -819,12 +821,12 @@ export function createGroupMeshRepository(db) {
 
     db.prepare(`
       INSERT INTO collab_room_members (
-        id, room_id, alias, display_name, nickname, owner_id, bot_id, kind, role, member_origin, device_id, device_label,
+        id, room_id, alias, display_name, nickname, owner_id, bot_id, shared_contact_id, kind, role, member_origin, device_id, device_label,
         engine, session_id, session_key, template_id, model, cwd,
         sandbox_roots_json, policy_ack_token, policy_acked, restricted_sandbox, status, current_task_id, telemetry_json,
         joined_at, updated_at
       ) VALUES (
-        @id, @room_id, @alias, @display_name, @nickname, @owner_id, @bot_id, @kind, @role, @member_origin, @device_id, @device_label,
+        @id, @room_id, @alias, @display_name, @nickname, @owner_id, @bot_id, @shared_contact_id, @kind, @role, @member_origin, @device_id, @device_label,
         @engine, @session_id, @session_key, @template_id, @model, @cwd,
         @sandbox_roots_json, @policy_ack_token, @policy_acked, @restricted_sandbox, @status, @current_task_id, @telemetry_json,
         @joined_at, @updated_at
@@ -837,6 +839,7 @@ export function createGroupMeshRepository(db) {
       nickname: String(input.nickname || "").trim().slice(0, 64),
       owner_id: String(input.ownerId || "").trim(),
       bot_id: String(input.botId || "").trim(),
+      shared_contact_id: String(input.sharedContactId || "").trim(),
       kind,
       role,
       member_origin: memberOrigin,

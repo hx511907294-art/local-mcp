@@ -86,6 +86,10 @@ import { createBotsHttpHandler, renderBotContext, buildBotDispatchContext } from
 import { createBotShareHttpHandler } from "../bots/share-router.js";
 import { createBotShareService } from "../bots/share-service.js";
 import { resolveBotShareClientIp } from "../bots/share-auth.js";
+import { createSharedBotContactsStore } from "../bots/shared-contacts-store.js";
+import { createSharedBotClient } from "../bots/shared-contacts-client.js";
+import { createSharedBotContactsService } from "../bots/shared-contacts-service.js";
+import { createSharedBotContactsHttpHandler } from "../bots/shared-contacts-router.js";
 import { resolveTerminalDeliveryStatusFromTask } from "../bots/store.js";
 
 // Preview hides group rooms; keep src/rooms intact and disconnect route exposure here.
@@ -689,6 +693,7 @@ export function createUiRouter({
   enableMemoryConsolidator = true,
   memoryConsolidatorIntervalMs = 60_000,
   getExternalAuthority = null,
+  allowLoopbackSharedBotContacts = false,
   externalBotSendMail = null,
   externalBotPost = undefined,
   replyTicketStore: providedReplyTicketStore = null,
@@ -2489,6 +2494,7 @@ export function createUiRouter({
       getBotStore: () => getBotStore(),
       getExternalBotAdapter: () => getExternalBotAdapter(),
       getExternalAuthority,
+      getSharedBotContactsService: () => getSharedBotContactsService(),
       onEvent: (ev) => broadcastLiveEvent(ev),
       enableScheduleTimer: ROOMS_FEATURE_ENABLED && enableRoomScheduleTimer,
     });
@@ -2579,6 +2585,46 @@ export function createUiRouter({
   }
   let botShareService = null;
   let botShareServicePromise = null;
+  let sharedBotContactsService = null;
+  let sharedBotContactsServicePromise = null;
+  async function getSharedBotContactsService() {
+    if (sharedBotContactsService) return sharedBotContactsService;
+    if (!sharedBotContactsServicePromise) {
+      sharedBotContactsServicePromise = Promise.resolve().then(() => {
+        const dataDir = resolveBotDataDir({ botDataDir, config, homeDir });
+        const store = createSharedBotContactsStore({ dataDir, now });
+        const client = createSharedBotClient({ allowLoopback: Boolean(allowLoopbackSharedBotContacts) });
+        sharedBotContactsService = createSharedBotContactsService({
+          store,
+          client,
+          audit,
+          now,
+          onUpdate: () => broadcastLiveEvent({ type: "shared_bot_contacts_updated" }),
+          getDefaultSenderLabel: () => roomService.getOwnerProfile()?.nickname || roomService.getOwnerProfile()?.displayName || config?.state?.serverName || "LocalMCP Contact",
+          removeFromRooms: (sharedContactId) => {
+            const rooms = roomService.listRooms?.() || [];
+            for (const room of rooms) {
+              const members = roomService.repo?.listMembers?.(room.id) || [];
+              const targets = members.filter((m) => m && m.kind === "shared_bot_contact" && m.sharedContactId === sharedContactId);
+              if (!targets.length) continue;
+              const manager = members.find((m) => m && m.kind === "human" && (m.role === "owner" || m.role === "admin"));
+              const actorMemberId = manager?.id || "";
+              for (const m of targets) {
+                try { roomService.removeMember(room.id, m.id, { actorMemberId }); } catch {}
+              }
+            }
+          },
+        });
+        return sharedBotContactsService;
+      }).catch((err) => { sharedBotContactsServicePromise = null; throw err; });
+    }
+    return sharedBotContactsServicePromise;
+  }
+  const handleSharedBotContactsRoute = createSharedBotContactsHttpHandler({
+    getService: getSharedBotContactsService,
+    readJsonBody,
+    sendJson: (res, status, payload) => sendJson(res, status, payload, { ...SECURITY_HEADERS, "Cache-Control": "no-store" }),
+  });
   async function getBotShareService() {
     if (botShareService) return botShareService;
     if (!botShareServicePromise) {
@@ -4200,6 +4246,10 @@ export function createUiRouter({
     }
     if (pathname === "/api/ui/bots" || pathname.startsWith("/api/ui/bots/")) {
       return handleBotsRoute(req, res, url, { isOwner: isOwner && !peerContext && !peerAuth });
+    }
+
+    if (pathname === "/api/ui/shared-bot-contacts" || pathname.startsWith("/api/ui/shared-bot-contacts/")) {
+      return handleSharedBotContactsRoute(req, res, url, { isOwner: isOwner && !peerContext && !peerAuth });
     }
 
     if (pathname === "/api/ui/reply-tickets" || pathname.startsWith("/api/ui/reply-tickets/")) {
@@ -8940,6 +8990,7 @@ export function createUiRouter({
     unsubExternalInbox = null;
     botMemoryConsolidator?.stop?.();
     botShareService?.close?.();
+    sharedBotContactsService?.close?.();
     externalBotAdapter?.close();
     botStore?.close?.();
     if (pulseTimer) {
@@ -8988,6 +9039,7 @@ export function createUiRouter({
     roomService,
     getBotStore,
     getBotShareService,
+    getSharedBotContactsService,
     botMemoryConsolidator,
     getExternalBotAdapter,
     sessionCtl,

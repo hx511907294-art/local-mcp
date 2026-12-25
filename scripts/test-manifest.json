@@ -168,6 +168,8 @@
   "scripts/tests/session-preload.test.js",
   "scripts/tests/session-steer-interrupt.test.js",
   "scripts/tests/sessions-modules.test.js",
+  "scripts/tests/shared-bot-contacts-api.test.js",
+  "scripts/tests/shared-bot-contacts-ui.test.js",
   "scripts/tests/shell-lifecycle.test.js",
   "scripts/tests/sidebar-status-filter.test.js",
   "scripts/tests/tailremote-optional.test.js",

@@ -30,6 +30,11 @@ import {
   renderExternalShareRouteHeaderMarkup,
 } from "/assets/bot-share-ui.js";
 import {
+  renderAddSharedBotModalMarkup,
+  renderSharedBotChatWorkbenchMarkup,
+  resolveSharedContactStatusMeta,
+} from "/assets/shared-bot-contacts-ui.js";
+import {
   BOT_TEMPLATES as BUILTIN_ORCA_BOT_TEMPLATES,
   localizeBotTemplate,
 } from "/assets/bot-templates-catalog.js";
@@ -1471,6 +1476,13 @@ const state = {
   botProfile: null,
   botShareModal: null,
   botShareDeliveriesByBot: new Map(),
+  sharedBotContacts: [],
+  activeSharedContactId: "",
+  sharedContactMessagesById: new Map(),
+  sharedContactDraftById: new Map(),
+  sharedContactSending: false,
+  sharedContactRefreshing: false,
+  sharedBotAddModal: null,
   botEditor: null,
   botCreateView: "form",
   orcaBotTemplates: BUILTIN_ORCA_BOT_TEMPLATES,
@@ -4465,6 +4477,8 @@ async function openBotDirectChat(botId) {
   state.tabletDrawerOpen = false;
   state.activeRoomId = "";
   state.activeRoomDetail = null;
+  state.activeSharedContactId = "";
+  stopSharedBotMessagePoll();
   state.returnToRoomId = "";
   state.mobileTab = "messages";
   state.mobileDetailOpen = true;
@@ -4925,6 +4939,8 @@ function enterDraftNewSession({ projectPath = "", engine = "", deviceId = "", in
   }
   state.activeRoomId = "";
   state.activeRoomDetail = null;
+  state.activeSharedContactId = "";
+  stopSharedBotMessagePoll();
   state.returnToRoomId = "";
   state.selectedId = DRAFT_SESSION_ID;
   applyRightPaneSnapshotForSession(makeRightPaneSessionKey(DRAFT_SESSION_ID, resolvedTargetDev || hostUiDeviceId()), {
@@ -7895,6 +7911,7 @@ function hasAnyOpenModal() {
       state.botManagerOpen ||
       state.botProfile ||
       state.botShareModal ||
+      state.sharedBotAddModal ||
       state.showAppInstallModal ||
       state.roomModal ||
       state.filesDeleteModal ||
@@ -8017,7 +8034,7 @@ function closeAllTransientMenus({ patch = true } = {}) {
 }
 
 function closeActiveModal({ patch = true } = {}) {
-  if (state.filesDeleteModal?.deleting || state.shareModal?.busy || state.addingExternalContact || state.botSaving || state.botShareModal?.saving) return false;
+  if (state.filesDeleteModal?.deleting || state.shareModal?.busy || state.addingExternalContact || state.botSaving || state.botShareModal?.saving || state.sharedBotAddModal?.saving) return false;
   if (!hasAnyOpenModal()) return false;
   const wasPeersOpen = Boolean(state.showPeersModal);
   state.showCreateModal = false;
@@ -8031,6 +8048,7 @@ function closeActiveModal({ patch = true } = {}) {
   state.botManagerOpen = false;
   state.botProfile = null;
   state.botShareModal = null;
+  state.sharedBotAddModal = null;
   state.botEditor = null;
   state.botChat = null;
   state.externalBotCreate = null;
@@ -12255,6 +12273,7 @@ async function bootstrap() {
     if (!authReady || !state.authenticated) return false;
     initialBootstrapInFlight = true;
     const parallelBotsPromise = isRemoteDeviceSelected() ? null : refreshBotList();
+    if (!isRemoteDeviceSelected()) void refreshSharedBotContacts();
     let loaded = false;
     try {
       loaded = await loadCockpitData({ initial: true, targetId: state.selectedId });
@@ -13045,6 +13064,8 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   state.rooms = [];
   state.activeRoomId = "";
   state.activeRoomDetail = null;
+  state.activeSharedContactId = "";
+  stopSharedBotMessagePoll();
   state.returnToRoomId = "";
   if (Array.isArray(boot.data.botTemplates)) state.botTemplates = boot.data.botTemplates;
   if (Array.isArray(boot.data.pendingQuestions)) {
@@ -14522,6 +14543,15 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
     detailPane.dataset.roomId = "";
     return;
   }
+  if (!state.activeRoomId && state.activeSharedContactId) {
+    syncMobileVisibilityClasses();
+    detailPane.innerHTML = renderDetailPaneMarkup();
+    detailPane.dataset.sessionId = "";
+    detailPane.dataset.deviceId = "";
+    detailPane.dataset.roomId = "";
+    syncBotAvatarHosts(detailPane);
+    return;
+  }
   const existingHeader = document.getElementById("detail-header-region");
   const existingTimeline = document.getElementById("timeline-region");
   const sameRenderedRoom = Boolean(
@@ -14747,6 +14777,8 @@ async function selectSessionById(id, { deviceId = "" } = {}) {
   state._preservingReturnStack = false;
   state.activeRoomId = "";
   state.activeRoomDetail = null;
+  state.activeSharedContactId = "";
+  stopSharedBotMessagePoll();
   state.roomMasterMenuOpen = false;
   state.roomMentionOpen = false;
   state.roomComposerPopover = "";
@@ -20236,6 +20268,10 @@ async function handleLiveServerMessage(msg) {
     void refreshBotList();
     return;
   }
+  if (msg.type === "shared_bot_contacts_updated") {
+    void refreshSharedBotContacts();
+    return;
+  }
   if (msg.type === "reply_ticket_updated") {
     const k = getActiveRtKey();
     if (k && (!msg.sessionKey || msg.sessionKey === k)) void loadReplyTickets(k, { force: true });
@@ -22812,6 +22848,41 @@ function renderSessionListMarkup() {
   const pinnedBotsHtml = renderPinnedBotsSectionMarkup({
     restrictToProjectFilters: !isAllProjectsSelected(),
   });
+  const sharedBotsSidebarHtml =
+    !isRemoteDeviceSelected() && Array.isArray(state.sharedBotContacts) && state.sharedBotContacts.length > 0 && state.listScope !== "groups"
+      ? (() => {
+          const c = roomCopy();
+          const q = String(state.searchQuery || "").trim().toLowerCase();
+          const visible = q
+            ? state.sharedBotContacts.filter((sb) =>
+                `${sb.name || ""} ${sb.sourceHost || ""} ${sb.shareLabel || ""}`.toLowerCase().includes(q)
+              )
+            : state.sharedBotContacts;
+          if (!visible.length) return "";
+          const rows = visible
+            .map((sb) => {
+              const stMeta = resolveSharedContactStatusMeta(sb, c);
+              const isAct = Boolean(state.activeSharedContactId && state.activeSharedContactId === sb.contactId);
+              const av = renderBotAvatarMarkup({
+                avatar: sb.avatar || "",
+                seedName: sb.name || sb.contactId,
+                state: stMeta.status === "active" ? "idle" : "blocked",
+                size: 28,
+                showStateDot: true,
+                copy: c,
+              });
+              return `<button type="button" class="shared-bot-sidebar-row${isAct ? " is-active" : ""}" data-action="chat-shared-bot" data-contact-id="${esc(sb.contactId)}">
+                <span class="mobile-contact-avatar is-oba">${av}</span>
+                <span class="shared-bot-sidebar-body">
+                  <span class="shared-bot-sidebar-title"><span class="shared-bot-sidebar-title-text">${esc(sb.name || sb.remoteBotId || "Shared Bot")}</span><span class="shared-bot-badge">${esc(c.sharedBotBadge || "External Bot")}</span></span>
+                  <span class="shared-bot-sidebar-meta"><span class="status-dot ${esc(stMeta.dotClass)}" aria-hidden="true"></span><span>${esc(sb.sourceHost || sb.endpointOrigin || "")} · ${esc(stMeta.label)}</span></span>
+                </span>
+              </button>`;
+            })
+            .join("");
+          return `<section class="shared-bot-sidebar-section" data-shared-bots-sidebar="1"><div class="room-list-sec-head"><span class="room-section-tag">[ ${esc(c.contactsSharedBotsTag || "Shared External Bots")} · ${visible.length} ]</span></div>${rows}</section>`;
+        })()
+      : "";
   const hostId = hostUiDeviceId();
   const hostExcludedByDevFilter = Boolean(!isAllDevicesSelected() && hostId && !state.deviceFilters.includes(hostId));
   const roomsHtml = hostExcludedByDevFilter
@@ -22829,7 +22900,7 @@ function renderSessionListMarkup() {
     return roomsHtml;
   }
   if (state.listLoading && state.sessions.length === 0) {
-    return pinnedBotsHtml + roomsHtml + renderSessionListSkeletonMarkup(6);
+    return pinnedBotsHtml + sharedBotsSidebarHtml + roomsHtml + renderSessionListSkeletonMarkup(6);
   }
   const hasSessionListFilter = Boolean(
     String(state.searchQuery || "").trim() ||
@@ -22842,10 +22913,10 @@ function renderSessionListMarkup() {
   );
   const totalCount = state.stats?.totalCount ?? state.sessions.length;
   if (totalCount === 0 && state.sessions.length === 0 && !useProjectSections) {
-    if (pinnedBotsHtml || roomsHtml) {
+    if (pinnedBotsHtml || sharedBotsSidebarHtml || roomsHtml) {
       return hasSessionListFilter
-        ? `${pinnedBotsHtml}${roomsHtml}<div class="empty-state is-compact"><div class="empty-title">${esc(UI_COPY.session.noMatchTitle)}</div></div>`
-        : pinnedBotsHtml + roomsHtml;
+        ? `${pinnedBotsHtml}${sharedBotsSidebarHtml}${roomsHtml}<div class="empty-state is-compact"><div class="empty-title">${esc(UI_COPY.session.noMatchTitle)}</div></div>`
+        : pinnedBotsHtml + sharedBotsSidebarHtml + roomsHtml;
     }
     const degradedFiltered = state.deviceFilters
       .map((id) => ({ id, deg: state.degradedDevices.get(id), rec: getDeviceRecordById(id) }))
@@ -23121,7 +23192,7 @@ function renderSessionListMarkup() {
     const finalProjHtml = sentinelNeeded
       ? `${pinnedSectionHtml}${groupHtml}<div id="session-list-sentinel" class="session-list-sentinel" aria-hidden="true"></div>${archivedToggleHtml}`
       : `${pinnedSectionHtml}${groupHtml}${archivedToggleHtml}`;
-    return pinnedBotsHtml + roomsHtml + finalProjHtml;
+    return pinnedBotsHtml + sharedBotsSidebarHtml + roomsHtml + finalProjHtml;
   }
 
   const rawFiltered = getFilteredSessions();
@@ -23130,15 +23201,15 @@ function renderSessionListMarkup() {
     : rawFiltered;
   if (filtered.length === 0) {
     const emptyNoticeHtml = `
-      <div class="empty-state${pinnedBotsHtml || roomsHtml ? " is-compact" : ""}">
+      <div class="empty-state${pinnedBotsHtml || sharedBotsSidebarHtml || roomsHtml ? " is-compact" : ""}">
         <div class="empty-title">${esc(UI_COPY.session.noMatchTitle)}</div>
       </div>
       ${archivedToggleHtml}
     `;
-    if (pinnedBotsHtml || roomsHtml) {
+    if (pinnedBotsHtml || sharedBotsSidebarHtml || roomsHtml) {
       return hasSessionListFilter
-        ? `${pinnedBotsHtml}${roomsHtml}${emptyNoticeHtml}`
-        : `${pinnedBotsHtml}${roomsHtml}${archivedToggleHtml}`;
+        ? `${pinnedBotsHtml}${sharedBotsSidebarHtml}${roomsHtml}${emptyNoticeHtml}`
+        : `${pinnedBotsHtml}${sharedBotsSidebarHtml}${roomsHtml}${archivedToggleHtml}`;
     }
     return emptyNoticeHtml;
   }
@@ -23167,7 +23238,7 @@ function renderSessionListMarkup() {
       ? `<div id="session-list-sentinel" class="session-list-sentinel" aria-hidden="true"></div>`
       : "";
 
-  return pinnedBotsHtml + roomsHtml + visibleSlice.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("") + sentinel + moreBtn + archivedToggleHtml;
+  return pinnedBotsHtml + sharedBotsSidebarHtml + roomsHtml + visibleSlice.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("") + sentinel + moreBtn + archivedToggleHtml;
 }
 
 function buildActiveAsyncIdSets(detail) {
@@ -25945,6 +26016,7 @@ function buildContactsRenderProps() {
     devices: state.peersDevices || [],
     engines: state.engines || [],
     bots: state.botList || [],
+    sharedBotContacts: state.sharedBotContacts || [],
     canManageBots: true,
     templates: state.botTemplates || [],
     rooms: state.rooms || [],
@@ -25980,6 +26052,24 @@ function renderDetailPaneMarkup() {
   }
   if (isBlankNonMessagesStageActive()) {
     return '<div class="lmcp-top-progress" aria-hidden="true"></div><div class="detail-pane-blank-stage" aria-hidden="true"></div>';
+  }
+  if (!state.activeRoomId && state.activeSharedContactId) {
+    const sbContact = (state.sharedBotContacts || []).find((c) => c.contactId === state.activeSharedContactId) || null;
+    if (sbContact) {
+      return renderSharedBotChatWorkbenchMarkup({
+        contact: sbContact,
+        messages: state.sharedContactMessagesById.get(sbContact.contactId) || [],
+        draft: state.sharedContactDraftById.get(sbContact.contactId) || "",
+        sending: Boolean(state.sharedContactSending),
+        refreshing: Boolean(state.sharedContactRefreshing),
+        pcSidebarCollapsed: Boolean(state.pcSidebarCollapsed),
+        copy: roomCopy(),
+        navCopy: UI_COPY.nav || {},
+        icons: ICONS,
+        esc,
+        renderMarkdown: (text) => renderMarkdown(text, { copyCodeLabel: UI_COPY.session?.copyCode || "" }),
+      });
+    }
   }
   const topProgressHtml = '<div class="lmcp-top-progress" aria-hidden="true"></div>';
   if (state.activeRoomId && state.activeRoomDetail) {
@@ -33007,7 +33097,122 @@ async function refreshBotShareModal(botId) {
   render({ skipHistorySync: true });
 }
 
+let sharedBotPollTimer = null;
+function stopSharedBotMessagePoll() {
+  if (sharedBotPollTimer) {
+    clearTimeout(sharedBotPollTimer);
+    sharedBotPollTimer = null;
+  }
+}
+
+function scheduleSharedBotMessagePoll(contactId, messageId, delayMs = 1200) {
+  stopSharedBotMessagePoll();
+  const cid = String(contactId || "").trim();
+  const mid = String(messageId || "").trim();
+  if (!cid || !mid || state.activeSharedContactId !== cid) return;
+  sharedBotPollTimer = setTimeout(async () => {
+    sharedBotPollTimer = null;
+    if (state.activeSharedContactId !== cid) return;
+    try {
+      const res = await apiFetch(`/api/ui/shared-bot-contacts/${encodeURIComponent(cid)}/messages/${encodeURIComponent(mid)}`);
+      if (state.activeSharedContactId !== cid) return;
+      if (res.data?.contact) {
+        state.sharedBotContacts = (state.sharedBotContacts || []).map((item) =>
+          item.contactId === cid ? res.data.contact : item
+        );
+      }
+      if (res.data?.message) {
+        const cur = state.sharedContactMessagesById.get(cid) || [];
+        const next = cur.some((m) => m.messageId === mid)
+          ? cur.map((m) => (m.messageId === mid ? res.data.message : m))
+          : [...cur, res.data.message];
+        state.sharedContactMessagesById.set(cid, next);
+      }
+      patchDetailPaneOnly({ skipHistorySync: true });
+      if (res.data?.pending) {
+        scheduleSharedBotMessagePoll(cid, mid, Math.min(2500, delayMs + 300));
+      }
+    } catch {
+      scheduleSharedBotMessagePoll(cid, mid, 2500);
+    }
+  }, delayMs);
+}
+
+async function refreshSharedBotContacts() {
+  if (isRemoteDeviceSelected()) return;
+  try {
+    const res = await apiFetch("/api/ui/shared-bot-contacts");
+    if (!res.ok || !Array.isArray(res.data?.contacts)) return;
+    state.sharedBotContacts = res.data.contacts;
+    if (state.activeSharedContactId && !state.sharedBotContacts.some((c) => c.contactId === state.activeSharedContactId)) {
+      state.activeSharedContactId = "";
+      stopSharedBotMessagePoll();
+    }
+    if (state.mobileTab === "contacts" || state.mobileTab === "messages") {
+      patchSessionListOnly({ force: true });
+      if (state.activeSharedContactId || isContactsDetailPaneActive()) {
+        patchDetailPaneOnly({ skipHistorySync: true });
+      }
+    }
+  } catch {}
+}
+
+async function openSharedBotChat(contactId) {
+  const cid = String(contactId || "").trim();
+  if (!cid || isRemoteDeviceSelected()) return;
+  stopBotDraftSessionPoll();
+  stopSharedBotMessagePoll();
+  state.activeRoomId = "";
+  state.activeRoomDetail = null;
+  state.activeDetail = null;
+  state.selectedId = "";
+  state.activeSharedContactId = cid;
+  state.mobileTab = "messages";
+  state.mobileDetailOpen = true;
+  state.tabletDrawerOpen = false;
+  state.mobileQuickAddOpen = false;
+  render({ skipHistorySync: true });
+  try {
+    const res = await apiFetch(`/api/ui/shared-bot-contacts/${encodeURIComponent(cid)}/messages`);
+    if (state.activeSharedContactId !== cid) return;
+    if (res.ok && res.data) {
+      if (res.data.contact) {
+        state.sharedBotContacts = (state.sharedBotContacts || []).map((item) =>
+          item.contactId === cid ? res.data.contact : item
+        );
+      }
+      const list = Array.isArray(res.data.messages) ? res.data.messages : [];
+      state.sharedContactMessagesById.set(cid, list);
+      const pendingMsg = [...list].reverse().find((m) => m.status === "queued" || m.status === "running");
+      if (pendingMsg) scheduleSharedBotMessagePoll(cid, pendingMsg.messageId);
+      render({ skipHistorySync: true });
+    }
+  } catch {}
+}
+
+function openAddSharedBotModal(prefillOrigin = "") {
+  state.sharedBotAddModal = {
+    inputDraft: "",
+    originDraft: String(prefillOrigin || "").trim(),
+    noteDraft: "",
+    preview: null,
+    alreadyAdded: false,
+    previewing: false,
+    saving: false,
+    error: "",
+  };
+  render({ skipHistorySync: true });
+}
+
 function renderModalsMarkup() {
+  if (state.sharedBotAddModal) {
+    return renderAddSharedBotModalMarkup({
+      modal: state.sharedBotAddModal,
+      copy: roomCopy(),
+      esc,
+      icons: ICONS,
+    });
+  }
   if (state.botShareModal) {
     return renderBotShareModalMarkup({
       modal: state.botShareModal,
@@ -34678,7 +34883,7 @@ function render({ skipHistorySync = false } = {}) {
 
         <div class="pane-resizer pane-resizer-left" data-resizer="left" role="separator" aria-orientation="vertical"></div>
 
-        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor ? " is-top-loading" : ""}" id="detail-pane-region" data-session-id="${esc(isContactsDetailPaneActive() || isBlankNonMessagesStageActive() || state.activeRoomId ? "" : state.activeDetail?.id || "")}" data-device-id="${esc(isContactsDetailPaneActive() || isBlankNonMessagesStageActive() || state.activeRoomId || !state.activeDetail ? "" : resolveSessionDeviceId(state.activeDetail))}" data-room-id="${esc(isContactsDetailPaneActive() || isBlankNonMessagesStageActive() ? "" : state.activeRoomId || "")}">
+        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor ? " is-top-loading" : ""}" id="detail-pane-region" data-session-id="${esc(isContactsDetailPaneActive() || isBlankNonMessagesStageActive() || state.activeRoomId || state.activeSharedContactId ? "" : state.activeDetail?.id || "")}" data-device-id="${esc(isContactsDetailPaneActive() || isBlankNonMessagesStageActive() || state.activeRoomId || state.activeSharedContactId || !state.activeDetail ? "" : resolveSessionDeviceId(state.activeDetail))}" data-room-id="${esc(isContactsDetailPaneActive() || isBlankNonMessagesStageActive() ? "" : state.activeRoomId || "")}">
           ${renderDetailPaneMarkup()}
         </main>
 
@@ -35550,7 +35755,8 @@ document.addEventListener("click", async (e) => {
   const clickedContactAction = String(clickTarget?.closest?.("[data-action]")?.dataset?.action || "");
   if (
     contactRowInSidebar &&
-    !clickTarget?.closest?.('.mobile-contact-actions, [data-action="open-add-external-contact-modal"], [data-action="external-contact-share-invite"], [data-action="room-open-create-modal"], [data-action="open-bot-manager"], [data-action="room-open-templates-modal"]') &&
+    !clickTarget?.closest?.('.mobile-contact-actions, [data-action="open-add-external-contact-modal"], [data-action="open-add-shared-bot-modal"], [data-action="external-contact-share-invite"], [data-action="room-open-create-modal"], [data-action="open-bot-manager"], [data-action="room-open-templates-modal"]') &&
+    clickedContactAction !== "chat-shared-bot" &&
     (isContactsMasterDetailActive() || !clickedContactAction || clickedContactAction === "select-contact")
   ) {
     const nextKey = String(contactRowInSidebar.dataset.contactKey || "").trim();
@@ -38163,6 +38369,99 @@ document.addEventListener("click", async (e) => {
     } finally {
       state.botSaving = false;
       render({ skipHistorySync: true });
+    }
+    return;
+  }
+
+  if (action === "open-add-shared-bot-modal") {
+    openAddSharedBotModal(String(actionEl.dataset.origin || "").trim());
+    return;
+  }
+
+  if (action === "shared-bot-preview") {
+    const modal = state.sharedBotAddModal;
+    if (!modal || modal.previewing || modal.saving) return;
+    const inputEl = document.getElementById("shared-bot-input");
+    const originEl = document.getElementById("shared-bot-origin");
+    const noteEl = document.getElementById("shared-bot-note");
+    modal.inputDraft = String(inputEl?.value ?? modal.inputDraft ?? "").trim();
+    modal.originDraft = String(originEl?.value ?? modal.originDraft ?? "").trim();
+    modal.noteDraft = String(noteEl?.value ?? modal.noteDraft ?? "").trim();
+    modal.previewing = true;
+    modal.error = "";
+    modal.preview = null;
+    render({ skipHistorySync: true });
+    try {
+      const res = await apiFetch("/api/ui/shared-bot-contacts/preview", {
+        method: "POST",
+        body: JSON.stringify({ input: modal.inputDraft, endpointOrigin: modal.originDraft }),
+      });
+      if (!res.ok || !res.data?.ok || !res.data?.preview) {
+        modal.error = res.data?.error || roomCopy().botUnavailable || "Failed to preview shared Bot";
+      } else {
+        modal.preview = res.data.preview;
+        modal.alreadyAdded = Boolean(res.data.alreadyAdded);
+      }
+    } catch (err) {
+      modal.error = err?.message || "Failed to preview shared Bot";
+    } finally {
+      if (state.sharedBotAddModal === modal) {
+        modal.previewing = false;
+        render({ skipHistorySync: true });
+      }
+    }
+    return;
+  }
+
+  if (action === "chat-shared-bot") {
+    const cid = String(actionEl.dataset.contactId || "").trim();
+    if (!cid) return;
+    await openSharedBotChat(cid);
+    return;
+  }
+
+  if (action === "refresh-shared-bot") {
+    const cid = String(actionEl.dataset.contactId || state.activeSharedContactId || "").trim();
+    if (!cid || state.sharedContactRefreshing) return;
+    state.sharedContactRefreshing = true;
+    patchDetailPaneOnly({ skipHistorySync: true });
+    try {
+      const res = await apiFetch(`/api/ui/shared-bot-contacts/${encodeURIComponent(cid)}/refresh`, { method: "POST" });
+      if (res.ok && res.data?.contact) {
+        state.sharedBotContacts = (state.sharedBotContacts || []).map((item) =>
+          item.contactId === cid ? res.data.contact : item
+        );
+        patchSessionListOnly({ force: true });
+      } else {
+        pushToast(res.data?.error || "Failed to refresh status", true);
+      }
+    } finally {
+      state.sharedContactRefreshing = false;
+      patchDetailPaneOnly({ skipHistorySync: true });
+    }
+    return;
+  }
+
+  if (action === "remove-shared-bot") {
+    const cid = String(actionEl.dataset.contactId || state.activeSharedContactId || "").trim();
+    if (!cid) return;
+    const confirmText = roomCopy().sharedBotRemoveConfirm || "Remove this shared Bot and its local messages?";
+    if (typeof window.confirm === "function" && !window.confirm(confirmText)) return;
+    const res = await apiFetch(`/api/ui/shared-bot-contacts/${encodeURIComponent(cid)}`, { method: "DELETE" });
+    if (res.ok) {
+      state.sharedBotContacts = (state.sharedBotContacts || []).filter((item) => item.contactId !== cid);
+      state.sharedContactMessagesById.delete(cid);
+      state.sharedContactDraftById.delete(cid);
+      if (state.activeSharedContactId === cid) {
+        state.activeSharedContactId = "";
+        stopSharedBotMessagePoll();
+      }
+      if (state.selectedContactKey === `sbot:${cid}`) {
+        state.selectedContactKey = "";
+      }
+      render({ skipHistorySync: true });
+    } else {
+      pushToast(res.data?.error || "Failed to remove shared Bot", true);
     }
     return;
   }
@@ -44787,6 +45086,88 @@ document.addEventListener("submit", async (e) => {
     e.preventDefault();
     return;
   }
+  if (e.target.id === "shared-bot-add-form") {
+    e.preventDefault();
+    const modal = state.sharedBotAddModal;
+    if (!modal || modal.saving || modal.previewing) return;
+    const fd = new FormData(e.target);
+    const input = String(fd.get("input") || modal.inputDraft || "").trim();
+    const endpointOrigin = String(fd.get("endpointOrigin") || modal.originDraft || "").trim();
+    const note = String(fd.get("note") || modal.noteDraft || "").trim();
+    modal.inputDraft = input;
+    modal.originDraft = endpointOrigin;
+    modal.noteDraft = note;
+    if (!modal.preview) {
+      modal.error = roomCopy().sharedBotPreviewBtn || "Preview first";
+      render({ skipHistorySync: true });
+      return;
+    }
+    modal.saving = true;
+    modal.error = "";
+    render({ skipHistorySync: true });
+    try {
+      const res = await apiFetch("/api/ui/shared-bot-contacts", {
+        method: "POST",
+        body: JSON.stringify({ input, endpointOrigin, note }),
+      });
+      if (!res.ok || !res.data?.ok || !res.data?.contact) {
+        modal.error = res.data?.error || roomCopy().botUnavailable || "Failed to add shared Bot";
+      } else {
+        const added = res.data.contact;
+        state.sharedBotAddModal = null;
+        await refreshSharedBotContacts();
+        state.selectedContactKey = `sbot:${added.contactId}`;
+        render({ skipHistorySync: true });
+      }
+    } catch (err) {
+      modal.error = err?.message || "Failed to add shared Bot";
+    } finally {
+      if (state.sharedBotAddModal === modal) {
+        modal.saving = false;
+        render({ skipHistorySync: true });
+      }
+    }
+    return;
+  }
+  if (e.target.id === "shared-bot-composer-form") {
+    e.preventDefault();
+    const cid = String(e.target.dataset.contactId || state.activeSharedContactId || "").trim();
+    if (!cid || state.sharedContactSending) return;
+    const inputEl = document.getElementById("shared-bot-composer-input");
+    const content = String(inputEl?.value ?? state.sharedContactDraftById.get(cid) ?? "").trim();
+    if (!content) return;
+    state.sharedContactSending = true;
+    state.sharedContactDraftById.set(cid, "");
+    patchDetailPaneOnly({ skipHistorySync: true });
+    try {
+      const res = await apiFetch(`/api/ui/shared-bot-contacts/${encodeURIComponent(cid)}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ content, waitMs: 25_000 }),
+      });
+      if (res.data?.contact) {
+        state.sharedBotContacts = (state.sharedBotContacts || []).map((item) =>
+          item.contactId === cid ? res.data.contact : item
+        );
+      }
+      if (res.data?.message) {
+        const cur = state.sharedContactMessagesById.get(cid) || [];
+        state.sharedContactMessagesById.set(cid, [...cur, res.data.message]);
+        if (res.data.pending) {
+          scheduleSharedBotMessagePoll(cid, res.data.message.messageId);
+        }
+      }
+      if (!res.ok && res.data?.error) {
+        pushToast(res.data.error, true);
+      }
+    } catch (err) {
+      pushToast(err?.message || "Failed to send message", true);
+    } finally {
+      state.sharedContactSending = false;
+      patchSessionListOnly({ force: true });
+      patchDetailPaneOnly({ skipHistorySync: true });
+    }
+    return;
+  }
   if (e.target.id === "bot-share-create-form") {
     e.preventDefault();
     const modal = state.botShareModal;
@@ -45459,11 +45840,12 @@ document.addEventListener("submit", async (e) => {
               model: String(modelSel?.value || "").trim(),
             };
           });
-    if (pickedItems.length === 0) {
+    const checkedSharedBots = Array.from(form.querySelectorAll('input[name="sharedBotKey"]:checked'));
+    if (pickedItems.length === 0 && checkedSharedBots.length === 0) {
       pushToast(roomCopy().selectMembersHint || "Please select at least 1 AI member", true);
       return;
     }
-    if (!(await roomPickerSelectionsStillValid(pickedItems))) {
+    if (pickedItems.length > 0 && !(await roomPickerSelectionsStillValid(pickedItems))) {
       pushToast(roomCopy().pickerSelectionStale || "Device or engine changed. Refresh and select again.", true);
       return;
     }
@@ -45491,6 +45873,20 @@ document.addEventListener("submit", async (e) => {
           cwd: String(item.cwd || "").trim(),
           alias,
           displayName: engineName,
+          role: "worker",
+        }),
+      });
+      if (res.ok) addedCount += 1;
+    }
+    for (const cb of checkedSharedBots) {
+      const sharedContactId = String(cb.dataset.sharedContactId || "").trim();
+      if (!sharedContactId) continue;
+      const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(state.activeRoomId)}/members`, {
+        method: "POST",
+        body: JSON.stringify({
+          mode: "shared_bot_contact",
+          sharedContactId,
+          displayName: String(cb.dataset.sharedName || "Shared Bot").trim(),
           role: "worker",
         }),
       });
@@ -47033,6 +47429,14 @@ document.addEventListener("input", (e) => {
   const el = e.target;
   if (el instanceof HTMLInputElement && (el.id === "session-rename-input" || el.id === "detail-rename-input")) {
     state.editingSessionDraft = el.value;
+  } else if (el instanceof HTMLTextAreaElement && el.id === "shared-bot-composer-input") {
+    if (state.activeSharedContactId) state.sharedContactDraftById.set(state.activeSharedContactId, el.value);
+  } else if (el instanceof HTMLTextAreaElement && el.id === "shared-bot-input" && state.sharedBotAddModal) {
+    state.sharedBotAddModal.inputDraft = el.value;
+  } else if (el instanceof HTMLInputElement && el.id === "shared-bot-origin" && state.sharedBotAddModal) {
+    state.sharedBotAddModal.originDraft = el.value;
+  } else if (el instanceof HTMLInputElement && el.id === "shared-bot-note" && state.sharedBotAddModal) {
+    state.sharedBotAddModal.noteDraft = el.value;
   } else if (el instanceof HTMLInputElement && el.id === "web-peer-join-input") {
     state.peersJoinInput = el.value;
   } else if (el instanceof HTMLInputElement && el.id === "web-peer-alias-input") {

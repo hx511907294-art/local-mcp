@@ -46,6 +46,9 @@ const AUDIT_SAFE_ERROR_CODES = new Set([
   "CROSS_DEVICE_HOP_DENIED", "PERMISSION_UNVERIFIABLE", "RATE_LIMITED", "QUEUE_FULL",
   "BOT_SHARE_UNAVAILABLE", "INVALID_BOT_SHARE_TOKEN", "SHARE_SCOPE_MISMATCH",
   "AGENTS_DISABLED", "BOT_UNAVAILABLE", "DELIVERY_CONFLICT", "RISK_ACK_REQUIRED",
+  "BOT_SHARE_EXPIRED", "BOT_SHARE_REVOKED", "SHARED_BOT_SSRF_BLOCKED",
+  "SHARED_BOT_REDIRECT_BLOCKED", "SHARED_BOT_UNREACHABLE", "SHARED_BOT_NOT_FOUND",
+  "INVALID_BOT_SHARE_INPUT",
 ]);
 const AUDIT_SAFE_CHANNELS = new Set(["mcp", "https", "contact"]);
 
@@ -101,6 +104,7 @@ function auditFields({
   botId,
   deliveryId,
   channel,
+  contactId,
 } = {}) {
   const safeReqBytes = sanitizeAuditByteCount(reqBytes);
   const safeResBytes = sanitizeAuditByteCount(resBytes);
@@ -128,6 +132,7 @@ function auditFields({
     typeof channel === "string" && AUDIT_SAFE_CHANNELS.has(channel.trim().toLowerCase())
       ? channel.trim().toLowerCase()
       : "";
+  const safeContactId = sanitizeAuditIdentifier(contactId, 64);
 
   return {
     time,
@@ -154,6 +159,7 @@ function auditFields({
     ...(safeBotId ? { botId: safeBotId } : {}),
     ...(safeDeliveryId ? { deliveryId: safeDeliveryId } : {}),
     ...(safeChannel ? { channel: safeChannel } : {}),
+    ...(safeContactId ? { contactId: safeContactId } : {}),
   };
 }
 

@@ -282,6 +282,44 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
 
   const ownDevices = devices.filter((d) => d.contactType !== "contact");
   const externalContacts = devices.filter((d) => d.contactType === "contact");
+  const sharedBots = Array.isArray(state?.sharedBotContacts) ? state.sharedBotContacts : [];
+  const existingSharedIds = state?.activeRoomDetail?.members
+    ? new Set(state.activeRoomDetail.members.filter((m) => m.kind === "shared_bot_contact" && m.sharedContactId).map((m) => m.sharedContactId))
+    : new Set();
+  const sharedBotsHtml =
+    sharedBots.length > 0
+      ? `<div class="room-picker-section-head">${esc(copy.contactsSharedBotsTag || "Shared External Bots")}</div>
+         <div class="room-picker-shared-list">
+           ${sharedBots
+             .map((sb) => {
+               const sbKey = `shared-bot::${sb.contactId}`;
+               const alreadyIn = existingSharedIds.has(sb.contactId);
+               const inactive = sb.status !== "active";
+               const isChecked = selectedMap.has(sbKey);
+               const disabled = alreadyIn || inactive;
+               return `
+                 <label class="room-picker-shared-row${alreadyIn ? " is-joined" : ""}${inactive ? " is-disabled" : ""}${isChecked ? " is-checked" : ""}">
+                   <input
+                     type="checkbox"
+                     name="sharedBotKey"
+                     value="${esc(sbKey)}"
+                     data-member-kind="shared_bot_contact"
+                     data-shared-contact-id="${esc(sb.contactId)}"
+                     data-shared-name="${esc(sb.name || sb.remoteBotId || "Shared Bot")}"
+                     ${isChecked ? "checked" : ""}
+                     ${disabled ? "disabled" : ""}
+                   />
+                   <span class="room-picker-shared-body">
+                     <strong>${esc(sb.name || sb.remoteBotId || "Shared Bot")}</strong>
+                     <span class="shared-bot-badge">${esc(copy.sharedBotBadge || "External Bot")}</span>
+                     <span class="room-picker-shared-meta">${esc(sb.sourceHost || sb.endpointOrigin || "")}${alreadyIn ? ` · ${esc(copy.pickerJoinedBadge || "Joined")}` : inactive ? ` · ${esc(copy.sharedBotStatusRevoked || sb.status)}` : ""}</span>
+                   </span>
+                 </label>
+               `;
+             })
+             .join("")}
+         </div>`
+      : "";
   const leftDevicesHtml = ownDevices.map(renderDeviceRow).join("");
   const leftContactsHtml =
     externalContacts.length > 0
@@ -374,6 +412,7 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
       </div>
       <div class="room-picker-right">
         ${rightHtml}
+        ${sharedBotsHtml}
       </div>
     </div>
   `;
@@ -518,8 +557,11 @@ export function renderRoomRightPaneMarkup({
         ? copy.roleMaster || "Lead"
         : "";
       const roleClass = isOwner ? "is-owner" : isAdmin ? "is-admin" : isMaster ? "is-master" : "";
+      const isSharedBot = !isHuman && m.kind === "shared_bot_contact";
       const devTip = isHuman
         ? `${displayLabel}${roleTag ? ` · ${roleTag}` : ""}`
+        : isSharedBot
+        ? `${displayLabel} · ${copy.sharedBotBadge || "External Bot"} · ${stripDeviceWrapper(m.deviceLabel || "")}`
         : `${displayLabel} · ${engineLabel(m.engine || "auto")} · ${stripDeviceWrapper(m.deviceLabel || m.deviceId || "Local")}`;
 
       return `
@@ -624,24 +666,25 @@ export function renderRoomRightPaneMarkup({
           : isSelfDev
           ? localProjects
           : [];
+      const isSharedBot = m.kind === "shared_bot_contact";
       const curCwd = String(m.cwd || "").trim();
       inspectorHtml = `
-        <div class="room-member-inspector" data-inspector-member="${esc(m.id)}">
+        <div class="room-member-inspector${isSharedBot ? " is-shared-bot" : ""}" data-inspector-member="${esc(m.id)}">
           <div class="room-inspector-head">
             <div class="room-inspector-title-wrap">
               <span class="status-dot status-${esc(m.status || "ready")}"></span>
               <strong class="room-inspector-name">@${esc(m.alias)}</strong>
-              ${isMaster ? `<span class="room-role-badge is-master">${esc(copy.roleMaster || "Lead")}</span>` : ""}
+              ${isSharedBot ? `<span class="shared-bot-badge">${esc(copy.sharedBotBadge || "External Bot")}</span>` : isMaster ? `<span class="room-role-badge is-master">${esc(copy.roleMaster || "Lead")}</span>` : ""}
             </div>
             <button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="room-close-member-inspector" aria-label="${esc(wbCopy.toolsClose || "Close")}">${icons.close || "×"}</button>
           </div>
-          <div class="room-member-subline" title="${esc(`${engName} · ${devName} · ${modelText}`)}">
-            <strong class="room-member-engine">${renderRoomEngineIcon(m.engine || "auto", 14, renderEngineIcon)}<span>${esc(engName)}</span></strong>
+          <div class="room-member-subline" title="${esc(`${isSharedBot ? copy.sharedBotBadge || "External Bot" : engName} · ${devName}${isSharedBot ? "" : ` · ${modelText}`}`)}">
+            <strong class="room-member-engine">${renderRoomEngineIcon(m.engine || "auto", 14, renderEngineIcon)}<span>${esc(isSharedBot ? copy.sharedBotBadge || "External Bot" : engName)}</span></strong>
             <span class="room-member-sep" aria-hidden="true">·</span>
             <span class="room-member-device">${esc(devName)}</span>
           </div>
           ${
-            canManageRoom && m.memberOrigin !== "external_contact"
+            canManageRoom && !isSharedBot && m.memberOrigin !== "external_contact"
               ? `<div class="room-member-cwd-box">
                   <select
                     class="field-input room-member-cwd-select"
@@ -673,7 +716,7 @@ export function renderRoomRightPaneMarkup({
           }
           <div class="room-node-row-bot room-member-actions">
             ${
-              canManageRoom && modelOpts.length > 0
+              canManageRoom && !isSharedBot && modelOpts.length > 0
                 ? `<select
                     class="field-input room-member-model-select"
                     data-action="room-change-member-model"
@@ -696,7 +739,7 @@ export function renderRoomRightPaneMarkup({
             }
             <span class="room-node-btns">
               ${
-                canManageRoom && !isMaster && m.memberOrigin !== "external_contact"
+                canManageRoom && !isMaster && !isSharedBot && m.memberOrigin !== "external_contact"
                   ? `<button type="button" class="btn btn-ghost btn-compact" data-action="room-set-master" data-room-id="${esc(room.id)}" data-member-id="${esc(m.id)}">${esc(copy.setMasterBtn || "Set Lead")}</button>`
                   : ""
               }

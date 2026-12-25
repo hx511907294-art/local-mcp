@@ -5,6 +5,7 @@ import {
   resolveCommunityLink,
 } from "/assets/about-feedback.js";
 import { externalBotAvatarUrl } from "./external-bot-create.js";
+import { resolveSharedContactStatusMeta } from "./shared-bot-contacts-ui.js";
 import { getTechnicalDetailsLabel, pickTechnicalDetails, renderReleaseNotesHtml } from "./release-notes.js";
 import {
   DEVICE_OS_ORDER,
@@ -1590,6 +1591,7 @@ function buildContactsCatalog({
   devices = [],
   engines = [],
   bots = [],
+  sharedBotContacts = [],
   templates = [],
   rooms = [],
   activeDeviceId = "",
@@ -1601,6 +1603,7 @@ function buildContactsCatalog({
   const externalContacts = devList.filter((d) => d?.contactType === "contact");
   const roomList = [];
   const botList = sortBotsByRecent(bots);
+  const sharedBotList = Array.isArray(sharedBotContacts) ? sharedBotContacts : [];
   const { allEngines, readyEngines, stoppedEngines, uninstalledEngines } = partitionContactEngines(engines);
   const templateList = Array.isArray(templates) ? templates : [];
   const entries = [];
@@ -1608,6 +1611,11 @@ function buildContactsCatalog({
     const id = String(bot?.botId || "").trim();
     if (!id) continue;
     entries.push({ key: `bot:${id}`, kind: "bot", data: bot });
+  }
+  for (const sb of sharedBotList) {
+    const id = String(sb?.contactId || "").trim();
+    if (!id) continue;
+    entries.push({ key: `sbot:${id}`, kind: "shared-bot", data: sb });
   }
   for (const contact of externalContacts) {
     const id = String(contact?.deviceId || "").trim();
@@ -1632,6 +1640,7 @@ function buildContactsCatalog({
     externalContacts,
     rooms: roomList,
     bots: botList,
+    sharedBotContacts: sharedBotList,
     allEngines,
     readyEngines,
     stoppedEngines,
@@ -1653,6 +1662,7 @@ export function renderDesktopContactDetailMarkup({
   devices = [],
   engines = [],
   bots = [],
+  sharedBotContacts = [],
   canManageBots = true,
   templates = [],
   rooms = [],
@@ -1672,13 +1682,13 @@ export function renderDesktopContactDetailMarkup({
   icons = {},
 } = {}) {
   const c = copy || {};
-  const catalog = buildContactsCatalog({ devices, engines, bots, templates, rooms, activeDeviceId, serverName });
+  const catalog = buildContactsCatalog({ devices, engines, bots, sharedBotContacts, templates, rooms, activeDeviceId, serverName });
   const launchingSet = launchingEngines instanceof Set ? launchingEngines : new Set();
   const stoppingSet = stoppingEngines instanceof Set ? stoppingEngines : new Set();
   const idleMinutes = Number(agentIdleStopMinutes || 0) || 0;
   const formatIdleLabel = (m) => (m >= 60 && m % 60 === 0 ? `${m / 60}h` : `${m}m`);
   const activeKey = resolveSelectedContactKey(
-    { devices, engines, bots, templates, rooms, activeDeviceId, serverName },
+    { devices, engines, bots, sharedBotContacts, templates, rooms, activeDeviceId, serverName },
     selectedContactKey
   );
   const entry = catalog.entries.find((item) => item.key === activeKey) || null;
@@ -1774,6 +1784,36 @@ export function renderDesktopContactDetailMarkup({
       <button type="button" class="btn btn-gold" data-action="contact-direct-chat" data-device-id="${esc(contact.deviceId || "")}">${icons.messageSquare || ""}<span>${esc(c.startDirectBtn || "Chat")}</span></button>
       <button type="button" class="btn" data-action="edit-external-contact" data-device-id="${esc(contact.deviceId || "")}">${icons.settings || icons.sliders || ""}<span>${esc(c.externalContactEdit || "Edit")}</span></button>
       <button type="button" class="btn btn-ghost contact-detail-danger-btn" data-action="remove-external-contact" data-device-id="${esc(contact.deviceId || "")}">${icons.trash || ""}<span>${esc(c.deleteBtn || "Delete")}</span></button>
+    `;
+  } else if (entry.kind === "shared-bot") {
+    const sb = entry.data;
+    const stMeta = resolveSharedContactStatusMeta(sb, c);
+    const expText = Number(sb.expiresAt) > 0 ? new Date(Number(sb.expiresAt)).toLocaleString() : "";
+    avatarHtml = `<div class="contact-detail-avatar is-oba">${renderBotAvatarMarkup({
+      avatar: sb.avatar || "",
+      seedName: sb.name || sb.contactId,
+      state: stMeta.status === "active" ? "idle" : "blocked",
+      size: 54,
+      followPointer: true,
+      showStateDot: true,
+      copy: c,
+    })}</div>`;
+    titleText = sb.name || sb.remoteBotId || "Shared Bot";
+    subtitleText = `${c.sharedBotBadge || "External Bot"} · ${sb.sourceHost || sb.endpointOrigin || ""}`;
+    statusDotClass = stMeta.dotClass;
+    infoRows = [
+      { label: c.externalContactPreviewStatus || "Status", value: stMeta.label },
+      { label: c.externalBotSource || "Source", value: sb.sourceHost || sb.endpointOrigin || "", mono: true },
+      { label: c.botShareLabel || "Label", value: String(sb.shareLabel || "").trim() },
+      { label: c.botShareExpiry || "Expiry", value: expText },
+      { label: c.externalBotDescription || "Description", value: String(sb.description || "").trim() },
+      { label: c.externalBotNote || "Note", value: String(sb.note || "").trim() },
+      { label: "ID", value: String(sb.contactId || ""), mono: true },
+    ];
+    actionsHtml = `
+      <button type="button" class="btn btn-gold" data-action="chat-shared-bot" data-contact-id="${esc(sb.contactId)}">${icons.messageSquare || ""}<span>${esc(c.botChat || "Chat")}</span></button>
+      <button type="button" class="btn" data-action="refresh-shared-bot" data-contact-id="${esc(sb.contactId)}">${icons.refresh || ""}<span>${esc(c.sharedBotRefreshBtn || "Refresh")}</span></button>
+      <button type="button" class="btn btn-ghost contact-detail-danger-btn" data-action="remove-shared-bot" data-contact-id="${esc(sb.contactId)}">${icons.trash || ""}<span>${esc(c.sharedBotRemoveBtn || "Remove")}</span></button>
     `;
   } else if (entry.kind === "bot") {
     const bot = entry.data;
@@ -1974,6 +2014,7 @@ export function renderMobileContactsTabMarkup({
   devices = [],
   engines = [],
   bots = [],
+  sharedBotContacts = [],
   canManageBots = true,
   templates = [],
   rooms = [],
@@ -2121,6 +2162,23 @@ export function renderMobileContactsTabMarkup({
   };
 
   const botList = sortBotsByRecent(bots);
+  const sharedBotList = Array.isArray(sharedBotContacts) ? sharedBotContacts : [];
+  const sharedBotRowsHtml = sharedBotList
+    .map((sb) => {
+      const sbKey = `sbot:${String(sb.contactId || "").trim()}`;
+      const stMeta = resolveSharedContactStatusMeta(sb, c);
+      const avatarHtml = `<span class="mobile-contact-avatar is-oba">${renderBotAvatarMarkup({
+        avatar: sb.avatar || "",
+        seedName: sb.name || sb.contactId,
+        state: stMeta.status === "active" ? "idle" : "blocked",
+        size: 34,
+        showStateDot: true,
+        copy: c,
+      })}</span>`;
+      const metaText = [sb.sourceHost || sb.endpointOrigin || "", stMeta.label].filter(Boolean).join(" · ");
+      return `<div class="mobile-contact-row is-split is-shared-bot${isKeySelected(sbKey)}" data-contact-key="${esc(sbKey)}" data-shared-contact-id="${esc(sb.contactId)}"><button type="button" class="mobile-contact-main-btn" data-action="chat-shared-bot" data-contact-id="${esc(sb.contactId)}">${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(sb.name || sb.remoteBotId || "Shared Bot")} <span class="shared-bot-badge">${esc(c.sharedBotBadge || "External Bot")}</span></span><span class="mobile-contact-meta mobile-contact-status-line"><span class="status-dot ${esc(stMeta.dotClass)}" aria-hidden="true"></span><span class="mobile-contact-meta-text">${esc(metaText)}</span></span></span></button><span class="mobile-contact-actions"><button type="button" class="btn btn-compact btn-gold mobile-contact-primary-btn" data-action="chat-shared-bot" data-contact-id="${esc(sb.contactId)}">${esc(c.botChat || "Chat")}</button></span></div>`;
+    })
+    .join("");
   const activeEngineCount = readyEngines.length + stoppedEngines.length;
   const totalEngineCount = activeEngineCount + uninstalledEngines.length;
   const engineCountLabel =
@@ -2162,6 +2220,15 @@ export function renderMobileContactsTabMarkup({
           ${botList.length === 0 ? `<div class="mobile-tab-empty">${esc(c.botsTitle || "My Bots")}</div>` : botRowsHtml}
         </div>
       </section>` : ""}
+      <section class="mobile-tab-section" data-contacts-shared-bots="1">
+        <div class="mobile-tab-sec-head">
+          <span class="room-section-tag">[ ${esc(c.contactsSharedBotsTag || "Shared External Bots")} · ${sharedBotList.length} ]</span>
+          <button type="button" class="btn btn-gold btn-compact" data-action="open-add-shared-bot-modal" title="${esc(c.sharedBotAddBtn || "Add")}" aria-label="${esc(c.sharedBotAddBtn || "Add")}">${icons.plus || "+"}<span>${esc(c.sharedBotAddBtn || "Add")}</span></button>
+        </div>
+        <div class="mobile-tab-cards">
+          ${sharedBotList.length === 0 ? `<div class="mobile-tab-empty">${esc(c.sharedBotEmptyList || "No shared external Bots yet")}</div>` : sharedBotRowsHtml}
+        </div>
+      </section>
       <section class="mobile-tab-section">
         <div class="mobile-tab-sec-head">
           <span class="room-section-tag">[ ${esc(c.contactsExternalTag || "External Agents")} · ${externalContacts.length} ]</span>

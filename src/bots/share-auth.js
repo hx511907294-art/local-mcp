@@ -168,6 +168,108 @@ export function normalizeShareChannel(value) {
   return "https";
 }
 
+function makeShareInputError(message, code = "INVALID_BOT_SHARE_INPUT") {
+  const err = new Error(message);
+  err.status = 400;
+  err.code = code;
+  return err;
+}
+
+export function normalizeShareEndpointOrigin(rawOrigin) {
+  const trimmed = String(rawOrigin ?? "").trim();
+  if (!trimmed) throw makeShareInputError("Share endpoint origin is required.");
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw makeShareInputError("Share endpoint origin is invalid.");
+  }
+  if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password || !parsed.host) {
+    throw makeShareInputError("Share endpoint origin must be a valid HTTP(S) origin without credentials.");
+  }
+  return parsed.origin.toLowerCase();
+}
+
+export function buildBotShareInviteUri(rawOrigin, rawToken) {
+  const origin = normalizeShareEndpointOrigin(rawOrigin);
+  const parsedToken = parseBotShareToken(String(rawToken ?? "").trim());
+  if (!parsedToken) {
+    throw makeShareInputError("Valid bot share token is required to build invite link.");
+  }
+  return `localmcp://bot-share?origin=${encodeURIComponent(origin)}&token=${encodeURIComponent(parsedToken.raw)}`;
+}
+
+export function parseBotShareInput(rawInput, { endpointOrigin = "", shareToken = "" } = {}) {
+  const text = String(rawInput ?? "").trim();
+  let candidateOrigin = String(endpointOrigin ?? "").trim();
+  let candidateToken = String(shareToken ?? "").trim();
+  let expectedShareId = "";
+
+  if (text) {
+    if (/^localmcp:\/\//i.test(text)) {
+      let parsedUri;
+      try {
+        parsedUri = new URL(text);
+      } catch {
+        throw makeShareInputError("Invalid LocalMCP bot share link.");
+      }
+      const routeHost = String(parsedUri.hostname || parsedUri.pathname.replace(/^\/+/, "")).toLowerCase();
+      if (routeHost !== "bot-share") {
+        throw makeShareInputError("Unsupported LocalMCP link type; expected localmcp://bot-share.");
+      }
+      candidateOrigin =
+        parsedUri.searchParams.get("origin") ||
+        parsedUri.searchParams.get("endpoint") ||
+        parsedUri.searchParams.get("url") ||
+        candidateOrigin;
+      candidateToken =
+        parsedUri.searchParams.get("token") ||
+        parsedUri.searchParams.get("secret-key") ||
+        parsedUri.searchParams.get("key") ||
+        candidateToken;
+    } else if (/^https?:\/\//i.test(text)) {
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(text);
+      } catch {
+        throw makeShareInputError("Invalid bot share URL.");
+      }
+      candidateOrigin = parsedUrl.origin;
+      const queryToken =
+        parsedUrl.searchParams.get("secret-key") ||
+        parsedUrl.searchParams.get("token") ||
+        "";
+      if (queryToken) candidateToken = queryToken;
+      const sharePathMatch = parsedUrl.pathname.match(/^\/api\/bot-shares\/([^/]+)(?:\/(?:preview|messages))?$/i);
+      if (sharePathMatch) {
+        try {
+          expectedShareId = decodeURIComponent(sharePathMatch[1]).toLowerCase();
+        } catch {
+          throw makeShareInputError("Invalid shareId in bot share URL.");
+        }
+      }
+    } else if (isBotShareTokenCandidate(text)) {
+      candidateToken = text;
+    } else if (!candidateToken) {
+      throw makeShareInputError("Paste a localmcp://bot-share link, share MCP URL, or lmcp_bs_ token.");
+    }
+  }
+
+  const parsedToken = parseBotShareToken(candidateToken);
+  if (!parsedToken) {
+    throw makeShareInputError("A valid lmcp_bs_ bot share token is required.");
+  }
+  const normalizedOrigin = normalizeShareEndpointOrigin(candidateOrigin);
+  if (expectedShareId && expectedShareId !== parsedToken.shareId) {
+    throw makeShareInputError("Share URL does not match the provided share token.", "SHARE_SCOPE_MISMATCH");
+  }
+  return {
+    endpointOrigin: normalizedOrigin,
+    shareId: parsedToken.shareId,
+    shareToken: parsedToken.raw,
+  };
+}
+
 export function formatExternalShareEnvelope({ shareId, deliveryId, channel = "https", senderLabel = "", content = "" }) {
   const safeShareId = String(shareId || "").replace(/[^a-f0-9-]/gi, "").slice(0, 64);
   const safeDeliveryId = String(deliveryId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 128);

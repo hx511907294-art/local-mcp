@@ -222,6 +222,8 @@ export function createRoomsHttpHandler({ roomService, sendJson, readJsonBody }) 
         const member =
           mode === "human"
             ? roomService.addHumanMember(roomId, body || {})
+            : mode === "shared_bot_contact" || mode === "shared-bot" || body?.sharedContactId
+            ? await roomService.bindSharedBotContactMember(roomId, body || {})
             : body?.botId
             ? await roomService.bindBotMember(roomId, body || {})
             : mode === "template" || mode === "template_session" || body?.templateId
