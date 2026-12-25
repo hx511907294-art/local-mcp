@@ -1,5 +1,31 @@
-const ENVELOPE_OPEN_RE = /^\[EXTERNAL_BOT_SHARE\s+([^\]]+)\]\n([\s\S]*?)\n---\n([\s\S]*?)\n\[\/EXTERNAL_BOT_SHARE\]$/;
-const ATTR_RE = /([a-zA-Z0-9_]+)=([^\s\]]+)/g;
+const ENVELOPE_OPEN_RE = /^\[EXTERNAL_BOT_SHARE\s+([^\]]+)\]\n(?:source=([^\n]*)\n)?([\s\S]*?)\n---\n([\s\S]*?)\n\[\/EXTERNAL_BOT_SHARE\]$/;
+const ATTR_TOKEN_RE = /^([a-zA-Z0-9_]+)=([^\s\]]+)$/;
+const ALLOWED_ATTR_KEYS = new Set(["shareId", "deliveryId", "channel"]);
+
+function parseStrictEnvelopeAttrs(rawAttrText) {
+  const parts = String(rawAttrText || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return null;
+  const attrs = {};
+  for (const part of parts) {
+    const m = ATTR_TOKEN_RE.exec(part);
+    if (!m) return null;
+    const key = m[1];
+    if (!ALLOWED_ATTR_KEYS.has(key) || Object.hasOwn(attrs, key)) {
+      return null;
+    }
+    attrs[key] = m[2];
+  }
+  return attrs;
+}
+
+export function peekExternalBotShareDeliveryId(rawText) {
+  const raw = String(rawText ?? "").replace(/\r\n/g, "\n");
+  if (!raw.startsWith("[EXTERNAL_BOT_SHARE ")) return "";
+  const m = ENVELOPE_OPEN_RE.exec(raw);
+  if (!m) return "";
+  const attrs = parseStrictEnvelopeAttrs(m[1]);
+  return attrs ? String(attrs.deliveryId || "").trim() : "";
+}
 
 function normalizeChannel(ch) {
   const clean = String(ch || "").trim().toLowerCase();
@@ -33,11 +59,9 @@ export function parseExternalBotShareEnvelope(rawText, shareDeliveries = null) {
   if (!m) {
     return { matched: false, verified: false, text: String(rawText ?? "") };
   }
-  const attrs = {};
-  ATTR_RE.lastIndex = 0;
-  let am;
-  while ((am = ATTR_RE.exec(m[1])) !== null) {
-    attrs[am[1]] = am[2];
+  const attrs = parseStrictEnvelopeAttrs(m[1]);
+  if (!attrs) {
+    return { matched: false, verified: false, text: String(rawText ?? "") };
   }
   const deliveryId = String(attrs.deliveryId || "").trim();
   const shareId = String(attrs.shareId || "").trim();
@@ -47,7 +71,7 @@ export function parseExternalBotShareEnvelope(rawText, shareDeliveries = null) {
     // Require server-backed verification so raw pasted text cannot spoof an external badge.
     return { matched: false, verified: false, text: String(rawText ?? "") };
   }
-  const body = String(m[3] || "").replaceAll("[\\/EXTERNAL_BOT_SHARE]", "[/EXTERNAL_BOT_SHARE]");
+  const body = String(m[4] || "").replace(/\[\\(\/?EXTERNAL_BOT_SHARE\b)/gi, "[$1");
   return {
     matched: true,
     verified: true,

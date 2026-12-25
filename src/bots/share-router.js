@@ -5,6 +5,14 @@ import {
   isValidShareId,
 } from "./share-auth.js";
 
+function safeDecodeParam(raw) {
+  try {
+    return decodeURIComponent(String(raw ?? ""));
+  } catch {
+    return null;
+  }
+}
+
 function corsHeadersForShare() {
   return {
     "Access-Control-Allow-Origin": "*",
@@ -38,7 +46,8 @@ export function createBotShareHttpHandler({
         sendJson(res, 405, { ok: false, error: "Method not allowed." }, extraHeaders);
         return true;
       }
-      const shareId = decodeURIComponent(previewMatch[1]).toLowerCase();
+      const decodedShareId = safeDecodeParam(previewMatch[1]);
+      const shareId = decodedShareId ? decodedShareId.toLowerCase() : "";
       if (!isValidShareId(shareId)) {
         sendJson(res, 404, { ok: false, error: "Bot share not found." }, extraHeaders);
         return true;
@@ -78,7 +87,8 @@ export function createBotShareHttpHandler({
       return true;
     }
 
-    const urlShareId = decodeURIComponent((messagesMatch || singleMsgMatch)[1]).toLowerCase();
+    const decodedUrlShareId = safeDecodeParam((messagesMatch || singleMsgMatch)[1]);
+    const urlShareId = decodedUrlShareId ? decodedUrlShareId.toLowerCase() : "";
     if (!isValidShareId(urlShareId)) {
       sendJson(res, 404, { ok: false, error: "Bot share not found." }, extraHeaders);
       return true;
@@ -117,7 +127,11 @@ export function createBotShareHttpHandler({
           sendJson(res, 429, { ok: false, code: "RATE_LIMITED", error: "Too many requests." }, extraHeaders);
           return true;
         }
-        const deliveryId = decodeURIComponent(singleMsgMatch[2]);
+        const deliveryId = safeDecodeParam(singleMsgMatch[2]);
+        if (!deliveryId) {
+          sendJson(res, 404, { ok: false, error: "Delivery not found." }, extraHeaders);
+          return true;
+        }
         const delivery = await service.getDelivery({ shareId: urlShareId, deliveryId });
         if (!delivery) {
           sendJson(res, 404, { ok: false, error: "Delivery not found." }, extraHeaders);
@@ -127,7 +141,7 @@ export function createBotShareHttpHandler({
         return true;
       }
 
-      const body = await readJsonBody(req, 32 * 1024);
+      const body = await readJsonBody(req, 48 * 1024);
       const outcome = await service.sendMessage({
         share: authRes.authContext,
         content: body?.content ?? body?.message ?? "",

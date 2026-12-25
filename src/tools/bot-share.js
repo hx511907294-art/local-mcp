@@ -35,6 +35,7 @@ export function createBotShareTools({ getBotShareService }) {
           senderLabel: args.sender_name || authContext.label || "External MCP",
           deliveryId: args.delivery_id || "",
           waitMs: args.wait_ms ?? 30000,
+          clientIp: authContext.clientIp || "",
         });
         return toResult(outcome);
       },
@@ -54,6 +55,11 @@ export function createBotShareTools({ getBotShareService }) {
         requireShareAuth(authContext);
         if (typeof getBotShareService !== "function") throw new Error("Bot share service is unavailable.");
         const service = await getBotShareService();
+        if (authContext.clientIp && typeof service.checkStatusLimit === "function" && !service.checkStatusLimit(authContext.clientIp)) {
+          const err = new Error("Too many requests from this IP.");
+          err.code = "RATE_LIMITED";
+          throw err;
+        }
         const delivery = await service.getDelivery({
           shareId: authContext.shareId,
           deliveryId: args.delivery_id,

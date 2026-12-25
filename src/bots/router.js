@@ -482,10 +482,15 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           let expiresAt = 0;
           if (body?.expiresAt !== undefined && body?.expiresAt !== null && body?.expiresAt !== "") {
             expiresAt = Math.trunc(Number(body.expiresAt));
+          } else if (body?.ttlHours !== undefined && body?.ttlHours !== null && body?.ttlHours !== "") {
+            const rawHours = Number(body.ttlHours);
+            if (!Number.isFinite(rawHours) || rawHours <= 0 || rawHours > 30 * 24) {
+              sendJson(res, 400, { ok: false, code: "INVALID_EXPIRY", error: "Share ttlHours must be between 0 and 720 hours." });
+              return true;
+            }
+            expiresAt = nowMs + Math.trunc(rawHours * 3600_000);
           } else {
-            const rawHours = Number(body?.ttlHours);
-            const ttlHours = Number.isFinite(rawHours) && rawHours > 0 ? Math.min(30 * 24, rawHours) : BOT_SHARE_DEFAULT_TTL_HOURS;
-            expiresAt = nowMs + Math.trunc(ttlHours * 3600_000);
+            expiresAt = nowMs + Math.trunc(BOT_SHARE_DEFAULT_TTL_HOURS * 3600_000);
           }
           if (!Number.isSafeInteger(expiresAt) || expiresAt <= nowMs || expiresAt > nowMs + BOT_SHARE_MAX_TTL_MS) {
             sendJson(res, 400, { ok: false, code: "INVALID_EXPIRY", error: "Share expiry must be within 30 days." });

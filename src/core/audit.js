@@ -42,7 +42,12 @@ const AUDIT_SAFE_PERMISSIONS = new Set(["readonly", "readwrite", "full"]);
 const AUDIT_SAFE_ERROR_CODES = new Set([
   "REMOTE_TOOL_ERROR", "PEER_CALL_FAILED", "PEER_PERMISSION_DENIED", "PEER_REVOKED",
   "PEER_REJECTED", "PEER_RECONNECTING", "PEER_OFFLINE", "PEER_TIMEOUT", "PEER_NO_ENDPOINT",
+  "BOT_SHARE_TOOL_DENIED", "INVALID_ARGUMENTS", "PUBLIC_SHARING_BLOCKED",
+  "CROSS_DEVICE_HOP_DENIED", "PERMISSION_UNVERIFIABLE", "RATE_LIMITED", "QUEUE_FULL",
+  "BOT_SHARE_UNAVAILABLE", "INVALID_BOT_SHARE_TOKEN", "SHARE_SCOPE_MISMATCH",
+  "AGENTS_DISABLED", "BOT_UNAVAILABLE", "DELIVERY_CONFLICT", "RISK_ACK_REQUIRED",
 ]);
+const AUDIT_SAFE_CHANNELS = new Set(["mcp", "https", "contact"]);
 
 function sanitizeAuditString(value, maxLen = 160) {
   if (typeof value !== "string") return "";
@@ -92,6 +97,10 @@ function auditFields({
   sourceIp,
   label,
   statusCode,
+  shareId,
+  botId,
+  deliveryId,
+  channel,
 } = {}) {
   const safeReqBytes = sanitizeAuditByteCount(reqBytes);
   const safeResBytes = sanitizeAuditByteCount(resBytes);
@@ -112,6 +121,13 @@ function auditFields({
     typeof statusCode === "number" && Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599
       ? statusCode
       : null;
+  const safeShareId = sanitizeAuditIdentifier(shareId, 64);
+  const safeBotId = sanitizeAuditIdentifier(botId, 128);
+  const safeDeliveryId = sanitizeAuditIdentifier(deliveryId, 128);
+  const safeChannel =
+    typeof channel === "string" && AUDIT_SAFE_CHANNELS.has(channel.trim().toLowerCase())
+      ? channel.trim().toLowerCase()
+      : "";
 
   return {
     time,
@@ -134,6 +150,10 @@ function auditFields({
     ...(safeSourceIp ? { sourceIp: safeSourceIp } : {}),
     ...(safeLabel ? { label: safeLabel } : {}),
     ...(safeStatusCode !== null ? { statusCode: safeStatusCode } : {}),
+    ...(safeShareId ? { shareId: safeShareId } : {}),
+    ...(safeBotId ? { botId: safeBotId } : {}),
+    ...(safeDeliveryId ? { deliveryId: safeDeliveryId } : {}),
+    ...(safeChannel ? { channel: safeChannel } : {}),
   };
 }
 

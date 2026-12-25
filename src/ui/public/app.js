@@ -25,6 +25,7 @@ import {
 import { renderBotProfileModalMarkup } from "/assets/bot-profile-module.js";
 import {
   parseExternalBotShareEnvelope,
+  peekExternalBotShareDeliveryId,
   renderBotShareModalMarkup,
   renderExternalShareRouteHeaderMarkup,
 } from "/assets/bot-share-ui.js";
@@ -23298,16 +23299,23 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     const replyEnv = stripExternalReplyEnvelopeUi(afterHandoffText);
     const afterReplyText = replyEnv.matched ? replyEnv.text : afterHandoffText;
     const shareLinkedBotId = String(
-      (typeof findLinkedBotForSessionId === "function" ? findLinkedBotForSessionId(detailId)?.botId : "") ||
+      (typeof findBotBySessionKey === "function" ? findBotBySessionKey(detailId)?.botId : "") ||
         state.activeDetail?.botId ||
         ""
     ).trim();
     const shareDeliveryMap = shareLinkedBotId ? state.botShareDeliveriesByBot.get(shareLinkedBotId) || null : null;
+    const peekedShareDeliveryId = !replyEnv.matched && afterReplyText.startsWith("[EXTERNAL_BOT_SHARE ")
+      ? peekExternalBotShareDeliveryId(afterReplyText)
+      : "";
     const botShareEnv = !replyEnv.matched && afterReplyText.startsWith("[EXTERNAL_BOT_SHARE ")
       ? parseExternalBotShareEnvelope(afterReplyText, shareDeliveryMap)
       : { matched: false, verified: false, text: afterReplyText };
-    if (shareLinkedBotId && afterReplyText.startsWith("[EXTERNAL_BOT_SHARE ") && !shareDeliveryMap) {
-      void loadBotShareDeliveries(shareLinkedBotId);
+    if (
+      shareLinkedBotId &&
+      peekedShareDeliveryId &&
+      (!shareDeliveryMap || !shareDeliveryMap.has(peekedShareDeliveryId))
+    ) {
+      void loadBotShareDeliveries(shareLinkedBotId, peekedShareDeliveryId);
     }
     const displayText = botShareEnv.matched ? botShareEnv.text : afterReplyText;
     const botShareRouteHtml = botShareEnv.matched
@@ -23414,8 +23422,11 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     const inboundCollabSig = item.inboundCollab
       ? `${item.inboundCollab.fromId || ""}|${item.inboundCollab.fromEngine || ""}|${item.inboundCollab.canNavigate ? 1 : 0}|${item.inboundCollab.fromTitle || ""}|${item.inboundCollab.fromRef || ""}|${currentSessionTitle}`
       : "";
+    const botShareSig = botShareEnv.matched
+      ? `${botShareEnv.shareId}|${botShareEnv.deliveryId}|${botShareEnv.shareRevoked ? 1 : 0}|${botShareEnv.shareExpired ? 1 : 0}`
+      : "";
     const userSig = hashTextFnv1a(
-      `${rawText}\0${mergedSkills.map((s) => `${s.name}|${s.path}|${s.description}`).join("\x1f")}\0${inboundCollabSig}`
+      `${rawText}\0${mergedSkills.map((s) => `${s.name}|${s.path}|${s.description}`).join("\x1f")}\0${inboundCollabSig}\0${botShareSig}`
     );
     const isExpanded = collapsible && state.expandedUserMessages.has(userMsgKey);
     const isCollapsed = collapsible && !isExpanded;
@@ -30562,7 +30573,21 @@ function patchTimelineIncremental(
         handoffTagChanged;
       const nextAfterHandoff = stripLeadingHandoffShortcutUi(item.text).text || String(item.text || "");
       const nextReplyEnv = stripExternalReplyEnvelopeUi(nextAfterHandoff);
-      const nextRawText = nextReplyEnv.matched ? nextReplyEnv.text : nextAfterHandoff;
+      const nextAfterReply = nextReplyEnv.matched ? nextReplyEnv.text : nextAfterHandoff;
+      const nextShareBotId = String(
+        (typeof findBotBySessionKey === "function" ? findBotBySessionKey(detail.id)?.botId : "") ||
+          detail.botId ||
+          state.activeDetail?.botId ||
+          ""
+      ).trim();
+      const nextShareMap = nextShareBotId ? state.botShareDeliveriesByBot.get(nextShareBotId) || null : null;
+      const nextBotShareEnv = !nextReplyEnv.matched && nextAfterReply.startsWith("[EXTERNAL_BOT_SHARE ")
+        ? parseExternalBotShareEnvelope(nextAfterReply, nextShareMap)
+        : { matched: false, verified: false, text: nextAfterReply };
+      const nextRawText = nextBotShareEnv.matched ? nextBotShareEnv.text : nextAfterReply;
+      const nextBotShareSig = nextBotShareEnv.matched
+        ? `${nextBotShareEnv.shareId}|${nextBotShareEnv.deliveryId}|${nextBotShareEnv.shareRevoked ? 1 : 0}|${nextBotShareEnv.shareExpired ? 1 : 0}`
+        : "";
       const nextParsedSkills = parseUserMessageSkillReferences(nextRawText);
       const nextMergedSkills = mergeUserMessageSkills(nextParsedSkills.skills, item.skills);
       const nextText = nextParsedSkills.cleanText;
@@ -30571,7 +30596,7 @@ function patchTimelineIncremental(
         ? `${item.inboundCollab.fromId || ""}|${item.inboundCollab.fromEngine || ""}|${item.inboundCollab.canNavigate ? 1 : 0}|${item.inboundCollab.fromTitle || ""}|${item.inboundCollab.fromRef || ""}|${nextCurrentTitle}`
         : "";
       const nextSig = hashTextFnv1a(
-        `${nextRawText}\0${nextMergedSkills.map((s) => `${s.name}|${s.path}|${s.description}`).join("\x1f")}\0${nextInboundCollabSig}`
+        `${nextRawText}\0${nextMergedSkills.map((s) => `${s.name}|${s.path}|${s.description}`).join("\x1f")}\0${nextInboundCollabSig}\0${nextBotShareSig}`
       );
       const nextIsInboundCollab = Boolean(item.inboundCollab);
       const nextCollapsible = shouldCollapseUserMessage(nextText, { isInboundCollab: nextIsInboundCollab });
@@ -32910,20 +32935,27 @@ function cacheBotShareDeliveries(botId, list) {
 }
 
 const botShareDeliveryInflight = new Set();
-async function loadBotShareDeliveries(botId) {
+const botShareProbedDeliveries = new Set();
+async function loadBotShareDeliveries(botId, expectedDeliveryId = "") {
   const id = String(botId || "").trim();
   if (!id || botShareDeliveryInflight.has(id) || isRemoteDeviceSelected()) return;
+  const probeKey = expectedDeliveryId ? `${id}:${expectedDeliveryId}` : `${id}:*`;
+  if (botShareProbedDeliveries.has(probeKey)) return;
+  botShareProbedDeliveries.add(probeKey);
+  if (botShareProbedDeliveries.size > 1024) botShareProbedDeliveries.clear();
   botShareDeliveryInflight.add(id);
   try {
     const res = await apiFetch(`/api/ui/bots/${encodeURIComponent(id)}/session`);
     if (res.ok && Array.isArray(res.data?.shareDeliveries)) {
       cacheBotShareDeliveries(id, res.data.shareDeliveries);
       patchLiveRegions({ timelineChanged: true });
-    } else {
+    } else if (!state.botShareDeliveriesByBot.has(id)) {
       state.botShareDeliveriesByBot.set(id, new Map());
     }
   } catch {
-    state.botShareDeliveriesByBot.set(id, new Map());
+    if (!state.botShareDeliveriesByBot.has(id)) {
+      state.botShareDeliveriesByBot.set(id, new Map());
+    }
   } finally {
     botShareDeliveryInflight.delete(id);
   }

@@ -85,6 +85,7 @@ import { createRoomService } from "../rooms/service.js";
 import { createBotsHttpHandler, renderBotContext, buildBotDispatchContext } from "../bots/router.js";
 import { createBotShareHttpHandler } from "../bots/share-router.js";
 import { createBotShareService } from "../bots/share-service.js";
+import { resolveBotShareClientIp } from "../bots/share-auth.js";
 import { resolveTerminalDeliveryStatusFromTask } from "../bots/store.js";
 
 // Preview hides group rooms; keep src/rooms intact and disconnect route exposure here.
@@ -2606,7 +2607,7 @@ export function createUiRouter({
     config,
     readJsonBody,
     sendJson: (res, status, payload, extraHeaders = {}) => sendJson(res, status, payload, { ...SECURITY_HEADERS, ...extraHeaders }),
-    clientIp,
+    clientIp: (req) => resolveBotShareClientIp(req, config),
   });
   async function getBotStore() {
     if (botStore) return botStore;

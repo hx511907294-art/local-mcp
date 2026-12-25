@@ -23,7 +23,7 @@ import { createToolRegistry } from "./tools/registry.js";
 import { createLanDiscovery } from "./peers/lan-discovery.js";
 import { createPeerStore } from "./peers/store.js";
 import { authenticateExternalBotBearer, isSecureBotTransport } from "./bots/auth.js";
-import { authenticateBotShareToken, extractBotShareToken } from "./bots/share-auth.js";
+import { authenticateBotShareToken, extractBotShareToken, resolveBotShareClientIp } from "./bots/share-auth.js";
 import { postExternalWebhook, validateWebhookUrl } from "./bots/external-transport.js";
 
 const config = createRuntimeConfig();
@@ -988,11 +988,22 @@ async function route(req, res) {
     const shareToken = extractBotShareToken(req, url);
     if (shareToken) {
       if (!isSecureBotTransport(req)) return sendJson(res, 403, { error: "Secure transport is required." });
+      const shareClientIp = resolveBotShareClientIp(req, config);
+      const routerForShare = await ensureUiRouter();
+      const shareService = await routerForShare.getBotShareService();
+      if (shareService.isAuthFailLimited?.(shareClientIp)) {
+        sendJson(res, 429, { error: "Too many requests.", code: "RATE_LIMITED" });
+        return;
+      }
       const shareAuth = await authenticateBotShareToken(shareToken, {
-        getBotStore: async () => (await ensureUiRouter()).getBotStore(),
+        getBotStore: async () => routerForShare.getBotStore(),
         config,
       });
       if (!shareAuth.handled || !shareAuth.authContext) {
+        if (!shareService.checkAuthFailLimit(shareClientIp)) {
+          sendJson(res, 429, { error: "Too many requests.", code: "RATE_LIMITED" });
+          return;
+        }
         sendJson(res, shareAuth.status || 401, { error: shareAuth.error || "Bot share authorization required.", ...(shareAuth.code ? { code: shareAuth.code } : {}) });
         return;
       }
@@ -1000,7 +1011,7 @@ async function route(req, res) {
         sendJson(res, 405, { error: "Bot share sessions require POST." });
         return;
       }
-      var botShareResolvedAuth = shareAuth.authContext;
+      var botShareResolvedAuth = { ...shareAuth.authContext, clientIp: shareClientIp };
     }
     const bearer = String(auth.extractBearerToken?.(req) || "");
     if (!botShareResolvedAuth && bearer.startsWith("lmb_") && !isSecureBotTransport(req)) return sendJson(res, 403, { error: "Secure transport is required." });

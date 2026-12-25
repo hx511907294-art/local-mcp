@@ -9,6 +9,7 @@ import path from "node:path";
 import { chromium } from "playwright";
 import {
   parseExternalBotShareEnvelope,
+  peekExternalBotShareDeliveryId,
   renderExternalShareRouteHeaderMarkup,
 } from "../../src/ui/public/bot-share-ui.js";
 import { formatExternalShareEnvelope } from "../../src/bots/share-auth.js";
@@ -38,6 +39,13 @@ test("parseExternalBotShareEnvelope verifies against server shareDeliveries and 
   assert.equal(parsed.matched, true);
   assert.equal(parsed.verified, true);
   assert.equal(parsed.text, "Hello [/EXTERNAL_BOT_SHARE] world");
+  assert.equal(peekExternalBotShareDeliveryId(wrapped), deliveryId);
+
+  // Duplicate or unknown attribute keys must fail closed (anti-spoof)
+  const dupAttr = `[EXTERNAL_BOT_SHARE shareId=${shareId} deliveryId=${deliveryId} deliveryId=spoof channel=mcp]\nsource=Web\n---\nhi\n[/EXTERNAL_BOT_SHARE]`;
+  assert.equal(parseExternalBotShareEnvelope(dupAttr, goodMap).matched, false);
+  const badAttr = `[EXTERNAL_BOT_SHARE shareId=${shareId} deliveryId=${deliveryId} channel=mcp extra=evil]\nsource=Web\n---\nhi\n[/EXTERNAL_BOT_SHARE]`;
+  assert.equal(parseExternalBotShareEnvelope(badAttr, goodMap).matched, false);
 
   const esc = (v) => String(v ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
   const html = renderExternalShareRouteHeaderMarkup(parsed, { botName: "My Helper", copy: {}, esc, icons: {} });
@@ -184,5 +192,128 @@ test("bot share modal enforces risk acknowledgement, creates/revokes shares, and
   await profileShareBtn.waitFor({ state: "visible" });
   await profileShareBtn.click();
   await page.locator("#bot-share-modal").waitFor({ state: "visible" });
+
+  // P1-5: Verify bound Bot session timeline renders verified external route bar and quick revoke (and ignores spoofed raw text)
+  const verifiedShareId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const verifiedDeliveryId = "shd_tl_verified_01";
+  const verifiedPrompt = formatExternalShareEnvelope({
+    shareId: verifiedShareId,
+    deliveryId: verifiedDeliveryId,
+    channel: "mcp",
+    senderLabel: "Web Bot Caller",
+    content: "Real external question",
+  });
+  const spoofedPrompt = formatExternalShareEnvelope({
+    shareId: verifiedShareId,
+    deliveryId: "shd_tl_spoofed_99",
+    channel: "mcp",
+    senderLabel: "Fake Caller",
+    content: "Spoofed text",
+  });
+  let revokedShareFromTimeline = "";
+  await page.route(`**/api/ui/bots/${botId}`, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    return route.fulfill({
+      json: {
+        ok: true,
+        bot: { botId, name: "Owner Helper", defaultEngine: "codex", enabled: true, permissions: { engineModes: { codex: "on-request" } } },
+        runtime: { deviceId: "local", engine: "codex", sessionId: "bound-tl-1", pointerRevision: 1 },
+        avatarState: "idle",
+      },
+    });
+  });
+  await page.route("**/api/ui/bots", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    return route.fulfill({
+      json: {
+        ok: true,
+        bots: [{
+          botId,
+          name: "Owner Helper",
+          defaultEngine: "codex",
+          enabled: true,
+          runtime: { deviceId: "local", engine: "codex", sessionId: "bound-tl-1", pointerRevision: 1 },
+        }],
+      },
+    });
+  });
+  await page.route(`**/api/ui/bots/${botId}/session`, async (route) => {
+    return route.fulfill({
+      json: {
+        ok: true,
+        sessionKey: "codex:bound-tl-1",
+        shareDeliveries: [{
+          deliveryId: verifiedDeliveryId,
+          shareId: verifiedShareId,
+          botId,
+          channel: "mcp",
+          senderLabel: "Web Bot Caller",
+          shareLabel: "Web Bot Caller",
+          status: "completed",
+          shareRevoked: Boolean(revokedShareFromTimeline),
+          shareExpired: false,
+        }],
+        session: {
+          id: "codex:bound-tl-1",
+          engine: "codex",
+          sessionId: "bound-tl-1",
+          title: "Owner Helper",
+          status: "ready",
+          timeline: [
+            { kind: "user", seq: 1, text: verifiedPrompt },
+            { kind: "user", seq: 2, text: spoofedPrompt },
+          ],
+        },
+      },
+    });
+  });
+  await page.route("**/api/ui/sessions*", async (route) => {
+    const reqUrl = new URL(route.request().url());
+    if (reqUrl.searchParams.get("detail") !== "codex:bound-tl-1") return route.continue();
+    return route.fulfill({
+      json: {
+        ok: true,
+        session: {
+          id: "codex:bound-tl-1",
+          engine: "codex",
+          sessionId: "bound-tl-1",
+          title: "Owner Helper",
+          status: "ready",
+          timeline: [
+            { kind: "user", seq: 1, text: verifiedPrompt },
+            { kind: "user", seq: 2, text: spoofedPrompt },
+          ],
+        },
+      },
+    });
+  });
+  await page.route(`**/api/ui/bots/${botId}/shares/${verifiedShareId}/revoke`, async (route) => {
+    revokedShareFromTimeline = verifiedShareId;
+    return route.fulfill({ json: { ok: true, shareId: verifiedShareId, revoked: true } });
+  });
+  const reqUrls = [];
+  page.on("request", (req) => { if (req.url().includes("/api/ui/")) reqUrls.push(req.url()); });
+  await page.goto(`${origin}/remote/chat/codex/session/bound-tl-1`, { waitUntil: "domcontentloaded" });
+  const routeBar = page.locator(`.bot-share-route-bar[data-delivery-id="${verifiedDeliveryId}"]`);
+  try {
+    await routeBar.waitFor({ state: "visible", timeout: 15000 });
+  } catch (err) {
+    const diag = await page.evaluate(() => ({
+      url: location.href,
+      textLen: document.body.innerText.length,
+      textHead: document.body.innerText.slice(0, 400),
+      userTurns: document.querySelectorAll(".turn-user").length,
+      routeBars: document.querySelectorAll(".bot-share-route-bar").length,
+    }));
+    throw new Error(`${err.message} | reqs=${JSON.stringify(reqUrls)} | diag=${JSON.stringify(diag)}`);
+  }
+  const routeText = await routeBar.textContent();
+  assert.ok(routeText.includes("Web Bot Caller"));
+  assert.ok(routeText.includes("Owner Helper"));
+  assert.ok(routeText.includes("外部 MCP"));
+  assert.equal(await page.locator('.bot-share-route-bar[data-delivery-id="shd_tl_spoofed_99"]').count(), 0);
+  await routeBar.locator('[data-action="bot-share-revoke"]').click();
+  await routeBar.locator(".bot-share-route-state").waitFor({ state: "visible" });
+  assert.equal(revokedShareFromTimeline, verifiedShareId);
   assert.deepEqual(errors, [], `unexpected console/page errors: ${errors.join("; ")}`);
 });

@@ -89,37 +89,56 @@ export function createBotShareService({
   const waiters = new Map();
   let closed = false;
 
-  function pruneBuckets(map, windowMs, nowMs) {
+  function pruneExpiredBuckets(map, windowMs, nowMs) {
     if (map.size < 4096) return;
     for (const [key, list] of map.entries()) {
       const kept = list.filter((ts) => nowMs - ts < windowMs);
       if (kept.length === 0) map.delete(key);
       else map.set(key, kept);
     }
-    while (map.size >= 4096) {
-      const oldest = map.keys().next().value;
-      if (oldest === undefined) break;
-      map.delete(oldest);
-    }
   }
 
-  function consumeSlidingLimit(map, key, limit, windowMs) {
+  function consumeSlidingLimit(map, key, limit, windowMs, { failClosedWhenFull = false } = {}) {
     const nowMs = now();
-    pruneBuckets(map, windowMs, nowMs);
-    const existing = map.get(key) || [];
+    pruneExpiredBuckets(map, windowMs, nowMs);
+    const hasKey = map.has(key);
+    // Never evict active rate-limit entries to prevent rotating-IP floods resetting live counters.
+    if (!hasKey && map.size >= 4096) {
+      if (failClosedWhenFull) return false;
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+    const existing = hasKey ? map.get(key) : [];
     const active = existing.filter((ts) => nowMs - ts < windowMs);
     if (active.length >= limit) {
+      map.delete(key);
       map.set(key, active);
       return false;
     }
     active.push(nowMs);
+    map.delete(key);
     map.set(key, active);
     return true;
   }
 
   function checkIpLimit(ip, bucket, limit = IP_PREVIEW_LIMIT_PER_MIN) {
     const safeIp = String(ip || "unknown").slice(0, 128);
-    return consumeSlidingLimit(ipBuckets, `${safeIp}:${bucket}`, limit, 60_000);
+    return consumeSlidingLimit(ipBuckets, `${safeIp}:${bucket}`, limit, 60_000, { failClosedWhenFull: true });
+  }
+
+  function isAuthFailLimited(ip) {
+    const safeIp = String(ip || "unknown").slice(0, 128);
+    const nowMs = now();
+    const key = `${safeIp}:auth-fail`;
+    const list = ipBuckets.get(key);
+    if (!list) return false;
+    const active = list.filter((ts) => nowMs - ts < 60_000);
+    if (active.length === 0) {
+      ipBuckets.delete(key);
+      return false;
+    }
+    ipBuckets.set(key, active);
+    return active.length >= IP_AUTH_FAIL_LIMIT_PER_MIN;
   }
 
   function checkAuthFailLimit(ip) {
@@ -224,7 +243,7 @@ export function createBotShareService({
     if (!runtime) {
       throw createShareError("Bot runtime is unavailable.", { status: 409, code: "BOT_UNAVAILABLE" });
     }
-    if (runtime.sessionId && runtime.deviceId && runtime.deviceId !== bot.homeDeviceId) {
+    if (runtime.sessionId && runtime.deviceId !== bot.homeDeviceId) {
       throw createShareError("Cross-device Bot share forwarding is denied.", {
         status: 403,
         code: "CROSS_DEVICE_HOP_DENIED",
@@ -286,12 +305,21 @@ export function createBotShareService({
 
   function finalizeShareDelivery(store, row, { status, reply = "", error = "" }) {
     const cleanStatus = TERMINAL_STATUSES.has(status) ? status : "failed";
-    const updated = store.updateShareDelivery(row.delivery_id, {
+    const expected = cleanStatus === "failed" ? ["queued", "running"] : ["queued", "running", "completed", "failed", "timed_out", "expired", "unverified"];
+    const patch = {
       status: cleanStatus,
       replyText: String(reply || "").slice(0, 64000),
       errorMessage: String(error || "").slice(0, 1000),
       completedAt: now(),
-    });
+      pendingText: "",
+    };
+    const res = typeof store.transitionShareDelivery === "function"
+      ? store.transitionShareDelivery(row.delivery_id, expected, patch)
+      : { transitioned: true, delivery: store.updateShareDelivery(row.delivery_id, patch) };
+    if (!res.transitioned) {
+      return res.delivery;
+    }
+    const updated = res.delivery;
     if (row.task_id) {
       const terminalForBot = cleanStatus === "timed_out" ? "failed" : cleanStatus;
       try { store.completeDeliveryByTask(row.task_id, terminalForBot); } catch {}
@@ -391,6 +419,7 @@ export function createBotShareService({
   async function reconcileAll() {
     if (closed) return;
     const store = await getBotStore();
+    try { store.pruneOldShareDeliveries?.(); } catch {}
     const bots = store.list();
     for (const bot of bots) {
       if (bot.runtimeKind === "external") continue;
@@ -399,6 +428,27 @@ export function createBotShareService({
         void drainQueue(bot.botId);
       }
     }
+  }
+
+  function checkRowStillRunnable(store, botId, row) {
+    const currentRow = store.getShareDelivery(row.share_id, row.delivery_id);
+    if (!currentRow || currentRow.status !== "queued") {
+      return { ok: false, alreadySettled: true, reason: "Delivery is no longer queued." };
+    }
+    const shareMeta = store.getShareMetaById(row.share_id);
+    if (!shareMeta || shareMeta.botId !== botId || shareMeta.revokedAt !== null || shareMeta.expiresAt <= now()) {
+      return { ok: false, alreadySettled: false, reason: "Bot share is expired or revoked." };
+    }
+    try {
+      assertPrivacyUnblocked(store);
+    } catch (err) {
+      return { ok: false, alreadySettled: false, reason: err.message };
+    }
+    const bot = store.get(botId);
+    if (!bot || !bot.enabled || bot.runtimeKind === "external") {
+      return { ok: false, alreadySettled: false, reason: "Bot is unavailable for sharing." };
+    }
+    return { ok: true, bot, currentRow };
   }
 
   async function drainQueue(botId) {
@@ -420,23 +470,29 @@ export function createBotShareService({
           break;
         }
         const row = queued[0];
-        const shareMeta = store.getShareMetaById(row.share_id);
-        if (!shareMeta || shareMeta.revokedAt !== null || shareMeta.expiresAt <= now()) {
-          finalizeShareDelivery(store, row, { status: "cancelled", error: "Bot share is expired or revoked." });
+        const initialCheck = checkRowStillRunnable(store, botId, row);
+        if (!initialCheck.ok) {
+          if (!initialCheck.alreadySettled) {
+            finalizeShareDelivery(store, row, { status: "cancelled", error: initialCheck.reason });
+          }
           continue;
         }
-        try {
-          assertPrivacyUnblocked(store);
-        } catch (err) {
-          finalizeShareDelivery(store, row, { status: "cancelled", error: err.message });
-          continue;
-        }
-        const bot = store.get(botId);
+        const bot = initialCheck.bot;
         let eligibility;
         try {
           eligibility = await verifyExecutionEligibility(store, bot);
         } catch (err) {
-          finalizeShareDelivery(store, row, { status: "failed", error: err.message });
+          const postErrCheck = checkRowStillRunnable(store, botId, row);
+          if (!postErrCheck.alreadySettled) {
+            finalizeShareDelivery(store, row, { status: postErrCheck.ok ? "failed" : "cancelled", error: postErrCheck.ok ? err.message : postErrCheck.reason });
+          }
+          continue;
+        }
+        const afterVerifyCheck = checkRowStillRunnable(store, botId, row);
+        if (!afterVerifyCheck.ok) {
+          if (!afterVerifyCheck.alreadySettled) {
+            finalizeShareDelivery(store, row, { status: "cancelled", error: afterVerifyCheck.reason });
+          }
           continue;
         }
         if (eligibility.hasSession) {
@@ -453,7 +509,10 @@ export function createBotShareService({
         const baselineCount = eligibility.hasSession
           ? extractAssistantTexts(sessionCtl?.getSessionDetail?.(eligibility.sessionKey, { rawSegment: true })).length
           : 0;
-        const pendingText = store.consumeShareDeliveryPendingText(row.delivery_id);
+        // Read without wiping so retry after lock conflict or pointer revision drift keeps the payload intact.
+        const pendingText = typeof store.readShareDeliveryPendingText === "function"
+          ? store.readShareDeliveryPendingText(row.delivery_id)
+          : store.consumeShareDeliveryPendingText(row.delivery_id);
         if (!pendingText) {
           finalizeShareDelivery(store, row, { status: "failed", error: "Queued message payload is unavailable after restart." });
           continue;
@@ -465,6 +524,25 @@ export function createBotShareService({
           senderLabel: row.sender_label,
           content: pendingText,
         });
+        let effectiveCwd = "";
+        if (!eligibility.hasSession) {
+          const rawCwd = String(bot.defaultCwd || "").trim();
+          try {
+            effectiveCwd = rawCwd && typeof resolveAllowedPath === "function"
+              ? await resolveAllowedPath(rawCwd, { mustExist: true })
+              : rawCwd;
+          } catch (err) {
+            finalizeShareDelivery(store, row, { status: "failed", error: String(err?.message || "Invalid Bot working directory.").slice(0, 500) });
+            continue;
+          }
+          const afterCwdCheck = checkRowStillRunnable(store, botId, row);
+          if (!afterCwdCheck.ok) {
+            if (!afterCwdCheck.alreadySettled) {
+              finalizeShareDelivery(store, row, { status: "cancelled", error: afterCwdCheck.reason });
+            }
+            continue;
+          }
+        }
         let reservation;
         try {
           reservation = store.beginDelivery(botId, {
@@ -483,12 +561,20 @@ export function createBotShareService({
           break;
         }
         if (!reservation.inserted) {
-          store.updateShareDelivery(row.delivery_id, { status: reservation.delivery.status, taskId: reservation.delivery.task_id || "" });
+          store.updateShareDelivery(row.delivery_id, { status: reservation.delivery.status, taskId: reservation.delivery.task_id || "", pendingText: "" });
           continue;
         }
         if (reservation.delivery.pointer_revision !== eligibility.runtime.pointerRevision) {
           store.failUnsentDelivery(botId, row.delivery_id);
           scheduleDrain(botId, 50);
+          continue;
+        }
+        const preDispatchCheck = checkRowStillRunnable(store, botId, row);
+        if (!preDispatchCheck.ok) {
+          store.failUnsentDelivery(botId, row.delivery_id);
+          if (!preDispatchCheck.alreadySettled) {
+            finalizeShareDelivery(store, row, { status: "cancelled", error: preDispatchCheck.reason });
+          }
           continue;
         }
         const context = typeof renderContext === "function"
@@ -504,10 +590,6 @@ export function createBotShareService({
         let dispatchRes;
         try {
           if (!eligibility.hasSession) {
-            const rawCwd = String(bot.defaultCwd || "").trim();
-            const effectiveCwd = rawCwd && typeof resolveAllowedPath === "function"
-              ? await resolveAllowedPath(rawCwd, { mustExist: true })
-              : rawCwd;
             dispatchRes = await sessionCtl.createNewSession({
               engine: eligibility.engine,
               model: String(bot.defaultModel || ""),
@@ -564,12 +646,19 @@ export function createBotShareService({
         }
         store.recordInteraction(botId);
         store.recordShareUsage(row.share_id);
-        store.updateShareDelivery(row.delivery_id, {
-          status: "running",
-          taskId,
-          sessionKey: nextSessionKey,
-          baselineAssistantCount: baselineCount,
-        });
+        const moved = typeof store.transitionShareDelivery === "function"
+          ? store.transitionShareDelivery(row.delivery_id, ["queued"], {
+              status: "running",
+              taskId,
+              sessionKey: nextSessionKey,
+              baselineAssistantCount: baselineCount,
+              pendingText: "",
+            })
+          : { transitioned: true, delivery: store.updateShareDelivery(row.delivery_id, { status: "running", taskId, sessionKey: nextSessionKey, baselineAssistantCount: baselineCount, pendingText: "" }) };
+        if (!moved.transitioned) {
+          store.updateShareDelivery(row.delivery_id, { taskId, sessionKey: nextSessionKey, pendingText: "" });
+          continue;
+        }
         recordAudit({
           action: "bot_share_dispatch",
           ok: true,
@@ -656,6 +745,13 @@ export function createBotShareService({
     const bot = store.get(share.botId);
     await verifyExecutionEligibility(store, bot);
 
+    // Re-check share state and privacy gate after async verification before persisting queue entry.
+    assertPrivacyUnblocked(store);
+    const shareMetaAfter = store.getShareMetaById(share.shareId);
+    if (!shareMetaAfter || shareMetaAfter.botId !== share.botId || shareMetaAfter.revokedAt !== null || shareMetaAfter.expiresAt <= now()) {
+      throw createShareError("Bot share is invalid, expired, or revoked.", { status: 401, code: "BOT_SHARE_UNAVAILABLE" });
+    }
+
     const existing = store.getShareDeliveryAnyShare(cleanDeliveryId);
     if (existing) {
       if (existing.share_id !== share.shareId || existing.content_hash !== contentHash) {
@@ -709,22 +805,27 @@ export function createBotShareService({
 
   async function revokeShare(botId, shareId) {
     const store = await getBotStore();
+    const meta = store.getShareMetaById(shareId);
+    if (!meta || meta.botId !== botId) {
+      return false;
+    }
     const revoked = store.revokeShare(botId, shareId);
-    const cancelledRows = store.cancelQueuedShareDeliveriesForShare(shareId, "Bot share was revoked by the owner.");
+    if (!revoked) {
+      return false;
+    }
+    const cancelledRows = store.cancelQueuedShareDeliveriesForShare(botId, shareId, "Bot share was revoked by the owner.");
     for (const row of cancelledRows) {
       notifyWaiters(row.delivery_id, row);
     }
-    if (revoked || cancelledRows.length > 0) {
-      recordAudit({
-        action: "bot_share_revoke",
-        ok: true,
-        shareId,
-        botId,
-        authKind: "owner",
-      });
-      try { broadcastBotUpdate?.(); } catch {}
-    }
-    return revoked;
+    recordAudit({
+      action: "bot_share_revoke",
+      ok: true,
+      shareId,
+      botId,
+      authKind: "owner",
+    });
+    try { broadcastBotUpdate?.(); } catch {}
+    return true;
   }
 
   function close() {
@@ -743,6 +844,7 @@ export function createBotShareService({
     reconcileAll,
     checkPreviewLimit,
     checkStatusLimit,
+    isAuthFailLimited,
     checkAuthFailLimit,
     close,
   };

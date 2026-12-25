@@ -758,6 +758,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     });
   }
   function createShare(id, { expiresAt, scope = "message", label = "", riskAckAt = null, riskAckVersion = "", rateLimitPerHour = 30, requireRiskAck = false } = {}) {
+    // Note: requireRiskAck defaults to false only for legacy unit-test compatibility; production HTTP endpoints always pass requireRiskAck: true.
     return withWriteLock(() => {
       const bot = get(id);
       requireHome(bot);
@@ -944,6 +945,10 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     if (!taskId) return null;
     return db.prepare("SELECT * FROM bot_share_deliveries WHERE task_id = ?").get(String(taskId)) || null;
   }
+  function readShareDeliveryPendingText(deliveryId) {
+    const row = db.prepare("SELECT pending_text FROM bot_share_deliveries WHERE delivery_id = ?").get(deliveryId);
+    return row ? String(row.pending_text || "") : "";
+  }
   function consumeShareDeliveryPendingText(deliveryId) {
     return withWriteLock(() => {
       const row = db.prepare("SELECT pending_text FROM bot_share_deliveries WHERE delivery_id = ?").get(deliveryId);
@@ -1019,15 +1024,50 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       return db.prepare("SELECT * FROM bot_share_deliveries WHERE delivery_id = ?").get(deliveryId) || null;
     });
   }
-  function cancelQueuedShareDeliveriesForShare(shareId, reason = "Bot share revoked.") {
+  function transitionShareDelivery(deliveryId, expectedStatuses = [], patch = {}) {
     return withWriteLock(() => {
-      const rows = db.prepare("SELECT * FROM bot_share_deliveries WHERE share_id = ? AND status = 'queued'").all(shareId);
+      const cur = db.prepare("SELECT * FROM bot_share_deliveries WHERE delivery_id = ?").get(deliveryId);
+      if (!cur) return { transitioned: false, delivery: null };
+      if (Array.isArray(expectedStatuses) && expectedStatuses.length > 0 && !expectedStatuses.includes(cur.status)) {
+        return { transitioned: false, delivery: cur };
+      }
+      const sets = ["updated_at = ?"];
+      const params = [now()];
+      for (const [key, col] of [
+        ["status", "status"],
+        ["taskId", "task_id"],
+        ["sessionKey", "session_key"],
+        ["baselineAssistantCount", "baseline_assistant_count"],
+        ["replyText", "reply_text"],
+        ["errorMessage", "error_message"],
+        ["completedAt", "completed_at"],
+        ["pendingText", "pending_text"],
+      ]) {
+        if (Object.hasOwn(patch, key)) {
+          sets.push(`${col} = ?`);
+          params.push(patch[key]);
+        }
+      }
+      params.push(deliveryId);
+      db.prepare(`UPDATE bot_share_deliveries SET ${sets.join(", ")} WHERE delivery_id = ?`).run(...params);
+      return { transitioned: true, delivery: db.prepare("SELECT * FROM bot_share_deliveries WHERE delivery_id = ?").get(deliveryId) || null };
+    });
+  }
+  function cancelQueuedShareDeliveriesForShare(botId, shareId, reason = "Bot share revoked.") {
+    validId(botId);
+    return withWriteLock(() => {
+      const rows = db.prepare("SELECT * FROM bot_share_deliveries WHERE bot_id = ? AND share_id = ? AND status = 'queued'").all(botId, shareId);
       if (!rows.length) return [];
       const ts = now();
-      db.prepare("UPDATE bot_share_deliveries SET status = 'cancelled', pending_text = '', error_message = ?, updated_at = ?, completed_at = ? WHERE share_id = ? AND status = 'queued'")
-        .run(String(reason || "Bot share revoked.").slice(0, 500), ts, ts, shareId);
+      db.prepare("UPDATE bot_share_deliveries SET status = 'cancelled', pending_text = '', error_message = ?, updated_at = ?, completed_at = ? WHERE bot_id = ? AND share_id = ? AND status = 'queued'")
+        .run(String(reason || "Bot share revoked.").slice(0, 500), ts, ts, botId, shareId);
       return rows.map((row) => db.prepare("SELECT * FROM bot_share_deliveries WHERE delivery_id = ?").get(row.delivery_id)).filter(Boolean);
     });
+  }
+  function pruneOldShareDeliveries({ maxAgeMs = 30 * 86400000 } = {}) {
+    const safeAge = Number.isFinite(Number(maxAgeMs)) && Number(maxAgeMs) > 0 ? Math.trunc(Number(maxAgeMs)) : 30 * 86400000;
+    const cutoff = now() - safeAge;
+    return db.prepare("DELETE FROM bot_share_deliveries WHERE status IN ('completed', 'failed', 'cancelled', 'timed_out', 'expired', 'unverified') AND updated_at < ?").run(cutoff).changes;
   }
   // Transport callers must authenticate that snapshots and proposals come from an owned device.
   function cacheSnapshot({ bot, soul = "", memory = "", agents = "" }) {
@@ -1126,7 +1166,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
   }
   return {
     dataDir,
-    create, findByRequestId, get, update, remove, writeDocument, compareAndSetMemory, globalMemoryPath, readGlobalMemory, compareAndSetGlobalMemory, bumpAllContextGenerations, migrateHomeDevice, createShare, verifyShare, getShareMetaById, getSharePublicInfo, listShares, recordShareUsage, revokeShare, createShareDelivery, getShareDelivery, getShareDeliveryAnyShare, getShareDeliveryByTask, consumeShareDeliveryPendingText, listQueuedShareDeliveries, listRunningShareDeliveries, countActiveShareDeliveries, listBotShareDeliveries, updateShareDelivery, cancelQueuedShareDeliveriesForShare, cacheSnapshot, queueMemoryProposal, listMemoryProposals, mergeMemoryProposal, runtime, switchPointer, markContextInjected, recordInteraction, readMemoryState, writeMemoryState, recordUserInteraction, recordMemoryStatus, beginPrivateMemory, recordPrivateSession, attachPrivateTask, resolvePrivateTask, beginDelivery, bindCreatedTask, completeDeliveryByTask, reconcileOpenDeliveries, enqueueDelivery, getDelivery, claimDelivery, reserveNextDelivery, attachDeliveryTask, completeDelivery, failUnsentDelivery,
+    create, findByRequestId, get, update, remove, writeDocument, compareAndSetMemory, globalMemoryPath, readGlobalMemory, compareAndSetGlobalMemory, bumpAllContextGenerations, migrateHomeDevice, createShare, verifyShare, getShareMetaById, getSharePublicInfo, listShares, recordShareUsage, revokeShare, createShareDelivery, getShareDelivery, getShareDeliveryAnyShare, getShareDeliveryByTask, readShareDeliveryPendingText, consumeShareDeliveryPendingText, listQueuedShareDeliveries, listRunningShareDeliveries, countActiveShareDeliveries, listBotShareDeliveries, updateShareDelivery, transitionShareDelivery, cancelQueuedShareDeliveriesForShare, pruneOldShareDeliveries, cacheSnapshot, queueMemoryProposal, listMemoryProposals, mergeMemoryProposal, runtime, switchPointer, markContextInjected, recordInteraction, readMemoryState, writeMemoryState, recordUserInteraction, recordMemoryStatus, beginPrivateMemory, recordPrivateSession, attachPrivateTask, resolvePrivateTask, beginDelivery, bindCreatedTask, completeDeliveryByTask, reconcileOpenDeliveries, enqueueDelivery, getDelivery, claimDelivery, reserveNextDelivery, attachDeliveryTask, completeDelivery, failUnsentDelivery,
     listPendingPrivateTasks() { return db.prepare("SELECT id, bot_id, task_id, created_at FROM bot_private_pending ORDER BY created_at, id").all(); },
     hasPendingMemoryPrivacy() { return Boolean(db.prepare("SELECT 1 FROM bot_private_pending LIMIT 1").get()); },
     isPrivateSession(key) {
