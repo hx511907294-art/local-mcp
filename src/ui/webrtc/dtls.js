@@ -356,9 +356,21 @@ function verifyTls12Signature(sigAlg, transcript, publicKey, signature) {
   return false;
 }
 
-class HandshakeReassembler {
-  constructor() {
+const MAX_HANDSHAKE_MSG_BYTES = 65536;
+const MAX_REASSEMBLER_ENTRIES = 16;
+const MAX_REASSEMBLER_TOTAL_BYTES = 256 * 1024;
+
+export class HandshakeReassembler {
+  constructor({
+    maxMsgBytes = MAX_HANDSHAKE_MSG_BYTES,
+    maxEntries = MAX_REASSEMBLER_ENTRIES,
+    maxTotalBytes = MAX_REASSEMBLER_TOTAL_BYTES,
+  } = {}) {
     this.entries = new Map();
+    this.allocatedBytes = 0;
+    this.maxMsgBytes = maxMsgBytes;
+    this.maxEntries = maxEntries;
+    this.maxTotalBytes = maxTotalBytes;
   }
 
   push(recordPayload) {
@@ -375,34 +387,53 @@ class HandshakeReassembler {
       const fragData = recordPayload.subarray(offset, offset + fragLen);
       offset += fragLen;
 
+      if (totalLen > this.maxMsgBytes || fragOffset + fragLen > totalLen) continue;
+
       if (fragOffset === 0 && fragLen === totalLen) {
         const canonical = buildCanonicalHandshake(msgType, msgSeq, Buffer.from(fragData));
         completed.push({ msgType, msgSeq, body: Buffer.from(fragData), canonical });
         continue;
       }
 
-      if (totalLen > 65536 || fragOffset + fragLen > totalLen) continue;
+      // Fragmented messages must carry non-zero payload and non-zero total length.
+      if (totalLen === 0 || fragLen === 0) continue;
+
       let entry = this.entries.get(msgSeq);
-      if (!entry || entry.totalLen !== totalLen || entry.msgType !== msgType) {
+      if (entry) {
+        if (entry.totalLen !== totalLen || entry.msgType !== msgType) {
+          // Drop conflicting fragment metadata instead of reallocating buffers on attacker input.
+          continue;
+        }
+      } else {
+        const seenBytes = (totalLen + 7) >>> 3;
+        const neededBytes = totalLen + seenBytes;
+        if (this.entries.size >= this.maxEntries) continue;
+        if (this.allocatedBytes + neededBytes > this.maxTotalBytes) continue;
         entry = {
           msgType,
           msgSeq,
           totalLen,
+          allocatedBytes: neededBytes,
           buf: Buffer.alloc(totalLen),
-          seen: new Uint8Array(totalLen),
+          seen: new Uint8Array(seenBytes),
           receivedBytes: 0,
         };
         this.entries.set(msgSeq, entry);
+        this.allocatedBytes += neededBytes;
       }
+
       fragData.copy(entry.buf, fragOffset);
       for (let i = fragOffset; i < fragOffset + fragLen; i += 1) {
-        if (entry.seen[i] === 0) {
-          entry.seen[i] = 1;
+        const byteIdx = i >>> 3;
+        const mask = 1 << (i & 7);
+        if ((entry.seen[byteIdx] & mask) === 0) {
+          entry.seen[byteIdx] |= mask;
           entry.receivedBytes += 1;
         }
       }
       if (entry.receivedBytes >= entry.totalLen) {
         this.entries.delete(msgSeq);
+        this.allocatedBytes = Math.max(0, this.allocatedBytes - entry.allocatedBytes);
         const canonical = buildCanonicalHandshake(entry.msgType, entry.msgSeq, entry.buf);
         completed.push({ msgType: entry.msgType, msgSeq: entry.msgSeq, body: entry.buf, canonical });
       }
@@ -412,6 +443,7 @@ class HandshakeReassembler {
 
   clear() {
     this.entries.clear();
+    this.allocatedBytes = 0;
   }
 }
 
@@ -627,6 +659,7 @@ export class DtlsServerSession {
       return;
     }
     if (contentType === CONTENT_HANDSHAKE) {
+      if (this.state === "connected" && epoch === 0) return;
       const msgs = this.reassembler.push(payload);
       for (const msg of msgs) {
         this._handleHandshakeMessage(msg, epoch);
@@ -974,6 +1007,7 @@ export class DtlsServerSession {
     this._sendRaw(ccsRecord);
     this._sendRaw(encFinished);
 
+    this.reassembler.clear();
     this.state = "connected";
     this.onConnected?.();
   }
@@ -1126,6 +1160,7 @@ export class DtlsClientSession {
           this.close("peer_alert");
         }
       } else if (epoch === 0) {
+        if (this.state === "connected") continue;
         if (contentType === CONTENT_CHANGE_CIPHER_SPEC) {
           this.gotServerCcs = true;
         } else if (contentType === CONTENT_HANDSHAKE) {
@@ -1182,6 +1217,7 @@ export class DtlsClientSession {
         this._fail(new Error("Server Finished verify_data mismatch"));
         return;
       }
+      this.reassembler.clear();
       this.state = "connected";
       this.onConnected?.();
     }
