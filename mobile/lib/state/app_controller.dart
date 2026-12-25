@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -263,6 +264,11 @@ class AppController {
   final ValueNotifier<String> runningSendMode = ValueNotifier<String>('steer'); // steer | queue
   final ValueNotifier<int> agentIdleStopMinutes = ValueNotifier<int>(0);
   final ValueNotifier<bool> botMemoryEnabled = ValueNotifier<bool>(true);
+  final ValueNotifier<String> notificationMode = ValueNotifier<String>('all'); // all | action_only | off
+  final ValueNotifier<List<Map<String, dynamic>>> sharedBotContacts =
+      ValueNotifier<List<Map<String, dynamic>>>(const <Map<String, dynamic>>[]);
+  final ValueNotifier<({String text, List<String> paths})?> pendingShareIntake =
+      ValueNotifier<({String text, List<String> paths})?>(null);
   final ValueNotifier<List<NearbyLanPeer>> nearbyLanPeers =
       ValueNotifier<List<NearbyLanPeer>>(const <NearbyLanPeer>[]);
   final ValueNotifier<PhoneNodeStatus> standaloneNode =
@@ -314,6 +320,54 @@ class AppController {
     return peer.isEmpty ? baseId : '${baseId}__$peer';
   }
 
+  String _sessionMapKey(String sessionId) => '$_deviceScopeKey::${sessionId.trim()}';
+
+  String draftForSession(String sessionId) => draftBySession[_sessionMapKey(sessionId)] ?? '';
+
+  void setDraftForSession(String sessionId, String text) {
+    draftBySession[_sessionMapKey(sessionId)] = text;
+  }
+
+  void clearDraftForSession(String sessionId) {
+    draftBySession.remove(_sessionMapKey(sessionId));
+  }
+
+  String selectedModelForSession(String sessionId) =>
+      selectedModelBySession[_sessionMapKey(sessionId)] ?? '';
+
+  void setSelectedModelForSession(String sessionId, String modelId) {
+    final key = _sessionMapKey(sessionId);
+    if (modelId.trim().isEmpty) {
+      selectedModelBySession.remove(key);
+    } else {
+      selectedModelBySession[key] = modelId.trim();
+    }
+  }
+
+  String selectedEffortForSession(String sessionId) =>
+      selectedEffortBySession[_sessionMapKey(sessionId)] ?? '';
+
+  void setSelectedEffortForSession(String sessionId, String effort) {
+    final key = _sessionMapKey(sessionId);
+    if (effort.trim().isEmpty) {
+      selectedEffortBySession.remove(key);
+    } else {
+      selectedEffortBySession[key] = effort.trim();
+    }
+  }
+
+  List<String> selectedSkillsForSession(String sessionId) =>
+      List<String>.from(selectedSkillsBySession[_sessionMapKey(sessionId)] ?? const <String>[]);
+
+  void setSelectedSkillsForSession(String sessionId, List<String> skills) {
+    final key = _sessionMapKey(sessionId);
+    if (skills.isEmpty) {
+      selectedSkillsBySession.remove(key);
+    } else {
+      selectedSkillsBySession[key] = List<String>.from(skills);
+    }
+  }
+
   String _attachmentScopeKey(String? sessionId) {
     final raw = (sessionId ?? _subscribedSessionId).trim();
     final sid = raw.isEmpty ? draftSessionKey : raw;
@@ -362,6 +416,7 @@ class AppController {
     themePref.value = store.themeModePref;
     themeMode.value = _parseThemeMode(store.themeModePref);
     localePref.value = store.localePref;
+    notificationMode.value = store.notificationModePref;
     copy.value = await AppCopy.load(store.localePref);
     sessionsState.value = sessionsState.value.copyWith(sessionView: store.sessionViewPref);
     savedDevices.value = store.listDevices();
@@ -381,10 +436,13 @@ class AppController {
     const benchUrl = String.fromEnvironment('LMCP_BENCH_URL', defaultValue: '');
     String initialLink = '';
     String initialSessionId = '';
+    String initialShareJson = '';
     try {
       initialLink = (await _hostChannel.invokeMethod<String>('getInitialLink')) ?? '';
       initialSessionId = (await _hostChannel.invokeMethod<String>('getInitialSessionId')) ?? '';
+      initialShareJson = (await _hostChannel.invokeMethod<String>('getInitialShareIntake')) ?? '';
     } catch (_) {}
+    if (initialShareJson.isNotEmpty) _ingestShareIntakeJson(initialShareJson);
 
     if (NativeHostBridge.isSupported) {
       unawaited(_hydrateNativeState());
@@ -393,7 +451,13 @@ class AppController {
     if (initialLink.isNotEmpty) {
       await handleDeepLink(initialLink);
     } else if (benchUrl.isNotEmpty) {
-      await connectToServer(rawInput: benchUrl);
+      final err = await connectToServer(rawInput: benchUrl);
+      if (err != null) {
+        final active = store.getActiveDevice();
+        if (active != null) {
+          await activateDevice(active);
+        }
+      }
     } else {
       final active = store.getActiveDevice();
       if (active != null) {
@@ -465,8 +529,34 @@ class AppController {
             appUpdateState.value = AppUpdateState.parseJson(call.arguments as String);
           }
           break;
+        case 'onSharedIntake':
+          if (call.arguments is String) {
+            _ingestShareIntakeJson(call.arguments as String);
+          }
+          break;
       }
     });
+  }
+
+  void _ingestShareIntakeJson(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        final txt = (decoded['text'] ?? '').toString().trim();
+        final paths = decoded['paths'] is List
+            ? (decoded['paths'] as List).map((e) => e.toString()).where((p) => p.isNotEmpty).toList(growable: false)
+            : const <String>[];
+        if (txt.isNotEmpty || paths.isNotEmpty) {
+          pendingShareIntake.value = (text: txt, paths: paths);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setNotificationMode(String mode) async {
+    final clean = (mode == 'action_only' || mode == 'off') ? mode : 'all';
+    notificationMode.value = clean;
+    await store.setNotificationModePref(clean);
   }
 
   // ---- Native Host Controls (QR / LAN / Standalone Mobile Node / Updates / Diagnostics) ----
@@ -759,6 +849,7 @@ class AppController {
     skillsList.value = const <SkillItem>[];
     permModesByKey.value = const <String, PermModeState>{};
     tempFiles.value = const <Map<String, dynamic>>[];
+    sharedBotContacts.value = const <Map<String, dynamic>>[];
     contactsState.value = const ContactsViewState();
     messagesFilterDrawerOpen.value = false;
     activeDetail.value = null;
@@ -857,22 +948,32 @@ class AppController {
     await activateDevice(cur, remotePeerDeviceId: target);
   }
 
-  Future<void> disconnectCurrent() async {
+  Future<void> disconnectCurrent({bool removeSaved = false}) async {
     live.stop();
     final cur = activeDevice.value;
-    if (cur != null) {
+    if (removeSaved && cur != null) {
       await store.removeDevice(cur.id);
     }
     savedDevices.value = store.listDevices();
-    final next = store.getActiveDevice();
-    if (next != null) {
-      await activateDevice(next);
-    } else {
-      activeDevice.value = null;
-      activeRemotePeerId.value = '';
-      authenticated.value = false;
-      activeDetail.value = null;
-      sessionsState.value = const SessionsViewState();
+    activeDevice.value = null;
+    activeRemotePeerId.value = '';
+    authenticated.value = false;
+    activeDetail.value = null;
+    sessionsState.value = const SessionsViewState();
+    sharedBotContacts.value = const <Map<String, dynamic>>[];
+    contactsState.value = const ContactsViewState();
+  }
+
+  Future<void> removeSavedDevice(String id) async {
+    await store.removeDevice(id);
+    savedDevices.value = store.listDevices();
+    if (activeDevice.value?.id == id) {
+      final next = store.getActiveDevice();
+      if (next != null) {
+        await activateDevice(next);
+      } else {
+        await disconnectCurrent(removeSaved: false);
+      }
     }
   }
 
@@ -981,15 +1082,20 @@ class AppController {
     final results = await Future.wait<dynamic>([
       api.fetchBots(),
       api.fetchPeers(),
+      api.fetchSharedBotContacts(),
     ]);
     if (_disposed) return;
     final botsRes = results[0] as ApiResult<List<BotInfo>>;
     final peersRes = results[1] as ApiResult<List<PeerDeviceInfo>>;
+    final sharedRes = results[2] as ApiResult<List<Map<String, dynamic>>>;
     contactsState.value = contactsState.value.copyWith(
       loading: false,
       bots: botsRes.ok && botsRes.data != null ? botsRes.data! : contactsState.value.bots,
       peers: peersRes.ok && peersRes.data != null ? peersRes.data! : contactsState.value.peers,
     );
+    if (sharedRes.ok && sharedRes.data != null) {
+      sharedBotContacts.value = sharedRes.data!;
+    }
   }
 
   void setSearchQuery(String q) {
@@ -1314,6 +1420,7 @@ class AppController {
     final effScope = pinned ? (scope == 'project' ? 'project' : 'global') : '';
     final st = sessionsState.value;
     final prevList = st.sessions;
+    final prevDetail = activeDetail.value;
     final updatedList = st.sessions
         .map((s) => s.id == id ? s.copyWith(pinned: pinned, pinScope: effScope, pinnedAt: pinned ? DateTime.now().millisecondsSinceEpoch : 0) : s)
         .toList(growable: false);
@@ -1324,6 +1431,9 @@ class AppController {
     final res = await api.pinSession(id: id, pinned: pinned, scope: effScope);
     if (!res.ok) {
       sessionsState.value = sessionsState.value.copyWith(sessions: prevList);
+      if (prevDetail != null && prevDetail.id == id && activeDetail.value?.id == id) {
+        activeDetail.value = prevDetail;
+      }
       return false;
     }
     return true;
@@ -1776,6 +1886,20 @@ class AppController {
     _setAttachmentsForKey(scopeKey, cur.where((e) => e.id != id).toList(growable: false));
   }
 
+  void setAttachmentsForSession(String sessionId, List<PendingAttachment> next) {
+    _setAttachmentsForKey(_attachmentScopeKey(sessionId), List<PendingAttachment>.from(next));
+  }
+
+  void removeAttachmentsByIds(String sessionId, Set<String> ids) {
+    if (ids.isEmpty) return;
+    final scopeKey = _attachmentScopeKey(sessionId);
+    final cur = _attachmentsBySession[scopeKey] ?? const <PendingAttachment>[];
+    _setAttachmentsForKey(
+      scopeKey,
+      cur.where((e) => !ids.contains(e.id)).toList(growable: false),
+    );
+  }
+
   void clearReadyAttachmentsForSession(String sessionId) {
     final scopeKey = _attachmentScopeKey(sessionId);
     final cur = _attachmentsBySession[scopeKey] ?? const <PendingAttachment>[];
@@ -1921,7 +2045,12 @@ class AppController {
         .where((id) => id.isNotEmpty)
         .toSet();
     final keptLocal = local.timeline
-        .where((t) => t.optimistic && (t.clientMsgId.isEmpty || !serverClientIds.contains(t.clientMsgId)))
+        .where(
+          (t) =>
+              t.optimistic &&
+              t.optimisticError.isNotEmpty &&
+              (t.clientMsgId.isEmpty || !serverClientIds.contains(t.clientMsgId)),
+        )
         .toList(growable: false);
     if (keptLocal.isEmpty) return incoming;
     return incoming.copyWith(
@@ -1941,13 +2070,20 @@ class AppController {
     final sessionAtts = cur != null
         ? (_attachmentsBySession[scopeKey] ?? const <PendingAttachment>[])
         : const <PendingAttachment>[];
+    final sentAttachmentIds = <String>{};
     final readyAtts = attachmentsOverride ??
-        sessionAtts
-            .where((a) => a.stage == AttachmentStage.ready && a.serverAttachment != null)
-            .map((a) => a.serverAttachment!)
-            .toList(growable: false);
+        () {
+          final out = <Map<String, dynamic>>[];
+          for (final a in sessionAtts) {
+            if (a.stage == AttachmentStage.ready && a.serverAttachment != null) {
+              sentAttachmentIds.add(a.id);
+              out.add(a.serverAttachment!);
+            }
+          }
+          return out;
+        }();
     final effSkills = List<String>.from(
-      skillsOverride ?? (cur != null ? (selectedSkillsBySession[cur.id] ?? const <String>[]) : const <String>[]),
+      skillsOverride ?? (cur != null ? selectedSkillsForSession(cur.id) : const <String>[]),
     );
     if (cur == null || (text.isEmpty && readyAtts.isEmpty)) return null;
 
@@ -1997,11 +2133,12 @@ class AppController {
       clientMsgId: clientMsgId,
       steer: isSteer,
       forceQueue: isQueue,
-      model: selectedModelBySession[cur.id] ?? '',
-      effort: selectedEffortBySession[cur.id] ?? '',
+      model: selectedModelForSession(cur.id),
+      effort: selectedEffortForSession(cur.id),
       skills: effSkills.isNotEmpty ? effSkills : null,
       attachments: readyAtts.isNotEmpty ? readyAtts : null,
     );
+    if (_disposed) return null;
     sending.value = false;
     if (!res.ok) {
       final errMsg = res.error.isNotEmpty ? res.error : 'Send failed';
@@ -2017,22 +2154,31 @@ class AppController {
       return errMsg;
     }
 
-    // Clear draft, picked skills, and sent ready attachments ONLY after backend confirms 200 OK.
+    // Remove only the exact attachments, draft text, and skills belonging to this confirmed send.
     if (attachmentsOverride == null) {
-      clearReadyAttachmentsForSession(cur.id);
+      removeAttachmentsByIds(cur.id, sentAttachmentIds);
     }
     if (reuseClientMsgId == null || reuseClientMsgId.isEmpty) {
-      draftBySession.remove(cur.id);
-      selectedSkillsBySession.remove(cur.id);
-    } else {
-      final latest = activeDetail.value;
-      if (latest != null && latest.id == cur.id) {
-        activeDetail.value = latest.copyWith(
-          timeline: latest.timeline
-              .where((t) => !(t.optimistic && t.clientMsgId == clientMsgId))
-              .toList(growable: false),
-        );
+      if (draftForSession(cur.id).trim() == text) {
+        clearDraftForSession(cur.id);
       }
+      if (effSkills.isNotEmpty) {
+        final sentSkillSet = effSkills.toSet();
+        final remaining = selectedSkillsForSession(cur.id)
+            .where((s) => !sentSkillSet.contains(s))
+            .toList(growable: false);
+        setSelectedSkillsForSession(cur.id, remaining);
+      }
+    }
+    // Always remove the confirmed optimistic bubble so server detail/delta never leaves a duplicate
+    // even when the backend user item omits clientMsgId.
+    final latest = activeDetail.value;
+    if (latest != null && latest.id == cur.id) {
+      activeDetail.value = latest.copyWith(
+        timeline: latest.timeline
+            .where((t) => !(t.optimistic && t.clientMsgId == clientMsgId))
+            .toList(growable: false),
+      );
     }
     unawaited(
       api.fetchSessionDetail(cur.id, limit: 15, force: true).then((detailRes) {
@@ -2077,7 +2223,7 @@ class AppController {
       }
       unawaited(
         api.fetchSessionDetail(sessionId, limit: 15, force: true).then((r) {
-          if (r.ok && r.data != null && activeDetail.value?.id == sessionId) {
+          if (!_disposed && r.ok && r.data != null && activeDetail.value?.id == sessionId) {
             final merged = _mergePreservingFailedOptimistic(activeDetail.value!, r.data!);
             _putDetailCache(merged);
             activeDetail.value = merged;
@@ -2153,6 +2299,8 @@ class AppController {
     unawaited(store.upsertDevice(next, setActive: false));
   }
 
+  void handleLiveMessage(Map<String, dynamic> msg) => _handleLiveMessage(msg);
+
   void _handleLiveMessage(Map<String, dynamic> msg) {
     final type = (msg['type'] ?? '').toString();
     if (type == 'connected') {
@@ -2219,9 +2367,23 @@ class AppController {
             .toList(growable: false)
         : const <TimelineItem>[];
 
-    final tailClientIds = tail.map((t) => t.clientMsgId).where((id) => id.isNotEmpty).toSet();
+    final ackedClientIds = tail.map((t) => t.clientMsgId).where((id) => id.isNotEmpty).toSet();
+    final topClientId = (delta['clientMsgId'] ?? '').toString().trim();
+    if (topClientId.isNotEmpty) ackedClientIds.add(topClientId);
+    final topClientIds = delta['clientMsgIds'];
+    if (topClientIds is List) {
+      for (final rawId in topClientIds) {
+        final cid = rawId.toString().trim();
+        if (cid.isNotEmpty) ackedClientIds.add(cid);
+      }
+    }
     final preservedOptimistic = cur.timeline
-        .where((t) => t.optimistic && (t.clientMsgId.isEmpty || !tailClientIds.contains(t.clientMsgId)))
+        .where(
+          (t) =>
+              t.optimistic &&
+              (t.optimisticError.isNotEmpty || sending.value) &&
+              (t.clientMsgId.isEmpty || !ackedClientIds.contains(t.clientMsgId)),
+        )
         .toList(growable: false);
     var nextTimeline = cur.timeline.where((t) => !t.optimistic).toList(growable: false);
     if (tail.isNotEmpty) {
@@ -2230,7 +2392,7 @@ class AppController {
       if (firstSeq > 0 && prevLastSeq > 0 && firstSeq > prevLastSeq + 1) {
         unawaited(
           api.fetchSessionDetail(sid, limit: 15, force: true).then((r) {
-            if (r.ok && r.data != null && activeDetail.value?.id == sid) {
+            if (!_disposed && r.ok && r.data != null && activeDetail.value?.id == sid) {
               final merged = _mergePreservingFailedOptimistic(activeDetail.value!, r.data!);
               _putDetailCache(merged);
               activeDetail.value = merged;
@@ -2355,6 +2517,9 @@ class AppController {
     runningSendMode.dispose();
     agentIdleStopMinutes.dispose();
     botMemoryEnabled.dispose();
+    notificationMode.dispose();
+    sharedBotContacts.dispose();
+    pendingShareIntake.dispose();
     nearbyLanPeers.dispose();
     standaloneNode.dispose();
     appVersionInfo.dispose();

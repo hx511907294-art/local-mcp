@@ -37,13 +37,128 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
   void initState() {
     super.initState();
     widget.controller.pendingNavigationSession.addListener(_consumePendingNavigation);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _consumePendingNavigation());
+    widget.controller.pendingShareIntake.addListener(_consumeShareIntake);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _consumePendingNavigation();
+      _consumeShareIntake();
+    });
   }
 
   @override
   void dispose() {
     widget.controller.pendingNavigationSession.removeListener(_consumePendingNavigation);
+    widget.controller.pendingShareIntake.removeListener(_consumeShareIntake);
     super.dispose();
+  }
+
+  void _consumeShareIntake() {
+    final payload = widget.controller.pendingShareIntake.value;
+    if (payload == null || !mounted) return;
+    widget.controller.pendingShareIntake.value = null;
+    final p = context.lmcp;
+    final isZh = widget.controller.copy.value.localeCode.startsWith('zh');
+    final recent = widget.controller.sessionsState.value.sessions.where((s) => !s.archived).take(12).toList(growable: false);
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.surface,
+      isScrollControlled: true,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(LmcpTheme.radiusMd)),
+        side: BorderSide(color: p.borderStrong),
+      ),
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.65),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 10, 8),
+                child: Row(
+                  children: [
+                    Text(
+                      isZh ? '发送到会话' : 'Share to Session',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: p.fg),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      icon: Icon(LucideIcons.x, size: 18, color: p.muted),
+                      onPressed: () => Navigator.of(ctx).pop(),
+                    ),
+                  ],
+                ),
+              ),
+              Divider(color: p.border, height: 1),
+              ListTile(
+                leading: Icon(LucideIcons.plus, color: p.gold),
+                title: Text(isZh ? '新建会话' : 'New Conversation', style: TextStyle(color: p.fg)),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  if (payload.paths.isNotEmpty) {
+                    widget.controller.enqueueFilesForUpload(
+                      payload.paths,
+                      sessionId: AppController.draftSessionKey,
+                    );
+                  }
+                  Navigator.of(context).push(
+                    CupertinoPageRoute<void>(
+                      builder: (_) => DraftSessionScreen(controller: widget.controller),
+                    ),
+                  );
+                },
+              ),
+              Divider(color: p.border, height: 1),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final s in recent)
+                      ListTile(
+                        dense: true,
+                        leading: Icon(LucideIcons.messageSquare, size: 16, color: p.muted),
+                        title: Text(
+                          s.title.isNotEmpty ? s.title : widget.controller.copy.value.untitled,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: p.fg, fontSize: 14),
+                        ),
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          if (payload.text.isNotEmpty) {
+                            final curDraft = widget.controller.draftForSession(s.id);
+                            widget.controller.setDraftForSession(
+                              s.id,
+                              curDraft.isEmpty ? payload.text : '$curDraft\n\n${payload.text}',
+                            );
+                          }
+                          if (payload.paths.isNotEmpty) {
+                            widget.controller.enqueueFilesForUpload(
+                              payload.paths,
+                              sessionId: s.id,
+                              cwd: s.cwd,
+                            );
+                          }
+                          widget.controller.openSession(s);
+                          Navigator.of(context).push(
+                            CupertinoPageRoute<void>(
+                              builder: (_) => SessionDetailScreen(
+                                controller: widget.controller,
+                                initialSummary: s,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   void _consumePendingNavigation() {

@@ -60,18 +60,62 @@ class EndpointPolicy {
     return '$scheme://${uri.host}$portPart';
   }
 
-  static bool isAllowedWorkspaceWebViewUrl(String rawUrl, String trustedOrigin) {
+  static bool isSameOrigin(String rawUrl, String trustedOrigin) {
     final uri = Uri.tryParse(rawUrl.trim());
     final trusted = Uri.tryParse(trustedOrigin.trim());
     if (uri == null || trusted == null) return false;
-    if (uri.scheme == trusted.scheme &&
-        uri.host.toLowerCase() == trusted.host.toLowerCase() &&
-        uri.port == trusted.port) {
-      return true;
+    if (!uri.hasAuthority || uri.host.isEmpty || !trusted.hasAuthority || trusted.host.isEmpty) {
+      return false;
     }
+    final scheme = uri.scheme.toLowerCase();
+    final trustedScheme = trusted.scheme.toLowerCase();
+    if ((scheme != 'http' && scheme != 'https') ||
+        (trustedScheme != 'http' && trustedScheme != 'https')) {
+      return false;
+    }
+    return scheme == trustedScheme &&
+        uri.host.toLowerCase() == trusted.host.toLowerCase() &&
+        uri.port == trusted.port;
+  }
+
+  /// Resolves relative paths against [baseOrigin] while strictly rejecting
+  /// unsafe schemes (`javascript:`, `file:`, `data:`, `intent:`) and
+  /// protocol-relative (`//evil.com`) bypasses.
+  static String? resolveSafeHttpUrl(String rawUrl, String baseOrigin) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty || trimmed.startsWith('//')) return null;
+    final parsed = Uri.tryParse(trimmed);
+    if (parsed == null) return null;
+    if (parsed.hasScheme) {
+      final scheme = parsed.scheme.toLowerCase();
+      if ((scheme != 'http' && scheme != 'https') ||
+          !parsed.hasAuthority ||
+          parsed.host.isEmpty) {
+        return null;
+      }
+      return parsed.toString();
+    }
+    final base = Uri.tryParse(baseOrigin.trim());
+    if (base == null || !base.hasAuthority || base.host.isEmpty) return null;
+    final baseScheme = base.scheme.toLowerCase();
+    if (baseScheme != 'http' && baseScheme != 'https') return null;
+    final resolved = base.resolveUri(parsed);
+    final resScheme = resolved.scheme.toLowerCase();
+    if ((resScheme != 'http' && resScheme != 'https') ||
+        !resolved.hasAuthority ||
+        resolved.host.isEmpty) {
+      return null;
+    }
+    return resolved.toString();
+  }
+
+  static bool isAllowedWorkspaceWebViewUrl(String rawUrl, String trustedOrigin) {
+    if (isSameOrigin(rawUrl, trustedOrigin)) return true;
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null) return false;
     final host = uri.host.toLowerCase();
     for (final allowed in allowedExternalAuthHosts) {
-      if (host == allowed || host.endsWith('.$allowed')) return uri.scheme == 'https';
+      if (host == allowed || host.endsWith('.$allowed')) return uri.scheme.toLowerCase() == 'https';
     }
     return false;
   }

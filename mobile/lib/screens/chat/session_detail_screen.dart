@@ -5,6 +5,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/app_copy.dart';
+import '../../models/device_profile.dart';
 import '../../models/session_models.dart';
 import '../../services/media_pipeline.dart';
 import '../../services/native_host.dart';
@@ -64,9 +65,9 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
   @override
   void initState() {
     super.initState();
-    final draft = widget.controller.draftBySession[_sid] ?? '';
+    final draft = widget.controller.draftForSession(_sid);
     if (draft.isNotEmpty) _inputCtrl.text = draft;
-    _pickedSkills = List<String>.from(widget.controller.selectedSkillsBySession[_sid] ?? const <String>[]);
+    _pickedSkills = widget.controller.selectedSkillsForSession(_sid);
     _inputCtrl.addListener(_onInputChanged);
     _scrollCtrl.addListener(_onScroll);
     widget.controller.activeDetail.addListener(_onDetailUpdated);
@@ -82,7 +83,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
   }
 
   void _onInputChanged() {
-    widget.controller.draftBySession[_sid] = _inputCtrl.text;
+    widget.controller.setDraftForSession(_sid, _inputCtrl.text);
     if (mounted) setState(() {});
   }
 
@@ -174,19 +175,25 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
   }
 
   Future<void> _send() async {
-    final text = _inputCtrl.text.trim();
+    final sentText = _inputCtrl.text.trim();
     final hasReady = _sessionAttNotifier.value
         .any((a) => a.stage == AttachmentStage.ready);
-    if (text.isEmpty && !hasReady) return;
-    widget.controller.selectedSkillsBySession[_sid] = List<String>.from(_pickedSkills);
+    if (sentText.isEmpty && !hasReady) return;
+    final sentSkills = List<String>.from(_pickedSkills);
+    widget.controller.setSelectedSkillsForSession(_sid, sentSkills);
     if (mounted) setState(() => _stickyBottom = true);
-    final err = await widget.controller.sendPrompt(text);
+    final err = await widget.controller.sendPrompt(sentText, skillsOverride: sentSkills);
     WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToBottom(animated: true));
     if (!mounted) return;
     if (err == null) {
-      // Clear draft input and picked skills ONLY after backend confirms 200 OK.
-      _inputCtrl.clear();
-      setState(() => _pickedSkills.clear());
+      // Clear only the exact text/skills that were sent; keep anything added mid-flight.
+      if (_inputCtrl.text.trim() == sentText) {
+        _inputCtrl.clear();
+      }
+      if (sentSkills.isNotEmpty) {
+        final sentSkillSet = sentSkills.toSet();
+        setState(() => _pickedSkills.removeWhere((s) => sentSkillSet.contains(s)));
+      }
       return;
     }
     ScaffoldMessenger.of(context)
@@ -221,15 +228,16 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
   }
 
   Future<void> _openMarkdownLink(String rawUrl) async {
-    final url = rawUrl.trim();
-    if (url.isEmpty) return;
     final origin = widget.controller.api.baseUrl;
-    final resolved = (url.startsWith('http://') || url.startsWith('https://'))
-        ? url
-        : (origin.isNotEmpty
-            ? '${origin.replaceAll(RegExp(r'/+$'), '')}${url.startsWith('/') ? url : '/$url'}'
-            : url);
-    if (origin.isNotEmpty && resolved.startsWith(origin) && resolved.contains('/remote/chat')) {
+    final resolved = EndpointPolicy.resolveSafeHttpUrl(rawUrl, origin);
+    if (resolved == null) return;
+    final parsed = Uri.parse(resolved);
+    final sameOrigin = origin.isNotEmpty && EndpointPolicy.isSameOrigin(resolved, origin);
+    final isInAppPath = parsed.path == '/remote/chat' ||
+        parsed.path.startsWith('/remote/chat/') ||
+        parsed.path == '/api/ui/attachments/file' ||
+        parsed.path == '/api/ui/workspace/file-raw';
+    if (sameOrigin && isInAppPath) {
       Navigator.of(context).push(
         CupertinoPageRoute<void>(
           builder: (_) => WorkspaceWebViewSheet(
@@ -237,6 +245,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
             url: resolved,
             trustedOrigin: origin,
             bearerToken: widget.controller.api.token,
+            targetDeviceId: widget.controller.activeRemotePeerId.value,
           ),
         ),
       );
@@ -251,7 +260,8 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
   }
 
   Future<void> _openImageViewer(String url, String title) async {
-    final headers = widget.controller.api.mediaHeaders();
+    final safeHeaders = widget.controller.api.mediaHeadersForUrl(url);
+    final sameOrigin = widget.controller.api.isSameOriginUrl(url);
     final isZh = widget.controller.copy.value.localeCode.startsWith('zh');
     await showDialog<void>(
       context: context,
@@ -265,7 +275,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                 maxScale: 4.0,
                 child: Image.network(
                   url,
-                  headers: headers.isNotEmpty ? headers : null,
+                  headers: safeHeaders.isNotEmpty ? safeHeaders : null,
                   fit: BoxFit.contain,
                   errorBuilder: (_, _, _) => Text(title, style: const TextStyle(color: Colors.white70)),
                 ),
@@ -293,8 +303,9 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                       final r = await NativeHostBridge.downloadToDownloads(
                         url: url,
                         fileName: title.isNotEmpty ? title : 'image.jpg',
-                        token: widget.controller.api.token,
-                        deviceId: widget.controller.activeRemotePeerId.value,
+                        token: sameOrigin ? widget.controller.api.token : '',
+                        deviceId: sameOrigin ? widget.controller.activeRemotePeerId.value : '',
+                        trustedOrigin: widget.controller.api.baseUrl,
                       );
                       if (!mounted) return;
                       ScaffoldMessenger.of(context)
@@ -1055,7 +1066,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     final p = context.lmcp;
     final c = widget.controller.copy.value;
     final qCtrl = TextEditingController();
-    final selectedModel = widget.controller.selectedModelBySession[detail.id] ?? '';
+    final selectedModel = widget.controller.selectedModelForSession(detail.id);
 
     showModalBottomSheet<void>(
       context: context,
@@ -1114,7 +1125,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                             InkWell(
                               onTap: () {
                                 setState(() {
-                                  widget.controller.selectedModelBySession.remove(detail.id);
+                                  widget.controller.setSelectedModelForSession(detail.id, '');
                                 });
                                 Navigator.of(ctx).pop();
                               },
@@ -1148,7 +1159,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                               InkWell(
                                 onTap: () {
                                   setState(() {
-                                    widget.controller.selectedModelBySession[detail.id] = m.id;
+                                    widget.controller.setSelectedModelForSession(detail.id, m.id);
                                   });
                                   Navigator.of(ctx).pop();
                                 },
@@ -1207,6 +1218,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
           url: url,
           trustedOrigin: origin,
           bearerToken: widget.controller.api.token,
+          targetDeviceId: widget.controller.activeRemotePeerId.value,
         ),
       ),
     );
@@ -1231,8 +1243,10 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                 widget.controller.composerAttachments.value.any((a) => a.stage == AttachmentStage.ready);
             final isFullAuto = const <String>{'turbo', 'bypassPermissions', 'never', 'yolo', 'danger-full-access', 'auto_approve', 'auto'}
                 .contains(_permMode);
-            final activeModel = widget.controller.selectedModelBySession[detail.id] ??
-                (detail.model.isNotEmpty
+            final scopedModel = widget.controller.selectedModelForSession(detail.id);
+            final activeModel = scopedModel.isNotEmpty
+                ? scopedModel
+                : (detail.model.isNotEmpty
                     ? detail.model
                     : (widget.controller.defaultModelByEngine.value[detail.engine.toLowerCase()] ?? ''));
             final modelLabel = activeModel.isNotEmpty
@@ -1367,7 +1381,37 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                               );
                             }
                             final totalCount = items.length + (detail.hasOlder ? 1 : 0) + (isRunning ? 1 : 0);
+                            String lastSelectedText = '';
                             return SelectionArea(
+                              onSelectionChanged: (sel) {
+                                lastSelectedText = sel?.plainText.trim() ?? '';
+                              },
+                              contextMenuBuilder: (ctx, selectableRegionState) {
+                                final isZh = copy.localeCode.startsWith('zh');
+                                final items = List<ContextMenuButtonItem>.from(
+                                  selectableRegionState.contextMenuButtonItems,
+                                );
+                                if (lastSelectedText.isNotEmpty && detail.canReply) {
+                                  items.add(
+                                    ContextMenuButtonItem(
+                                      label: isZh ? '引用追问' : 'Quote',
+                                      onPressed: () {
+                                        final quoted = lastSelectedText
+                                            .split('\n')
+                                            .map((l) => '> $l')
+                                            .join('\n');
+                                        final cur = _inputCtrl.text.trim();
+                                        _inputCtrl.text = cur.isEmpty ? '$quoted\n\n' : '$cur\n\n$quoted\n\n';
+                                        selectableRegionState.hideToolbar();
+                                      },
+                                    ),
+                                  );
+                                }
+                                return AdaptiveTextSelectionToolbar.buttonItems(
+                                  anchors: selectableRegionState.contextMenuAnchors,
+                                  buttonItems: items,
+                                );
+                              },
                               child: CustomScrollView(
                                 controller: _scrollCtrl,
                                 reverse: false,
@@ -2499,13 +2543,55 @@ class _TimelineTurnTileState extends State<_TimelineTurnTile> {
                             final mime = (att['mimeType'] ?? att['mime'] ?? '').toString().toLowerCase();
                             final isImg = mime.startsWith('image/') ||
                                 RegExp(r'\.(png|jpe?g|webp|gif|bmp)$', caseSensitive: false).hasMatch(attName);
+                            final isVideo = mime.startsWith('video/') ||
+                                RegExp(r'\.(mp4|mov|webm|mkv|m4v)$', caseSensitive: false).hasMatch(attName);
                             final attUrl = attId.isNotEmpty
                                 ? widget.controller.api.buildAttachmentUrl(attId, cwd: widget.cwd)
                                 : '';
                             final dlUrl = attId.isNotEmpty
                                 ? widget.controller.api.buildAttachmentUrl(attId, cwd: widget.cwd, download: true)
                                 : '';
-                            final headers = widget.controller.api.mediaHeaders();
+                            final headers = widget.controller.api.mediaHeadersForUrl(attUrl);
+                            final dlSameOrigin = widget.controller.api.isSameOriginUrl(dlUrl);
+                            if (isVideo && attUrl.isNotEmpty) {
+                              return InkWell(
+                                onTap: () => widget.onOpenLink(attUrl),
+                                borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: p.surface,
+                                    border: Border.all(color: p.gold.withValues(alpha: 0.7)),
+                                    borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(LucideIcons.play, size: 13.5, color: p.gold),
+                                      const SizedBox(width: 5),
+                                      Text(attName, style: TextStyle(fontSize: 13, color: p.fg)),
+                                      const SizedBox(width: 6),
+                                      InkWell(
+                                        onTap: () async {
+                                          final messenger = ScaffoldMessenger.maybeOf(context);
+                                          final r = await NativeHostBridge.downloadToDownloads(
+                                            url: dlUrl,
+                                            fileName: attName,
+                                            token: dlSameOrigin ? widget.controller.api.token : '',
+                                            deviceId: dlSameOrigin ? widget.controller.activeRemotePeerId.value : '',
+                                            trustedOrigin: widget.controller.api.baseUrl,
+                                          );
+                                          messenger
+                                            ?..hideCurrentSnackBar()
+                                            ..showSnackBar(SnackBar(content: Text(r.ok ? r.fileName : (r.error.isNotEmpty ? r.error : 'Download failed'))));
+                                        },
+                                        child: Icon(LucideIcons.download, size: 13.5, color: p.muted),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            }
                             if (isImg && attUrl.isNotEmpty) {
                               return InkWell(
                                 onTap: () => widget.onOpenImage(attUrl, attName),
@@ -2534,8 +2620,9 @@ class _TimelineTurnTileState extends State<_TimelineTurnTile> {
                                       final r = await NativeHostBridge.downloadToDownloads(
                                         url: dlUrl,
                                         fileName: attName,
-                                        token: widget.controller.api.token,
-                                        deviceId: widget.controller.activeRemotePeerId.value,
+                                        token: dlSameOrigin ? widget.controller.api.token : '',
+                                        deviceId: dlSameOrigin ? widget.controller.activeRemotePeerId.value : '',
+                                        trustedOrigin: widget.controller.api.baseUrl,
                                       );
                                       messenger
                                         ?..hideCurrentSnackBar()

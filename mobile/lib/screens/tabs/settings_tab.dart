@@ -114,7 +114,40 @@ class SettingsTab extends StatelessWidget {
                         label: copy.logout,
                         isDanger: true,
                         showChevron: false,
-                        onTap: controller.disconnectCurrent,
+                        onTap: () {
+                          final isZh = copy.localeCode.startsWith('zh');
+                          showDialog<void>(
+                            context: context,
+                            builder: (ctx) => AlertDialog(
+                              title: Text(isZh ? '断开当前连接？' : 'Disconnect server?'),
+                              content: Text(
+                                isZh
+                                    ? '可仅断开连接并保留已保存设备，或同时移除设备凭证。'
+                                    : 'Disconnect while keeping saved device credentials, or remove it permanently.',
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.of(ctx).pop(),
+                                  child: Text(isZh ? '取消' : 'Cancel'),
+                                ),
+                                TextButton(
+                                  onPressed: () {
+                                    Navigator.of(ctx).pop();
+                                    controller.disconnectCurrent(removeSaved: false);
+                                  },
+                                  child: Text(isZh ? '仅断开' : 'Disconnect'),
+                                ),
+                                TextButton(
+                                  onPressed: () {
+                                    Navigator.of(ctx).pop();
+                                    controller.disconnectCurrent(removeSaved: true);
+                                  },
+                                  child: Text(isZh ? '断开并移除' : 'Remove', style: TextStyle(color: p.err)),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
                       ),
                     ),
                   ],
@@ -425,6 +458,38 @@ class _GeneralSettingsScreen extends StatelessWidget {
                               label: copy.text('rooms.meLanguageTag', '界面语言'),
                               trailingText: AppCopy.nativeLocaleLabels[localePref] ?? localePref,
                               onTap: () => _showLanguageSheet(context, localePref),
+                            ),
+                            Divider(color: p.border, height: 1),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(LucideIcons.bell, size: 16, color: p.muted),
+                                      const SizedBox(width: 10),
+                                      Text(
+                                        copy.localeCode.startsWith('zh') ? '通知提醒' : 'Notifications',
+                                        style: TextStyle(fontSize: 14.5, color: p.fg),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                  ValueListenableBuilder<String>(
+                                    valueListenable: controller.notificationMode,
+                                    builder: (context, nMode, _) => _SegmentedBar<String>(
+                                      value: nMode,
+                                      options: <(String, String)>[
+                                        ('all', copy.localeCode.startsWith('zh') ? '全部' : 'All'),
+                                        ('action_only', copy.localeCode.startsWith('zh') ? '仅待办' : 'Action'),
+                                        ('off', copy.localeCode.startsWith('zh') ? '关闭' : 'Off'),
+                                      ],
+                                      onChanged: controller.setNotificationMode,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                             Divider(color: p.border, height: 1),
                             ValueListenableBuilder<LinkStatusSnapshot>(

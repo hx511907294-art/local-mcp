@@ -597,6 +597,7 @@ class NativeHostBridge {
     required String fileName,
     String token = '',
     String deviceId = '',
+    String trustedOrigin = '',
   }) async {
     if (!isSupported) {
       return (ok: false, fileName: '', error: 'Download is only supported on Android');
@@ -607,6 +608,7 @@ class NativeHostBridge {
         'fileName': fileName,
         'token': token,
         'deviceId': deviceId,
+        'trustedOrigin': trustedOrigin,
       });
       if (raw == null) {
         return (ok: false, fileName: '', error: 'Download failed');

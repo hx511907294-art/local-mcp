@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:markdown/markdown.dart' as md;
 
+import '../models/device_profile.dart';
 import '../theme/lmcp_theme.dart';
 
 /// High-FPS cached Markdown renderer tailored to docs/DESIGN.md industrial prose:
@@ -437,11 +438,32 @@ class IndustrialMarkdownView extends StatelessWidget {
             final rawSrc = (n.attributes['src'] ?? '').trim();
             final alt = (n.attributes['alt'] ?? 'image').trim();
             if (rawSrc.isNotEmpty) {
-              final resolved = (rawSrc.startsWith('http://') || rawSrc.startsWith('https://'))
-                  ? rawSrc
-                  : (baseUrl.isNotEmpty
-                      ? '${baseUrl.replaceAll(RegExp(r'/+$'), '')}${rawSrc.startsWith('/') ? rawSrc : '/$rawSrc'}'
-                      : rawSrc);
+              final resolved = EndpointPolicy.resolveSafeHttpUrl(rawSrc, baseUrl);
+              if (resolved == null) {
+                spans.add(
+                  WidgetSpan(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(LucideIcons.image, size: 14, color: p.muted),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(alt, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: p.muted)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+                break;
+              }
+              final safeHeaders = (baseUrl.isNotEmpty &&
+                      imageHeaders.isNotEmpty &&
+                      EndpointPolicy.isSameOrigin(resolved, baseUrl))
+                  ? imageHeaders
+                  : null;
               spans.add(
                 WidgetSpan(
                   child: Padding(
@@ -460,7 +482,7 @@ class IndustrialMarkdownView extends StatelessWidget {
                           ),
                           child: Image.network(
                             resolved,
-                            headers: imageHeaders.isNotEmpty ? imageHeaders : null,
+                            headers: safeHeaders,
                             fit: BoxFit.cover,
                             errorBuilder: (_, _, _) => Padding(
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),

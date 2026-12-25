@@ -91,20 +91,20 @@ class _MessagesTabState extends State<MessagesTab> {
   }
 
   List<SessionSummary> _applyFilters(SessionsViewState st, {bool archivedMode = false}) {
-    final q = st.searchQuery.trim().toLowerCase();
     return st.sessions.where((s) {
       if (archivedMode ? !s.archived : s.archived) return false;
       if (st.runningOnly && s.status != 'running' && s.status != 'waiting') return false;
       if (st.statusFilter == 'waiting' && s.status != 'waiting') return false;
       if (st.engineFilters.isNotEmpty && !st.engineFilters.contains(s.engine)) return false;
       if (st.projectFilters.isNotEmpty && !st.projectFilters.contains(s.projectKey)) return false;
-      if (st.deviceFilters.isNotEmpty && s.sourceDeviceId.isNotEmpty && !st.deviceFilters.contains(s.sourceDeviceId)) {
-        return false;
+      if (st.deviceFilters.isNotEmpty) {
+        final effDevId = s.sourceDeviceId.isNotEmpty ? s.sourceDeviceId : st.deviceId;
+        if (effDevId.isEmpty || !st.deviceFilters.contains(effDevId)) {
+          return false;
+        }
       }
-      if (q.isNotEmpty) {
-        final hay = '${s.title} ${s.preview} ${s.projectName} ${s.engine} ${s.cwd}'.toLowerCase();
-        if (!hay.contains(q)) return false;
-      }
+      // Search queries are executed server-side (matching full message body as well
+      // as title/preview); do not re-filter by title/preview alone on the client.
       return true;
     }).toList(growable: false);
   }

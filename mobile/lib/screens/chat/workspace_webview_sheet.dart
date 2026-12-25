@@ -15,12 +15,14 @@ class WorkspaceWebViewSheet extends StatefulWidget {
     required this.url,
     required this.trustedOrigin,
     required this.bearerToken,
+    this.targetDeviceId = '',
   });
 
   final String title;
   final String url;
   final String trustedOrigin;
   final String bearerToken;
+  final String targetDeviceId;
 
   @override
   State<WorkspaceWebViewSheet> createState() => _WorkspaceWebViewSheetState();
@@ -48,8 +50,10 @@ class _WorkspaceWebViewSheetState extends State<WorkspaceWebViewSheet> {
           },
         ),
       );
+    final sameOrigin = EndpointPolicy.isSameOrigin(widget.url, widget.trustedOrigin);
     final headers = <String, String>{
-      if (widget.bearerToken.isNotEmpty) 'Authorization': 'Bearer ${widget.bearerToken}',
+      if (sameOrigin && widget.bearerToken.isNotEmpty) 'Authorization': 'Bearer ${widget.bearerToken}',
+      if (sameOrigin && widget.targetDeviceId.isNotEmpty) 'X-LocalMCP-Device': widget.targetDeviceId,
     };
     _webCtrl.loadRequest(Uri.parse(widget.url), headers: headers);
   }

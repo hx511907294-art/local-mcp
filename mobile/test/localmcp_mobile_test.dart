@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:localmcp_mobile/l10n/app_copy.dart';
@@ -7,6 +8,7 @@ import 'package:localmcp_mobile/screens/chat/session_detail_screen.dart';
 import 'package:localmcp_mobile/screens/home_shell_screen.dart';
 import 'package:localmcp_mobile/services/api_client.dart';
 import 'package:localmcp_mobile/services/device_store.dart';
+import 'package:localmcp_mobile/services/live_transport.dart';
 import 'package:localmcp_mobile/services/media_pipeline.dart';
 import 'package:localmcp_mobile/services/native_host.dart';
 import 'package:localmcp_mobile/state/app_controller.dart';
@@ -543,7 +545,7 @@ void main() {
       api.configure(baseUrl: 'http://127.0.0.1:35195', token: 'tok');
       final controller = AppController(api: api);
       addTearDown(controller.dispose);
-      controller.draftBySession['antigravity:s1'] = 'Keep this draft';
+      controller.setDraftForSession('antigravity:s1', 'Keep this draft');
       controller.activeDetail.value = const SessionDetail(
         id: 'antigravity:s1',
         engine: 'antigravity',
@@ -565,7 +567,7 @@ void main() {
 
       final err = await controller.sendPrompt('Keep this draft');
       expect(err, 'offline');
-      expect(controller.draftBySession['antigravity:s1'], 'Keep this draft');
+      expect(controller.draftForSession('antigravity:s1'), 'Keep this draft');
       final failedBubble = controller.activeDetail.value!.timeline.single;
       expect(failedBubble.optimistic, isTrue);
       expect(failedBubble.optimisticError, 'offline');
@@ -676,6 +678,263 @@ void main() {
         ),
       );
       expect(find.text('+4 项更早操作（点击展开）'), findsOneWidget);
+    });
+
+    test('normal send 200 removes optimistic bubble with zero duplicate when server omits clientMsgId', () async {
+      final api = LocalMcpApiClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/api/ui/sessions/send') {
+            return http.Response(jsonEncode(<String, dynamic>{'ok': true}), 200);
+          }
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'ok': true,
+              'session': <String, dynamic>{
+                'id': 'antigravity:s1',
+                'engine': 'antigravity',
+                'sessionId': 's1',
+                'title': 'Live',
+                'status': 'ready',
+                'newestSeq': 1,
+                'timeline': <Map<String, dynamic>>[
+                  <String, dynamic>{'kind': 'user', 'seq': 1, 'text': 'Hello parity'},
+                ],
+              },
+            }),
+            200,
+          );
+        }),
+      );
+      api.configure(baseUrl: 'http://127.0.0.1:35197', token: 'tok');
+      final controller = AppController(api: api);
+      addTearDown(controller.dispose);
+      controller.activeDetail.value = const SessionDetail(
+        id: 'antigravity:s1',
+        engine: 'antigravity',
+        sessionId: 's1',
+        title: 'Live',
+        status: 'ready',
+        cwd: '/repo',
+        version: 'v1',
+        canReply: true,
+        canStop: false,
+        queuedCount: 0,
+        totalTurns: 0,
+        oldestSeq: 0,
+        newestSeq: 0,
+        hasOlder: false,
+        lastError: '',
+        timeline: <TimelineItem>[],
+      );
+      controller.setDraftForSession('antigravity:s1', 'Hello parity');
+      final err = await controller.sendPrompt('Hello parity');
+      expect(err, isNull);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final userItems = controller.activeDetail.value!.timeline.where((t) => t.kind == 'user').toList();
+      expect(userItems.length, 1);
+      expect(userItems.single.optimistic, isFalse);
+      expect(userItems.single.text, 'Hello parity');
+    });
+
+    test('in-flight draft text and newly ready attachments survive prior sendPrompt 200 OK', () async {
+      final sendGate = Completer<void>();
+      final api = LocalMcpApiClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/api/ui/sessions/send') {
+            await sendGate.future;
+            return http.Response(jsonEncode(<String, dynamic>{'ok': true}), 200);
+          }
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'ok': true,
+              'session': <String, dynamic>{
+                'id': 'antigravity:s2',
+                'engine': 'antigravity',
+                'sessionId': 's2',
+                'title': 'Live',
+                'status': 'ready',
+                'timeline': <dynamic>[],
+              },
+            }),
+            200,
+          );
+        }),
+      );
+      api.configure(baseUrl: 'http://127.0.0.1:35197', token: 'tok');
+      final controller = AppController(api: api);
+      addTearDown(controller.dispose);
+      controller.activeDetail.value = const SessionDetail(
+        id: 'antigravity:s2',
+        engine: 'antigravity',
+        sessionId: 's2',
+        title: 'Live',
+        status: 'ready',
+        cwd: '/repo',
+        version: 'v1',
+        canReply: true,
+        canStop: false,
+        queuedCount: 0,
+        totalTurns: 0,
+        oldestSeq: 0,
+        newestSeq: 0,
+        hasOlder: false,
+        lastError: '',
+        timeline: <TimelineItem>[],
+      );
+      controller.setDraftForSession('antigravity:s2', 'First msg');
+      final attNotifier = controller.attachmentsNotifierFor('antigravity:s2');
+      controller.setAttachmentsForSession('antigravity:s2', const <PendingAttachment>[
+        PendingAttachment(
+          id: 'att1',
+          name: 'first.png',
+          kind: AttachmentKind.image,
+          localPath: '/tmp/first.png',
+          originalBytes: 100,
+          stage: AttachmentStage.ready,
+          serverAttachment: <String, dynamic>{'id': 'srv1', 'name': 'first.png'},
+        ),
+      ]);
+      final fut = controller.sendPrompt('First msg');
+      // User starts typing next message and adds another ready attachment while first send is in flight.
+      controller.setDraftForSession('antigravity:s2', 'Second draft in flight');
+      controller.setAttachmentsForSession('antigravity:s2', <PendingAttachment>[
+        ...attNotifier.value,
+        const PendingAttachment(
+          id: 'att2',
+          name: 'second.png',
+          kind: AttachmentKind.image,
+          localPath: '/tmp/second.png',
+          originalBytes: 120,
+          stage: AttachmentStage.ready,
+          serverAttachment: <String, dynamic>{'id': 'srv2', 'name': 'second.png'},
+        ),
+      ]);
+      sendGate.complete();
+      final err = await fut;
+      expect(err, isNull);
+      expect(controller.draftForSession('antigravity:s2'), 'Second draft in flight');
+      expect(attNotifier.value.length, 1);
+      expect(attNotifier.value.single.id, 'att2');
+    });
+
+    test('EndpointPolicy same-origin and safe URL resolution block prefix bypass and pseudo-schemes', () {
+      const origin = 'http://127.0.0.1:35197';
+      expect(EndpointPolicy.isSameOrigin('http://127.0.0.1:35197/remote/chat', origin), isTrue);
+      expect(EndpointPolicy.isSameOrigin('https://127.0.0.1.evil.com/remote/chat', origin), isFalse);
+      expect(EndpointPolicy.isSameOrigin('http://127.0.0.1:35198/remote/chat', origin), isFalse);
+      expect(EndpointPolicy.resolveSafeHttpUrl('javascript:alert(1)', origin), isNull);
+      expect(EndpointPolicy.resolveSafeHttpUrl('file:///etc/passwd', origin), isNull);
+      expect(EndpointPolicy.resolveSafeHttpUrl('//evil.com/x.png', origin), isNull);
+      expect(
+        EndpointPolicy.resolveSafeHttpUrl('/api/ui/attachments/file?id=1', origin),
+        'http://127.0.0.1:35197/api/ui/attachments/file?id=1',
+      );
+
+      final api = LocalMcpApiClient();
+      api.configure(baseUrl: origin, token: 'secret-tok', targetDeviceId: 'peer1');
+      expect(api.mediaHeadersForUrl('http://127.0.0.1:35197/api/ui/attachments/file?id=1')['Authorization'], 'Bearer secret-tok');
+      expect(api.mediaHeadersForUrl('https://cdn.evil.com/image.png'), isEmpty);
+    });
+
+    test('LiveTransport SSE 401 emits auth_revoked and stops immediately', () async {
+      final events = <Map<String, dynamic>>[];
+      final states = <LiveLinkState>[];
+      var sseHits = 0;
+      final transport = LiveTransport(
+        onMessage: events.add,
+        onStateChanged: states.add,
+        onRttSample: (_) {},
+        httpClientFactory: () => MockClient.streaming((req, _) async {
+          sseHits += 1;
+          return http.StreamedResponse(const Stream<List<int>>.empty(), 401);
+        }),
+      );
+      addTearDown(transport.dispose);
+      transport.start(baseUrl: 'http://127.0.0.1:1', token: 'expired', forceSse: true);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(events.any((e) => e['type'] == 'auth_revoked'), isTrue);
+      expect(states.last, LiveLinkState.disconnected);
+      final hitsAfterStop = sseHits;
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      expect(sseHits, hitsAfterStop);
+    });
+
+    test('handleLiveMessage top-level clientMsgIds clears matching optimistic bubble and pinSession rolls back activeDetail', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final api = LocalMcpApiClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/api/ui/sessions/pin') {
+            return http.Response(jsonEncode(<String, dynamic>{'ok': false, 'error': 'boom'}), 500);
+          }
+          return http.Response(jsonEncode(<String, dynamic>{'ok': true}), 200);
+        }),
+      );
+      api.configure(baseUrl: 'http://127.0.0.1:35197', token: 'tok');
+      final controller = AppController(api: api);
+      addTearDown(controller.dispose);
+      await controller.store.init();
+
+      const dev = DeviceProfile(id: 'devA', origin: 'http://127.0.0.1:35197', alias: 'PC-A', token: 'tok');
+      await controller.store.upsertDevice(dev, setActive: true);
+      controller.activeDevice.value = dev;
+
+      controller.activeDetail.value = const SessionDetail(
+        id: 'antigravity:p1',
+        engine: 'antigravity',
+        sessionId: 'p1',
+        title: 'Pin test',
+        status: 'ready',
+        cwd: '/repo',
+        version: 'v1',
+        canReply: true,
+        canStop: false,
+        queuedCount: 0,
+        totalTurns: 1,
+        oldestSeq: 1,
+        newestSeq: 1,
+        hasOlder: false,
+        lastError: '',
+        pinned: false,
+        timeline: <TimelineItem>[
+          TimelineItem(
+            kind: 'user',
+            seq: 2,
+            text: 'pending',
+            time: '',
+            isStageReply: false,
+            active: false,
+            settled: true,
+            hasFinalOutput: false,
+            unrecoveredError: false,
+            count: 0,
+            thinkingCount: 0,
+            durationMs: 0,
+            steps: <ToolStep>[],
+            toEngine: '',
+            toModel: '',
+            optimistic: true,
+            optimisticError: 'net err',
+            clientMsgId: 'cm_999',
+          ),
+        ],
+      );
+
+      controller.handleLiveMessage(<String, dynamic>{
+        'type': 'session_delta',
+        'sessionId': 'antigravity:p1',
+        'clientMsgIds': <String>['cm_999'],
+        'tailItems': <Map<String, dynamic>>[
+          <String, dynamic>{'kind': 'user', 'seq': 2, 'text': 'pending'},
+        ],
+      });
+      expect(controller.activeDetail.value!.timeline.where((t) => t.optimistic), isEmpty);
+
+      final pinOk = await controller.pinSession('antigravity:p1', pinned: true);
+      expect(pinOk, isFalse);
+      expect(controller.activeDetail.value!.pinned, isFalse);
+
+      await controller.disconnectCurrent(removeSaved: false);
+      expect(controller.store.listDevices().any((d) => d.id == 'devA'), isTrue);
     });
   });
 }

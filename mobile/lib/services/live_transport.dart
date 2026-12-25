@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -12,19 +13,25 @@ class LiveTransport {
     required this.onStateChanged,
     required this.onRttSample,
     this.ticketProvider,
+    this.httpClientFactory,
+    this.sseIdleTimeout = const Duration(seconds: 45),
   });
 
   final void Function(Map<String, dynamic> msg) onMessage;
   final void Function(LiveLinkState state) onStateChanged;
   final void Function(int rttMs) onRttSample;
   final Future<String> Function()? ticketProvider;
+  final http.Client Function()? httpClientFactory;
+  final Duration sseIdleTimeout;
 
+  final Random _rng = Random();
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _sub;
   http.Client? _sseHttpClient;
   StreamSubscription<String>? _sseSub;
   Timer? _reconnectTimer;
   Timer? _pingTimer;
+  Timer? _sseIdleTimer;
 
   String _baseUrl = '';
   String _token = '';
@@ -46,6 +53,7 @@ class LiveTransport {
     required String token,
     String targetDeviceId = '',
     String sessionId = '',
+    bool forceSse = false,
   }) {
     _baseUrl = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
     _token = token.trim();
@@ -53,7 +61,7 @@ class LiveTransport {
     _subscribedSessionId = sessionId.trim();
     _shouldRun = _baseUrl.isNotEmpty;
     _reconnectAttempts = 0;
-    _wsConsecutiveFailures = 0;
+    _wsConsecutiveFailures = forceSse ? 1 : 0;
     _sseConsecutiveFailures = 0;
     _connect();
   }
@@ -67,6 +75,7 @@ class LiveTransport {
     _connectEpoch += 1;
     _reconnectTimer?.cancel();
     _pingTimer?.cancel();
+    _sseIdleTimer?.cancel();
     _closeSocket();
     onStateChanged(LiveLinkState.disconnected);
   }
@@ -87,7 +96,7 @@ class LiveTransport {
 
   Future<void> _postSseSubscribe(String clientId, String sessionId) async {
     if (_baseUrl.isEmpty || clientId.isEmpty) return;
-    final c = http.Client();
+    final c = httpClientFactory?.call() ?? http.Client();
     try {
       final base = Uri.parse(_baseUrl);
       final headers = <String, String>{
@@ -212,11 +221,12 @@ class LiveTransport {
   Future<void> _connectSse(int epoch) async {
     if (_disposed || !_shouldRun || epoch != _connectEpoch) return;
     _closeSocket();
-    final clientId = 'fl_${DateTime.now().millisecondsSinceEpoch}';
+    final suffix = _rng.nextInt(0xFFFFFF).toRadixString(16).padLeft(6, '0');
+    final clientId = 'fl_${DateTime.now().millisecondsSinceEpoch}_$suffix';
     _sseClientId = clientId;
     _usingSse = true;
 
-    final httpClient = http.Client();
+    final httpClient = httpClientFactory?.call() ?? http.Client();
     _sseHttpClient = httpClient;
 
     try {
@@ -241,6 +251,13 @@ class LiveTransport {
         httpClient.close();
         return;
       }
+      if (res.statusCode == 401) {
+        httpClient.close();
+        _sseHttpClient = null;
+        onMessage(<String, dynamic>{'type': 'auth_revoked'});
+        stop();
+        return;
+      }
       if (res.statusCode != 200) {
         _sseConsecutiveFailures += 1;
         if (_sseConsecutiveFailures >= 2) _wsConsecutiveFailures = 0;
@@ -251,6 +268,7 @@ class LiveTransport {
       _reconnectAttempts = 0;
       _sseConsecutiveFailures = 0;
       onStateChanged(LiveLinkState.open);
+      _resetSseIdleWatchdog(epoch);
 
       final dataLines = <String>[];
       void flushEvent() {
@@ -274,6 +292,7 @@ class LiveTransport {
       _sseSub = utf8.decoder.bind(res.stream).transform(const LineSplitter()).listen(
         (line) {
           if (epoch != _connectEpoch) return;
+          _resetSseIdleWatchdog(epoch);
           if (line.isEmpty) {
             flushEvent();
             return;
@@ -340,10 +359,22 @@ class LiveTransport {
     _reconnectTimer = Timer(Duration(seconds: delaySec), _connect);
   }
 
+  void _resetSseIdleWatchdog(int epoch) {
+    _sseIdleTimer?.cancel();
+    _sseIdleTimer = Timer(sseIdleTimeout, () {
+      if (_disposed || !_shouldRun || !_usingSse || epoch != _connectEpoch) return;
+      _sseConsecutiveFailures += 1;
+      if (_sseConsecutiveFailures >= 2) _wsConsecutiveFailures = 0;
+      _scheduleReconnect(epoch);
+    });
+  }
+
   void _closeSocket() {
     _wsReady = false;
     _usingSse = false;
     _sseClientId = '';
+    _sseIdleTimer?.cancel();
+    _sseIdleTimer = null;
     final s = _sub;
     _sub = null;
     s?.cancel();

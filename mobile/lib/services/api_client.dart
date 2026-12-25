@@ -180,6 +180,15 @@ class LocalMcpApiClient {
     return h;
   }
 
+  bool isSameOriginUrl(String rawUrl) {
+    if (_baseUrl.isEmpty) return false;
+    return EndpointPolicy.isSameOrigin(rawUrl, _baseUrl);
+  }
+
+  Map<String, String> mediaHeadersForUrl(String rawUrl) {
+    return isSameOriginUrl(rawUrl) ? mediaHeaders() : const <String, String>{};
+  }
+
   String buildAttachmentUrl(String id, {String cwd = '', bool download = false}) {
     if (_baseUrl.isEmpty || id.trim().isEmpty) return '';
     return _uri('/api/ui/attachments/file', <String, String>{
@@ -1255,6 +1264,215 @@ class LocalMcpApiClient {
         return ApiResult(ok: true, statusCode: 200, data: bots);
       }
       return ApiResult(ok: false, statusCode: res.statusCode, error: (body['error'] ?? '').toString());
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+    }
+  }
+
+  Future<ApiResult<BotInfo>> createBot({
+    required String name,
+    required String defaultEngine,
+    String description = '',
+    String defaultCwd = '',
+  }) async {
+    try {
+      final res = await _http
+          .post(
+            _uri('/api/ui/bots'),
+            headers: _headers(jsonBody: true),
+            body: jsonEncode(<String, dynamic>{
+              'name': name.trim(),
+              'defaultEngine': defaultEngine.trim(),
+              if (description.trim().isNotEmpty) 'description': description.trim(),
+              if (defaultCwd.trim().isNotEmpty) 'defaultCwd': defaultCwd.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 12));
+      _captureTokenRenewal(res);
+      final body = _decodeJsonMap(res.body);
+      if ((res.statusCode == 200 || res.statusCode == 201) && body['ok'] != false && body['bot'] is Map) {
+        return ApiResult(
+          ok: true,
+          statusCode: res.statusCode,
+          data: BotInfo.fromJson(Map<String, dynamic>.from(body['bot'] as Map)),
+        );
+      }
+      return ApiResult(ok: false, statusCode: res.statusCode, error: (body['error'] ?? 'HTTP ${res.statusCode}').toString());
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+    }
+  }
+
+  Future<ApiResult<List<Map<String, dynamic>>>> listBotShares(String botId) async {
+    try {
+      final res = await _http
+          .get(_uri('/api/ui/bots/${Uri.encodeComponent(botId)}/shares'), headers: _headers())
+          .timeout(const Duration(seconds: 10));
+      _captureTokenRenewal(res);
+      final body = _decodeJsonMap(res.body);
+      if (res.statusCode == 200 && body['ok'] != false) {
+        final raw = body['shares'];
+        final list = raw is List
+            ? raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(growable: false)
+            : const <Map<String, dynamic>>[];
+        return ApiResult(ok: true, statusCode: 200, data: list);
+      }
+      return ApiResult(ok: false, statusCode: res.statusCode, error: (body['error'] ?? '').toString());
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+    }
+  }
+
+  Future<ApiResult<Map<String, dynamic>>> createBotShare(
+    String botId, {
+    bool riskAccepted = true,
+    String label = '',
+    int ttlHours = 168,
+  }) async {
+    try {
+      final res = await _http
+          .post(
+            _uri('/api/ui/bots/${Uri.encodeComponent(botId)}/shares'),
+            headers: _headers(jsonBody: true),
+            body: jsonEncode(<String, dynamic>{
+              'riskAccepted': riskAccepted,
+              'ttlHours': ttlHours,
+              if (label.trim().isNotEmpty) 'label': label.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 12));
+      _captureTokenRenewal(res);
+      final body = _decodeJsonMap(res.body);
+      return ApiResult(
+        ok: (res.statusCode == 200 || res.statusCode == 201) && body['ok'] != false,
+        statusCode: res.statusCode,
+        data: body,
+        error: (body['error'] ?? 'HTTP ${res.statusCode}').toString(),
+      );
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+    }
+  }
+
+  Future<ApiResult<void>> revokeBotShare(String botId, String shareId) async {
+    try {
+      final res = await _http
+          .post(
+            _uri('/api/ui/bots/${Uri.encodeComponent(botId)}/shares/${Uri.encodeComponent(shareId)}/revoke'),
+            headers: _headers(jsonBody: true),
+            body: '{}',
+          )
+          .timeout(const Duration(seconds: 10));
+      _captureTokenRenewal(res);
+      final body = _decodeJsonMap(res.body);
+      return ApiResult(ok: res.statusCode == 200 && body['ok'] != false, statusCode: res.statusCode, error: (body['error'] ?? '').toString());
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+    }
+  }
+
+  Future<ApiResult<List<Map<String, dynamic>>>> fetchSharedBotContacts() async {
+    try {
+      final res = await _http
+          .get(_uri('/api/ui/shared-bot-contacts'), headers: _headers())
+          .timeout(const Duration(seconds: 10));
+      _captureTokenRenewal(res);
+      final body = _decodeJsonMap(res.body);
+      if (res.statusCode == 200 && body['ok'] != false) {
+        final raw = body['contacts'];
+        final list = raw is List
+            ? raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(growable: false)
+            : const <Map<String, dynamic>>[];
+        return ApiResult(ok: true, statusCode: 200, data: list);
+      }
+      return ApiResult(ok: false, statusCode: res.statusCode, error: (body['error'] ?? '').toString());
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+    }
+  }
+
+  Future<ApiResult<Map<String, dynamic>>> previewSharedBotContact(String input) async {
+    try {
+      final res = await _http
+          .post(
+            _uri('/api/ui/shared-bot-contacts/preview'),
+            headers: _headers(jsonBody: true),
+            body: jsonEncode(<String, dynamic>{'input': input.trim()}),
+          )
+          .timeout(const Duration(seconds: 12));
+      _captureTokenRenewal(res);
+      final body = _decodeJsonMap(res.body);
+      return ApiResult(ok: res.statusCode == 200 && body['ok'] != false, statusCode: res.statusCode, data: body, error: (body['error'] ?? '').toString());
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+    }
+  }
+
+  Future<ApiResult<Map<String, dynamic>>> addSharedBotContact(String input, {String note = ''}) async {
+    try {
+      final res = await _http
+          .post(
+            _uri('/api/ui/shared-bot-contacts'),
+            headers: _headers(jsonBody: true),
+            body: jsonEncode(<String, dynamic>{
+              'input': input.trim(),
+              if (note.trim().isNotEmpty) 'note': note.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 12));
+      _captureTokenRenewal(res);
+      final body = _decodeJsonMap(res.body);
+      return ApiResult(ok: (res.statusCode == 200 || res.statusCode == 201) && body['ok'] != false, statusCode: res.statusCode, data: body, error: (body['error'] ?? '').toString());
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+    }
+  }
+
+  Future<ApiResult<void>> removeSharedBotContact(String id) async {
+    try {
+      final res = await _http
+          .delete(_uri('/api/ui/shared-bot-contacts/${Uri.encodeComponent(id)}'), headers: _headers())
+          .timeout(const Duration(seconds: 10));
+      _captureTokenRenewal(res);
+      final body = _decodeJsonMap(res.body);
+      return ApiResult(ok: res.statusCode == 200 && body['ok'] != false, statusCode: res.statusCode, error: (body['error'] ?? '').toString());
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+    }
+  }
+
+  Future<ApiResult<List<Map<String, dynamic>>>> fetchSharedBotMessages(String contactId) async {
+    try {
+      final res = await _http
+          .get(_uri('/api/ui/shared-bot-contacts/${Uri.encodeComponent(contactId)}/messages'), headers: _headers())
+          .timeout(const Duration(seconds: 10));
+      _captureTokenRenewal(res);
+      final body = _decodeJsonMap(res.body);
+      if (res.statusCode == 200 && body['ok'] != false) {
+        final raw = body['messages'];
+        final list = raw is List
+            ? raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(growable: false)
+            : const <Map<String, dynamic>>[];
+        return ApiResult(ok: true, statusCode: 200, data: list);
+      }
+      return ApiResult(ok: false, statusCode: res.statusCode, error: (body['error'] ?? '').toString());
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+    }
+  }
+
+  Future<ApiResult<Map<String, dynamic>>> sendSharedBotMessage(String contactId, String content) async {
+    try {
+      final res = await _http
+          .post(
+            _uri('/api/ui/shared-bot-contacts/${Uri.encodeComponent(contactId)}/messages'),
+            headers: _headers(jsonBody: true),
+            body: jsonEncode(<String, dynamic>{'content': content.trim()}),
+          )
+          .timeout(const Duration(seconds: 30));
+      _captureTokenRenewal(res);
+      final body = _decodeJsonMap(res.body);
+      return ApiResult(ok: (res.statusCode == 200 || res.statusCode == 202) && body['ok'] != false, statusCode: res.statusCode, data: body, error: (body['error'] ?? '').toString());
     } catch (e) {
       return ApiResult(ok: false, statusCode: 0, error: e.toString());
     }
