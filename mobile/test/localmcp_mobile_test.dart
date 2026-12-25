@@ -157,10 +157,10 @@ void main() {
         home: Scaffold(body: SingleChildScrollView(child: ProcessGroupCard(item: item, copy: AppCopy.empty()))),
       ),
     );
-    expect(find.text('+25 earlier steps'), findsOneWidget);
-    await tester.tap(find.text('+25 earlier steps'));
+    expect(find.text('+25 项更早操作（点击展开）'), findsOneWidget);
+    await tester.tap(find.text('+25 项更早操作（点击展开）'));
     await tester.pump();
-    expect(find.text('+25 earlier steps'), findsNothing);
+    expect(find.text('+25 项更早操作（点击展开）'), findsNothing);
     expect(find.textContaining('file_0.js'), findsOneWidget);
   });
 

@@ -251,7 +251,7 @@ class DeviceStore {
     await _prefs?.setString(_kLocale, code);
   }
 
-  String get sessionViewPref => _prefs?.getString(_kSessionView) ?? 'recent';
+  String get sessionViewPref => _prefs?.getString(_kSessionView) ?? 'projects';
   Future<void> setSessionViewPref(String view) async {
     await _prefs?.setString(_kSessionView, view);
   }

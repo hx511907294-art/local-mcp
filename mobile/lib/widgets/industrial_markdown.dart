@@ -384,7 +384,7 @@ class IndustrialMarkdownView extends StatelessWidget {
                   fontFamily: 'monospace',
                   fontSize: 13.5,
                   backgroundColor: p.elevated,
-                  color: p.gold,
+                  color: p.isDark ? p.gold : const Color(0xFF7D5408),
                 ),
               ),
             );
@@ -394,9 +394,9 @@ class IndustrialMarkdownView extends StatelessWidget {
               TextSpan(
                 children: _buildInlines(p, n.children),
                 style: TextStyle(
-                  color: p.gold,
+                  color: p.isDark ? p.gold : const Color(0xFF7D5408),
                   decoration: TextDecoration.underline,
-                  decorationColor: p.gold,
+                  decorationColor: p.isDark ? p.gold : const Color(0xFF7D5408),
                 ),
               ),
             );
