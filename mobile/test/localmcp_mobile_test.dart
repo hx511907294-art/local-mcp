@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:localmcp_mobile/l10n/app_copy.dart';
+import 'package:localmcp_mobile/models/bot_share_envelope.dart';
 import 'package:localmcp_mobile/models/device_profile.dart';
 import 'package:localmcp_mobile/models/session_models.dart';
+import 'package:localmcp_mobile/screens/chat/native_file_preview_sheet.dart';
 import 'package:localmcp_mobile/screens/chat/session_detail_screen.dart';
 import 'package:localmcp_mobile/screens/home_shell_screen.dart';
 import 'package:localmcp_mobile/services/api_client.dart';
@@ -13,6 +15,7 @@ import 'package:localmcp_mobile/services/media_pipeline.dart';
 import 'package:localmcp_mobile/services/native_host.dart';
 import 'package:localmcp_mobile/state/app_controller.dart';
 import 'package:localmcp_mobile/theme/lmcp_theme.dart';
+import 'package:localmcp_mobile/widgets/industrial_markdown.dart';
 import 'package:localmcp_mobile/widgets/process_group_card.dart';
 import 'package:localmcp_mobile/widgets/session_action_sheet.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -927,6 +930,7 @@ void main() {
           <String, dynamic>{'kind': 'user', 'seq': 2, 'text': 'pending'},
         ],
       });
+      controller.flushPendingDeltas();
       expect(controller.activeDetail.value!.timeline.where((t) => t.optimistic), isEmpty);
 
       final pinOk = await controller.pinSession('antigravity:p1', pinned: true);
@@ -935,6 +939,175 @@ void main() {
 
       await controller.disconnectCurrent(removeSaved: false);
       expect(controller.store.listDevices().any((d) => d.id == 'devA'), isTrue);
+    });
+  });
+
+  group('Batch 3 performance & polish regressions', () {
+    test('IndustrialMarkdownView true-LRU cache isolates keys and bounds size', () {
+      IndustrialMarkdownView.debugResetCacheStats();
+      final a = IndustrialMarkdownView.parseForTest('# Hello', isDark: true, untrustedExternal: false);
+      final b = IndustrialMarkdownView.parseForTest('# Hello', isDark: true, untrustedExternal: false);
+      expect(identical(a, b), isTrue);
+      expect(IndustrialMarkdownView.debugCacheHits, 1);
+
+      IndustrialMarkdownView.parseForTest('# Hello', isDark: false, untrustedExternal: false);
+      IndustrialMarkdownView.parseForTest('# Hello', isDark: true, untrustedExternal: true);
+      expect(IndustrialMarkdownView.debugCacheMisses, 3);
+
+      for (var i = 0; i < IndustrialMarkdownView.maxAstCache + 25; i++) {
+        IndustrialMarkdownView.parseForTest('item $i', isDark: true);
+      }
+      expect(IndustrialMarkdownView.debugCacheLength, IndustrialMarkdownView.maxAstCache);
+    });
+
+    test('AppController coalesces 20 rapid session_delta frames into 1 timeline rebuild and 0 full-list rebuilds', () {
+      final api = LocalMcpApiClient();
+      final controller = AppController(api: api);
+      addTearDown(controller.dispose);
+      const summary = SessionSummary(
+        id: 'antigravity:burst1',
+        engine: 'antigravity',
+        sessionId: 'burst1',
+        title: 'Burst',
+        status: 'ready',
+        cwd: '/repo',
+        projectKey: 'p',
+        projectName: 'p',
+        updatedAt: '2026-12-25T00:00:00Z',
+        preview: 'init',
+        queuedCount: 0,
+        canReply: true,
+        canStop: false,
+        pinned: false,
+        archived: false,
+        runningSubagentCount: 0,
+      );
+      controller.sessionsState.value = const SessionsViewState(sessions: <SessionSummary>[summary]);
+      final rowNotifier = controller.summaryNotifierFor(summary);
+      var listNotifyCount = 0;
+      controller.sessionsState.addListener(() => listNotifyCount += 1);
+
+      controller.activeDetail.value = SessionDetail.fromSummary(summary);
+      var detailNotifyCount = 0;
+      controller.activeDetail.addListener(() => detailNotifyCount += 1);
+
+      for (var i = 1; i <= 20; i++) {
+        controller.handleLiveMessage(<String, dynamic>{
+          'type': 'session_delta',
+          'sessionId': 'antigravity:burst1',
+          'status': 'running',
+          'canStop': true,
+          'queuedCount': i % 3,
+          'tailItems': <Map<String, dynamic>>[
+            <String, dynamic>{'kind': 'assistant', 'seq': 1, 'text': 'chunk $i'},
+          ],
+        });
+      }
+      expect(detailNotifyCount, 0);
+      controller.flushPendingDeltas();
+      expect(detailNotifyCount, 1);
+      expect(listNotifyCount, 0);
+      expect(rowNotifier.value.status, 'running');
+      expect(controller.activeDetail.value!.timeline.single.text, 'chunk 20');
+    });
+
+    test('parseFileCitationUrl parses file:// and relative line ranges while blocking unsafe schemes', () {
+      final c1 = parseFileCitationUrl('file:///C:/repo/src/server.js#L12-L24');
+      expect(c1?.path, 'C:/repo/src/server.js');
+      expect(c1?.startLine, 12);
+      expect(c1?.endLine, 24);
+
+      final c2 = parseFileCitationUrl('README_ZH.md#L105-L147');
+      expect(c2?.path, 'README_ZH.md');
+      expect(c2?.startLine, 105);
+      expect(c2?.endLine, 147);
+
+      final c3 = parseFileCitationUrl(
+        'http://127.0.0.1:35197/api/ui/workspace/file-raw?path=src/app.js#L5',
+        trustedOrigin: 'http://127.0.0.1:35197',
+      );
+      expect(c3?.path, 'src/app.js');
+      expect(c3?.startLine, 5);
+
+      expect(parseFileCitationUrl('javascript:alert(1)'), isNull);
+      expect(parseFileCitationUrl('data:text/html,<script>'), isNull);
+      expect(parseFileCitationUrl('//evil.com/foo.js'), isNull);
+      expect(parseFileCitationUrl('https://example.com/page.md'), isNull);
+    });
+
+    test('DeviceStore notificationModePref defaults to action_only', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final store = DeviceStore();
+      await store.init();
+      expect(store.notificationModePref, 'action_only');
+      await store.setNotificationModePref('invalid');
+      expect(store.notificationModePref, 'action_only');
+      await store.setNotificationModePref('off');
+      expect(store.notificationModePref, 'off');
+    });
+
+    test('parseExternalBotShareEnvelope requires matching server delivery and strips header', () {
+      const raw = '[EXTERNAL_BOT_SHARE shareId="sh_1" deliveryId="dl_1"]\nHello from partner\n[/EXTERNAL_BOT_SHARE]';
+      final spoofed = parseExternalBotShareEnvelope(raw, null);
+      expect(spoofed.matched, isFalse);
+      expect(spoofed.verified, isFalse);
+
+      final mismatched = parseExternalBotShareEnvelope(raw, <String, Map<String, dynamic>>{
+        'dl_1': <String, dynamic>{'deliveryId': 'dl_1', 'shareId': 'sh_OTHER', 'botId': 'b1'},
+      });
+      expect(mismatched.verified, isFalse);
+
+      final ok = parseExternalBotShareEnvelope(raw, <String, Map<String, dynamic>>{
+        'dl_1': <String, dynamic>{
+          'deliveryId': 'dl_1',
+          'shareId': 'sh_1',
+          'botId': 'b1',
+          'senderLabel': 'Partner Bot',
+          'channel': 'mcp',
+        },
+      });
+      expect(ok.matched, isTrue);
+      expect(ok.verified, isTrue);
+      expect(ok.senderLabel, 'Partner Bot');
+      expect(ok.text, 'Hello from partner');
+    });
+
+    testWidgets('NativeFilePreviewSheet renders line numbers and gold highlight', (tester) async {
+      final api = LocalMcpApiClient(
+        httpClient: MockClient((req) async {
+          expect(req.url.path, '/api/ui/workspace/file');
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'ok': true,
+              'kind': 'text',
+              'name': 'demo.dart',
+              'path': 'mobile/lib/demo.dart',
+              'size': 42,
+              'startLine': 1,
+              'totalLines': 3,
+              'content': 'void a() {}\nfinal x = 42;\nvoid b() {}',
+            }),
+            200,
+          );
+        }),
+      );
+      api.configure(baseUrl: 'http://127.0.0.1:35197', token: 'tok');
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LmcpTheme.build(LmcpPalette.eclipse),
+          home: NativeFilePreviewSheet(
+            api: api,
+            copy: AppCopy.empty(),
+            filePath: 'mobile/lib/demo.dart',
+            startLine: 2,
+            endLine: 2,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('demo.dart'), findsOneWidget);
+      expect(find.text('final x = 42;'), findsOneWidget);
+      expect(find.text('2'), findsOneWidget);
     });
   });
 }

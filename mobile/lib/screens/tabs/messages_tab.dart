@@ -701,12 +701,15 @@ class _MessagesTabState extends State<MessagesTab> {
                                 ],
                               )
                             : CustomScrollView(
+                                key: PageStorageKey<String>('lmcp_msg_scroll_${st.sessionView}_${st.showArchived}'),
                                 physics: const AlwaysScrollableScrollPhysics(),
                                 scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                                 slivers: [
                                   SliverPadding(
                                     padding: const EdgeInsets.fromLTRB(0, 4, 0, 20),
                                     sliver: SliverList.builder(
+                                      addAutomaticKeepAlives: false,
+                                      addRepaintBoundaries: false,
                                       itemCount: rows.length,
                                       itemBuilder: (context, idx) {
                                         final row = rows[idx];
@@ -804,18 +807,23 @@ class _MessagesTabState extends State<MessagesTab> {
                                         }
                                         final s = row.session!;
                                         return RepaintBoundary(
-                                          child: _FlatSessionRow(
-                                            session: s,
-                                            inProjectGroup: row.inProjectGroup,
-                                            batchMode: st.batchMode,
-                                            checked: st.selectedBatchIds.contains(s.id),
-                                            untitledLabel: copy.untitled,
-                                            isZh: copy.localeCode.startsWith('zh'),
-                                            onTap: () => _openSession(s),
-                                            onMore: () => showSessionActionSheet(
-                                              context: context,
-                                              controller: widget.controller,
-                                              session: s,
+                                          key: ValueKey<String>('row_${s.id}'),
+                                          child: ValueListenableBuilder<SessionSummary>(
+                                            valueListenable: widget.controller.summaryNotifierFor(s),
+                                            builder: (context, liveS, _) => _FlatSessionRow(
+                                              session: liveS,
+                                              inProjectGroup: row.inProjectGroup,
+                                              batchMode: st.batchMode,
+                                              checked: st.selectedBatchIds.contains(liveS.id),
+                                              untitledLabel: copy.untitled,
+                                              searchQuery: st.searchQuery,
+                                              isZh: copy.localeCode.startsWith('zh'),
+                                              onTap: () => _openSession(liveS),
+                                              onMore: () => showSessionActionSheet(
+                                                context: context,
+                                                controller: widget.controller,
+                                                session: liveS,
+                                              ),
                                             ),
                                           ),
                                         );
@@ -1305,6 +1313,7 @@ class _FlatSessionRow extends StatelessWidget {
     required this.isZh,
     required this.onTap,
     required this.onMore,
+    this.searchQuery = '',
   });
 
   final SessionSummary session;
@@ -1312,9 +1321,52 @@ class _FlatSessionRow extends StatelessWidget {
   final bool batchMode;
   final bool checked;
   final String untitledLabel;
+  final String searchQuery;
   final bool isZh;
   final VoidCallback onTap;
   final VoidCallback onMore;
+
+  Widget _buildPreviewText(LmcpPalette p, String preview) {
+    final q = searchQuery.trim();
+    if (q.isEmpty) {
+      return Text(
+        preview,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 13, color: p.muted.withValues(alpha: 0.88)),
+      );
+    }
+    final low = preview.toLowerCase();
+    final qLow = q.toLowerCase();
+    final hitIdx = low.indexOf(qLow);
+    if (hitIdx < 0) {
+      return Text(
+        preview,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 13, color: p.muted.withValues(alpha: 0.88)),
+      );
+    }
+    final start = math.max(0, hitIdx - 14);
+    final snippet = (start > 0 ? '…' : '') + preview.substring(start);
+    final localHit = (start > 0 ? 1 : 0) + (hitIdx - start);
+    return RichText(
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      text: TextSpan(
+        style: TextStyle(fontSize: 13, color: p.muted.withValues(alpha: 0.88)),
+        children: [
+          if (localHit > 0) TextSpan(text: snippet.substring(0, localHit)),
+          TextSpan(
+            text: snippet.substring(localHit, math.min(snippet.length, localHit + q.length)),
+            style: TextStyle(color: p.gold, fontWeight: FontWeight.w600),
+          ),
+          if (localHit + q.length < snippet.length)
+            TextSpan(text: snippet.substring(localHit + q.length)),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1441,12 +1493,7 @@ class _FlatSessionRow extends StatelessWidget {
                     child: Text('·', style: TextStyle(fontSize: 13, color: p.muted.withValues(alpha: 0.6))),
                   ),
                   Expanded(
-                    child: Text(
-                      preview,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 13, color: p.muted.withValues(alpha: 0.88)),
-                    ),
+                    child: _buildPreviewText(p, preview),
                   ),
                 ] else
                   const Spacer(),

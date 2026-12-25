@@ -172,8 +172,9 @@ class _ContactsTabState extends State<ContactsTab> {
     var errText = '';
     var shares = <Map<String, dynamic>>[];
 
-    Future<void> reload(StateSetter setSheetState) async {
+    Future<void> reload(StateSetter setSheetState, BuildContext sheetCtx) async {
       final res = await widget.controller.api.listBotShares(bot.botId);
+      if (!sheetCtx.mounted) return;
       setSheetState(() {
         loading = false;
         shares = res.data ?? const <Map<String, dynamic>>[];
@@ -193,7 +194,7 @@ class _ContactsTabState extends State<ContactsTab> {
         builder: (ctx, setSheetState) {
           if (loading) {
             loading = false;
-            reload(setSheetState);
+            reload(setSheetState, ctx);
           }
           return SafeArea(
             child: Padding(
@@ -242,10 +243,12 @@ class _ContactsTabState extends State<ContactsTab> {
                                   await Clipboard.setData(ClipboardData(text: uri));
                                   _toast(isZh ? '已生成并复制 Bot 分享链接' : 'Bot share link copied');
                                 }
-                                await reload(setSheetState);
+                                if (!ctx.mounted) return;
+                                await reload(setSheetState, ctx);
                               } else {
                                 setSheetState(() => errText = res.error.isNotEmpty ? res.error : 'Share failed');
                               }
+                              if (!ctx.mounted) return;
                               setSheetState(() => busy = false);
                             },
                       child: Text(isZh ? '生成分享链接' : 'Create Share Link'),
@@ -281,7 +284,8 @@ class _ContactsTabState extends State<ContactsTab> {
                                     final sid = (sh['shareId'] ?? '').toString();
                                     if (sid.isEmpty) return;
                                     await widget.controller.api.revokeBotShare(bot.botId, sid);
-                                    await reload(setSheetState);
+                                    if (!ctx.mounted) return;
+                                    await reload(setSheetState, ctx);
                                   },
                                   child: Text(isZh ? '吊销' : 'Revoke', style: TextStyle(color: p.err, fontSize: 13)),
                                 ),
@@ -307,6 +311,8 @@ class _ContactsTabState extends State<ContactsTab> {
     final noteCtrl = TextEditingController();
     var busy = false;
     var errText = '';
+    Map<String, dynamic>? previewCard;
+    var previewInput = '';
 
     showModalBottomSheet<void>(
       context: context,
@@ -331,6 +337,11 @@ class _ContactsTabState extends State<ContactsTab> {
                 const SizedBox(height: 10),
                 TextField(
                   controller: linkCtrl,
+                  onChanged: (_) {
+                    if (previewCard != null) {
+                      setSheetState(() => previewCard = null);
+                    }
+                  },
                   decoration: InputDecoration(
                     hintText: isZh ? '粘贴 localmcp://bot-share 或分享链接' : 'Paste Bot share URI or link',
                   ),
@@ -342,36 +353,122 @@ class _ContactsTabState extends State<ContactsTab> {
                     hintText: isZh ? '备注（可选）' : 'Note (optional)',
                   ),
                 ),
+                if (previewCard != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: p.bg,
+                      border: Border.all(color: p.gold),
+                      borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(LucideIcons.bot, size: 15, color: p.gold),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                (previewCard!['name'] ?? previewCard!['botName'] ?? 'Shared Bot').toString(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.fg),
+                              ),
+                            ),
+                            if ((previewCard!['engine'] ?? '').toString().isNotEmpty)
+                              Text(
+                                (previewCard!['engine']).toString(),
+                                style: LmcpTheme.monoStyle(fontSize: 12, color: p.muted),
+                              ),
+                          ],
+                        ),
+                        if ((previewCard!['description'] ?? '').toString().trim().isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            (previewCard!['description']).toString().trim(),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 13, color: p.muted),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        Text(
+                          isZh
+                              ? '提示：添加后仅在对方授权的隔离作用域内收发消息，请核实来源可信。'
+                              : 'Note: Messages stay within the sender\'s isolated share scope. Verify source trust.',
+                          style: TextStyle(fontSize: 12.5, color: p.warn),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 if (errText.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Text(errText, style: TextStyle(fontSize: 13, color: p.err)),
                 ],
                 const SizedBox(height: 12),
-                ElevatedButton(
-                  onPressed: busy
-                      ? null
-                      : () async {
-                          final raw = linkCtrl.text.trim();
-                          if (raw.isEmpty) return;
-                          setSheetState(() {
-                            busy = true;
-                            errText = '';
-                          });
-                          final res = await widget.controller.api.addSharedBotContact(raw, note: noteCtrl.text.trim());
-                          if (!ctx.mounted) return;
-                          if (res.ok) {
-                            Navigator.of(ctx).pop();
-                            await widget.controller.refreshContacts();
-                            _toast(isZh ? '已添加外部共享 Bot' : 'Shared Bot added');
-                          } else {
+                if (previewCard == null)
+                  ElevatedButton(
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            final raw = linkCtrl.text.trim();
+                            if (raw.isEmpty) return;
                             setSheetState(() {
-                              busy = false;
-                              errText = res.error.isNotEmpty ? res.error : 'Failed to add';
+                              busy = true;
+                              errText = '';
                             });
-                          }
-                        },
-                  child: Text(isZh ? '添加' : 'Add'),
-                ),
+                            final prevRes = await widget.controller.api.previewSharedBotContact(raw);
+                            if (!ctx.mounted) return;
+                            if (prevRes.ok && prevRes.data != null) {
+                              final card = prevRes.data!['preview'] is Map
+                                  ? Map<String, dynamic>.from(prevRes.data!['preview'] as Map)
+                                  : prevRes.data!;
+                              setSheetState(() {
+                                busy = false;
+                                previewCard = card;
+                                previewInput = raw;
+                              });
+                            } else {
+                              setSheetState(() {
+                                busy = false;
+                                errText = prevRes.error.isNotEmpty
+                                    ? prevRes.error
+                                    : (isZh ? '名片预览失败' : 'Preview failed');
+                              });
+                            }
+                          },
+                    child: Text(copy.text('botShare.sharedBotPreviewBtn', isZh ? '预览名片' : 'Preview Card')),
+                  )
+                else
+                  ElevatedButton(
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            setSheetState(() {
+                              busy = true;
+                              errText = '';
+                            });
+                            final res = await widget.controller.api.addSharedBotContact(
+                              previewInput,
+                              note: noteCtrl.text.trim(),
+                            );
+                            if (!ctx.mounted) return;
+                            if (res.ok) {
+                              Navigator.of(ctx).pop();
+                              await widget.controller.refreshContacts();
+                              _toast(isZh ? '已添加外部共享 Bot' : 'Shared Bot added');
+                            } else {
+                              setSheetState(() {
+                                busy = false;
+                                errText = res.error.isNotEmpty ? res.error : 'Failed to add';
+                              });
+                            }
+                          },
+                    child: Text(copy.text('botShare.sharedBotConfirmAddBtn', isZh ? '确认添加' : 'Confirm Add')),
+                  ),
               ],
             ),
           ),
@@ -388,15 +485,28 @@ class _ContactsTabState extends State<ContactsTab> {
     final isZh = copy.localeCode.startsWith('zh');
     final cid = (contact['id'] ?? contact['contactId'] ?? '').toString();
     final name = (contact['name'] ?? contact['botName'] ?? contact['alias'] ?? 'Shared Bot').toString();
+    var status = (contact['status'] ?? contact['shareStatus'] ?? 'active').toString().toLowerCase();
     final msgCtrl = TextEditingController();
     var msgs = <Map<String, dynamic>>[];
     var initLoad = true;
     var sending = false;
 
-    Future<void> reload(StateSetter setSheetState) async {
+    bool isInactiveStatus(String s) => s == 'revoked' || s == 'expired' || s == 'blocked';
+
+    Future<void> reload(StateSetter setSheetState, BuildContext sheetCtx) async {
       final res = await widget.controller.api.fetchSharedBotMessages(cid);
+      if (!sheetCtx.mounted) return;
+      final errLow = res.error.toLowerCase();
       setSheetState(() {
-        msgs = res.data ?? const <Map<String, dynamic>>[];
+        if (res.ok) {
+          msgs = res.data ?? const <Map<String, dynamic>>[];
+        } else if (errLow.contains('revoked')) {
+          status = 'revoked';
+        } else if (errLow.contains('expired')) {
+          status = 'expired';
+        } else if (errLow.contains('blocked')) {
+          status = 'blocked';
+        }
       });
     }
 
@@ -412,8 +522,14 @@ class _ContactsTabState extends State<ContactsTab> {
         builder: (ctx, setSheetState) {
           if (initLoad) {
             initLoad = false;
-            reload(setSheetState);
+            reload(setSheetState, ctx);
           }
+          final inactive = isInactiveStatus(status);
+          final bannerText = status == 'revoked'
+              ? (isZh ? '此外部共享 Bot 凭证已被吊销，无法继续发送消息。' : 'This shared Bot link was revoked. Sending is disabled.')
+              : status == 'expired'
+                  ? (isZh ? '此外部共享 Bot 凭证已过期，请让对方重新分享。' : 'This shared Bot link has expired. Sending is disabled.')
+                  : (isZh ? '此外部共享 Bot 已被拦截或暂停。' : 'This shared Bot is blocked. Sending is disabled.');
           return SafeArea(
             child: Padding(
               padding: EdgeInsets.fromLTRB(12, 12, 12, MediaQuery.viewInsetsOf(ctx).bottom + 12),
@@ -430,7 +546,7 @@ class _ContactsTabState extends State<ContactsTab> {
                         ),
                         IconButton(
                           icon: Icon(LucideIcons.refreshCw, size: 16, color: p.muted),
-                          onPressed: () => reload(setSheetState),
+                          onPressed: () => reload(setSheetState, ctx),
                         ),
                         IconButton(
                           icon: Icon(LucideIcons.x, size: 18, color: p.muted),
@@ -438,6 +554,17 @@ class _ContactsTabState extends State<ContactsTab> {
                         ),
                       ],
                     ),
+                    if (inactive)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: p.err.withValues(alpha: 0.14),
+                          border: Border.all(color: p.err),
+                          borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                        ),
+                        child: Text(bannerText, style: TextStyle(fontSize: 13, color: p.err)),
+                      ),
                     Divider(color: p.border, height: 1),
                     Flexible(
                       child: msgs.isEmpty
@@ -475,24 +602,35 @@ class _ContactsTabState extends State<ContactsTab> {
                         Expanded(
                           child: TextField(
                             controller: msgCtrl,
-                            decoration: InputDecoration(hintText: copy.sendPlaceholder),
+                            enabled: !inactive && !sending,
+                            decoration: InputDecoration(
+                              hintText: inactive
+                                  ? (isZh ? '当前不可发送' : 'Unavailable')
+                                  : copy.sendPlaceholder,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 8),
                         ElevatedButton(
-                          onPressed: sending
+                          onPressed: (sending || inactive)
                               ? null
                               : () async {
                                   final txt = msgCtrl.text.trim();
                                   if (txt.isEmpty) return;
                                   setSheetState(() => sending = true);
                                   final res = await widget.controller.api.sendSharedBotMessage(cid, txt);
+                                  if (!ctx.mounted) return;
                                   if (res.ok) {
                                     msgCtrl.clear();
-                                    await reload(setSheetState);
+                                    await reload(setSheetState, ctx);
                                   } else {
+                                    final errLow = res.error.toLowerCase();
+                                    if (errLow.contains('revoked')) status = 'revoked';
+                                    if (errLow.contains('expired')) status = 'expired';
+                                    if (errLow.contains('blocked')) status = 'blocked';
                                     _toast(res.error.isNotEmpty ? res.error : 'Send failed');
                                   }
+                                  if (!ctx.mounted) return;
                                   setSheetState(() => sending = false);
                                 },
                           child: Text(isZh ? '发送' : 'Send'),
