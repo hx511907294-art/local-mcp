@@ -213,3 +213,84 @@ test("expired revoked OAuth grants are still garbage-collected during pruning", 
   );
   assert.equal(remaining.length, 1);
 });
+
+test("revoked tombstone storage stays bounded via persisted revokedBeforeMs watermark without resurrecting evicted tombstones or breaking active grants", async (t) => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "lmcp-oauth-revoke-bound-"));
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
+
+  const secret = "owner-secret-oauth-bound-2026";
+  const config = createRuntimeConfig({
+    cwd: tmpDir,
+    env: {
+      LOCALMCP_RUNTIME_DIR: tmpDir,
+      SECRET_KEY: secret,
+      CONNECTION_MODE: "tunnel",
+      LOCAL_CONTROL_ROOTS: tmpDir,
+    },
+  });
+  config.state.secretKey = secret;
+  config.state.connectionMode = "tunnel";
+
+  const auth = createAuthService({ config });
+  const victimClientId = await registerClient(auth, "Evicted Revoked Client");
+  const activeClientId = await registerClient(auth, "Still Active Client");
+
+  // Mint one active grant and one victim grant, then revoke only the victim grant
+  const active = await authorizeGrant(auth, { clientId: activeClientId, secret, exchange: true });
+  const victim = await authorizeGrant(auth, { clientId: victimClientId, secret, exchange: true });
+  const victimGrantId = auth.listOAuthGrants().find((g) => g.clientId === victimClientId).grantId;
+  assert.equal(auth.revokeOAuthGrant(victimGrantId).revoked, true);
+
+  // Seed 1,030 newer unexpired revoked tombstones directly into oauth-grants.json so total revoked > 1024
+  const grantsPath = path.join(config.state.artifactDir, "oauth-grants.json");
+  const persisted = JSON.parse(readFileSync(grantsPath, "utf8"));
+  const futureExp = Date.now() + 30 * 86400 * 1000;
+  const baseTs = Date.now() + 10;
+  for (let i = 0; i < 1030; i += 1) {
+    persisted.grants.push({
+      grantId: `gr_revoked_seed_${i}`,
+      clientId: victimClientId,
+      clientName: "Seeded Revoked",
+      redirectUri: "http://127.0.0.1:9999/cb",
+      scope: "local.read",
+      authMethod: "key",
+      createdAt: baseTs + i,
+      lastUsedAt: baseTs + i,
+      expiresAt: futureExp,
+      revokedAt: baseTs + i,
+    });
+  }
+  writeFileSync(grantsPath, JSON.stringify(persisted, null, 2), "utf8");
+
+  // Trigger a savePersistedGrants() prune pass on a restarted instance
+  const auth2 = createAuthService({ config });
+  await authorizeGrant(auth2, { clientId: activeClientId, secret, exchange: false });
+
+  const afterDisk = JSON.parse(readFileSync(grantsPath, "utf8"));
+  const persistedRevokedCount = afterDisk.grants.filter((g) => Number.isFinite(g.revokedAt) && g.revokedAt > 0).length;
+  assert.equal(persistedRevokedCount, 1024, "Unexpired revoked tombstones must be capped at MAX_REVOKED_OAUTH_GRANTS");
+  assert.ok(afterDisk.revokedBeforeMs > 0, "Persisted revokedBeforeMs watermark must advance when tombstones are compacted");
+  assert.equal(
+    afterDisk.grants.some((g) => g.grantId === victimGrantId),
+    false,
+    "Oldest revoked tombstone should have been compacted into watermark"
+  );
+
+  // Evicted victim grant's access & refresh tokens MUST stay rejected (both in-memory and after fresh restart)
+  const auth3 = createAuthService({ config });
+  assert.equal(checkBearer(auth3, victim.access_token).kind, "anonymous");
+  const refReq = makeReq(
+    new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: victimClientId,
+      refresh_token: victim.refresh_token,
+    }).toString()
+  );
+  const refRes = makeRes();
+  await auth3.handleToken(refReq, refRes);
+  assert.equal(refRes.statusCode, 400);
+  assert.equal(JSON.parse(refRes.body).error, "invalid_grant");
+
+  // Older active grant (still present in oauthGrants) MUST remain valid!
+  assert.equal(checkBearer(auth3, active.access_token).kind, "oauth");
+});

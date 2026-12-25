@@ -256,6 +256,7 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
   const MAX_OAUTH_CODES = 512;
   const MAX_OAUTH_TOKENS = 512;
   const MAX_OAUTH_GRANTS = 256;
+  const MAX_REVOKED_OAUTH_GRANTS = 1024;
   const MAX_USED_CODES = 512;
   const MAX_MCP_SESSIONS = 512;
   const REGISTER_WINDOW_MS = 60 * 1000;
@@ -266,6 +267,7 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
   const MCP_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
   let lastSessionsFileSig = "";
   let lastGrantsFileSig = "";
+  let revokedBeforeMs = 0;
 
   function pruneBoundedExpiryMap(map, maxEntries, nowMs = Date.now()) {
     for (const [k, v] of map) {
@@ -294,6 +296,7 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
     mcpSessions.clear();
     lastGrantsFileSig = "";
     lastSessionsFileSig = "";
+    revokedBeforeMs = 0;
     for (const p of [getSessionsStorePath(), getUsedCodesStorePath(), getGrantsStorePath()]) {
       if (p) {
         try { fs.rmSync(p, { force: true }); } catch {}
@@ -594,21 +597,26 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
   }
 
   function readGrantsFromDisk(storePath) {
-    if (!storePath || !fs.existsSync(storePath)) return [];
+    if (!storePath || !fs.existsSync(storePath)) return { grants: [], revokedBeforeMs: 0 };
     try {
       const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
       if (parsed?.authFingerprint && parsed.authFingerprint !== getAuthFingerprint()) {
-        return [];
+        return { grants: [], revokedBeforeMs: 0 };
       }
-      if (!Array.isArray(parsed?.grants)) return [];
+      const diskRevokedBefore =
+        Number.isFinite(Number(parsed?.revokedBeforeMs)) && Number(parsed?.revokedBeforeMs) > 0
+          ? Number(parsed.revokedBeforeMs)
+          : 0;
       const out = [];
-      for (const item of parsed.grants) {
-        const normalized = normalizeGrantRecord(item);
-        if (normalized) out.push(normalized);
+      if (Array.isArray(parsed?.grants)) {
+        for (const item of parsed.grants) {
+          const normalized = normalizeGrantRecord(item);
+          if (normalized) out.push(normalized);
+        }
       }
-      return out;
+      return { grants: out, revokedBeforeMs: diskRevokedBefore };
     } catch {
-      return [];
+      return { grants: [], revokedBeforeMs: 0 };
     }
   }
 
@@ -619,7 +627,11 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
     if (!force && sig === lastGrantsFileSig) return;
     lastGrantsFileSig = sig;
     if (!sig) return;
-    for (const item of readGrantsFromDisk(storePath)) {
+    const disk = readGrantsFromDisk(storePath);
+    if (disk.revokedBeforeMs > revokedBeforeMs) {
+      revokedBeforeMs = disk.revokedBeforeMs;
+    }
+    for (const item of disk.grants) {
       const merged = mergeGrantRecords(oauthGrants.get(item.grantId), item);
       oauthGrants.set(item.grantId, merged);
     }
@@ -645,24 +657,43 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
         map.delete(gid);
       }
     }
-    // Never evict unexpired revoked grants: stateless OAuth tokens/codes carry grantId
-    // and rely on persisted revocation tombstones until their cryptographic expiry.
     const nonRevoked = [];
+    const unexpiredRevoked = [];
     for (const item of map.values()) {
-      if (!isGrantRecordRevoked(item)) {
+      if (isGrantRecordRevoked(item)) {
+        unexpiredRevoked.push(item);
+      } else {
         nonRevoked.push(item);
       }
     }
-    if (nonRevoked.length <= MAX_OAUTH_GRANTS) return;
-    nonRevoked.sort((a, b) => {
-      const aExp = isGrantExpiredForPrune(a, nowMs) ? 0 : 1;
-      const bExp = isGrantExpiredForPrune(b, nowMs) ? 0 : 1;
-      if (aExp !== bExp) return aExp - bExp;
-      return (a.lastUsedAt || a.createdAt || 0) - (b.lastUsedAt || b.createdAt || 0);
-    });
-    const toRemove = nonRevoked.length - MAX_OAUTH_GRANTS;
-    for (let i = 0; i < toRemove && i < nonRevoked.length; i += 1) {
-      map.delete(nonRevoked[i].grantId);
+    if (nonRevoked.length > MAX_OAUTH_GRANTS) {
+      nonRevoked.sort((a, b) => {
+        const aExp = isGrantExpiredForPrune(a, nowMs) ? 0 : 1;
+        const bExp = isGrantExpiredForPrune(b, nowMs) ? 0 : 1;
+        if (aExp !== bExp) return aExp - bExp;
+        return (a.lastUsedAt || a.createdAt || 0) - (b.lastUsedAt || b.createdAt || 0);
+      });
+      const toRemove = nonRevoked.length - MAX_OAUTH_GRANTS;
+      for (let i = 0; i < toRemove && i < nonRevoked.length; i += 1) {
+        map.delete(nonRevoked[i].grantId);
+      }
+    }
+    // Keep unexpired revocation tombstones bounded without resurrecting revoked tokens:
+    // if tombstones ever exceed MAX_REVOKED_OAUTH_GRANTS, compact the oldest tombstones
+    // into a persisted fail-closed revokedBeforeMs watermark for absent grantIds.
+    if (unexpiredRevoked.length > MAX_REVOKED_OAUTH_GRANTS) {
+      unexpiredRevoked.sort(
+        (a, b) => (a.revokedAt || a.createdAt || 0) - (b.revokedAt || b.createdAt || 0)
+      );
+      const excess = unexpiredRevoked.length - MAX_REVOKED_OAUTH_GRANTS;
+      for (let i = 0; i < excess && i < unexpiredRevoked.length; i += 1) {
+        const evicted = unexpiredRevoked[i];
+        const watermark = Math.max(Number(evicted.revokedAt || 0), Number(evicted.createdAt || 0));
+        if (watermark > revokedBeforeMs) {
+          revokedBeforeMs = watermark;
+        }
+        map.delete(evicted.grantId);
+      }
     }
   }
 
@@ -674,7 +705,11 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
     }
     try {
       const merged = new Map();
-      for (const item of readGrantsFromDisk(storePath)) {
+      const disk = readGrantsFromDisk(storePath);
+      if (disk.revokedBeforeMs > revokedBeforeMs) {
+        revokedBeforeMs = disk.revokedBeforeMs;
+      }
+      for (const item of disk.grants) {
         merged.set(item.grantId, item);
       }
       for (const [gid, item] of oauthGrants.entries()) {
@@ -684,7 +719,7 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
       }
       pruneGrantMap(merged, now());
       const grants = Array.from(merged.values());
-      writeJsonAtomic(storePath, { authFingerprint: getAuthFingerprint(), grants });
+      writeJsonAtomic(storePath, { authFingerprint: getAuthFingerprint(), revokedBeforeMs, grants });
       oauthGrants.clear();
       for (const item of grants) {
         oauthGrants.set(item.grantId, item);
@@ -726,12 +761,18 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
     return record;
   }
 
-  function isGrantRevoked(grantId) {
+  function isGrantRevoked(grantId, issuedAt = 0) {
     const gid = String(grantId || "").trim();
     if (!gid) return false;
     loadPersistedGrants();
     const record = oauthGrants.get(gid);
-    return Boolean(record && Number.isFinite(record.revokedAt) && record.revokedAt > 0);
+    if (record) {
+      return isGrantRecordRevoked(record);
+    }
+    if (revokedBeforeMs > 0 && (!issuedAt || issuedAt <= revokedBeforeMs)) {
+      return true;
+    }
+    return false;
   }
 
   function touchOAuthGrant(grantId, nextExpiresAt = 0) {
@@ -922,6 +963,7 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
         m: String(codeChallengeMethod || "S256"),
         s: normalizeOAuthScope(scope),
         ...(grantId ? { g: String(grantId) } : {}),
+        i: Date.now(),
         e: Number(expiresAt),
         af: getAuthFingerprint().slice(0, 16),
         n: randomBytes(8).toString("base64url"),
@@ -951,7 +993,8 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
       const expiresAt = Number(decoded?.e || 0);
       if (!expiresAt || expiresAt <= Date.now()) return null;
       const grantId = String(decoded?.g || "");
-      if (grantId && isGrantRevoked(grantId)) return null;
+      const issuedAt = Number(decoded?.i || 0);
+      if (grantId && isGrantRevoked(grantId, issuedAt)) return null;
       return {
         clientId: String(decoded.c || ""),
         redirectUri: String(decoded.r || ""),
@@ -976,6 +1019,7 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
         c: String(clientId || ""),
         s: normalizeOAuthScope(scope),
         ...(grantId ? { g: String(grantId) } : {}),
+        i: Date.now(),
         e: Number(expiresAt),
         n: randomBytes(8).toString("base64url"),
       }),
@@ -1004,7 +1048,8 @@ export function createAuthService({ config, peerStore = null, now = () => Date.n
       const expiresAt = Number(decoded?.e || 0);
       if (!expiresAt || expiresAt <= Date.now()) return null;
       const grantId = String(decoded?.g || "");
-      if (grantId && isGrantRevoked(grantId)) return null;
+      const issuedAt = Number(decoded?.i || 0);
+      if (grantId && isGrantRevoked(grantId, issuedAt)) return null;
       return {
         clientId: String(decoded.c || ""),
         scope: normalizeOAuthScope(decoded.s),
