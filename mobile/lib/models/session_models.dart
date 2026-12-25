@@ -2,6 +2,8 @@
 /// Designed for zero-allocation diff checks and smooth 120fps SliverList rendering.
 library;
 
+const Object _lmcpUnset = Object();
+
 class SessionSummary {
   const SessionSummary({
     required this.id,
@@ -269,6 +271,8 @@ class TimelineItem {
     this.omittedStepsCount = 0,
     this.stepCount = 0,
     this.counts = const <String, int>{},
+    this.clientMsgId = '',
+    this.retrySkills = const <String>[],
   });
 
   final String kind; // user | assistant | process_group | tool_group | handoff_divider
@@ -293,6 +297,65 @@ class TimelineItem {
   final int omittedStepsCount;
   final int stepCount;
   final Map<String, int> counts;
+  final String clientMsgId;
+  final List<String> retrySkills;
+
+  String get stableKey =>
+      optimistic && clientMsgId.isNotEmpty ? 'opt_$clientMsgId' : '${kind}_$seq';
+
+  TimelineItem copyWith({
+    String? kind,
+    int? seq,
+    String? text,
+    String? time,
+    bool? isStageReply,
+    bool? active,
+    bool? settled,
+    bool? hasFinalOutput,
+    bool? unrecoveredError,
+    int? count,
+    int? thinkingCount,
+    int? durationMs,
+    List<ToolStep>? steps,
+    String? toEngine,
+    String? toModel,
+    bool? optimistic,
+    String? optimisticError,
+    List<Map<String, dynamic>>? attachments,
+    List<Map<String, dynamic>>? skills,
+    int? omittedStepsCount,
+    int? stepCount,
+    Map<String, int>? counts,
+    String? clientMsgId,
+    List<String>? retrySkills,
+  }) {
+    return TimelineItem(
+      kind: kind ?? this.kind,
+      seq: seq ?? this.seq,
+      text: text ?? this.text,
+      time: time ?? this.time,
+      isStageReply: isStageReply ?? this.isStageReply,
+      active: active ?? this.active,
+      settled: settled ?? this.settled,
+      hasFinalOutput: hasFinalOutput ?? this.hasFinalOutput,
+      unrecoveredError: unrecoveredError ?? this.unrecoveredError,
+      count: count ?? this.count,
+      thinkingCount: thinkingCount ?? this.thinkingCount,
+      durationMs: durationMs ?? this.durationMs,
+      steps: steps ?? this.steps,
+      toEngine: toEngine ?? this.toEngine,
+      toModel: toModel ?? this.toModel,
+      optimistic: optimistic ?? this.optimistic,
+      optimisticError: optimisticError ?? this.optimisticError,
+      attachments: attachments ?? this.attachments,
+      skills: skills ?? this.skills,
+      omittedStepsCount: omittedStepsCount ?? this.omittedStepsCount,
+      stepCount: stepCount ?? this.stepCount,
+      counts: counts ?? this.counts,
+      clientMsgId: clientMsgId ?? this.clientMsgId,
+      retrySkills: retrySkills ?? this.retrySkills,
+    );
+  }
 
   static TimelineItem fromJson(Map<String, dynamic> j) {
     final rawSteps = j['steps'];
@@ -342,6 +405,7 @@ class TimelineItem {
       omittedStepsCount: (j['omittedStepsCount'] as num?)?.toInt() ?? 0,
       stepCount: stepCnt,
       counts: counts,
+      clientMsgId: (j['clientMsgId'] ?? '').toString(),
     );
   }
 }
@@ -377,6 +441,7 @@ class SessionDetail {
     this.activeSubagents = const <Map<String, dynamic>>[],
     this.pendingPermission,
     this.pendingQuestion,
+    this.activeTaskId = '',
     this.botId = '',
   });
 
@@ -409,6 +474,7 @@ class SessionDetail {
   final List<Map<String, dynamic>> activeSubagents;
   final Map<String, dynamic>? pendingPermission;
   final Map<String, dynamic>? pendingQuestion;
+  final String activeTaskId;
   final String botId;
 
   SessionDetail copyWith({
@@ -435,8 +501,9 @@ class SessionDetail {
     List<Map<String, dynamic>>? queuedMessages,
     List<Map<String, dynamic>>? activeBackgroundTasks,
     List<Map<String, dynamic>>? activeSubagents,
-    Map<String, dynamic>? pendingPermission,
-    Map<String, dynamic>? pendingQuestion,
+    Object? pendingPermission = _lmcpUnset,
+    Object? pendingQuestion = _lmcpUnset,
+    String? activeTaskId,
   }) {
     return SessionDetail(
       id: id,
@@ -466,8 +533,13 @@ class SessionDetail {
       queuedMessages: queuedMessages ?? this.queuedMessages,
       activeBackgroundTasks: activeBackgroundTasks ?? this.activeBackgroundTasks,
       activeSubagents: activeSubagents ?? this.activeSubagents,
-      pendingPermission: pendingPermission ?? this.pendingPermission,
-      pendingQuestion: pendingQuestion ?? this.pendingQuestion,
+      pendingPermission: identical(pendingPermission, _lmcpUnset)
+          ? this.pendingPermission
+          : pendingPermission as Map<String, dynamic>?,
+      pendingQuestion: identical(pendingQuestion, _lmcpUnset)
+          ? this.pendingQuestion
+          : pendingQuestion as Map<String, dynamic>?,
+      activeTaskId: activeTaskId ?? this.activeTaskId,
       botId: botId,
     );
   }
@@ -557,6 +629,7 @@ class SessionDetail {
       activeSubagents: subList,
       pendingPermission: j['pendingPermission'] is Map ? Map<String, dynamic>.from(j['pendingPermission'] as Map) : null,
       pendingQuestion: j['pendingQuestion'] is Map ? Map<String, dynamic>.from(j['pendingQuestion'] as Map) : null,
+      activeTaskId: (j['activeTaskId'] ?? '').toString(),
       botId: (j['botId'] ?? '').toString(),
     );
   }
@@ -679,6 +752,8 @@ class PendingQuestion {
     required this.multiSelect,
     required this.status,
     required this.createdAt,
+    this.sessionKey = '',
+    this.questionText = '',
   });
 
   final String id;
@@ -690,21 +765,34 @@ class PendingQuestion {
   final bool multiSelect;
   final String status;
   final String createdAt;
+  final String sessionKey;
+  final String questionText;
 
   static PendingQuestion fromJson(Map<String, dynamic> j) {
     final opts = j['options'] is List
-        ? (j['options'] as List).map((e) => e.toString()).toList(growable: false)
+        ? (j['options'] as List)
+            .map((e) {
+              if (e is Map) {
+                return (e['label'] ?? e['text'] ?? e['id'] ?? '').toString();
+              }
+              return e.toString();
+            })
+            .where((s) => s.trim().isNotEmpty)
+            .toList(growable: false)
         : const <String>[];
+    final qText = (j['question'] ?? j['prompt'] ?? j['title'] ?? '').toString();
     return PendingQuestion(
       id: (j['id'] ?? '').toString(),
-      title: (j['title'] ?? '').toString(),
-      contextSummary: (j['contextSummary'] ?? '').toString(),
-      callerAgent: (j['callerAgent'] ?? j['engine'] ?? 'agent').toString(),
+      title: (j['title'] ?? qText).toString(),
+      contextSummary: (j['contextSummary'] ?? j['context'] ?? '').toString(),
+      callerAgent: (j['callerAgent'] ?? j['agentName'] ?? j['engine'] ?? 'agent').toString(),
       roomId: (j['roomId'] ?? '').toString(),
       options: opts,
       multiSelect: j['multiSelect'] == true,
       status: (j['status'] ?? 'pending').toString(),
       createdAt: (j['createdAt'] ?? '').toString(),
+      sessionKey: (j['sessionKey'] ?? j['sessionId'] ?? '').toString(),
+      questionText: qText,
     );
   }
 }

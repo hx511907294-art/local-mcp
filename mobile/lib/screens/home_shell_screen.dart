@@ -1,4 +1,5 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -272,7 +273,29 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
           valueListenable: widget.controller.activeTabIndex,
           builder: (context, tabIndex, _) {
             final showQuickAdd = tabIndex == 0 || tabIndex == 1;
-            return Scaffold(
+            return PopScope(
+              canPop: false,
+              onPopInvokedWithResult: (didPop, _) {
+                if (didPop) return;
+                if (widget.controller.messagesFilterDrawerOpen.value) {
+                  widget.controller.messagesFilterDrawerOpen.value = false;
+                  return;
+                }
+                if (widget.controller.sessionsState.value.batchMode) {
+                  widget.controller.setBatchMode(false);
+                  return;
+                }
+                if (widget.controller.sessionsState.value.showArchived) {
+                  widget.controller.setShowArchived(false);
+                  return;
+                }
+                if (widget.controller.activeTabIndex.value != 0) {
+                  widget.controller.activeTabIndex.value = 0;
+                  return;
+                }
+                SystemNavigator.pop();
+              },
+              child: Scaffold(
               backgroundColor: p.bg,
               appBar: PreferredSize(
                 preferredSize: const Size.fromHeight(48),
@@ -351,6 +374,7 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
                 sessionsNotifier: widget.controller.sessionsState,
                 updateNotifier: widget.controller.appUpdateState,
                 onTap: (idx) => widget.controller.activeTabIndex.value = idx,
+              ),
               ),
             );
           },

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -214,7 +216,10 @@ class _RuntimeSettingsScreen extends StatelessWidget {
                       icon: LucideIcons.monitor,
                       label: copy.text('workbench.peers.pairedDevicesSettingsRow', '已配对设备'),
                       trailingText: '${controller.savedDevices.value.isNotEmpty ? controller.savedDevices.value.length : 1}',
-                      onTap: () => controller.activeTabIndex.value = 2,
+                      onTap: () {
+                        Navigator.of(context).popUntil((r) => r.isFirst);
+                        controller.activeTabIndex.value = 2;
+                      },
                     ),
                     Divider(color: p.border, height: 1),
                     _SettingsRow(
@@ -224,7 +229,11 @@ class _RuntimeSettingsScreen extends StatelessWidget {
                           ? '${controller.sessionsState.value.pendingQuestionCount}'
                           : '',
                       highlightTrailing: controller.sessionsState.value.pendingQuestionCount > 0,
-                      onTap: () => controller.activeTabIndex.value = 0,
+                      onTap: () {
+                        Navigator.of(context).popUntil((r) => r.isFirst);
+                        controller.activeTabIndex.value = 0;
+                        unawaited(controller.refreshPendingQuestions());
+                      },
                     ),
                     Divider(color: p.border, height: 1),
                     _SettingsRow(

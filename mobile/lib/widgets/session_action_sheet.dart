@@ -274,12 +274,12 @@ class _SessionActionSheetBodyState extends State<_SessionActionSheetBody> {
                 label: c.text('share.btn', '分享'),
                 onTap: () async {
                   Navigator.of(context).pop();
-                  final url = await widget.controller.shareSession(s.id);
-                  if (url != null && url.isNotEmpty) {
-                    await Clipboard.setData(ClipboardData(text: url));
+                  final res = await widget.controller.shareSessionWithError(s.id);
+                  if (res.url != null && res.url!.isNotEmpty) {
+                    await Clipboard.setData(ClipboardData(text: res.url!));
                     _toast(c.text('share.copiedLink', '已复制分享链接'));
                   } else {
-                    _toast(c.text('share.failed', '生成分享链接失败'));
+                    _toast(res.error.isNotEmpty ? res.error : c.text('share.failed', '生成分享链接失败'));
                   }
                 },
               ),
@@ -634,6 +634,18 @@ class _QuotaBucket {
   const _QuotaBucket(this.label, this.remainingPct);
   final String label;
   final int remainingPct;
+}
+
+/// Computes real remaining engine quota ratio (0.0..1.0) from `/api/ui/quota`,
+/// or `null` when no quota bucket exists for [engine].
+double? computeEngineQuotaFraction(Map<String, dynamic> quotaMap, String engine) {
+  final buckets = _extractQuotaBuckets(quotaMap, engine);
+  if (buckets.isEmpty) return null;
+  var minPct = buckets.first.remainingPct;
+  for (final b in buckets) {
+    if (b.remainingPct < minPct) minPct = b.remainingPct;
+  }
+  return (minPct / 100.0).clamp(0.0, 1.0);
 }
 
 List<_QuotaBucket> _extractQuotaBuckets(Map<String, dynamic> quotaMap, String engine) {

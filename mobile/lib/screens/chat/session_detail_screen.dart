@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../l10n/app_copy.dart';
 import '../../models/session_models.dart';
 import '../../services/media_pipeline.dart';
+import '../../services/native_host.dart';
 import '../../state/app_controller.dart';
 import '../../theme/lmcp_theme.dart';
 import '../../widgets/industrial_markdown.dart';
@@ -44,11 +45,21 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
   bool _stickyBottom = true;
   bool _didInitialScroll = false;
   bool _bgTasksExpanded = false;
+  bool _queueExpanded = false;
   bool _hasUnreadBelow = false;
+  bool _permBusy = false;
+  int _lastNewestSeq = 0;
   String _permMode = 'balanced';
   List<String> _pickedSkills = <String>[];
+  final Map<String, ({bool loading, String text, String error})> _bgLogState =
+      <String, ({bool loading, String text, String error})>{};
+  final Set<String> _bgLogOpen = <String>{};
+  final TextEditingController _permDenyCtrl = TextEditingController();
 
   String get _sid => widget.initialSummary.id;
+
+  ValueNotifier<List<PendingAttachment>> get _sessionAttNotifier =>
+      widget.controller.attachmentsNotifierFor(_sid);
 
   @override
   void initState() {
@@ -82,12 +93,14 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
   void _onDetailUpdated() {
     final d = widget.controller.activeDetail.value;
     if (d == null || d.id != _sid) return;
+    final hasNewer = d.newestSeq > _lastNewestSeq;
+    if (d.newestSeq > _lastNewestSeq) _lastNewestSeq = d.newestSeq;
     if (d.timeline.isNotEmpty && !_didInitialScroll) {
       _didInitialScroll = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToBottom(animated: false));
     } else if (_stickyBottom && d.timeline.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToBottom(animated: false));
-    } else if (!_stickyBottom && mounted) {
+    } else if (!_stickyBottom && hasNewer && mounted) {
       setState(() => _hasUnreadBelow = true);
     }
   }
@@ -154,6 +167,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     _inputCtrl.removeListener(_onInputChanged);
     _scrollCtrl.removeListener(_onScroll);
     widget.controller.closeSessionView();
+    _permDenyCtrl.dispose();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
@@ -161,21 +175,406 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
 
   Future<void> _send() async {
     final text = _inputCtrl.text.trim();
-    final hasReady = widget.controller.composerAttachments.value
+    final hasReady = _sessionAttNotifier.value
         .any((a) => a.stage == AttachmentStage.ready);
     if (text.isEmpty && !hasReady) return;
     widget.controller.selectedSkillsBySession[_sid] = List<String>.from(_pickedSkills);
-    _inputCtrl.clear();
-    setState(() {
-      _pickedSkills.clear();
-      _stickyBottom = true;
-    });
+    if (mounted) setState(() => _stickyBottom = true);
     final err = await widget.controller.sendPrompt(text);
     WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToBottom(animated: true));
+    if (!mounted) return;
+    if (err == null) {
+      // Clear draft input and picked skills ONLY after backend confirms 200 OK.
+      _inputCtrl.clear();
+      setState(() => _pickedSkills.clear());
+      return;
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(err)));
+  }
+
+  Future<void> _capturePhoto() async {
+    final res = await NativeHostBridge.capturePhoto();
+    if (!mounted) return;
+    if (res.ok && res.path.isNotEmpty) {
+      await widget.controller.enqueueFilesForUpload(
+        <String>[res.path],
+        sessionId: _sid,
+      );
+      return;
+    }
+    if (res.code != 'CANCELLED') {
+      final isZh = widget.controller.copy.value.localeCode.startsWith('zh');
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              res.error.isNotEmpty
+                  ? res.error
+                  : (isZh ? '当前设备无法打开相机' : 'Camera unavailable on this device'),
+            ),
+          ),
+        );
+    }
+  }
+
+  Future<void> _openMarkdownLink(String rawUrl) async {
+    final url = rawUrl.trim();
+    if (url.isEmpty) return;
+    final origin = widget.controller.api.baseUrl;
+    final resolved = (url.startsWith('http://') || url.startsWith('https://'))
+        ? url
+        : (origin.isNotEmpty
+            ? '${origin.replaceAll(RegExp(r'/+$'), '')}${url.startsWith('/') ? url : '/$url'}'
+            : url);
+    if (origin.isNotEmpty && resolved.startsWith(origin) && resolved.contains('/remote/chat')) {
+      Navigator.of(context).push(
+        CupertinoPageRoute<void>(
+          builder: (_) => WorkspaceWebViewSheet(
+            title: widget.controller.copy.value.workspaceBtn,
+            url: resolved,
+            trustedOrigin: origin,
+            bearerToken: widget.controller.api.token,
+          ),
+        ),
+      );
+      return;
+    }
+    final ok = await NativeHostBridge.openExternalUrl(resolved);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(resolved)));
+    }
+  }
+
+  Future<void> _openImageViewer(String url, String title) async {
+    final headers = widget.controller.api.mediaHeaders();
+    final isZh = widget.controller.copy.value.localeCode.startsWith('zh');
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog.fullscreen(
+        backgroundColor: Colors.black,
+        child: Stack(
+          children: [
+            Center(
+              child: InteractiveViewer(
+                minScale: 0.8,
+                maxScale: 4.0,
+                child: Image.network(
+                  url,
+                  headers: headers.isNotEmpty ? headers : null,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) => Text(title, style: const TextStyle(color: Colors.white70)),
+                ),
+              ),
+            ),
+            SafeArea(
+              child: Row(
+                children: [
+                  IconButton(
+                    icon: const Icon(LucideIcons.x, color: Colors.white),
+                    onPressed: () => Navigator.of(ctx).pop(),
+                  ),
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white, fontSize: 14),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: isZh ? '下载' : 'Download',
+                    icon: const Icon(LucideIcons.download, color: Colors.white),
+                    onPressed: () async {
+                      final r = await NativeHostBridge.downloadToDownloads(
+                        url: url,
+                        fileName: title.isNotEmpty ? title : 'image.jpg',
+                        token: widget.controller.api.token,
+                        deviceId: widget.controller.activeRemotePeerId.value,
+                      );
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context)
+                        ..hideCurrentSnackBar()
+                        ..showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              r.ok
+                                  ? (isZh ? '已开始下载：${r.fileName}' : 'Downloading: ${r.fileName}')
+                                  : (r.error.isNotEmpty ? r.error : (isZh ? '下载失败' : 'Download failed')),
+                            ),
+                          ),
+                        );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _toggleBgTaskLog(String sessionId, String taskId, {bool forceRefresh = false}) async {
+    if (!forceRefresh && _bgLogOpen.contains(taskId)) {
+      setState(() => _bgLogOpen.remove(taskId));
+      return;
+    }
+    setState(() {
+      _bgLogOpen.add(taskId);
+      _bgLogState[taskId] = (loading: true, text: _bgLogState[taskId]?.text ?? '', error: '');
+    });
+    final res = await widget.controller.api.fetchBgTaskLog(sessionId, taskId, lines: 80);
+    if (!mounted) return;
+    setState(() {
+      if (res.ok && res.data != null) {
+        final txt = (res.data!['text'] ?? res.data!['log'] ?? res.data!['tail'] ?? '').toString();
+        _bgLogState[taskId] = (loading: false, text: txt, error: '');
+      } else {
+        _bgLogState[taskId] = (loading: false, text: '', error: res.error.isNotEmpty ? res.error : 'Failed to load log');
+      }
+    });
+  }
+
+  Future<void> _confirmClearQueue(SessionDetail detail, bool isZh) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(isZh ? '清空排队消息？' : 'Clear queued messages?'),
+        content: Text(
+          isZh
+              ? '将移除当前 ${detail.queuedCount} 条等待发送的排队消息。'
+              : 'This removes ${detail.queuedCount} queued message(s).',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(isZh ? '取消' : 'Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(isZh ? '清空' : 'Clear', style: TextStyle(color: context.lmcp.err)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final err = await widget.controller.clearSessionQueue(detail.id);
     if (!mounted || err == null) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(err)));
+  }
+
+  String _activeGeneratingLabel(SessionDetail detail, AppCopy copy) {
+    final isZh = copy.localeCode.startsWith('zh');
+    for (final it in detail.timeline.reversed) {
+      if (it.kind == 'process_group' || it.kind == 'tool_group') {
+        for (final st in it.steps.reversed) {
+          if (st.status == 'running') {
+            final tName = st.toolName.isNotEmpty ? st.toolName : st.variant;
+            final summary = st.target.isNotEmpty ? ' · ${st.target}' : '';
+            if (tName.isNotEmpty) {
+              return isZh ? '调用工具中… $tName$summary' : 'Running tool… $tName$summary';
+            }
+          }
+        }
+        break;
+      }
+    }
+    return copy.text('session.runningGenerating', isZh ? '生成中...' : 'Generating...');
+  }
+
+  Widget _buildPermissionCard(SessionDetail detail, LmcpPalette p, AppCopy copy) {
+    final perm = detail.pendingPermission;
+    if (perm == null) return const SizedBox.shrink();
+    final isZh = copy.localeCode.startsWith('zh');
+    final opts = perm['options'] is List
+        ? (perm['options'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final isAg = (perm['engine'] ?? detail.engine).toString() == 'antigravity';
+    final locText = (perm['command'] ?? '').toString().isNotEmpty
+        ? (perm['command'] ?? '').toString()
+        : (perm['locations'] is List ? (perm['locations'] as List).join(', ') : '');
+    final allowDeny = perm['allowDenyInstruction'] == true;
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: p.surface,
+        border: Border.all(color: p.gold),
+        borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(LucideIcons.shieldAlert, size: 15, color: p.gold),
+              const SizedBox(width: 6),
+              Text(
+                copy.text('session.permissionTitle', isZh ? '权限审批请求' : 'Permission Request'),
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: p.gold),
+              ),
+              if ((perm['kind'] ?? '').toString().isNotEmpty) ...[
+                const SizedBox(width: 6),
+                Text(
+                  perm['kind'].toString(),
+                  style: LmcpTheme.monoStyle(fontSize: 13, color: p.muted),
+                ),
+              ],
+            ],
+          ),
+          if ((perm['title'] ?? '').toString().isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Text(perm['title'].toString(), style: TextStyle(fontSize: 13.5, color: p.fg)),
+          ],
+          if (locText.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Container(
+              padding: const EdgeInsets.all(7),
+              decoration: BoxDecoration(color: p.codeBg, borderRadius: BorderRadius.circular(LmcpTheme.radiusSm)),
+              child: Text(locText, maxLines: 4, overflow: TextOverflow.ellipsis, style: LmcpTheme.monoStyle(fontSize: 13, color: p.fg)),
+            ),
+          ],
+          if (allowDeny) ...[
+            const SizedBox(height: 6),
+            SizedBox(
+              height: 36,
+              child: TextField(
+                controller: _permDenyCtrl,
+                enabled: !_permBusy,
+                style: TextStyle(fontSize: 13, color: p.fg),
+                decoration: InputDecoration(
+                  hintText: isZh ? '可选：告诉智能体改做什么' : 'Optional: tell agent what to do instead',
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (final opt in opts)
+                Builder(
+                  builder: (context) {
+                    final kind = (opt['kind'] ?? '').toString();
+                    final optId = (opt['optionId'] ?? '').toString();
+                    final isAllow = kind.startsWith('allow');
+                    final isReject = kind.startsWith('reject');
+                    final label = (opt['name'] ?? optId).toString();
+                    final bool? allowFlag = opt['allow'] is bool ? opt['allow'] as bool : null;
+                    final scope = (opt['scope'] ?? '').toString();
+                    Future<void> onPress() async {
+                      final messenger = ScaffoldMessenger.maybeOf(context);
+                      setState(() => _permBusy = true);
+                      final err = await widget.controller.respondToSessionPermission(
+                        detail: detail,
+                        perm: perm,
+                        optionId: optId,
+                        allow: allowFlag ?? (isAllow ? true : (isReject ? false : null)),
+                        scope: scope,
+                        userDenyInstruction: _permDenyCtrl.text.trim(),
+                      );
+                      if (!mounted) return;
+                      setState(() => _permBusy = false);
+                      if (err == null) {
+                        _permDenyCtrl.clear();
+                      } else {
+                        messenger
+                          ?..hideCurrentSnackBar()
+                          ..showSnackBar(SnackBar(content: Text(err)));
+                      }
+                    }
+
+                    if (isReject) {
+                      return OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: p.err,
+                          side: BorderSide(color: p.err),
+                          minimumSize: const Size(0, 36),
+                        ),
+                        onPressed: _permBusy ? null : onPress,
+                        child: Text(label, style: const TextStyle(fontSize: 13)),
+                      );
+                    }
+                    if (optId == 'allow_once' || (!isAg && isAllow)) {
+                      return ElevatedButton(
+                        style: ElevatedButton.styleFrom(minimumSize: const Size(0, 36)),
+                        onPressed: _permBusy ? null : onPress,
+                        child: Text(label, style: const TextStyle(fontSize: 13)),
+                      );
+                    }
+                    return OutlinedButton(
+                      style: OutlinedButton.styleFrom(minimumSize: const Size(0, 36)),
+                      onPressed: _permBusy ? null : onPress,
+                      child: Text(label, style: const TextStyle(fontSize: 13)),
+                    );
+                  },
+                ),
+              if (!isAg && perm['remoteReplySupported'] != false)
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(minimumSize: const Size(0, 36)),
+                  onPressed: _permBusy
+                      ? null
+                      : () async {
+                          setState(() => _permBusy = true);
+                          final err = await widget.controller.respondToSessionPermission(
+                            detail: detail,
+                            perm: perm,
+                            cancelled: true,
+                          );
+                          if (!mounted) return;
+                          setState(() => _permBusy = false);
+                          if (err != null) {
+                            ScaffoldMessenger.of(context)
+                              ..hideCurrentSnackBar()
+                              ..showSnackBar(SnackBar(content: Text(err)));
+                          }
+                        },
+                  child: Text(isZh ? '取消' : 'Cancel', style: const TextStyle(fontSize: 13)),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInSessionAskCards(SessionDetail detail, LmcpPalette p, AppCopy copy) {
+    final isZh = copy.localeCode.startsWith('zh');
+    final matchingDurable = widget.controller.sessionsState.value.pendingQuestions
+        .where((q) => q.status == 'pending' && q.sessionKey == detail.id)
+        .toList(growable: false);
+    final livePq = detail.pendingQuestion;
+    if (matchingDurable.isEmpty && livePq == null) return const SizedBox.shrink();
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (livePq != null)
+          _LiveAskCard(
+            detail: detail,
+            pq: livePq,
+            controller: widget.controller,
+            isZh: isZh,
+          ),
+        for (final q in matchingDurable)
+          _DurableAskCard(
+            question: q,
+            controller: widget.controller,
+            isZh: isZh,
+          ),
+      ],
+    );
   }
 
   Future<void> _pickAttachments(FileType type, {List<String>? allowedExtensions, bool multi = true}) async {
@@ -188,7 +587,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     if (res == null || res.files.isEmpty) return;
     final paths = res.files.map((f) => f.path).whereType<String>().where((p) => p.isNotEmpty).toList();
     if (paths.isEmpty) return;
-    await widget.controller.enqueueFilesForUpload(paths);
+    await widget.controller.enqueueFilesForUpload(paths, sessionId: _sid);
   }
 
   /// Localized 3-column grid `+` popover matching `18_chat_composer_plus_menu.png`.
@@ -244,7 +643,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                     label: c.text('workbench.plusTakePhoto', '拍照'),
                     onTap: () {
                       Navigator.of(ctx).pop();
-                      _pickAttachments(FileType.image, multi: false);
+                      _capturePhoto();
                     },
                   ),
                   _PlusTile(
@@ -1006,9 +1405,13 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                                               children: [
                                                 const StatusDot(status: 'gold', size: 7),
                                                 const SizedBox(width: 8),
-                                                Text(
-                                                  copy.text('session.runningGenerating', '生成中...'),
-                                                  style: TextStyle(fontSize: 13.5, color: p.muted),
+                                                Expanded(
+                                                  child: Text(
+                                                    _activeGeneratingLabel(detail, copy),
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: TextStyle(fontSize: 13.5, color: p.muted),
+                                                  ),
                                                 ),
                                               ],
                                             ),
@@ -1019,10 +1422,36 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                                           child: Padding(
                                             padding: const EdgeInsets.only(bottom: 14),
                                             child: _TimelineTurnTile(
+                                              key: ValueKey<String>(item.stableKey),
                                               item: item,
                                               copy: copy,
                                               sessionId: detail.id,
+                                              cwd: detail.cwd,
                                               controller: widget.controller,
+                                              onOpenLink: _openMarkdownLink,
+                                              onOpenImage: _openImageViewer,
+                                              onRestoreFailed: (failed) {
+                                                _inputCtrl.text = failed.text;
+                                                setState(() {
+                                                  for (final sk in failed.retrySkills) {
+                                                    if (!_pickedSkills.contains(sk)) _pickedSkills.add(sk);
+                                                  }
+                                                });
+                                                widget.controller.dismissFailedMessage(detail.id, failed.clientMsgId);
+                                              },
+                                              onRetryFailed: (failed) async {
+                                                final messenger = ScaffoldMessenger.maybeOf(context);
+                                                final err = await widget.controller.sendPrompt(
+                                                  failed.text,
+                                                  reuseClientMsgId: failed.clientMsgId,
+                                                  skillsOverride: failed.retrySkills,
+                                                  attachmentsOverride: failed.attachments,
+                                                );
+                                                if (!mounted || err == null) return;
+                                                messenger
+                                                  ?..hideCurrentSnackBar()
+                                                  ..showSnackBar(SnackBar(content: Text(err)));
+                                              },
                                             ),
                                           ),
                                         );
@@ -1070,79 +1499,258 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                       ],
                     ),
                   ),
-                  // Background running tasks bar (`13_chat_detail_real_long.png`)
+                  // Pending permission & ask_user inline interactive banners
+                  _buildPermissionCard(detail, p, copy),
+                  _buildInSessionAskCards(detail, p, copy),
+                  // Background running tasks bar (`web_13_chat.png`) with live summary + log tail viewer
                   if (detail.activeBackgroundTasks.isNotEmpty)
-                    Container(
-                      margin: const EdgeInsets.fromLTRB(10, 0, 10, 6),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                      decoration: BoxDecoration(
-                        color: p.surface,
-                        border: Border.all(color: p.gold.withValues(alpha: 0.7)),
-                        borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          InkWell(
-                            onTap: () => setState(() => _bgTasksExpanded = !_bgTasksExpanded),
-                            child: Row(
-                              children: [
-                                Container(width: 6, height: 6, decoration: BoxDecoration(color: p.gold, shape: BoxShape.circle)),
-                                const SizedBox(width: 7),
-                                Expanded(
-                                  child: Text(
-                                    copy.localeCode.startsWith('zh')
-                                        ? '后台运行中 · ${detail.activeBackgroundTasks.length} 个任务'
-                                        : 'Background · ${detail.activeBackgroundTasks.length} running',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.gold),
-                                  ),
-                                ),
-                                Icon(_bgTasksExpanded ? LucideIcons.chevronDown : LucideIcons.chevronUp, size: 15, color: p.muted),
-                              ],
-                            ),
+                    Builder(
+                      builder: (context) {
+                        final isZh = copy.localeCode.startsWith('zh');
+                        final firstTask = detail.activeBackgroundTasks.first;
+                        final firstSummary = (firstTask['summary'] ?? firstTask['command'] ?? firstTask['taskId'] ?? '').toString().trim();
+                        return Container(
+                          margin: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: p.surface,
+                            border: Border.all(color: p.gold.withValues(alpha: 0.7)),
+                            borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
                           ),
-                          if (_bgTasksExpanded) ...[
-                            const SizedBox(height: 6),
-                            for (final t in detail.activeBackgroundTasks)
-                              Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 2),
-                                child: Text(
-                                  (t['summary'] ?? t['command'] ?? t['taskId'] ?? '').toString(),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: LmcpTheme.monoStyle(fontSize: 13, color: p.muted),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              InkWell(
+                                onTap: () => setState(() => _bgTasksExpanded = !_bgTasksExpanded),
+                                child: Row(
+                                  children: [
+                                    Container(width: 6, height: 6, decoration: BoxDecoration(color: p.gold, shape: BoxShape.circle)),
+                                    const SizedBox(width: 7),
+                                    Text(
+                                      isZh
+                                          ? '后台运行中 · ${detail.activeBackgroundTasks.length}'
+                                          : 'Background · ${detail.activeBackgroundTasks.length}',
+                                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.gold),
+                                    ),
+                                    if (firstSummary.isNotEmpty) ...[
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          firstSummary,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(fontSize: 13, color: p.muted),
+                                        ),
+                                      ),
+                                    ] else
+                                      const Spacer(),
+                                    Icon(_bgTasksExpanded ? LucideIcons.chevronDown : LucideIcons.chevronUp, size: 15, color: p.muted),
+                                  ],
                                 ),
                               ),
-                          ],
-                        ],
-                      ),
+                              if (_bgTasksExpanded) ...[
+                                const SizedBox(height: 6),
+                                for (final t in detail.activeBackgroundTasks)
+                                  Builder(
+                                    builder: (context) {
+                                      final tid = (t['taskId'] ?? t['id'] ?? '').toString();
+                                      final label = (t['summary'] ?? t['command'] ?? tid).toString();
+                                      final logOpen = _bgLogOpen.contains(tid);
+                                      final logSt = _bgLogState[tid];
+                                      return Column(
+                                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  label,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: LmcpTheme.monoStyle(fontSize: 13, color: p.fg),
+                                                ),
+                                              ),
+                                              if (tid.isNotEmpty)
+                                                TextButton(
+                                                  style: TextButton.styleFrom(
+                                                    minimumSize: const Size(0, 30),
+                                                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                                                  ),
+                                                  onPressed: () => _toggleBgTaskLog(detail.id, tid),
+                                                  child: Text(
+                                                    logOpen ? (isZh ? '收起' : 'Hide') : (isZh ? '查看日志' : 'Log'),
+                                                    style: TextStyle(fontSize: 13, color: p.gold),
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                          if (logOpen)
+                                            Container(
+                                              margin: const EdgeInsets.only(bottom: 6),
+                                              padding: const EdgeInsets.all(8),
+                                              constraints: const BoxConstraints(maxHeight: 160),
+                                              decoration: BoxDecoration(
+                                                color: p.codeBg,
+                                                border: Border.all(color: p.borderStrong),
+                                                borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                                              ),
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Row(
+                                                    children: [
+                                                      Expanded(
+                                                        child: Text(tid, maxLines: 1, overflow: TextOverflow.ellipsis, style: LmcpTheme.monoStyle(fontSize: 13, color: p.muted)),
+                                                      ),
+                                                      InkWell(
+                                                        onTap: () => _toggleBgTaskLog(detail.id, tid, forceRefresh: true),
+                                                        child: Icon(LucideIcons.refreshCw, size: 13, color: p.muted),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 4),
+                                                  Flexible(
+                                                    child: SingleChildScrollView(
+                                                      child: Text(
+                                                        logSt == null || logSt.loading
+                                                            ? (isZh ? '加载日志中...' : 'Loading log...')
+                                                            : (logSt.error.isNotEmpty
+                                                                ? logSt.error
+                                                                : (logSt.text.isNotEmpty ? logSt.text : (isZh ? '暂无日志输出' : 'No log output yet'))),
+                                                        style: LmcpTheme.monoStyle(
+                                                          fontSize: 13,
+                                                          color: logSt?.error.isNotEmpty == true ? p.err : p.fg,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                        ],
+                                      );
+                                    },
+                                  ),
+                              ],
+                            ],
+                          ),
+                        );
+                      },
                     ),
-                  // Queued messages banner
+                  // Queued messages expandable banner with per-item steer / edit / confirmed clear
                   if (detail.queuedCount > 0)
-                    Container(
-                      margin: const EdgeInsets.fromLTRB(10, 0, 10, 6),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: p.surface,
-                        border: Border.all(color: p.borderStrong),
-                        borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
-                      ),
-                      child: Row(
-                        children: [
-                          Text(
-                            copy.localeCode.startsWith('zh') ? '队列中 · ${detail.queuedCount} 条' : 'Queued · ${detail.queuedCount}',
-                            style: TextStyle(fontSize: 13, color: p.muted),
+                    Builder(
+                      builder: (context) {
+                        final isZh = copy.localeCode.startsWith('zh');
+                        final qItems = detail.queuedMessages;
+                        return Container(
+                          margin: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: p.surface,
+                            border: Border.all(color: p.borderStrong),
+                            borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
                           ),
-                          const Spacer(),
-                          InkWell(
-                            onTap: () => widget.controller.api.clearQueue(detail.id),
-                            child: Text(copy.localeCode.startsWith('zh') ? '清空' : 'Clear', style: TextStyle(fontSize: 13, color: p.err)),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              InkWell(
+                                onTap: () => setState(() => _queueExpanded = !_queueExpanded),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      _queueExpanded ? LucideIcons.chevronDown : LucideIcons.chevronUp,
+                                      size: 14,
+                                      color: p.muted,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      isZh ? '队列中 · ${detail.queuedCount} 条' : 'Queued · ${detail.queuedCount}',
+                                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: p.fg),
+                                    ),
+                                    const Spacer(),
+                                    InkWell(
+                                      onTap: () => _confirmClearQueue(detail, isZh),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        child: Text(isZh ? '清空' : 'Clear', style: TextStyle(fontSize: 13, color: p.err)),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (_queueExpanded && qItems.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                for (final qi in qItems)
+                                  Builder(
+                                    builder: (context) {
+                                      final eid = (qi['id'] ?? '').toString();
+                                      final qText = (qi['prompt'] ?? qi['text'] ?? '').toString();
+                                      return Padding(
+                                        padding: const EdgeInsets.symmetric(vertical: 3),
+                                        child: Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                qText,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(fontSize: 13, color: p.fg),
+                                              ),
+                                            ),
+                                            TextButton(
+                                              style: TextButton.styleFrom(
+                                                minimumSize: const Size(0, 30),
+                                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                                              ),
+                                              onPressed: () async {
+                                                final messenger = ScaffoldMessenger.maybeOf(context);
+                                                final r = await widget.controller.steerQueuedMessage(detail.id, eid);
+                                                if (!mounted) return;
+                                                if (!r.ok) {
+                                                  messenger
+                                                    ?..hideCurrentSnackBar()
+                                                    ..showSnackBar(SnackBar(content: Text(r.error)));
+                                                }
+                                              },
+                                              child: Text(isZh ? '引导' : 'Steer', style: TextStyle(fontSize: 13, color: p.gold)),
+                                            ),
+                                            TextButton(
+                                              style: TextButton.styleFrom(
+                                                minimumSize: const Size(0, 30),
+                                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                                              ),
+                                              onPressed: () async {
+                                                final messenger = ScaffoldMessenger.maybeOf(context);
+                                                final r = await widget.controller.removeQueuedMessage(detail.id, eid);
+                                                if (!mounted) return;
+                                                if (r.ok) {
+                                                  final restored = r.prompt.isNotEmpty ? r.prompt : qText;
+                                                  if (restored.isNotEmpty) {
+                                                    final curTxt = _inputCtrl.text.trim();
+                                                    _inputCtrl.text = curTxt.isEmpty ? restored : '$curTxt\n\n$restored';
+                                                  }
+                                                } else {
+                                                  messenger
+                                                    ?..hideCurrentSnackBar()
+                                                    ..showSnackBar(SnackBar(content: Text(r.error)));
+                                                }
+                                              },
+                                              child: Text(isZh ? '撤回' : 'Edit', style: TextStyle(fontSize: 13, color: p.muted)),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
+                              ],
+                            ],
                           ),
-                        ],
-                      ),
+                        );
+                      },
                     ),
                   // 2-Row Industrial Composer Card (`13_chat_detail_real_long.png` / `34_chat_detail_light_zenith.png`)
                   Container(
@@ -1161,9 +1769,9 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            // Attachment & Skill chips tray
+                            // Attachment & Skill chips tray (per-session isolated)
                             ValueListenableBuilder<List<PendingAttachment>>(
-                              valueListenable: widget.controller.composerAttachments,
+                              valueListenable: _sessionAttNotifier,
                               builder: (context, items, _) {
                                 if (items.isEmpty && _pickedSkills.isEmpty) return const SizedBox.shrink();
                                 return Padding(
@@ -1221,7 +1829,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                                               ),
                                               const SizedBox(width: 4),
                                               InkWell(
-                                                onTap: () => widget.controller.removeAttachment(a.id),
+                                                onTap: () => widget.controller.removeAttachment(a.id, sessionId: _sid),
                                                 child: Icon(LucideIcons.x, size: 12, color: p.muted),
                                               ),
                                             ],
@@ -1279,7 +1887,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                                   valueListenable: widget.controller.quotaSnapshot,
                                   builder: (context, qMap, _) => ContextQuotaRingButton(
                                     ctxFraction: ctxFrac ?? (detail.contextTokens > 0 ? (detail.contextTokens / 1000000.0).clamp(0.08, 1.0) : null),
-                                    quotaFraction: qMap.isNotEmpty ? 0.85 : null,
+                                    quotaFraction: computeEngineQuotaFraction(qMap, detail.engine),
                                     onTap: () => showLiveStatusQuotaSheet(
                                       context: context,
                                       controller: widget.controller,
@@ -1340,50 +1948,79 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                                 ValueListenableBuilder<bool>(
                                   valueListenable: widget.controller.sending,
                                   builder: (context, isSending, _) {
-                                    if (isSending) {
-                                      return Container(
-                                        width: 32,
-                                        height: 32,
-                                        alignment: Alignment.center,
-                                        decoration: BoxDecoration(
-                                          color: p.gold,
-                                          borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
-                                        ),
-                                        child: SizedBox(
-                                          width: 14,
-                                          height: 14,
-                                          child: CircularProgressIndicator(strokeWidth: 2, color: p.goldFg),
-                                        ),
-                                      );
-                                    }
-                                    if ((isRunning || detail.status == 'waiting') && detail.canStop && !hasPayload) {
-                                      return InkWell(
-                                        onTap: widget.controller.stopActiveSession,
-                                        borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
-                                        child: Container(
-                                          width: 32,
-                                          height: 32,
-                                          alignment: Alignment.center,
-                                          decoration: BoxDecoration(
-                                            color: p.err.withValues(alpha: 0.16),
-                                            border: Border.all(color: p.err),
+                                    final showStop = (isRunning || detail.status == 'waiting') && detail.canStop;
+                                    final stopBtn = showStop
+                                        ? InkWell(
+                                            onTap: () async {
+                                              final messenger = ScaffoldMessenger.maybeOf(context);
+                                              final err = await widget.controller.stopActiveSession();
+                                              if (!mounted || err == null) return;
+                                              messenger
+                                                ?..hideCurrentSnackBar()
+                                                ..showSnackBar(SnackBar(content: Text(err)));
+                                            },
                                             borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+                                            child: Container(
+                                              width: 36,
+                                              height: 36,
+                                              alignment: Alignment.center,
+                                              decoration: BoxDecoration(
+                                                color: p.err,
+                                                borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+                                              ),
+                                              child: Container(
+                                                width: 11,
+                                                height: 11,
+                                                decoration: BoxDecoration(
+                                                  color: Colors.white,
+                                                  borderRadius: BorderRadius.circular(1.5),
+                                                ),
+                                              ),
+                                            ),
+                                          )
+                                        : null;
+                                    if (isSending) {
+                                      return Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (stopBtn != null) ...[stopBtn, const SizedBox(width: 6)],
+                                          Container(
+                                            width: 36,
+                                            height: 36,
+                                            alignment: Alignment.center,
+                                            decoration: BoxDecoration(
+                                              color: p.gold,
+                                              borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+                                            ),
+                                            child: SizedBox(
+                                              width: 14,
+                                              height: 14,
+                                              child: CircularProgressIndicator(strokeWidth: 2, color: p.goldFg),
+                                            ),
                                           ),
-                                          child: Icon(LucideIcons.square, size: 12, color: p.err),
-                                        ),
+                                        ],
                                       );
                                     }
-                                    return SizedBox(
-                                      width: 32,
-                                      height: 32,
-                                      child: ElevatedButton(
-                                        style: ElevatedButton.styleFrom(
-                                          padding: EdgeInsets.zero,
-                                          minimumSize: const Size(32, 32),
+                                    if (showStop && !hasPayload) {
+                                      return stopBtn!;
+                                    }
+                                    return Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (stopBtn != null) ...[stopBtn, const SizedBox(width: 6)],
+                                        SizedBox(
+                                          width: 36,
+                                          height: 36,
+                                          child: ElevatedButton(
+                                            style: ElevatedButton.styleFrom(
+                                              padding: EdgeInsets.zero,
+                                              minimumSize: const Size(36, 36),
+                                            ),
+                                            onPressed: detail.canReply ? _send : null,
+                                            child: Icon(LucideIcons.arrowUp, size: 16, color: p.goldFg),
+                                          ),
                                         ),
-                                        onPressed: detail.canReply ? _send : null,
-                                        child: Icon(LucideIcons.arrowUp, size: 16, color: p.goldFg),
-                                      ),
+                                      ],
                                     );
                                   },
                                 ),
@@ -1452,18 +2089,345 @@ class _PlusTile extends StatelessWidget {
   }
 }
 
+class _LiveAskCard extends StatefulWidget {
+  const _LiveAskCard({
+    required this.detail,
+    required this.pq,
+    required this.controller,
+    required this.isZh,
+  });
+
+  final SessionDetail detail;
+  final Map<String, dynamic> pq;
+  final AppController controller;
+  final bool isZh;
+
+  @override
+  State<_LiveAskCard> createState() => _LiveAskCardState();
+}
+
+class _LiveAskCardState extends State<_LiveAskCard> {
+  final TextEditingController _customCtrl = TextEditingController();
+  final Map<int, Set<int>> _selected = <int, Set<int>>{};
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _customCtrl.dispose();
+    super.dispose();
+  }
+
+  List<Map<String, dynamic>> get _questions {
+    final raw = widget.pq['questions'];
+    if (raw is List && raw.isNotEmpty) {
+      return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(growable: false);
+    }
+    return <Map<String, dynamic>>[widget.pq];
+  }
+
+  Future<void> _submit() async {
+    final qs = _questions;
+    final responses = <Map<String, dynamic>>[];
+    for (var qi = 0; qi < qs.length; qi++) {
+      final q = qs[qi];
+      final rawOpts = q['options'] is List ? q['options'] as List : const [];
+      final picked = _selected[qi] ?? const <int>{};
+      final selIds = <String>[];
+      final mappedOpts = <Map<String, dynamic>>[];
+      for (var oi = 0; oi < rawOpts.length; oi++) {
+        final o = rawOpts[oi];
+        final optId = o is Map && o['id'] != null ? o['id'].toString() : '$oi';
+        final optText = o is String ? o : (o is Map ? (o['label'] ?? o['text'] ?? optId).toString() : '$o');
+        mappedOpts.add(<String, dynamic>{'id': optId, 'text': optText});
+        if (picked.contains(oi)) selIds.add(optId);
+      }
+      final writeIn = qi == 0 ? _customCtrl.text.trim() : '';
+      responses.add(<String, dynamic>{
+        'id': (q['id'] ?? 'q_$qi').toString(),
+        'question': (q['question'] ?? q['title'] ?? '').toString(),
+        'options': mappedOpts,
+        'isMultiSelect': q['multiSelect'] == true,
+        'selectedOptionIds': selIds,
+        'writeInResponse': writeIn,
+        'skipped': selIds.isEmpty && writeIn.isEmpty,
+      });
+    }
+    setState(() => _busy = true);
+    final err = await widget.controller.respondToSessionPermission(
+      detail: widget.detail,
+      perm: widget.pq,
+      allow: true,
+      interactionType: 'ask_question',
+      responses: responses,
+    );
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (err != null) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(err)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.lmcp;
+    final qs = _questions;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: p.surface,
+        border: Border.all(color: p.gold),
+        borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            widget.isZh ? '智能体提问' : 'Agent Question',
+            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: p.gold),
+          ),
+          for (var qi = 0; qi < qs.length; qi++) ...[
+            const SizedBox(height: 6),
+            Text(
+              (qs[qi]['question'] ?? qs[qi]['title'] ?? '').toString(),
+              style: TextStyle(fontSize: 13.5, color: p.fg),
+            ),
+            if (qs[qi]['options'] is List && (qs[qi]['options'] as List).isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (var oi = 0; oi < (qs[qi]['options'] as List).length; oi++)
+                    Builder(
+                      builder: (context) {
+                        final rawOpt = (qs[qi]['options'] as List)[oi];
+                        final label = rawOpt is String
+                            ? rawOpt
+                            : (rawOpt is Map ? (rawOpt['label'] ?? rawOpt['text'] ?? '$oi').toString() : '$rawOpt');
+                        final active = _selected[qi]?.contains(oi) == true;
+                        final multi = qs[qi]['multiSelect'] == true;
+                        return InkWell(
+                          onTap: _busy
+                              ? null
+                              : () => setState(() {
+                                    final set = _selected.putIfAbsent(qi, () => <int>{});
+                                    if (multi) {
+                                      if (!set.add(oi)) set.remove(oi);
+                                    } else {
+                                      set
+                                        ..clear()
+                                        ..add(oi);
+                                    }
+                                  }),
+                          borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: active ? p.goldSoft : p.bg,
+                              border: Border.all(color: active ? p.gold : p.borderStrong),
+                              borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                            ),
+                            child: Text(label, style: TextStyle(fontSize: 13, color: p.fg)),
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ],
+          ],
+          const SizedBox(height: 6),
+          SizedBox(
+            height: 36,
+            child: TextField(
+              controller: _customCtrl,
+              enabled: !_busy,
+              style: TextStyle(fontSize: 13.5, color: p.fg),
+              decoration: InputDecoration(
+                hintText: widget.isZh ? '输入自定义回答...' : 'Type custom answer...',
+                contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ElevatedButton(
+              style: ElevatedButton.styleFrom(minimumSize: const Size(0, 34)),
+              onPressed: _busy ? null : _submit,
+              child: Text(widget.isZh ? '提交回答' : 'Submit', style: const TextStyle(fontSize: 13)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DurableAskCard extends StatefulWidget {
+  const _DurableAskCard({
+    required this.question,
+    required this.controller,
+    required this.isZh,
+  });
+
+  final PendingQuestion question;
+  final AppController controller;
+  final bool isZh;
+
+  @override
+  State<_DurableAskCard> createState() => _DurableAskCardState();
+}
+
+class _DurableAskCardState extends State<_DurableAskCard> {
+  final TextEditingController _textCtrl = TextEditingController();
+  final Set<String> _picked = <String>{};
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.lmcp;
+    final q = widget.question;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: p.surface,
+        border: Border.all(color: p.gold),
+        borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            q.questionText.isNotEmpty ? q.questionText : q.title,
+            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: p.fg),
+          ),
+          if (q.options.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final opt in q.options)
+                  InkWell(
+                    onTap: _busy
+                        ? null
+                        : () => setState(() {
+                              if (q.multiSelect) {
+                                if (!_picked.add(opt)) _picked.remove(opt);
+                              } else {
+                                _picked
+                                  ..clear()
+                                  ..add(opt);
+                              }
+                            }),
+                    borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: _picked.contains(opt) ? p.goldSoft : p.bg,
+                        border: Border.all(color: _picked.contains(opt) ? p.gold : p.borderStrong),
+                        borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                      ),
+                      child: Text(opt, style: TextStyle(fontSize: 13, color: p.fg)),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 6),
+          SizedBox(
+            height: 36,
+            child: TextField(
+              controller: _textCtrl,
+              enabled: !_busy,
+              style: TextStyle(fontSize: 13.5, color: p.fg),
+              decoration: InputDecoration(
+                hintText: widget.isZh ? '可选补充说明...' : 'Optional reply...',
+                contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(minimumSize: const Size(0, 34)),
+                onPressed: _busy
+                    ? null
+                    : () async {
+                        final messenger = ScaffoldMessenger.maybeOf(context);
+                        setState(() => _busy = true);
+                        final err = await widget.controller.submitPendingQuestionAnswer(
+                          q.id,
+                          selectedOptions: _picked.toList(growable: false),
+                          freeText: _textCtrl.text.trim(),
+                        );
+                        if (!mounted) return;
+                        setState(() => _busy = false);
+                        if (err != null) {
+                          messenger
+                            ?..hideCurrentSnackBar()
+                            ..showSnackBar(SnackBar(content: Text(err)));
+                        }
+                      },
+                child: Text(widget.isZh ? '提交回答' : 'Submit', style: const TextStyle(fontSize: 13)),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(minimumSize: const Size(0, 34)),
+                onPressed: _busy
+                    ? null
+                    : () async {
+                        setState(() => _busy = true);
+                        await widget.controller.dismissPendingQuestion(q.id);
+                        if (mounted) setState(() => _busy = false);
+                      },
+                child: Text(widget.isZh ? '忽略' : 'Dismiss', style: TextStyle(fontSize: 13, color: p.muted)),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _TimelineTurnTile extends StatefulWidget {
   const _TimelineTurnTile({
+    super.key,
     required this.item,
     required this.copy,
     required this.sessionId,
+    required this.cwd,
     required this.controller,
+    required this.onOpenLink,
+    required this.onOpenImage,
+    this.onRetryFailed,
+    this.onRestoreFailed,
   });
 
   final TimelineItem item;
   final AppCopy copy;
   final String sessionId;
+  final String cwd;
   final AppController controller;
+  final void Function(String url) onOpenLink;
+  final void Function(String src, String alt) onOpenImage;
+  final void Function(TimelineItem item)? onRetryFailed;
+  final void Function(TimelineItem item)? onRestoreFailed;
 
   @override
   State<_TimelineTurnTile> createState() => _TimelineTurnTileState();
@@ -1528,24 +2492,81 @@ class _TimelineTurnTileState extends State<_TimelineTurnTile> {
                     alignment: WrapAlignment.end,
                     children: [
                       for (final att in item.attachments)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: p.surface,
-                            border: Border.all(color: p.borderStrong),
-                            borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(LucideIcons.paperclip, size: 12.5, color: p.muted),
-                              const SizedBox(width: 4),
-                              Text(
-                                (att['name'] ?? 'attachment').toString(),
-                                style: TextStyle(fontSize: 13, color: p.fg),
+                        Builder(
+                          builder: (context) {
+                            final attId = (att['id'] ?? '').toString();
+                            final attName = (att['name'] ?? 'attachment').toString();
+                            final mime = (att['mimeType'] ?? att['mime'] ?? '').toString().toLowerCase();
+                            final isImg = mime.startsWith('image/') ||
+                                RegExp(r'\.(png|jpe?g|webp|gif|bmp)$', caseSensitive: false).hasMatch(attName);
+                            final attUrl = attId.isNotEmpty
+                                ? widget.controller.api.buildAttachmentUrl(attId, cwd: widget.cwd)
+                                : '';
+                            final dlUrl = attId.isNotEmpty
+                                ? widget.controller.api.buildAttachmentUrl(attId, cwd: widget.cwd, download: true)
+                                : '';
+                            final headers = widget.controller.api.mediaHeaders();
+                            if (isImg && attUrl.isNotEmpty) {
+                              return InkWell(
+                                onTap: () => widget.onOpenImage(attUrl, attName),
+                                borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                                  child: Image.network(
+                                    attUrl,
+                                    headers: headers.isNotEmpty ? headers : null,
+                                    width: 72,
+                                    height: 72,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, _, _) => Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                      color: p.surface,
+                                      child: Text(attName, style: TextStyle(fontSize: 13, color: p.fg)),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }
+                            return InkWell(
+                              onTap: dlUrl.isNotEmpty
+                                  ? () async {
+                                      final messenger = ScaffoldMessenger.maybeOf(context);
+                                      final r = await NativeHostBridge.downloadToDownloads(
+                                        url: dlUrl,
+                                        fileName: attName,
+                                        token: widget.controller.api.token,
+                                        deviceId: widget.controller.activeRemotePeerId.value,
+                                      );
+                                      messenger
+                                        ?..hideCurrentSnackBar()
+                                        ..showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              r.ok ? r.fileName : (r.error.isNotEmpty ? r.error : 'Download failed'),
+                                            ),
+                                          ),
+                                        );
+                                    }
+                                  : null,
+                              borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: p.surface,
+                                  border: Border.all(color: p.borderStrong),
+                                  borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(LucideIcons.paperclip, size: 12.5, color: p.muted),
+                                    const SizedBox(width: 4),
+                                    Text(attName, style: TextStyle(fontSize: 13, color: p.fg)),
+                                  ],
+                                ),
                               ),
-                            ],
-                          ),
+                            );
+                          },
                         ),
                     ],
                   ),
@@ -1593,8 +2614,38 @@ class _TimelineTurnTileState extends State<_TimelineTurnTile> {
               ),
               if (item.optimisticError.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(item.optimisticError, style: TextStyle(fontSize: 13, color: p.err)),
+                  padding: const EdgeInsets.only(top: 5),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    alignment: WrapAlignment.end,
+                    children: [
+                      Text(item.optimisticError, style: TextStyle(fontSize: 13, color: p.err)),
+                      if (widget.onRetryFailed != null)
+                        InkWell(
+                          onTap: () => widget.onRetryFailed!(item),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                            child: Text(
+                              copy.localeCode.startsWith('zh') ? '重试' : 'Retry',
+                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.gold),
+                            ),
+                          ),
+                        ),
+                      if (widget.onRestoreFailed != null)
+                        InkWell(
+                          onTap: () => widget.onRestoreFailed!(item),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                            child: Text(
+                              copy.localeCode.startsWith('zh') ? '放回输入框' : 'Restore',
+                              style: TextStyle(fontSize: 13, color: p.muted),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               const SizedBox(height: 4),
               Row(
@@ -1623,7 +2674,7 @@ class _TimelineTurnTileState extends State<_TimelineTurnTile> {
       );
     }
 
-    final rel = formatCompactRelTime(item.time);
+    final rel = formatCompactRelTime(item.time, isZh: copy.localeCode.startsWith('zh'));
     return Container(
       padding: item.isStageReply ? const EdgeInsets.only(left: 12) : EdgeInsets.zero,
       decoration: item.isStageReply
@@ -1636,6 +2687,10 @@ class _TimelineTurnTileState extends State<_TimelineTurnTile> {
             data: item.text,
             copyCodeLabel: copy.copyCode,
             copiedLabel: copy.copied,
+            baseUrl: widget.controller.api.baseUrl,
+            imageHeaders: widget.controller.api.mediaHeaders(),
+            onOpenLink: widget.onOpenLink,
+            onOpenImage: widget.onOpenImage,
           ),
           const SizedBox(height: 6),
           Row(

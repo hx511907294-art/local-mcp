@@ -6,10 +6,14 @@ import '../l10n/app_copy.dart';
 import '../models/session_models.dart';
 import '../state/app_controller.dart';
 import '../theme/lmcp_theme.dart';
+import 'industrial_markdown.dart';
 import 'status_dot.dart';
 
-/// Process Group Card matching `16_chat_detail_process_expanded.png` and
-/// `16b_chat_detail_step_detail_open.png` 1:1, with tappable lazy-loaded step detail drawers.
+/// Process Group Card matching `16_chat_detail_process_expanded.png`,
+/// `16b_chat_detail_step_detail_open.png`, and `web_13_chat.png`:
+/// - Renders `commentary` steps as formatted, foldable Markdown prose blocks.
+/// - Caps active groups to latest 6 steps and settled groups to 20 steps until expanded.
+/// - Uses subtle border + left gold accent on active groups instead of a heavy yellow box.
 class ProcessGroupCard extends StatefulWidget {
   const ProcessGroupCard({
     super.key,
@@ -20,6 +24,7 @@ class ProcessGroupCard extends StatefulWidget {
   });
 
   static const int maxInitialSteps = 20;
+  static const int maxActiveSteps = 6;
 
   final TimelineItem item;
   final AppCopy copy;
@@ -71,8 +76,9 @@ class _ProcessGroupCardState extends State<ProcessGroupCard> {
                 : '${widget.copy.processCompleted} · $totalCount');
 
     final allSteps = it.steps;
-    final omittedCount = (!_showAllSteps && allSteps.length > ProcessGroupCard.maxInitialSteps)
-        ? allSteps.length - ProcessGroupCard.maxInitialSteps
+    final cap = it.active ? ProcessGroupCard.maxActiveSteps : ProcessGroupCard.maxInitialSteps;
+    final omittedCount = (!_showAllSteps && allSteps.length > cap)
+        ? allSteps.length - cap
         : 0;
     final serverOmitted = it.omittedStepsCount;
     final visibleSteps = omittedCount > 0 ? allSteps.sublist(omittedCount) : allSteps;
@@ -81,16 +87,20 @@ class _ProcessGroupCardState extends State<ProcessGroupCard> {
       decoration: BoxDecoration(
         color: p.surface,
         border: Border.all(
-          color: it.active
-              ? p.gold
-              : (it.unrecoveredError && !it.hasFinalOutput ? p.err : p.border),
+          color: (it.unrecoveredError && !it.hasFinalOutput) ? p.err : p.border,
           width: 1,
         ),
         borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+        child: Container(
+          decoration: it.active
+              ? BoxDecoration(border: Border(left: BorderSide(color: p.gold, width: 2.5)))
+              : null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
           InkWell(
             onTap: () => setState(() => _expanded = !_expanded),
             child: Padding(
@@ -166,13 +176,122 @@ class _ProcessGroupCardState extends State<ProcessGroupCard> {
                       ),
                     ),
                   for (final step in visibleSteps)
-                    _InteractiveToolStepRow(
-                      step: step,
-                      copy: widget.copy,
-                      sessionId: widget.sessionId,
-                      controller: widget.controller,
-                    ),
+                    step.stepKind == 'commentary'
+                        ? _StageCommentaryBlock(
+                            step: step,
+                            copy: widget.copy,
+                            sessionId: widget.sessionId,
+                            controller: widget.controller,
+                          )
+                        : _InteractiveToolStepRow(
+                            step: step,
+                            copy: widget.copy,
+                            sessionId: widget.sessionId,
+                            controller: widget.controller,
+                          ),
                 ],
+              ),
+            ),
+        ],
+      ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StageCommentaryBlock extends StatefulWidget {
+  const _StageCommentaryBlock({
+    required this.step,
+    required this.copy,
+    required this.sessionId,
+    this.controller,
+  });
+
+  final ToolStep step;
+  final AppCopy copy;
+  final String sessionId;
+  final AppController? controller;
+
+  @override
+  State<_StageCommentaryBlock> createState() => _StageCommentaryBlockState();
+}
+
+class _StageCommentaryBlockState extends State<_StageCommentaryBlock> {
+  bool _expanded = false;
+  bool _loading = false;
+  String? _loadedText;
+
+  Future<void> _toggle() async {
+    final next = !_expanded;
+    setState(() => _expanded = next);
+    if (!next) return;
+    final st = widget.step;
+    if (_loadedText == null &&
+        st.hasDetail &&
+        st.text.isEmpty &&
+        widget.controller != null &&
+        widget.sessionId.isNotEmpty &&
+        st.stepId.isNotEmpty) {
+      setState(() => _loading = true);
+      final res = await widget.controller!.fetchStepDetailCached(widget.sessionId, st.stepId);
+      if (mounted) {
+        final d = res?['step'] is Map ? Map<String, dynamic>.from(res!['step'] as Map) : res;
+        setState(() {
+          _loading = false;
+          _loadedText = (d?['text'] ?? '').toString();
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.lmcp;
+    final st = widget.step;
+    final body = (_loadedText?.isNotEmpty == true)
+        ? _loadedText!
+        : (st.text.isNotEmpty ? st.text : st.preview);
+    if (body.trim().isEmpty) return const SizedBox.shrink();
+    final isZh = widget.copy.localeCode.startsWith('zh');
+    final foldable = st.hasDetail || body.length > 420 || body.split('\n').length > 6;
+
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 5),
+      padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
+      decoration: BoxDecoration(
+        color: p.bg.withValues(alpha: 0.45),
+        border: Border(left: BorderSide(color: p.borderStrong, width: 2)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (foldable && !_expanded)
+            Text(
+              body,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 13.5, height: 1.5, color: p.fg),
+            )
+          else
+            IndustrialMarkdownView(
+              data: body,
+              copyCodeLabel: widget.copy.copyCode,
+              copiedLabel: widget.copy.copied,
+            ),
+          if (foldable)
+            InkWell(
+              onTap: _toggle,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  _loading
+                      ? widget.copy.text('session.loadingDetail', isZh ? '加载中...' : 'Loading...')
+                      : (_expanded
+                          ? widget.copy.text('session.collapseLines', isZh ? '收起' : 'Collapse')
+                          : widget.copy.text('session.capsuleExpand', isZh ? '展开' : 'Expand')),
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: p.gold),
+                ),
               ),
             ),
         ],

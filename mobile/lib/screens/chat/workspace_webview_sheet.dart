@@ -57,7 +57,17 @@ class _WorkspaceWebViewSheetState extends State<WorkspaceWebViewSheet> {
   @override
   Widget build(BuildContext context) {
     final p = context.lmcp;
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        if (await _webCtrl.canGoBack()) {
+          await _webCtrl.goBack();
+        } else if (context.mounted) {
+          Navigator.of(context).pop();
+        }
+      },
+      child: Scaffold(
       backgroundColor: p.bg,
       appBar: AppBar(
         leading: IconButton(
@@ -80,6 +90,7 @@ class _WorkspaceWebViewSheetState extends State<WorkspaceWebViewSheet> {
               backgroundColor: Colors.transparent,
             ),
         ],
+      ),
       ),
     );
   }

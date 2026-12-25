@@ -283,6 +283,7 @@ class AppController {
       ValueNotifier<Map<String, PermModeState>>(const <String, PermModeState>{});
   final ValueNotifier<List<Map<String, dynamic>>> tempFiles =
       ValueNotifier<List<Map<String, dynamic>>>(const <Map<String, dynamic>>[]);
+  final ValueNotifier<bool> messagesFilterDrawerOpen = ValueNotifier<bool>(false);
 
   // Per-session composer state & caches
   final Map<String, String> draftBySession = <String, String>{};
@@ -290,15 +291,60 @@ class AppController {
   final Map<String, String> selectedEffortBySession = <String, String>{};
   final Map<String, List<String>> selectedSkillsBySession = <String, List<String>>{};
   final Map<String, Map<String, dynamic>> stepDetailCache = <String, Map<String, dynamic>>{};
+  final Map<String, List<PendingAttachment>> _attachmentsBySession = <String, List<PendingAttachment>>{};
+  final Map<String, ValueNotifier<List<PendingAttachment>>> _attNotifiers =
+      <String, ValueNotifier<List<PendingAttachment>>>{};
 
   // Bounded LRU in-memory detail cache for instant 1-frame cached session open.
   final Map<String, SessionDetail> _detailCache = <String, SessionDetail>{};
   final Map<String, UploadCancelToken> _uploadTokens = <String, UploadCancelToken>{};
   static const int _maxDetailCacheEntries = 24;
+  static const String draftSessionKey = '__draft__';
   String _subscribedSessionId = '';
   int _detailRequestSeq = 0;
+  int _listQuerySeq = 0;
   int _prefetchEpoch = 0;
   int _appStartMs = 0;
+  Timer? _searchDebounce;
+  bool _disposed = false;
+
+  String get _deviceScopeKey {
+    final baseId = activeDevice.value?.id ?? 'local';
+    final peer = activeRemotePeerId.value.trim();
+    return peer.isEmpty ? baseId : '${baseId}__$peer';
+  }
+
+  String _attachmentScopeKey(String? sessionId) {
+    final raw = (sessionId ?? _subscribedSessionId).trim();
+    final sid = raw.isEmpty ? draftSessionKey : raw;
+    return '$_deviceScopeKey::$sid';
+  }
+
+  ValueNotifier<List<PendingAttachment>> attachmentsNotifierFor(String sessionId) {
+    final key = _attachmentScopeKey(sessionId);
+    return _attNotifiers.putIfAbsent(
+      key,
+      () => ValueNotifier<List<PendingAttachment>>(
+        List<PendingAttachment>.from(_attachmentsBySession[key] ?? const <PendingAttachment>[]),
+      ),
+    );
+  }
+
+  void _setAttachmentsForKey(String scopeKey, List<PendingAttachment> next) {
+    _attachmentsBySession[scopeKey] = next;
+    final n = _attNotifiers[scopeKey];
+    if (n != null) n.value = next;
+    if (scopeKey == _attachmentScopeKey(_subscribedSessionId)) {
+      composerAttachments.value = next;
+    }
+  }
+
+  void _syncActiveComposerAttachments(String sessionId) {
+    final key = _attachmentScopeKey(sessionId);
+    composerAttachments.value = List<PendingAttachment>.from(
+      _attachmentsBySession[key] ?? const <PendingAttachment>[],
+    );
+  }
 
   bool get isWeakNetwork =>
       linkStatus.value.rttMs >= 280 || linkStatus.value.state == LiveLinkState.reconnecting;
@@ -692,11 +738,44 @@ class AppController {
 
   Future<void> activateDevice(DeviceProfile device, {String remotePeerDeviceId = ''}) async {
     live.stop();
+    _searchDebounce?.cancel();
     _prefetchEpoch += 1;
+    _detailRequestSeq += 1;
+    _listQuerySeq += 1;
+    for (final tok in _uploadTokens.values) {
+      tok.cancel();
+    }
+    _uploadTokens.clear();
+    _attachmentsBySession.clear();
+    for (final n in _attNotifiers.values) {
+      n.value = const <PendingAttachment>[];
+    }
+    composerAttachments.value = const <PendingAttachment>[];
     _detailCache.clear();
+    stepDetailCache.clear();
+    modelsByEngine.value = const <String, List<ModelOption>>{};
+    defaultModelByEngine.value = const <String, String>{};
+    quotaSnapshot.value = const <String, dynamic>{};
+    skillsList.value = const <SkillItem>[];
+    permModesByKey.value = const <String, PermModeState>{};
+    tempFiles.value = const <Map<String, dynamic>>[];
+    contactsState.value = const ContactsViewState();
+    messagesFilterDrawerOpen.value = false;
     activeDetail.value = null;
     _subscribedSessionId = '';
     activeRemotePeerId.value = remotePeerDeviceId.trim();
+    sessionsState.value = sessionsState.value.copyWith(
+      showArchived: false,
+      batchMode: false,
+      selectedBatchIds: const <String>{},
+      engineFilters: const <String>{},
+      projectFilters: const <String>{},
+      deviceFilters: const <String>{},
+      runningOnly: false,
+      statusFilter: '',
+      searchQuery: '',
+      loadingMore: false,
+    );
 
     await store.selectDevice(device.id);
     activeDevice.value = device;
@@ -708,7 +787,7 @@ class AppController {
     authenticated.value = true;
 
     // 1. Instant Cold Paint from disk snapshot BEFORE network round-trip
-    final snapKey = remotePeerDeviceId.isEmpty ? device.id : '${device.id}__$remotePeerDeviceId';
+    final snapKey = _deviceScopeKey;
     final cachedBootRaw = await store.loadBootstrapSnapshot(snapKey);
     if (cachedBootRaw != null && cachedBootRaw.isNotEmpty) {
       try {
@@ -801,10 +880,12 @@ class AppController {
     final view = sessionsState.value.sessionView;
     final res = await api.bootstrap(view: view, limit: 60, force: force);
     if (res.statusCode == 401) {
+      if (_disposed) return;
       authenticated.value = false;
       live.stop();
       return;
     }
+    if (_disposed) return;
     if (res.notModified) {
       if (sessionsState.value.loading) {
         sessionsState.value = sessionsState.value.copyWith(loading: false);
@@ -882,7 +963,7 @@ class AppController {
           );
           final dev = activeDevice.value;
           if (dev != null && res.rawJson.isNotEmpty) {
-            unawaited(store.saveDetailSnapshot(dev.id, s.id, res.rawJson));
+            unawaited(store.saveDetailSnapshot(_deviceScopeKey, s.id, res.rawJson));
           }
           _logPerf(
             'LMCP_LATENCY event=prefetch_ready sid=${s.id} '
@@ -895,11 +976,13 @@ class AppController {
   }
 
   Future<void> refreshContacts() async {
+    if (_disposed) return;
     contactsState.value = contactsState.value.copyWith(loading: true);
     final results = await Future.wait<dynamic>([
       api.fetchBots(),
       api.fetchPeers(),
     ]);
+    if (_disposed) return;
     final botsRes = results[0] as ApiResult<List<BotInfo>>;
     final peersRes = results[1] as ApiResult<List<PeerDeviceInfo>>;
     contactsState.value = contactsState.value.copyWith(
@@ -912,6 +995,12 @@ class AppController {
   void setSearchQuery(String q) {
     if (sessionsState.value.searchQuery == q) return;
     sessionsState.value = sessionsState.value.copyWith(searchQuery: q);
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 260), () {
+      if (authenticated.value) {
+        unawaited(querySessionsFromBackend(reset: true));
+      }
+    });
   }
 
   Future<void> setSessionView(String view) async {
@@ -919,7 +1008,7 @@ class AppController {
     if (sessionsState.value.sessionView == view) return;
     sessionsState.value = sessionsState.value.copyWith(sessionView: view);
     await store.setSessionViewPref(view);
-    await refreshBootstrap(force: true);
+    await querySessionsFromBackend(reset: true);
   }
 
   void toggleEngineFilter(String engine) {
@@ -930,10 +1019,12 @@ class AppController {
       cur.remove(engine);
     }
     sessionsState.value = sessionsState.value.copyWith(engineFilters: cur);
+    unawaited(querySessionsFromBackend(reset: true));
   }
 
   void clearEngineFilters() {
     sessionsState.value = sessionsState.value.copyWith(engineFilters: const <String>{});
+    unawaited(querySessionsFromBackend(reset: true));
   }
 
   void toggleProjectFilter(String projectKey) {
@@ -944,10 +1035,12 @@ class AppController {
       cur.remove(projectKey);
     }
     sessionsState.value = sessionsState.value.copyWith(projectFilters: cur);
+    unawaited(querySessionsFromBackend(reset: true));
   }
 
   void clearProjectFilters() {
     sessionsState.value = sessionsState.value.copyWith(projectFilters: const <String>{});
+    unawaited(querySessionsFromBackend(reset: true));
   }
 
   void toggleDeviceFilter(String deviceId) {
@@ -962,16 +1055,221 @@ class AppController {
 
   void setRunningOnly(bool v) {
     sessionsState.value = sessionsState.value.copyWith(runningOnly: v);
+    unawaited(querySessionsFromBackend(reset: true));
   }
 
   void toggleStatusFilter(String status) {
     final next = sessionsState.value.statusFilter == status ? '' : status;
     sessionsState.value = sessionsState.value.copyWith(statusFilter: next);
+    unawaited(querySessionsFromBackend(reset: true));
   }
 
   void setShowArchived(bool v) {
     sessionsState.value = sessionsState.value.copyWith(showArchived: v);
-    if (v) unawaited(loadMoreSessions(archived: true, reset: true));
+    if (v) {
+      unawaited(querySessionsFromBackend(reset: true, archivedMode: true));
+    } else {
+      unawaited(querySessionsFromBackend(reset: true));
+    }
+  }
+
+  Future<void> querySessionsFromBackend({bool reset = true, bool archivedMode = false}) async {
+    final seq = ++_listQuerySeq;
+    final st = sessionsState.value;
+    final wantArchived = archivedMode || st.showArchived;
+    final effView = (st.sessionView == 'projects' &&
+            st.projectFilters.isEmpty &&
+            st.searchQuery.trim().isEmpty &&
+            !wantArchived)
+        ? 'projects'
+        : 'recent';
+    final rawProjects = <String>[];
+    for (final key in st.projectFilters) {
+      if (key.isEmpty || key == 'all') continue;
+      final matched = st.projectGroups.where((g) => g.key == key).firstOrNull;
+      rawProjects.add(matched?.rawPath.isNotEmpty == true ? matched!.rawPath : key);
+    }
+    sessionsState.value = st.copyWith(loadingMore: !reset, loading: reset && st.sessions.isEmpty);
+    final res = await api.fetchSessions(
+      view: effView,
+      search: st.searchQuery,
+      engines: st.engineFilters.toList(growable: false),
+      projects: rawProjects,
+      runningOnly: st.runningOnly,
+      status: st.statusFilter,
+      limit: wantArchived ? 200 : (effView == 'recent' ? 60 : 0),
+      offset: reset ? 0 : st.nextOffset,
+      perProject: 5,
+    );
+    if (_disposed || seq != _listQuerySeq) return;
+    final latest = sessionsState.value;
+    if (res.ok && res.data != null) {
+      final incoming = res.data!.sessions;
+      final existingIds = latest.sessions.map((e) => e.id).toSet();
+      final List<SessionSummary> nextList;
+      if (wantArchived && reset) {
+        final incIds = incoming.map((e) => e.id).toSet();
+        nextList = <SessionSummary>[
+          ...incoming,
+          ...latest.sessions.where((e) => e.archived && !incIds.contains(e.id)),
+        ];
+      } else if (reset) {
+        nextList = incoming;
+      } else {
+        nextList = <SessionSummary>[
+          ...latest.sessions,
+          ...incoming.where((e) => !existingIds.contains(e.id)),
+        ];
+      }
+      final keepGroups = (st.projectFilters.isNotEmpty || st.searchQuery.trim().isNotEmpty || wantArchived) &&
+          latest.projectGroups.isNotEmpty;
+      sessionsState.value = latest.copyWith(
+        loading: false,
+        loadingMore: false,
+        sessions: nextList,
+        projectGroups: keepGroups
+            ? latest.projectGroups
+            : (res.data!.projectGroups.isNotEmpty ? res.data!.projectGroups : latest.projectGroups),
+        hasMoreSessions: res.data!.hasMoreSessions,
+        nextOffset: reset ? incoming.length : latest.nextOffset + incoming.length,
+        totalMatching: res.data!.totalMatching,
+        error: '',
+      );
+    } else {
+      sessionsState.value = latest.copyWith(
+        loading: false,
+        loadingMore: false,
+        error: res.ok ? latest.error : res.error,
+      );
+    }
+  }
+
+  Future<void> loadMoreProjectSessions(String projectKey, {int pageSize = 25}) async {
+    final st = sessionsState.value;
+    if (st.loadingMore) return;
+    final grp = st.projectGroups.where((g) => g.key == projectKey).firstOrNull;
+    final rawOverride = (grp?.rawPath.isNotEmpty == true ? grp!.rawPath : projectKey).trim();
+    final loadedInProj = st.sessions.where((s) => s.projectKey == projectKey).length;
+    sessionsState.value = st.copyWith(loadingMore: true);
+    final res = await api.fetchSessions(
+      view: 'projects',
+      projectOverride: rawOverride,
+      engines: st.engineFilters.toList(growable: false),
+      runningOnly: st.runningOnly,
+      status: st.statusFilter,
+      offset: 0,
+      limit: loadedInProj + pageSize,
+    );
+    final latest = sessionsState.value;
+    if (res.ok && res.data != null) {
+      final byId = <String, SessionSummary>{for (final s in latest.sessions) s.id: s};
+      for (final s in res.data!.sessions) {
+        byId[s.id] = s;
+      }
+      sessionsState.value = latest.copyWith(
+        loadingMore: false,
+        sessions: byId.values.toList(growable: false),
+      );
+    } else {
+      sessionsState.value = latest.copyWith(loadingMore: false);
+    }
+  }
+
+  Future<void> refreshPendingQuestions() async {
+    final res = await api.fetchPendingQuestions(limit: 50);
+    if (res.ok && res.data != null) {
+      final list = res.data!;
+      final pendingCount = list.where((q) => q.status == 'pending').length;
+      sessionsState.value = sessionsState.value.copyWith(
+        pendingQuestions: list,
+        pendingQuestionCount: pendingCount,
+      );
+    }
+  }
+
+  Future<String?> submitPendingQuestionAnswer(
+    String questionId, {
+    List<String> selectedOptions = const <String>[],
+    String freeText = '',
+  }) async {
+    final res = await api.answerQuestion(
+      questionId,
+      selectedOptions: selectedOptions,
+      freeText: freeText,
+    );
+    if (!res.ok) {
+      return res.error.isNotEmpty ? res.error : 'Failed to submit answer';
+    }
+    await refreshPendingQuestions();
+    return null;
+  }
+
+  Future<String?> dismissPendingQuestion(String questionId) async {
+    final res = await api.dismissQuestion(questionId);
+    if (!res.ok) {
+      return res.error.isNotEmpty ? res.error : 'Failed to dismiss question';
+    }
+    await refreshPendingQuestions();
+    return null;
+  }
+
+  Future<String?> respondToSessionPermission({
+    required SessionDetail detail,
+    required Map<String, dynamic> perm,
+    String optionId = '',
+    bool? allow,
+    bool cancelled = false,
+    String scope = '',
+    String userDenyInstruction = '',
+    String interactionType = '',
+    List<Map<String, dynamic>>? responses,
+  }) async {
+    final clientMsgId = 'fl_perm_${DateTime.now().microsecondsSinceEpoch}';
+    final effType = interactionType.isNotEmpty
+        ? interactionType
+        : (perm['interactionType'] ?? '').toString();
+    final stepIdxRaw = perm['stepIndex'];
+    final stepIdx = stepIdxRaw is num ? stepIdxRaw.toInt() : int.tryParse('$stepIdxRaw');
+    final res = await api.respondToPermission(
+      sessionId: detail.id,
+      clientMsgId: clientMsgId,
+      taskId: (perm['taskId'] ?? detail.activeTaskId).toString(),
+      requestId: (perm['requestId'] ?? '').toString(),
+      optionId: optionId,
+      allow: allow,
+      cancelled: cancelled,
+      interactionType: effType,
+      trajectoryId: (perm['trajectoryId'] ?? '').toString(),
+      stepIndex: stepIdx,
+      scope: scope,
+      userDenyInstruction: userDenyInstruction,
+      absolutePathUri: (perm['absolutePathUri'] ?? '').toString(),
+      proposedCommandLine: (perm['proposedCommandLine'] ?? '').toString(),
+      responses: responses,
+    );
+    if (!res.ok) {
+      return res.error.isNotEmpty ? res.error : 'Permission response failed';
+    }
+    final cur = activeDetail.value;
+    if (cur != null && cur.id == detail.id) {
+      final updated = effType == 'ask_question'
+          ? cur.copyWith(pendingQuestion: null)
+          : cur.copyWith(pendingPermission: null);
+      _putDetailCache(updated);
+      activeDetail.value = updated;
+    }
+    unawaited(refreshPendingQuestions());
+    unawaited(refreshBootstrap(force: true));
+    unawaited(
+      api.fetchSessionDetail(detail.id, limit: 15, force: true).then((r) {
+        if (!_disposed && r.ok && r.data != null && activeDetail.value?.id == detail.id) {
+          final merged = _mergePreservingFailedOptimistic(activeDetail.value!, r.data!);
+          _putDetailCache(merged);
+          activeDetail.value = merged;
+        }
+      }),
+    );
+    return null;
   }
 
   void toggleListRefreshPaused() {
@@ -1009,40 +1307,7 @@ class AppController {
   }
 
   Future<void> loadMoreSessions({bool archived = false, bool reset = false}) async {
-    final st = sessionsState.value;
-    if (st.loadingMore) return;
-    sessionsState.value = st.copyWith(loadingMore: true);
-    final res = await api.fetchSessions(
-      view: st.sessionView,
-      search: st.searchQuery,
-      engines: st.engineFilters.toList(growable: false),
-      projects: st.projectFilters.toList(growable: false),
-      devices: st.deviceFilters.toList(growable: false),
-      runningOnly: st.runningOnly,
-      status: st.statusFilter,
-      archived: archived,
-      limit: 60,
-      offset: reset ? 0 : st.nextOffset,
-    );
-    final latest = sessionsState.value;
-    if (res.ok && res.data != null) {
-      final existing = latest.sessions.map((e) => e.id).toSet();
-      final merged = reset
-          ? res.data!.sessions
-          : <SessionSummary>[
-              ...latest.sessions,
-              ...res.data!.sessions.where((e) => !existing.contains(e.id)),
-            ];
-      sessionsState.value = latest.copyWith(
-        loadingMore: false,
-        sessions: merged,
-        hasMoreSessions: res.data!.hasMoreSessions,
-        nextOffset: reset ? res.data!.nextOffset : latest.nextOffset + res.data!.sessions.length,
-        totalMatching: res.data!.totalMatching,
-      );
-    } else {
-      sessionsState.value = latest.copyWith(loadingMore: false);
-    }
+    await querySessionsFromBackend(reset: reset, archivedMode: archived);
   }
 
   Future<bool> pinSession(String id, {required bool pinned, String scope = ''}) async {
@@ -1092,17 +1357,25 @@ class AppController {
     return true;
   }
 
-  Future<String?> shareSession(String id) async {
+  Future<({String? url, String error})> shareSessionWithError(String id) async {
     final res = await api.createPublicShare(id);
-    if (!res.ok || res.data == null) return null;
+    if (!res.ok || res.data == null) {
+      return (url: null, error: res.error.isNotEmpty ? res.error : 'HTTP ${res.statusCode}');
+    }
     final d = res.data!;
     final rawUrl = (d['url'] ?? d['shareUrl'] ?? d['publicUrl'] ?? '').toString().trim();
-    if (rawUrl.isNotEmpty) return rawUrl;
+    if (rawUrl.isNotEmpty) return (url: rawUrl, error: '');
     final share = d['share'];
     if (share is Map) {
-      return (share['url'] ?? share['shareUrl'] ?? '').toString().trim();
+      final nested = (share['url'] ?? share['shareUrl'] ?? '').toString().trim();
+      if (nested.isNotEmpty) return (url: nested, error: '');
     }
-    return null;
+    return (url: null, error: (d['error'] ?? 'Empty share URL').toString());
+  }
+
+  Future<String?> shareSession(String id) async {
+    final r = await shareSessionWithError(id);
+    return r.url;
   }
 
   Future<void> ensureModelsLoaded({bool refresh = false}) async {
@@ -1235,6 +1508,7 @@ class AppController {
     final t0 = DateTime.now().millisecondsSinceEpoch;
     final reqSeq = ++_detailRequestSeq;
     _subscribedSessionId = summary.id;
+    _syncActiveComposerAttachments(summary.id);
     live.updateSubscription(sessionId: summary.id);
 
     final cached = _detailCache[summary.id];
@@ -1253,7 +1527,7 @@ class AppController {
       // Check disk snapshot for instant fallback before network finishes
       final dev = activeDevice.value;
       if (dev != null) {
-        final rawSnap = await store.loadDetailSnapshot(dev.id, summary.id);
+        final rawSnap = await store.loadDetailSnapshot(_deviceScopeKey, summary.id);
         if (rawSnap != null && reqSeq == _detailRequestSeq && activeDetail.value?.timeline.isEmpty == true) {
           try {
             final snapDetail = await LocalMcpApiClient.decodeSessionDetailOffThread(rawSnap);
@@ -1273,18 +1547,22 @@ class AppController {
     if (reqSeq != _detailRequestSeq) return;
     detailLoading.value = false;
     if (res.ok && res.data != null) {
-      _putDetailCache(res.data!);
-      activeDetail.value = res.data!;
+      final prev = activeDetail.value;
+      final merged = (prev != null && prev.id == summary.id)
+          ? _mergePreservingFailedOptimistic(prev, res.data!)
+          : res.data!;
+      _putDetailCache(merged);
+      activeDetail.value = merged;
       final dev = activeDevice.value;
       if (dev != null && res.rawJson.isNotEmpty) {
-        unawaited(store.saveDetailSnapshot(dev.id, summary.id, res.rawJson));
+        unawaited(store.saveDetailSnapshot(_deviceScopeKey, summary.id, res.rawJson));
       }
-      final stepCount = res.data!.timeline.fold<int>(0, (s, it) => s + it.steps.length);
+      final stepCount = merged.timeline.fold<int>(0, (s, it) => s + it.steps.length);
       _logPerf(
         'LMCP_LATENCY event=session_open sid=${summary.id} cacheHit=${cached != null ? "swr" : "false"} '
         'netMs=${res.networkMs} decodeMs=${res.decodeMs} '
         'totalMs=${DateTime.now().millisecondsSinceEpoch - t0} '
-        'kb=${(res.bytes / 1024).toStringAsFixed(1)} items=${res.data!.timeline.length} steps=$stepCount',
+        'kb=${(res.bytes / 1024).toStringAsFixed(1)} items=${merged.timeline.length} steps=$stepCount',
       );
     }
   }
@@ -1331,10 +1609,17 @@ class AppController {
 
   // ---- Media Compression & Streaming Chunked Upload Queue ----
 
-  Future<void> enqueueFilesForUpload(List<String> paths, {bool forcePdfCompress = false}) async {
+  Future<void> enqueueFilesForUpload(
+    List<String> paths, {
+    String? sessionId,
+    String? cwd,
+    bool forcePdfCompress = false,
+  }) async {
     final curDetail = activeDetail.value;
-    final sid = curDetail?.id ?? '';
-    final cwd = curDetail?.cwd ?? '';
+    final targetSid = (sessionId ?? curDetail?.id ?? draftSessionKey).trim();
+    final scopeKey = _attachmentScopeKey(targetSid);
+    final effServerSid = targetSid == draftSessionKey ? '' : targetSid;
+    final effCwd = cwd ?? (targetSid == draftSessionKey ? '' : (curDetail?.cwd ?? ''));
     final newItems = <PendingAttachment>[];
     for (final rawPath in paths) {
       final f = File(rawPath);
@@ -1355,7 +1640,8 @@ class AppController {
       );
     }
     if (newItems.isEmpty) return;
-    composerAttachments.value = <PendingAttachment>[...composerAttachments.value, ...newItems];
+    final curList = _attachmentsBySession[scopeKey] ?? const <PendingAttachment>[];
+    _setAttachmentsForKey(scopeKey, <PendingAttachment>[...curList, ...newItems]);
 
     // Images compress concurrently (max 3 workers); video & PDF run sequentially to keep memory tight.
     final images = newItems.where((e) => e.kind == AttachmentKind.image).toList(growable: false);
@@ -1363,27 +1649,40 @@ class AppController {
 
     if (images.isNotEmpty) {
       await MediaPipeline.runWithConcurrency<PendingAttachment, void>(images, 3, (item, _) async {
-        await _processAndUploadSingleAttachment(item, sid: sid, cwd: cwd, forcePdf: false);
+        await _processAndUploadSingleAttachment(
+          item,
+          scopeKey: scopeKey,
+          sid: effServerSid,
+          cwd: effCwd,
+          forcePdf: false,
+        );
       });
     }
     for (final item in others) {
-      await _processAndUploadSingleAttachment(item, sid: sid, cwd: cwd, forcePdf: forcePdfCompress);
+      await _processAndUploadSingleAttachment(
+        item,
+        scopeKey: scopeKey,
+        sid: effServerSid,
+        cwd: effCwd,
+        forcePdf: forcePdfCompress,
+      );
     }
   }
 
   Future<void> _processAndUploadSingleAttachment(
     PendingAttachment item, {
+    required String scopeKey,
     required String sid,
     required String cwd,
     required bool forcePdf,
   }) async {
     void updateItem(PendingAttachment Function(PendingAttachment cur) fn) {
-      final list = composerAttachments.value;
+      final list = _attachmentsBySession[scopeKey] ?? const <PendingAttachment>[];
       final idx = list.indexWhere((e) => e.id == item.id);
       if (idx < 0) return;
       final next = List<PendingAttachment>.from(list);
       next[idx] = fn(list[idx]);
-      composerAttachments.value = next;
+      _setAttachmentsForKey(scopeKey, next);
     }
 
     final token = UploadCancelToken();
@@ -1469,10 +1768,18 @@ class AppController {
     }
   }
 
-  void removeAttachment(String id) {
+  void removeAttachment(String id, {String? sessionId}) {
     final tok = _uploadTokens.remove(id);
     tok?.cancel();
-    composerAttachments.value = composerAttachments.value.where((e) => e.id != id).toList(growable: false);
+    final scopeKey = _attachmentScopeKey(sessionId);
+    final cur = _attachmentsBySession[scopeKey] ?? const <PendingAttachment>[];
+    _setAttachmentsForKey(scopeKey, cur.where((e) => e.id != id).toList(growable: false));
+  }
+
+  void clearReadyAttachmentsForSession(String sessionId) {
+    final scopeKey = _attachmentScopeKey(sessionId);
+    final cur = _attachmentsBySession[scopeKey] ?? const <PendingAttachment>[];
+    _setAttachmentsForKey(scopeKey, cur.where((e) => e.stage != AttachmentStage.ready).toList(growable: false));
   }
 
   /// Loopback-only automated benchmark runner invoked via `localmcp://bench-media`
@@ -1608,19 +1915,51 @@ class AppController {
     _logPerf('LMCP_BENCH_DONE ok=true');
   }
 
-  Future<String?> sendPrompt(String rawPrompt) async {
+  SessionDetail _mergePreservingFailedOptimistic(SessionDetail local, SessionDetail incoming) {
+    final serverClientIds = incoming.timeline
+        .map((t) => t.clientMsgId)
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final keptLocal = local.timeline
+        .where((t) => t.optimistic && (t.clientMsgId.isEmpty || !serverClientIds.contains(t.clientMsgId)))
+        .toList(growable: false);
+    if (keptLocal.isEmpty) return incoming;
+    return incoming.copyWith(
+      timeline: <TimelineItem>[...incoming.timeline, ...keptLocal],
+    );
+  }
+
+  Future<String?> sendPrompt(
+    String rawPrompt, {
+    String? reuseClientMsgId,
+    List<String>? skillsOverride,
+    List<Map<String, dynamic>>? attachmentsOverride,
+  }) async {
     final cur = activeDetail.value;
     final text = rawPrompt.trim();
-    final readyAtts = composerAttachments.value
-        .where((a) => a.stage == AttachmentStage.ready && a.serverAttachment != null)
-        .map((a) => a.serverAttachment!)
-        .toList(growable: false);
+    final scopeKey = cur != null ? _attachmentScopeKey(cur.id) : '';
+    final sessionAtts = cur != null
+        ? (_attachmentsBySession[scopeKey] ?? const <PendingAttachment>[])
+        : const <PendingAttachment>[];
+    final readyAtts = attachmentsOverride ??
+        sessionAtts
+            .where((a) => a.stage == AttachmentStage.ready && a.serverAttachment != null)
+            .map((a) => a.serverAttachment!)
+            .toList(growable: false);
+    final effSkills = List<String>.from(
+      skillsOverride ?? (cur != null ? (selectedSkillsBySession[cur.id] ?? const <String>[]) : const <String>[]),
+    );
     if (cur == null || (text.isEmpty && readyAtts.isEmpty)) return null;
 
-    final clientMsgId = 'fl_${DateTime.now().millisecondsSinceEpoch}';
+    final clientMsgId = (reuseClientMsgId != null && reuseClientMsgId.isNotEmpty)
+        ? reuseClientMsgId
+        : 'fl_${DateTime.now().microsecondsSinceEpoch}';
+    final existingIdx = cur.timeline.indexWhere(
+      (t) => t.optimistic && t.clientMsgId == clientMsgId,
+    );
     final optimistic = TimelineItem(
       kind: 'user',
-      seq: cur.newestSeq + 1,
+      seq: existingIdx >= 0 ? cur.timeline[existingIdx].seq : cur.newestSeq + 1,
       text: text,
       time: DateTime.now().toIso8601String(),
       isStageReply: false,
@@ -1636,14 +1975,18 @@ class AppController {
       toModel: '',
       optimistic: true,
       optimisticError: '',
+      attachments: readyAtts,
+      clientMsgId: clientMsgId,
+      retrySkills: effSkills,
     );
-    activeDetail.value = cur.copyWith(
-      timeline: <TimelineItem>[...cur.timeline, optimistic],
-    );
+    final nextTl = List<TimelineItem>.from(cur.timeline);
+    if (existingIdx >= 0) {
+      nextTl[existingIdx] = optimistic;
+    } else {
+      nextTl.add(optimistic);
+    }
+    activeDetail.value = cur.copyWith(timeline: nextTl);
     sending.value = true;
-    composerAttachments.value = composerAttachments.value
-        .where((a) => a.stage != AttachmentStage.ready)
-        .toList(growable: false);
 
     final isSteer = cur.status == 'running' && runningSendMode.value == 'steer';
     final isQueue = cur.status == 'running' && runningSendMode.value == 'queue';
@@ -1656,56 +1999,137 @@ class AppController {
       forceQueue: isQueue,
       model: selectedModelBySession[cur.id] ?? '',
       effort: selectedEffortBySession[cur.id] ?? '',
-      skills: selectedSkillsBySession[cur.id],
-      attachments: readyAtts,
+      skills: effSkills.isNotEmpty ? effSkills : null,
+      attachments: readyAtts.isNotEmpty ? readyAtts : null,
     );
-    draftBySession.remove(cur.id);
     sending.value = false;
     if (!res.ok) {
+      final errMsg = res.error.isNotEmpty ? res.error : 'Send failed';
       final latest = activeDetail.value;
       if (latest != null && latest.id == cur.id) {
         final failedList = latest.timeline
-            .map((t) => t.optimistic && t.text == text
-                ? TimelineItem(
-                    kind: t.kind,
-                    seq: t.seq,
-                    text: t.text,
-                    time: t.time,
-                    isStageReply: false,
-                    active: false,
-                    settled: true,
-                    hasFinalOutput: false,
-                    unrecoveredError: false,
-                    count: 0,
-                    thinkingCount: 0,
-                    durationMs: 0,
-                    steps: const <ToolStep>[],
-                    toEngine: '',
-                    toModel: '',
-                    optimistic: true,
-                    optimisticError: res.error.isNotEmpty ? res.error : 'Send failed',
-                  )
+            .map((t) => (t.optimistic && t.clientMsgId == clientMsgId)
+                ? t.copyWith(optimisticError: errMsg)
                 : t)
             .toList(growable: false);
         activeDetail.value = latest.copyWith(timeline: failedList);
       }
-      return res.error.isNotEmpty ? res.error : 'Send failed';
+      return errMsg;
+    }
+
+    // Clear draft, picked skills, and sent ready attachments ONLY after backend confirms 200 OK.
+    if (attachmentsOverride == null) {
+      clearReadyAttachmentsForSession(cur.id);
+    }
+    if (reuseClientMsgId == null || reuseClientMsgId.isEmpty) {
+      draftBySession.remove(cur.id);
+      selectedSkillsBySession.remove(cur.id);
+    } else {
+      final latest = activeDetail.value;
+      if (latest != null && latest.id == cur.id) {
+        activeDetail.value = latest.copyWith(
+          timeline: latest.timeline
+              .where((t) => !(t.optimistic && t.clientMsgId == clientMsgId))
+              .toList(growable: false),
+        );
+      }
     }
     unawaited(
       api.fetchSessionDetail(cur.id, limit: 15, force: true).then((detailRes) {
-        if (detailRes.ok && detailRes.data != null && activeDetail.value?.id == cur.id) {
-          _putDetailCache(detailRes.data!);
-          activeDetail.value = detailRes.data!;
+        if (!_disposed && detailRes.ok && detailRes.data != null && activeDetail.value?.id == cur.id) {
+          final merged = _mergePreservingFailedOptimistic(activeDetail.value!, detailRes.data!);
+          _putDetailCache(merged);
+          activeDetail.value = merged;
         }
       }),
     );
     return null;
   }
 
-  Future<void> stopActiveSession() async {
+  void dismissFailedMessage(String sessionId, String clientMsgId) {
     final cur = activeDetail.value;
-    if (cur == null) return;
-    await api.stopSession(cur.id);
+    if (cur == null || cur.id != sessionId) return;
+    activeDetail.value = cur.copyWith(
+      timeline: cur.timeline
+          .where((t) => !(t.optimistic && t.clientMsgId == clientMsgId))
+          .toList(growable: false),
+    );
+  }
+
+  Future<({bool ok, String prompt, String error})> steerQueuedMessage(
+    String sessionId,
+    String entryId,
+  ) async {
+    final res = await api.steerQueuedMessage(sessionId, entryId);
+    final data = res.data ?? const <String, dynamic>{};
+    final restored = data['restored'] == true;
+    if (res.ok && !restored) {
+      final cur = activeDetail.value;
+      if (cur != null && cur.id == sessionId) {
+        final rawQ = data['queuedItems'];
+        final nextQ = rawQ is List
+            ? rawQ.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(growable: false)
+            : cur.queuedMessages.where((e) => (e['id'] ?? '').toString() != entryId).toList(growable: false);
+        activeDetail.value = cur.copyWith(
+          queuedMessages: nextQ,
+          queuedCount: (data['queuedCount'] as num?)?.toInt() ?? nextQ.length,
+        );
+      }
+      unawaited(
+        api.fetchSessionDetail(sessionId, limit: 15, force: true).then((r) {
+          if (r.ok && r.data != null && activeDetail.value?.id == sessionId) {
+            final merged = _mergePreservingFailedOptimistic(activeDetail.value!, r.data!);
+            _putDetailCache(merged);
+            activeDetail.value = merged;
+          }
+        }),
+      );
+      return (ok: true, prompt: (data['prompt'] ?? '').toString(), error: '');
+    }
+    return (ok: false, prompt: '', error: res.error.isNotEmpty ? res.error : 'Live steer unavailable');
+  }
+
+  Future<({bool ok, String prompt, String error})> removeQueuedMessage(
+    String sessionId,
+    String entryId,
+  ) async {
+    final res = await api.removeQueuedMessage(sessionId, entryId);
+    final data = res.data ?? const <String, dynamic>{};
+    if (res.ok) {
+      final cur = activeDetail.value;
+      if (cur != null && cur.id == sessionId) {
+        final rawQ = data['queuedItems'];
+        final nextQ = rawQ is List
+            ? rawQ.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(growable: false)
+            : cur.queuedMessages.where((e) => (e['id'] ?? '').toString() != entryId).toList(growable: false);
+        activeDetail.value = cur.copyWith(
+          queuedMessages: nextQ,
+          queuedCount: (data['queuedCount'] as num?)?.toInt() ?? nextQ.length,
+        );
+      }
+      return (ok: true, prompt: (data['prompt'] ?? '').toString(), error: '');
+    }
+    return (ok: false, prompt: '', error: res.error.isNotEmpty ? res.error : 'Remove failed');
+  }
+
+  Future<String?> clearSessionQueue(String sessionId) async {
+    final res = await api.clearQueue(sessionId);
+    if (!res.ok) return res.error.isNotEmpty ? res.error : 'Failed to clear queue';
+    final cur = activeDetail.value;
+    if (cur != null && cur.id == sessionId) {
+      activeDetail.value = cur.copyWith(queuedMessages: const <Map<String, dynamic>>[], queuedCount: 0);
+    }
+    return null;
+  }
+
+  Future<String?> stopActiveSession() async {
+    final cur = activeDetail.value;
+    if (cur == null) return null;
+    final res = await api.stopSession(cur.id);
+    if (!res.ok) {
+      return res.error.isNotEmpty ? res.error : 'Stop failed (${res.statusCode})';
+    }
+    return null;
   }
 
   Future<void> setThemeModePref(String pref) async {
@@ -1721,6 +2145,7 @@ class AppController {
   }
 
   void _handleTokenRenewed(String token, int expiresAt) {
+    live.updateToken(token);
     final cur = activeDevice.value;
     if (cur == null) return;
     final next = cur.copyWith(token: token, tokenExpiresAt: expiresAt);
@@ -1794,6 +2219,10 @@ class AppController {
             .toList(growable: false)
         : const <TimelineItem>[];
 
+    final tailClientIds = tail.map((t) => t.clientMsgId).where((id) => id.isNotEmpty).toSet();
+    final preservedOptimistic = cur.timeline
+        .where((t) => t.optimistic && (t.clientMsgId.isEmpty || !tailClientIds.contains(t.clientMsgId)))
+        .toList(growable: false);
     var nextTimeline = cur.timeline.where((t) => !t.optimistic).toList(growable: false);
     if (tail.isNotEmpty) {
       final firstSeq = tail.first.seq;
@@ -1802,8 +2231,9 @@ class AppController {
         unawaited(
           api.fetchSessionDetail(sid, limit: 15, force: true).then((r) {
             if (r.ok && r.data != null && activeDetail.value?.id == sid) {
-              _putDetailCache(r.data!);
-              activeDetail.value = r.data!;
+              final merged = _mergePreservingFailedOptimistic(activeDetail.value!, r.data!);
+              _putDetailCache(merged);
+              activeDetail.value = merged;
             }
           }),
         );
@@ -1818,17 +2248,54 @@ class AppController {
         nextTimeline = tail;
       }
     }
+    if (preservedOptimistic.isNotEmpty) {
+      nextTimeline = <TimelineItem>[...nextTimeline, ...preservedOptimistic];
+    }
+
+    final nextStatus = (delta['status'] ?? cur.status).toString();
+    final nextPerm = nextStatus != 'waiting'
+        ? null
+        : (delta.containsKey('pendingPermission')
+            ? (delta['pendingPermission'] is Map
+                ? Map<String, dynamic>.from(delta['pendingPermission'] as Map)
+                : null)
+            : cur.pendingPermission);
+    final nextQuestion = nextStatus != 'waiting'
+        ? null
+        : (delta.containsKey('pendingQuestion')
+            ? (delta['pendingQuestion'] is Map
+                ? Map<String, dynamic>.from(delta['pendingQuestion'] as Map)
+                : null)
+            : cur.pendingQuestion);
+    final nextBg = delta['activeBackgroundTasks'] is List
+        ? (delta['activeBackgroundTasks'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : cur.activeBackgroundTasks;
+    final rawQ = delta['queuedItems'] ?? delta['queuedMessages'];
+    final nextQ = rawQ is List
+        ? rawQ.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(growable: false)
+        : cur.queuedMessages;
 
     final updated = cur.copyWith(
-      status: (delta['status'] ?? cur.status).toString(),
+      status: nextStatus,
       version: (delta['version'] ?? cur.version).toString(),
       canReply: delta['canReply'] != null ? delta['canReply'] == true : cur.canReply,
       canStop: delta['canStop'] != null ? delta['canStop'] == true : cur.canStop,
-      queuedCount: (delta['queuedCount'] as num?)?.toInt() ?? cur.queuedCount,
+      queuedCount: (delta['queuedCount'] as num?)?.toInt() ??
+          (rawQ is List ? nextQ.length : cur.queuedCount),
+      queuedMessages: nextQ,
+      activeBackgroundTasks: nextBg,
+      activeTaskId: delta.containsKey('activeTaskId')
+          ? (delta['activeTaskId'] ?? '').toString()
+          : cur.activeTaskId,
+      pendingPermission: nextPerm,
+      pendingQuestion: nextQuestion,
       totalTurns: (delta['totalTurns'] as num?)?.toInt() ?? nextTimeline.length,
       newestSeq: (delta['newestSeq'] as num?)?.toInt() ??
-          (nextTimeline.isNotEmpty ? nextTimeline.last.seq : cur.newestSeq),
-      lastError: (delta['status'] == 'error') ? (delta['lastError'] ?? cur.lastError).toString() : '',
+          (tail.isNotEmpty ? tail.last.seq : cur.newestSeq),
+      lastError: (nextStatus == 'error') ? (delta['lastError'] ?? cur.lastError).toString() : '',
       timeline: nextTimeline,
     );
     _putDetailCache(updated);
@@ -1855,10 +2322,16 @@ class AppController {
   }
 
   void dispose() {
+    _disposed = true;
+    _searchDebounce?.cancel();
     for (final tok in _uploadTokens.values) {
       tok.cancel();
     }
     _uploadTokens.clear();
+    for (final n in _attNotifiers.values) {
+      n.dispose();
+    }
+    _attNotifiers.clear();
     live.dispose();
     api.dispose();
     initialized.dispose();
@@ -1892,5 +2365,6 @@ class AppController {
     skillsList.dispose();
     permModesByKey.dispose();
     tempFiles.dispose();
+    messagesFilterDrawerOpen.dispose();
   }
 }

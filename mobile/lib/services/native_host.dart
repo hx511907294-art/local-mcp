@@ -559,4 +559,65 @@ class NativeHostBridge {
       });
     } catch (_) {}
   }
+
+  static Future<({bool ok, String path, String code, String error})> capturePhoto() async {
+    if (!isSupported) {
+      return (ok: false, path: '', code: 'UNSUPPORTED', error: 'Camera is only supported on mobile devices');
+    }
+    try {
+      final raw = await channel.invokeMapMethod<String, dynamic>('capturePhoto');
+      if (raw == null) {
+        return (ok: false, path: '', code: 'EMPTY', error: 'Camera unavailable');
+      }
+      return (
+        ok: raw['ok'] == true,
+        path: (raw['path'] ?? '').toString(),
+        code: (raw['code'] ?? '').toString(),
+        error: (raw['error'] ?? '').toString(),
+      );
+    } catch (e) {
+      return (ok: false, path: '', code: 'ERROR', error: e.toString());
+    }
+  }
+
+  static Future<bool> openExternalUrl(String url) async {
+    if (!isSupported) return false;
+    try {
+      return (await channel.invokeMethod<bool>('openExternalUrl', <String, dynamic>{
+            'url': url,
+          })) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<({bool ok, String fileName, String error})> downloadToDownloads({
+    required String url,
+    required String fileName,
+    String token = '',
+    String deviceId = '',
+  }) async {
+    if (!isSupported) {
+      return (ok: false, fileName: '', error: 'Download is only supported on Android');
+    }
+    try {
+      final raw = await channel.invokeMapMethod<String, dynamic>('downloadToDownloads', <String, dynamic>{
+        'url': url,
+        'fileName': fileName,
+        'token': token,
+        'deviceId': deviceId,
+      });
+      if (raw == null) {
+        return (ok: false, fileName: '', error: 'Download failed');
+      }
+      return (
+        ok: raw['ok'] == true,
+        fileName: (raw['fileName'] ?? fileName).toString(),
+        error: (raw['error'] ?? '').toString(),
+      );
+    } catch (e) {
+      return (ok: false, fileName: '', error: e.toString());
+    }
+  }
 }
