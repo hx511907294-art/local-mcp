@@ -235,3 +235,49 @@ test("root 0.3.0 lock, 9 runtime deps, and Flutter mobile/ remain intact during 
   assert.ok(!rootPkg.workspaces.includes("mobile-rn"), "mobile-rn must stay outside root workspaces");
   assert.ok(fs.existsSync(path.join(repoRoot, "mobile", "pubspec.yaml")), "Flutter mobile/ must stay intact until Phase 4");
 });
+
+test("Phase 3 RN CI workflow and preview-release.yml preserve OTA signing, sidecars, and untouched legacy workflows", () => {
+  const rnWf = fs.readFileSync(path.join(repoRoot, ".github", "workflows", "mobile-rn-android.yml"), "utf8");
+  const previewWf = fs.readFileSync(path.join(repoRoot, ".github", "workflows", "preview-release.yml"), "utf8");
+  const releaseWf = fs.readFileSync(path.join(repoRoot, ".github", "workflows", "release.yml"), "utf8");
+  const androidWf = fs.readFileSync(path.join(repoRoot, ".github", "workflows", "android-apk.yml"), "utf8");
+  const flutterWf = fs.readFileSync(path.join(repoRoot, ".github", "workflows", "flutter-mobile.yml"), "utf8");
+  const gradlewBuf = fs.readFileSync(path.join(rnRoot, "android", "gradlew"));
+
+  // Independent PR/Push CI workflow
+  assert.match(rnWf, /branches:\s*\[main\]/);
+  assert.match(rnWf, /branches:\s*\[main, preview\]/);
+  assert.match(rnWf, /"mobile-rn\/\*\*"/);
+  assert.match(rnWf, /"packages\/client-core\/\*\*"/);
+  assert.match(rnWf, /npm run client-core:build/);
+  assert.match(rnWf, /node mobile-rn\/scripts\/check-rn-i18n\.mjs/);
+  assert.match(rnWf, /npm --prefix mobile-rn run typecheck/);
+  assert.match(rnWf, /scripts\/tests\/client-core\.test\.js scripts\/tests\/mobile-rn-contract\.test\.js/);
+  assert.match(rnWf, /node scripts\/build-android-node-sidecars\.mjs/);
+  assert.match(rnWf, /:app:verifyReleaseSigningConfig/);
+  assert.match(rnWf, /:app:assembleRelease -PreactNativeArchitectures=arm64-v8a/);
+  assert.match(rnWf, /100 \* 1024 \* 1024/);
+  assert.match(rnWf, /liblocalmcp-node\.so libtsfunnel\.so libcloudflared\.so libfrpc\.so/);
+  assert.match(rnWf, /assets\/index\.android\.bundle/);
+  assert.match(rnWf, /assets\/workspace\/workspace-drawer\.html/);
+  assert.match(rnWf, /ANDROID_APP_SHA256_CERT_FINGERPRINTS/);
+  assert.match(rnWf, /rm -f "\$\{RUNNER_TEMP\}\/localmcp-rn-release\.jks"/);
+
+  // Preview release channel switched to RN while preserving downstream contract & fail-closed signing
+  assert.doesNotMatch(previewWf, /subosito\/flutter-action@v2/);
+  assert.match(previewWf, /name:\s*preview-android/);
+  assert.match(previewWf, /LocalMCP-android-preview\.apk/);
+  assert.match(previewWf, /android-version\.json/);
+  assert.match(previewWf, /LOCALMCP_UPDATE_MIRRORS:\s*\$\{\{\s*vars\.LOCALMCP_UPDATE_MIRRORS\s*\}\}/);
+  assert.match(previewWf, /"\$\{ANDROID_VER_CODE\}" -lt 605034/);
+  assert.match(previewWf, /Missing ANDROID_KEYSTORE_BASE64 secret for non-dry-run preview release/);
+  assert.match(previewWf, /"\$\{DRY_RUN\}" = "true"/);
+
+  // Linux CI safety: gradlew has no CRLF
+  assert.equal((gradlewBuf.toString("latin1").match(/\r\n/g) || []).length, 0, "gradlew must use LF endings");
+
+  // Legacy workflows stay intact during Phase 3
+  assert.match(releaseWf, /ANDROID_UPDATE_CHANNEL=stable/);
+  assert.match(androidWf, /sync-android-assets\.mjs/);
+  assert.match(flutterWf, /subosito\/flutter-action@v2/);
+});

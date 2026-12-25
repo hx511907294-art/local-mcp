@@ -353,9 +353,9 @@ jobs:
   build-android:
     needs: [prepare, build-ui]
     if: ${{ needs.prepare.outputs.run_android == 'true' }}
-    name: Build & Verify Android Preview APK (Flutter)
+    name: Build & Verify Android Preview APK (React Native)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -365,12 +365,19 @@ jobs:
         with:
           node-version: "24"
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile-rn/package-lock.json
 
-      - name: Install Node dependencies & verify synced 9-locale Flutter copy
+      - name: Build client-core, verify 9-locale i18n, typecheck & contract tests
         run: |
-          npm ci --prefer-offline --no-audit --no-fund
-          node mobile/tool/sync_copy.mjs
-          git diff --exit-code mobile/assets/i18n/
+          set -euo pipefail
+          npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+          npm run client-core:build
+          npm --prefix mobile-rn ci --prefer-offline --no-audit --no-fund
+          node mobile-rn/scripts/check-rn-i18n.mjs
+          npm --prefix mobile-rn run typecheck
+          node --test scripts/tests/client-core.test.js scripts/tests/mobile-rn-contract.test.js
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -379,6 +386,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Setup Go 1.27 for Android standalone node sidecars
         uses: actions/setup-go@v6
@@ -400,28 +410,34 @@ jobs:
       - name: Build & verify Android node Go sidecars (arm64-v8a)
         run: node scripts/build-android-node-sidecars.mjs
 
-      - name: Setup Flutter (stable)
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-
-      - name: Analyze & test Flutter project
-        working-directory: mobile
+      - name: Accept Android SDK licenses & verify fail-closed release signing gate
         run: |
-          flutter pub get
-          flutter analyze
-          flutter test
+          set -euo pipefail
+          yes | "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          chmod +x mobile-rn/android/gradlew
+          cd mobile-rn/android
+          if env -u ANDROID_KEYSTORE_PATH -u ANDROID_KEYSTORE_PASSWORD -u ANDROID_KEY_ALIAS -u ANDROID_KEY_PASSWORD \
+            ./gradlew :app:verifyReleaseSigningConfig --no-daemon; then
+            echo "Fail-closed signing check failed: verifyReleaseSigningConfig succeeded without ANDROID_KEYSTORE_PATH!" >&2
+            exit 1
+          fi
+          echo "Verified fail-closed signing gate rejects unsigned release builds."
 
-      - name: Prepare APK signing keystore
+      - name: Prepare APK signing keystore & validate monotonic versionCode
         id: signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_VER_CODE: ${{ needs.prepare.outputs.android_version_code }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
+          if ! [[ "${ANDROID_VER_CODE}" =~ ^[0-9]+$ ]] || [ "${ANDROID_VER_CODE}" -lt 605034 ]; then
+            echo "Invalid or regressed Android versionCode '${ANDROID_VER_CODE}': must be integer >= 605034 for seamless preview upgrade." >&2
+            exit 1
+          fi
           KEYSTORE_FILE="${RUNNER_TEMP}/localmcp-release.jks"
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
             printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n[:space:]' | base64 --decode > "${KEYSTORE_FILE}"
@@ -430,7 +446,7 @@ jobs:
             echo "ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS:-localmcp}" >> "${GITHUB_ENV}"
             echo "ANDROID_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}" >> "${GITHUB_ENV}"
             echo "signing_mode=ci-secret" >> "${GITHUB_OUTPUT}"
-          else
+          elif [ "${DRY_RUN}" = "true" ]; then
             PREVIEW_PASS="localmcp-preview-signing-2026"
             keytool -genkeypair -v \
               -keystore "${KEYSTORE_FILE}" \
@@ -447,27 +463,32 @@ jobs:
             echo "ANDROID_KEY_ALIAS=localmcp-preview" >> "${GITHUB_ENV}"
             echo "ANDROID_KEY_PASSWORD=${PREVIEW_PASS}" >> "${GITHUB_ENV}"
             echo "signing_mode=preview-ephemeral" >> "${GITHUB_OUTPUT}"
+          else
+            echo "Missing ANDROID_KEYSTORE_BASE64 secret for non-dry-run preview release (fail-closed)." >&2
+            exit 1
           fi
 
-      - name: Build Flutter Release APK (arm64-v8a)
-        working-directory: mobile
+      - name: Build React Native Release APK (arm64-v8a)
+        working-directory: mobile-rn/android
         env:
           ANDROID_VERSION_NAME: ${{ needs.prepare.outputs.preview_version }}
           ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.android_version_code }}
           ANDROID_UPDATE_CHANNEL: preview
-        run: flutter build apk --release --target-platform android-arm64
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon --stacktrace
 
-      - name: Verify APK size (< 100MB), 4 Go sidecars, signature & SHA-256
+      - name: Verify APK size (< 100MB), 4 Go sidecars, RN bundle & workspace assets, signature & SHA-256
         env:
           SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
           LOCALMCP_UPDATE_MIRRORS: ${{ vars.LOCALMCP_UPDATE_MIRRORS }}
         run: |
           set -euo pipefail
           mkdir -p release-out
-          RAW_APK="mobile/build/app/outputs/flutter-apk/app-release.apk"
+          RAW_APK="mobile-rn/android/app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "${RAW_APK}" ]; then
             echo "Release APK not found at ${RAW_APK}" >&2
-            ls -la mobile/build/app/outputs/flutter-apk/ || true
+            ls -la mobile-rn/android/app/build/outputs/apk/release/ || true
             exit 1
           fi
           OUT_APK="release-out/LocalMCP-android-preview.apk"
@@ -493,7 +514,13 @@ jobs:
               exit 1
             fi
           done
-          echo "Verified all 4 Go sidecars are bundled inside lib/arm64-v8a/."
+          for ASSET in assets/index.android.bundle assets/workspace/workspace-drawer.html; do
+            if ! printf '%s\n' "${APK_ENTRIES}" | grep -q "${ASSET}$"; then
+              echo "Missing required React Native asset inside APK: ${ASSET}" >&2
+              exit 1
+            fi
+          done
+          echo "Verified all 4 Go sidecars, index.android.bundle, and offline workspace assets are bundled."
 
           APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -z "${APKSIGNER}" ]; then
@@ -530,7 +557,7 @@ jobs:
           cat release-out/android-version.json
 
           {
-            echo "### LocalMCP Android Preview APK (Flutter Impeller arm64-v8a)"
+            echo "### LocalMCP Android Preview APK (React Native Fabric arm64-v8a)"
             echo ""
             echo "- **Version**: \`${{ needs.prepare.outputs.preview_version }}\` (\`versionCode=${{ needs.prepare.outputs.android_version_code }}\`)"
             echo "- **Artifact**: \`LocalMCP-android-preview.apk\` + \`android-version.json\`"
