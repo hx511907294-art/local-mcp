@@ -3368,11 +3368,6 @@ html.dark .md-figure:has(> .md-img[data-img-state="loading"])::before {
   max-width: 100%;
 }
 
-.md-img-inline[data-img-state="loading"] {
-  min-width: 96px;
-  min-height: 64px;
-}
-
 .wb-md-preview .md-img {
   max-width: 100%;
   max-height: none;
@@ -3415,6 +3410,15 @@ html.dark .md-figure:has(> .md-img[data-img-state="loading"])::before {
 .md-img-inline {
   border: 0;
   background: transparent;
+}
+
+.md-img.md-img-inline[data-img-state="loading"],
+.md-img.md-img-inline[data-local-image="1"]:not([src]) {
+  min-width: 96px;
+  min-height: 64px;
+  opacity: 1;
+  background: var(--elevated, var(--rail));
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .md-table .md-img-inline {

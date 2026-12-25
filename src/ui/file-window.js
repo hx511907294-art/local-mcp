@@ -260,8 +260,38 @@ export function findEnclosingFunctionStart(entries, targetLine, fileExt = "") {
     }
   }
 
+  let mdInFence = null;
+  if (isMarkdown) {
+    mdInFence = new Uint8Array(targetIdx + 1);
+    let fenceChar = "";
+    let fenceLen = 0;
+    for (let i = 0; i <= targetIdx; i += 1) {
+      const lineText = String(entries[i].text ?? "");
+      if (!fenceChar) {
+        const openMatch = lineText.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+        if (openMatch) {
+          const marker = openMatch[1];
+          const info = openMatch[2] || "";
+          if (marker[0] !== "`" || !info.includes("`")) {
+            fenceChar = marker[0];
+            fenceLen = marker.length;
+            mdInFence[i] = 1;
+          }
+        }
+      } else {
+        mdInFence[i] = 1;
+        const closeMatch = lineText.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
+        if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+          fenceChar = "";
+          fenceLen = 0;
+        }
+      }
+    }
+  }
+
   let fallbackSameIndent = null;
   for (let i = targetIdx; i >= 0; i -= 1) {
+    if (mdInFence && mdInFence[i]) continue;
     const entry = entries[i];
     const label = matchDeclarationLabel(entry.text, ext);
     if (!label) continue;
@@ -302,7 +332,8 @@ function finalizeWindowSelection({
     if (found.line && found.line <= targetLine) {
       alignedToLine = found.line;
       alignedSymbol = found.symbol;
-      desiredStart = Math.max(1, found.line - FUNCTION_ALIGN_LEAD_CONTEXT);
+      const leadContext = MD_EXTS.has(String(fileExt || "").toLowerCase()) ? 0 : FUNCTION_ALIGN_LEAD_CONTEXT;
+      desiredStart = Math.max(1, found.line - leadContext);
     } else {
       desiredStart = Math.max(1, targetLine - DEFAULT_ANCHOR_BEFORE_LINES);
     }

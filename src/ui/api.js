@@ -6908,6 +6908,7 @@ export function createUiRouter({
 
         let knownTotalLines = null;
         let prefetchedFullContent = null;
+        let windowClamped = false;
         if (useWindow) {
           const win = await readWorkspaceTextWindow(realPath, {
             fileSize: st.size,
@@ -6939,7 +6940,7 @@ export function createUiRouter({
             return true;
           }
 
-          const fitsFullInWindow =
+          const fitsFullBudget =
             startLineNum === 0 &&
             fullPreviewAllowed &&
             st.size <= MAX_WINDOW_BYTES &&
@@ -6948,7 +6949,15 @@ export function createUiRouter({
             win.totalLines !== null &&
             win.totalLines <= maxLinesNum;
 
-          if (!fitsFullInWindow) {
+          const fitsFullInWindow =
+            fitsFullBudget &&
+            !win.partial &&
+            win.startLine === 1 &&
+            !win.hasMoreAbove &&
+            !win.hasMoreBelow;
+
+          if (!fitsFullBudget) {
+            const isPartialSlice = Boolean(win.partial || win.startLine > 1 || win.hasMoreAbove || win.hasMoreBelow);
             sendJson(
               res,
               200,
@@ -6961,7 +6970,7 @@ export function createUiRouter({
                 size: st.size,
                 mtimeMs: st.mtimeMs,
                 content: win.content,
-                partial: win.partial,
+                partial: isPartialSlice,
                 startLine: win.startLine,
                 endLine: win.endLine,
                 lineCount: win.lineCount,
@@ -6975,7 +6984,7 @@ export function createUiRouter({
                 alignedSymbol: win.alignedSymbol,
                 clamped: win.clamped,
                 fullPreviewAllowed,
-                editable: canWrite && !win.partial && fullPreviewAllowed,
+                editable: canWrite && !isPartialSlice && fullPreviewAllowed,
                 canEditFull: canWrite && fullPreviewAllowed,
                 downloadUrl,
               },
@@ -6984,7 +6993,8 @@ export function createUiRouter({
             return true;
           }
           knownTotalLines = win.totalLines;
-          prefetchedFullContent = win.content;
+          windowClamped = Boolean(win.clamped);
+          prefetchedFullContent = fitsFullInWindow ? win.content : null;
         }
 
         if (!fullPreviewAllowed) {
@@ -7006,7 +7016,7 @@ export function createUiRouter({
           return true;
         }
 
-        const fileEtag = `W/"wf-${st.size}-${Math.trunc(st.mtimeMs)}"`;
+        const fileEtag = `W/"wf-${st.size}-${Math.trunc(st.mtimeMs)}${windowClamped ? "-c" : ""}"`;
         if (etagMatchesHeader(req.headers["if-none-match"], fileEtag)) {
           sendNotModified(res, fileEtag, { ...SECURITY_HEADERS, "Cache-Control": "no-cache" });
           return true;
@@ -7058,6 +7068,7 @@ export function createUiRouter({
             mtimeMs: st.mtimeMs,
             content,
             partial: false,
+            ...(windowClamped ? { clamped: true } : {}),
             ...(knownTotalLines !== null
               ? {
                   startLine: 1,

@@ -14994,7 +14994,11 @@ function getRightTabScrollKey(tab = state.rightTab) {
   if (tab === "subagents") return `subagents::${state.selectedId || ""}::${state.subagentSelectedId || ""}`;
   if (tab === "replies") return `replies::${getActiveRtKey()}::${state.rt.sel || ""}`;
   if (tab === "diff") return `${projKey}::diff::${state.diffCwd || getActiveWorkspaceCwd() || ""}`;
-  return `${projKey}::files::${state.openFile?.path || state.filesSub || ""}`;
+  if (state.openFile?.path) {
+    const viewKey = state.fileEditing ? "edit" : state.fileViewMode || "source";
+    return `${projKey}::files::${state.openFile.path}::${viewKey}`;
+  }
+  return `${projKey}::files::${state.filesSub || ""}`;
 }
 
 function getRightPaneScrollEl(tab = state.rightTab) {
