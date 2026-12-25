@@ -31,6 +31,8 @@ const MAX_CHUNK_USER_DATA = 1024;
 const MAX_REASSEMBLY_BYTES = 2 * 1024 * 1024;
 const MAX_TOTAL_REASSEMBLY_BYTES = 4 * 1024 * 1024;
 const MAX_REASSEMBLY_STREAMS = 64;
+const MAX_REASSEMBLY_CHUNKS_PER_STREAM = 2048;
+const MAX_TOTAL_REASSEMBLY_CHUNKS = 4096;
 const MAX_ORDERED_PENDING_PER_STREAM = 256;
 const MAX_ORDERED_PENDING_STREAMS = 64;
 const MAX_TOTAL_ORDERED_PENDING_BYTES = 4 * 1024 * 1024;
@@ -139,6 +141,7 @@ export class SctpAssociation {
     this.pendingQueue = [];
     this.reassemblyByStream = new Map();
     this.totalReassemblyBytes = 0;
+    this.totalReassemblyChunks = 0;
     this.recvSeqByStream = new Map();
     this.orderedPendingByStream = new Map();
     this.totalOrderedPendingBytes = 0;
@@ -416,22 +419,16 @@ export class SctpAssociation {
           this.onEstablished?.();
         }
       } else if (chunkType === CHUNK_DATA) {
-        sawDataChunk = true;
-        this._handleData(chunkFlags, chunkVal);
+        if (this._handleData(chunkFlags, chunkVal)) {
+          sawDataChunk = true;
+        }
       } else if (chunkType === CHUNK_SACK) {
         this._handleSack(chunkVal);
       } else if (chunkType === CHUNK_HEARTBEAT) {
         this._sendChunks([buildChunk(CHUNK_HEARTBEAT_ACK, 0, chunkVal)]);
       } else if (chunkType === CHUNK_FORWARD_TSN) {
         if (chunkVal.length >= 4) {
-          const newCumTsn = chunkVal.readUInt32BE(0);
-          if (!this.peerTsnInitialized || tsnGt(newCumTsn, this.peerCumulativeTsn)) {
-            this.peerCumulativeTsn = newCumTsn;
-            this.peerTsnInitialized = true;
-            for (const t of Array.from(this.receivedOutOfOrder)) {
-              if (!tsnGt(t, this.peerCumulativeTsn)) this.receivedOutOfOrder.delete(t);
-            }
-          }
+          this._handleForwardTsn(chunkVal);
           sawDataChunk = true;
         }
       } else if (chunkType === CHUNK_SHUTDOWN) {
@@ -527,8 +524,70 @@ export class SctpAssociation {
     }
   }
 
+  _handleForwardTsn(chunkVal) {
+    const newCumTsn = chunkVal.readUInt32BE(0);
+    if (!this.peerTsnInitialized || tsnGte(newCumTsn, this.peerCumulativeTsn)) {
+      if (!this.peerTsnInitialized || tsnGt(newCumTsn, this.peerCumulativeTsn)) {
+        this.peerCumulativeTsn = newCumTsn;
+        this.peerTsnInitialized = true;
+        for (const t of Array.from(this.receivedOutOfOrder)) {
+          if (!tsnGt(t, this.peerCumulativeTsn)) this.receivedOutOfOrder.delete(t);
+        }
+      }
+      // Purge abandoned reassembly fragments at or below the new cumulative TSN so stale
+      // buckets cannot pin global stream/chunk/byte quotas until connection close.
+      for (const [sid, bucket] of Array.from(this.reassemblyByStream.entries())) {
+        for (const [chunkTsn, item] of Array.from(bucket.chunksByTsn.entries())) {
+          if (!tsnGt(chunkTsn, this.peerCumulativeTsn)) {
+            bucket.totalBytes = Math.max(0, bucket.totalBytes - item.data.length);
+            if (item.isEnd) bucket.endCount = Math.max(0, (bucket.endCount || 0) - 1);
+            this.totalReassemblyBytes = Math.max(0, this.totalReassemblyBytes - item.data.length);
+            this.totalReassemblyChunks = Math.max(0, this.totalReassemblyChunks - 1);
+            bucket.chunksByTsn.delete(chunkTsn);
+          }
+        }
+        if (bucket.chunksByTsn.size === 0) {
+          this.reassemblyByStream.delete(sid);
+        }
+      }
+    }
+
+    // RFC 3758: advance expected stream sequence numbers and drain/purge ordered pending entries.
+    for (let off = 4; off + 4 <= chunkVal.length; off += 4) {
+      const sid = chunkVal.readUInt16BE(off);
+      const skippedSeq = chunkVal.readUInt16BE(off + 2);
+      let expected = this.recvSeqByStream.get(sid) ?? 0;
+      const diff = (skippedSeq - expected) & 0xffff;
+      if (diff < 0x8000) {
+        expected = (skippedSeq + 1) & 0xffff;
+        this.recvSeqByStream.set(sid, expected);
+        const pending = this.orderedPendingByStream.get(sid);
+        if (pending) {
+          for (const [pSeq, item] of Array.from(pending.entries())) {
+            const pDiff = (pSeq - expected) & 0xffff;
+            if (pDiff >= 0x8000) {
+              pending.delete(pSeq);
+              this.totalOrderedPendingBytes = Math.max(0, this.totalOrderedPendingBytes - item.payload.length);
+            }
+          }
+          while (!this.closed && pending.has(expected)) {
+            const next = pending.get(expected);
+            pending.delete(expected);
+            this.totalOrderedPendingBytes = Math.max(0, this.totalOrderedPendingBytes - next.payload.length);
+            expected = (expected + 1) & 0xffff;
+            this.recvSeqByStream.set(sid, expected);
+            this._deliverUserMessage(sid, next.ppid, next.payload);
+          }
+          if (pending.size === 0) {
+            this.orderedPendingByStream.delete(sid);
+          }
+        }
+      }
+    }
+  }
+
   _handleData(flags, val) {
-    if (val.length < 12) return;
+    if (val.length < 12) return false;
     const tsn = val.readUInt32BE(0);
     const streamId = val.readUInt16BE(4);
     const streamSeq = val.readUInt16BE(6);
@@ -540,22 +599,29 @@ export class SctpAssociation {
       this.peerTsnInitialized = true;
     }
 
+    // Duplicate of an already accepted TSN: still reply with SACK per RFC 4960.
     if (!tsnGt(tsn, this.peerCumulativeTsn) || this.receivedOutOfOrder.has(tsn)) {
-      return;
+      return true;
     }
 
     const tsnOffset = (tsn - this.peerCumulativeTsn) >>> 0;
     if (tsnOffset === 0 || tsnOffset > MAX_OUT_OF_ORDER_WINDOW) {
-      return;
+      return false;
     }
 
     if (tsnOffset > 1 && this.receivedOutOfOrder.size >= MAX_OUT_OF_ORDER_TSNS) {
-      return;
+      return false;
     }
 
     const isBegin = (flags & 0x02) !== 0;
     const isEnd = (flags & 0x01) !== 0;
     const isUnordered = (flags & 0x04) !== 0;
+
+    // Reject zero-byte non-complete fragments (empty messages use single B=1,E=1 chunks with EMPTY PPID)
+    // so attackers cannot flood reassembly maps with 0-byte fragments bypassing byte caps.
+    if (!(isBegin && isEnd) && userData.length === 0) {
+      return false;
+    }
 
     // Enforce receive-buffer admission caps before accepting the TSN so rejected chunks are never SACKed.
     if (isBegin && isEnd) {
@@ -570,31 +636,36 @@ export class SctpAssociation {
               this.orderedPendingByStream.size >= MAX_ORDERED_PENDING_STREAMS ||
               this.totalOrderedPendingBytes + userData.length > MAX_TOTAL_ORDERED_PENDING_BYTES
             ) {
-              return;
+              return false;
             }
           } else if (
             !pending.has(seq) &&
             (pending.size >= MAX_ORDERED_PENDING_PER_STREAM ||
               this.totalOrderedPendingBytes + userData.length > MAX_TOTAL_ORDERED_PENDING_BYTES)
           ) {
-            return;
+            return false;
           }
         }
       }
     } else {
       const existingBucket = this.reassemblyByStream.get(streamId);
+      if (this.totalReassemblyChunks >= MAX_TOTAL_REASSEMBLY_CHUNKS) {
+        return false;
+      }
       if (!existingBucket) {
         if (
           this.reassemblyByStream.size >= MAX_REASSEMBLY_STREAMS ||
+          userData.length > MAX_REASSEMBLY_BYTES ||
           this.totalReassemblyBytes + userData.length > MAX_TOTAL_REASSEMBLY_BYTES
         ) {
-          return;
+          return false;
         }
       } else if (
-        existingBucket.totalBytes + userData.length <= MAX_REASSEMBLY_BYTES &&
+        existingBucket.chunksByTsn.size >= MAX_REASSEMBLY_CHUNKS_PER_STREAM ||
+        existingBucket.totalBytes + userData.length > MAX_REASSEMBLY_BYTES ||
         this.totalReassemblyBytes + userData.length > MAX_TOTAL_REASSEMBLY_BYTES
       ) {
-        return;
+        return false;
       }
     }
 
@@ -610,27 +681,13 @@ export class SctpAssociation {
 
     if (isBegin && isEnd) {
       this._deliverStreamMessage(streamId, streamSeq, isUnordered, ppid, userData);
-      return;
+      return true;
     }
 
     let bucket = this.reassemblyByStream.get(streamId);
     if (!bucket) {
-      if (this.reassemblyByStream.size >= MAX_REASSEMBLY_STREAMS) {
-        return;
-      }
-      if (this.totalReassemblyBytes + userData.length > MAX_TOTAL_REASSEMBLY_BYTES) {
-        return;
-      }
-      bucket = { chunksByTsn: new Map(), totalBytes: 0 };
+      bucket = { chunksByTsn: new Map(), totalBytes: 0, endCount: 0 };
       this.reassemblyByStream.set(streamId, bucket);
-    }
-    if (bucket.totalBytes + userData.length > MAX_REASSEMBLY_BYTES) {
-      this.totalReassemblyBytes = Math.max(0, this.totalReassemblyBytes - bucket.totalBytes);
-      this.reassemblyByStream.delete(streamId);
-      return;
-    }
-    if (this.totalReassemblyBytes + userData.length > MAX_TOTAL_REASSEMBLY_BYTES) {
-      return;
     }
     bucket.chunksByTsn.set(tsn, {
       tsn,
@@ -642,16 +699,24 @@ export class SctpAssociation {
       data: Buffer.from(userData),
     });
     bucket.totalBytes += userData.length;
+    if (isEnd) bucket.endCount += 1;
     this.totalReassemblyBytes += userData.length;
-    this._tryReassembleStream(streamId, bucket);
+    this.totalReassemblyChunks += 1;
+    // Only scan for complete messages when the bucket actually contains at least one E=1 fragment.
+    if (bucket.endCount > 0) {
+      this._tryReassembleStream(streamId, bucket);
+    }
+    return true;
   }
 
   _tryReassembleStream(streamId, bucket) {
+    if (!bucket || bucket.endCount <= 0) return;
     const beginEntries = Array.from(bucket.chunksByTsn.values())
       .filter((c) => c.isBegin)
       .sort((a, b) => (a.tsn - b.tsn) | 0);
 
     for (const startEntry of beginEntries) {
+      if (!bucket.chunksByTsn.has(startEntry.tsn)) continue;
       const parts = [startEntry.data];
       const usedTsns = [startEntry.tsn];
       let curTsn = startEntry.tsn;
@@ -660,7 +725,8 @@ export class SctpAssociation {
       while (!complete) {
         curTsn = (curTsn + 1) >>> 0;
         const nextEntry = bucket.chunksByTsn.get(curTsn);
-        if (!nextEntry) break;
+        // Stop immediately if a gap exists or another B=1 message starts (prevents O(N^2) overlap scans).
+        if (!nextEntry || nextEntry.isBegin) break;
         parts.push(nextEntry.data);
         usedTsns.push(curTsn);
         if (nextEntry.isEnd) {
@@ -674,7 +740,9 @@ export class SctpAssociation {
           const item = bucket.chunksByTsn.get(u);
           if (item) {
             bucket.totalBytes = Math.max(0, bucket.totalBytes - item.data.length);
+            if (item.isEnd) bucket.endCount = Math.max(0, bucket.endCount - 1);
             this.totalReassemblyBytes = Math.max(0, this.totalReassemblyBytes - item.data.length);
+            this.totalReassemblyChunks = Math.max(0, this.totalReassemblyChunks - 1);
           }
           bucket.chunksByTsn.delete(u);
         }
@@ -688,6 +756,7 @@ export class SctpAssociation {
           startEntry.ppid,
           Buffer.concat(parts)
         );
+        if (this.closed || bucket.endCount <= 0) return;
       }
     }
   }
@@ -723,20 +792,26 @@ export class SctpAssociation {
     if (diff > 0 && diff < 0x8000) {
       let pending = this.orderedPendingByStream.get(streamId);
       if (!pending) {
-        if (this.orderedPendingByStream.size >= MAX_ORDERED_PENDING_STREAMS) {
-          return;
-        }
-        if (this.totalOrderedPendingBytes + payload.length > MAX_TOTAL_ORDERED_PENDING_BYTES) {
+        if (
+          this.orderedPendingByStream.size >= MAX_ORDERED_PENDING_STREAMS ||
+          this.totalOrderedPendingBytes + payload.length > MAX_TOTAL_ORDERED_PENDING_BYTES
+        ) {
+          // Acknowledged reassembled ordered message overflowed receive buffer: abort rather
+          // than silently dropping and deadlocking the ordered stream forever.
+          this.close("sctp_receive_overflow");
           return;
         }
         pending = new Map();
         this.orderedPendingByStream.set(streamId, pending);
       }
-      if (
-        !pending.has(seq) &&
-        pending.size < MAX_ORDERED_PENDING_PER_STREAM &&
-        this.totalOrderedPendingBytes + payload.length <= MAX_TOTAL_ORDERED_PENDING_BYTES
-      ) {
+      if (!pending.has(seq)) {
+        if (
+          pending.size >= MAX_ORDERED_PENDING_PER_STREAM ||
+          this.totalOrderedPendingBytes + payload.length > MAX_TOTAL_ORDERED_PENDING_BYTES
+        ) {
+          this.close("sctp_receive_overflow");
+          return;
+        }
         const copy = Buffer.from(payload);
         pending.set(seq, { ppid, payload: copy });
         this.totalOrderedPendingBytes += copy.length;
@@ -940,7 +1015,10 @@ export class SctpAssociation {
     if (wasEstablished && reason !== "peer_abort" && reason !== "peer_shutdown" && reason !== "peer_shutdown_ack") {
       try {
         const isFatal =
-          reason === "sctp_rto_timeout" || reason === "dtls_error" || reason === "auth_revoked";
+          reason === "sctp_rto_timeout" ||
+          reason === "dtls_error" ||
+          reason === "auth_revoked" ||
+          reason === "sctp_receive_overflow";
         const closeChunk = isFatal
           ? buildChunk(CHUNK_ABORT, 0, Buffer.alloc(0))
           : (() => {
@@ -956,6 +1034,7 @@ export class SctpAssociation {
     this.pendingQueue = [];
     this.reassemblyByStream.clear();
     this.totalReassemblyBytes = 0;
+    this.totalReassemblyChunks = 0;
     this.recvSeqByStream.clear();
     this.orderedPendingByStream.clear();
     this.totalOrderedPendingBytes = 0;

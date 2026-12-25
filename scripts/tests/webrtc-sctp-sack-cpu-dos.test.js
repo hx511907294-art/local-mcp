@@ -152,5 +152,83 @@ test("SCTP association enforces global caps on receivedOutOfOrder, reassemblyByS
   assoc2.close();
   assoc3.close();
   assert.equal(assoc2.totalReassemblyBytes, 0);
+  assert.equal(assoc2.totalReassemblyChunks, 0);
   assert.equal(assoc3.totalOrderedPendingBytes, 0);
+});
+
+test("SCTP rejects 0-byte non-complete fragments, enforces reassembly chunk count caps, aborts on reassembled ordered-pending overflow, and purges stale buckets on FORWARD-TSN", () => {
+  // 1. 0-byte non-complete fragments (flags=0x02 / 0x00) are rejected before accepting TSN or triggering SACK
+  const sent1 = [];
+  const assoc1 = new SctpAssociation({ sendPacket: (pkt) => sent1.push(pkt) });
+  assoc1.state = "established";
+  assert.equal(assoc1._handleData(0x03, buildDataVal({ tsn: 1, streamId: 0, streamSeq: 0, payload: Buffer.from("ok") })), true);
+  assert.equal(assoc1._handleData(0x02, buildDataVal({ tsn: 2, streamId: 0, streamSeq: 1, payload: Buffer.alloc(0) })), false);
+  assert.equal(assoc1._handleData(0x00, buildDataVal({ tsn: 2, streamId: 0, streamSeq: 1, payload: Buffer.alloc(0) })), false);
+  assert.equal(assoc1.peerCumulativeTsn, 1, "Rejected 0-byte fragment must not advance peerCumulativeTsn");
+  assert.equal(assoc1.reassemblyByStream.size, 0);
+  assert.equal(assoc1.totalReassemblyChunks, 0);
+
+  // 2. 1-byte ordered fragments are capped at MAX_REASSEMBLY_CHUNKS_PER_STREAM (2048) and MAX_TOTAL_REASSEMBLY_CHUNKS (4096)
+  //    and must complete in O(N) without O(N^2)/O(N^3) CPU freeze
+  const tFrag0 = performance.now();
+  for (let i = 0; i < 2500; i += 1) {
+    assoc1._handleData(0x02, buildDataVal({ tsn: 2 + i, streamId: 1, streamSeq: 0, payload: Buffer.from("a") }));
+  }
+  assert.equal(assoc1.reassemblyByStream.get(1)?.chunksByTsn.size, 2048);
+  assert.equal(assoc1.totalReassemblyChunks, 2048);
+  assert.equal(assoc1.peerCumulativeTsn, 1 + 2048, "Excess 1-byte fragments beyond per-stream chunk cap must not be ACKed");
+
+  // Stream 2 can accept another 2048 chunks to hit global cap 4096; stream 3 must then be rejected
+  for (let i = 0; i < 2048; i += 1) {
+    assert.equal(
+      assoc1._handleData(0x02, buildDataVal({ tsn: 2050 + i, streamId: 2, streamSeq: 0, payload: Buffer.from("b") })),
+      true
+    );
+  }
+  const fragElapsedMs = performance.now() - tFrag0;
+  assert.ok(fragElapsedMs < 200, `4096 1-byte fragments took ${fragElapsedMs.toFixed(1)}ms; expected <200ms`);
+  assert.equal(assoc1.totalReassemblyChunks, 4096);
+  assert.equal(
+    assoc1._handleData(0x02, buildDataVal({ tsn: 4098, streamId: 3, streamSeq: 0, payload: Buffer.from("c") })),
+    false,
+    "Global reassembly chunk cap (4096) must reject additional fragments"
+  );
+  assert.equal(assoc1.peerCumulativeTsn, 4097);
+
+  // 3. CHUNK_FORWARD_TSN purges stale reassembly fragments and reclaims stream/chunk/byte quotas
+  const fwdVal = Buffer.alloc(4);
+  fwdVal.writeUInt32BE(4098, 0);
+  assoc1._handleForwardTsn(fwdVal);
+  assert.equal(assoc1.reassemblyByStream.size, 0, "FORWARD-TSN must remove emptied stale reassembly buckets");
+  assert.equal(assoc1.totalReassemblyBytes, 0, "FORWARD-TSN must reclaim totalReassemblyBytes");
+  assert.equal(assoc1.totalReassemblyChunks, 0, "FORWARD-TSN must reclaim totalReassemblyChunks");
+
+  // 4. Reassembled ordered message overflowing orderedPendingByStream aborts association (CHUNK_ABORT) instead of deadlocking
+  const sent2 = [];
+  let closeReason = "";
+  const assoc2 = new SctpAssociation({
+    sendPacket: (pkt) => sent2.push(pkt),
+    onClose: (reason) => { closeReason = reason; },
+  });
+  assoc2.state = "established";
+  // Fill all 64 orderedPendingByStream buckets (streams 0..63 with seq=1 skipping seq=0)
+  for (let sid = 0; sid < 64; sid += 1) {
+    assert.equal(
+      assoc2._handleData(0x03, buildDataVal({ tsn: 10 + sid, streamId: sid, streamSeq: 1, payload: Buffer.from("p") })),
+      true
+    );
+  }
+  assert.equal(assoc2.orderedPendingByStream.size, 64);
+  // Complete a 2-fragment ordered message on stream 64 with seq=1 (skipping seq=0) -> triggers overflow abort
+  assert.equal(assoc2._handleData(0x02, buildDataVal({ tsn: 74, streamId: 64, streamSeq: 1, payload: Buffer.from("part1") })), true);
+  assert.equal(assoc2._handleData(0x01, buildDataVal({ tsn: 75, streamId: 64, streamSeq: 1, payload: Buffer.from("part2") })), true);
+  assert.equal(assoc2.closed, true, "Overflow on acknowledged reassembled ordered message must close association");
+  assert.equal(closeReason, "sctp_receive_overflow");
+  assert.ok(
+    sent2.some((pkt) => pkt.length >= 16 && pkt[12] === 6),
+    "sctp_receive_overflow close must emit CHUNK_ABORT (type 6)"
+  );
+
+  assoc1.close();
+  assoc2.close();
 });
