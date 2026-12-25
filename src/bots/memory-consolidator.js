@@ -108,12 +108,14 @@ export function collectConsolidationInput({
       : typeof store.globalMemoryPath === "function"
         ? store.globalMemoryPath()
         : path.join(store.dataDir || "", "memory", "MEMORY.md");
-  const previousMemory =
+  const previousMemoryRaw = String(
     scopeInfo.scope === "project"
-      ? store.readDocument(bot.botId, "MEMORY.md")
+      ? store.readDocument(bot.botId, "MEMORY.md", { raw: true })
       : typeof store.readGlobalMemory === "function"
-        ? store.readGlobalMemory()
-        : "";
+        ? store.readGlobalMemory({ raw: true })
+        : ""
+  );
+  const previousMemory = previousMemoryRaw.slice(0, BOT_MEMORY_LIMIT);
 
   const excerpts = [];
   const pushExcerpt = (label, rawText) => {
@@ -193,6 +195,7 @@ export function collectConsolidationInput({
     scope: scopeInfo.scope,
     targetPath,
     previousMemory,
+    previousMemoryRaw,
     excerpts: boundedExcerpts,
     prompt,
   };
@@ -362,10 +365,12 @@ export function createBotMemoryConsolidator({
         return { ok: false, status: validated.status, reason: validated.reason };
       }
 
+      const expectedMemory =
+        typeof input.previousMemoryRaw === "string" ? input.previousMemoryRaw : input.previousMemory;
       const applied =
         input.scope === "project"
-          ? store.compareAndSetMemory(botId, input.previousMemory, validated.content)
-          : store.compareAndSetGlobalMemory(input.previousMemory, validated.content);
+          ? store.compareAndSetMemory(botId, expectedMemory, validated.content)
+          : store.compareAndSetGlobalMemory(expectedMemory, validated.content);
 
       const finishedAt = now();
       if (!applied) {

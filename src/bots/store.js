@@ -369,8 +369,9 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
   function globalMemoryPath() {
     return path.resolve(globalMemoryFile);
   }
-  function readGlobalMemory() {
-    return (readOptional(globalMemoryFile) || "").slice(0, BOT_MEMORY_LIMIT);
+  function readGlobalMemory({ raw = false } = {}) {
+    const content = readOptional(globalMemoryFile) || "";
+    return raw ? content : content.slice(0, BOT_MEMORY_LIMIT);
   }
   function compareAndSetGlobalMemory(expected, content) {
     return withWriteLock(() => {
@@ -940,11 +941,11 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
         return true;
       });
     },
-    readDocument(id, name) {
+    readDocument(id, name, { raw = false } = {}) {
       if (!["SOUL.md", "MEMORY.md", "AGENTS.md", "CLAUDE.md"].includes(name)) throw new Error("Invalid bot document");
       if (!get(id)) throw new Error("Bot not found");
       const content = readOptional(file(id, name)) || "";
-      return name === "MEMORY.md" ? content.slice(0, BOT_MEMORY_LIMIT) : content;
+      return name === "MEMORY.md" && !raw ? content.slice(0, BOT_MEMORY_LIMIT) : content;
     },
     list() { return readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => get(entry.name)).filter(Boolean); },
     pointerHistory(id) { validId(id); return db.prepare("SELECT device_id, engine, session_id, pointer_revision, changed_at FROM bot_switches WHERE bot_id = ? ORDER BY id").all(id).map((row) => ({ pointer: { deviceId: row.device_id, engine: row.engine, sessionId: row.session_id }, pointerRevision: row.pointer_revision, changedAt: row.changed_at })); },
