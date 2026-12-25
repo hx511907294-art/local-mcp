@@ -2,7 +2,7 @@
 
 <a href="https://localmcp.net/de/"><img src="https://localmcp.net/favicon.svg" width="56" height="56" alt="LocalMCP" /></a>
 
-<h1>LocalMCP</h1>
+<h1><a href="https://localmcp.net/de/">LocalMCP</a></h1>
 
 <p><strong>Serverloses LocalMCP — für jede lokale KI.</strong></p>
 
@@ -22,7 +22,7 @@
   <a href="https://github.com/ssesweb/local-mcp/stargazers"><img src="https://img.shields.io/github/stars/ssesweb/local-mcp?style=flat&color=dfb053&labelColor=151412" alt="GitHub Stars" /></a>
 </p>
 
-<p><a href="../README.md">English</a> · <a href="README_ZH.md">简体中文</a> · <a href="README_ZH_HANT.md">繁體中文</a> · <a href="README_JA.md">日本語</a> · <a href="README_ES.md">Español</a> · <a href="README_KO.md">한국어</a> · <a href="README_FR.md">Français</a> · <strong>Deutsch</strong> · <a href="README_PT.md">Português</a> · <a href="https://localmcp.net/de/"><strong>localmcp.net</strong></a></p>
+<p><a href="../README.md">English</a> · <a href="README_ZH.md">简体中文</a> · <a href="README_ZH_HANT.md">繁體中文</a> · <a href="README_JA.md">日本語</a> · <a href="README_ES.md">Español</a> · <a href="README_KO.md">한국어</a> · <a href="README_FR.md">Français</a> · <strong>Deutsch</strong> · <a href="README_PT.md">Português</a></p>
 
 </div>
 
@@ -33,7 +33,7 @@
     <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-de-dark.webp?v=20261219v3" width="900" alt="Eine Runtime für PC, Mac, Mobil & Server" />
   </picture></a>
 </p>
-<p align="center"><sub><strong>Eine Runtime für PC, Mac, Mobil & Server</strong> — Direktes LAN und verschlüsselte Tunnel zu deiner eigenen Hardware — ohne Konten, ohne Cloud-Relay.</sub></p>
+<p align="center"><sub>Alle Geräte · Eigene Tunnel · 0 Telemetrie</sub></p>
 
 ## Download
 
@@ -111,8 +111,8 @@ Lies https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
 <p align="center"><sub>Erlaubte Ordner · Key-Reset mit 1 Klick.</sub></p>
 
 - **Computer steuern**: Dateien blitzschnell suchen, lesen und bearbeiten, Befehle ausführen, Apps im Hintergrund bedienen sowie Dateien oder lokale Web-Apps teilen.
-- **Lokale KI bündeln**: Claude Code, Codex, Cursor, Gemini CLI und 60+ weitere Tools mit bestehenden Abos an einem Ort verwalten.
-- **Per Web oder Handy**: Im Browser oder auf Android verbinden, Medien ansehen und Aufgaben zwischen KI-Sitzungen übergeben.
+- **Lokale Agenten vernetzt**: Claude Code, Codex, Cursor, Gemini CLI und 60+ KIs schreiben sich, delegieren Aufgaben und arbeiten zusammen.
+- **Per Web oder Handy**: Im Browser oder auf Android verbinden, Medien ansehen und Nachrichten senden oder empfangen.
 - **Eigene Regeln behalten**: Persönliche Regeln und integrierte Skills (Mesh, Kalender & PowerShell) automatisch synchronisieren.
 
 <details>

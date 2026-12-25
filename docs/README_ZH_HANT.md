@@ -2,7 +2,7 @@
 
 <a href="https://localmcp.net/zh-hant/"><img src="https://localmcp.net/favicon.svg" width="56" height="56" alt="LocalMCP" /></a>
 
-<h1>LocalMCP</h1>
+<h1><a href="https://localmcp.net/zh-hant/">LocalMCP</a></h1>
 
 <p><strong>零中心伺服器 LocalMCP — 全端直連本機 AI 與工具。</strong></p>
 
@@ -22,7 +22,7 @@
   <a href="https://github.com/ssesweb/local-mcp/stargazers"><img src="https://img.shields.io/github/stars/ssesweb/local-mcp?style=flat&color=dfb053&labelColor=151412" alt="GitHub Stars" /></a>
 </p>
 
-<p><a href="../README.md">English</a> · <a href="README_ZH.md">简体中文</a> · <strong>繁體中文</strong> · <a href="README_JA.md">日本語</a> · <a href="README_ES.md">Español</a> · <a href="README_KO.md">한국어</a> · <a href="README_FR.md">Français</a> · <a href="README_DE.md">Deutsch</a> · <a href="README_PT.md">Português</a> · <a href="https://localmcp.net/zh-hant/"><strong>localmcp.net</strong></a></p>
+<p><a href="../README.md">English</a> · <a href="README_ZH.md">简体中文</a> · <strong>繁體中文</strong> · <a href="README_JA.md">日本語</a> · <a href="README_ES.md">Español</a> · <a href="README_KO.md">한국어</a> · <a href="README_FR.md">Français</a> · <a href="README_DE.md">Deutsch</a> · <a href="README_PT.md">Português</a></p>
 
 </div>
 
@@ -33,7 +33,7 @@
     <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/surfaces-zh-hant-dark.webp?v=20261219v3" width="900" alt="一套底座貫穿 PC · Mac · 手機 · 伺服器" />
   </picture></a>
 </p>
-<p align="center"><sub><strong>一套底座貫穿 PC · Mac · 手機 · 伺服器</strong> — 區域網路與加密通道直連自有硬體，零帳號、零雲端中轉留存。</sub></p>
+<p align="center"><sub>全裝置支援 · 自建通道 · 0 遙測</sub></p>
 
 ## 下載與安裝
 
@@ -111,8 +111,8 @@
 <p align="center"><sub>目錄白名單 · 金鑰一鍵作廢。</sub></p>
 
 - **操控這台電腦**：秒搜檔案、讀寫改內容、執行指令、背景操作軟體、分享檔案與本機網頁。
-- **統一管理本機 AI**：把電腦上已裝的 Claude Code、Codex、Cursor、Gemini CLI 等 60+ 工具收進同一個介面。
-- **手機網頁都能連**：用瀏覽器或 Android 隨時連上電腦、看圖片影片、讓不同 AI 接力做事。
+- **本機代理互通**：Claude Code、Codex、Cursor、Gemini CLI 等 60+ 本機 AI 互相傳訊息、派任務、接力協作。
+- **手機網頁都能連**：用瀏覽器或 Android 隨時連上電腦、看圖片影片、收發訊息。
 - **記住你的習慣**：自動同步個人規則與內建技能（協作、行事曆、PowerShell）。
 
 <details>
