@@ -411,13 +411,6 @@ class _BottomNavBar extends StatelessWidget {
                             child: Stack(
                               alignment: Alignment.center,
                               children: [
-                                if (activeIndex == i)
-                                  Positioned(
-                                    top: 0,
-                                    left: 0,
-                                    right: 0,
-                                    child: Container(height: 2, color: p.gold),
-                                  ),
                                 Padding(
                                   padding: const EdgeInsets.symmetric(horizontal: 2),
                                   child: Column(
