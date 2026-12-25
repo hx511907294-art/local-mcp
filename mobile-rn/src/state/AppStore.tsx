@@ -1019,7 +1019,7 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
         },
       });
       liveRef.current = live;
-      live.start();
+      live.start(selectedSessionRef.current ? { sessionId: selectedSessionRef.current } : {});
     },
     [copy.auth.sessionExpired, openSessionInternal, refreshAll]
   );
@@ -1179,8 +1179,6 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
     activeDevice?.deviceId,
     activeDevice?.origin,
     activeDevice?.lastWorkingOrigin,
-    activeDevice?.token,
-    activeDevice?.peerToken,
     reconnectEpoch,
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1326,11 +1324,10 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
             }),
           }
         );
-        const isPending =
-          res.status === 202 ||
-          res.data?.status === "uncertain" ||
-          res.data?.sessionPending === true;
-        ok = res.ok || isPending;
+        const isUncertain = res.status === 202 || res.data?.status === "uncertain";
+        const bodyOk = res.ok && res.data?.ok !== false;
+        const isPending = isUncertain || (bodyOk && res.data?.sessionPending === true);
+        ok = bodyOk || isUncertain;
         botSessionPending = isPending;
         const rt = res.data?.runtime as { engine?: string; sessionId?: string } | undefined;
         nextTargetSession = String(
@@ -1696,6 +1693,7 @@ export function AppStoreProvider({ children }: { readonly children: React.ReactN
     async (deviceId: string) => {
       await LmcpBridge.selectDevice(deviceId);
       resetSessionData();
+      setLastRttMs(null);
       setActiveDeviceId(deviceId);
       syncMirror(themePref, localePref, sessionView, notifMode, devices, deviceId);
     },

@@ -135,6 +135,7 @@ test("mobile-rn Round 3 closure invariants (P0-1..P0-2, P1-1..P1-8, P2)", () => 
   const appStore = fs.readFileSync(path.join(rnRoot, "src", "state", "AppStore.tsx"), "utf8");
   const chat = fs.readFileSync(path.join(rnRoot, "src", "screens", "ChatScreen.tsx"), "utf8");
   const connect = fs.readFileSync(path.join(rnRoot, "src", "screens", "ConnectScreen.tsx"), "utf8");
+  const connectGate = fs.readFileSync(path.join(rnRoot, "src", "screens", "ConnectGateScreen.tsx"), "utf8");
   const contacts = fs.readFileSync(path.join(rnRoot, "src", "screens", "ContactsScreen.tsx"), "utf8");
   const messages = fs.readFileSync(path.join(rnRoot, "src", "screens", "MessagesScreen.tsx"), "utf8");
   const rootApp = fs.readFileSync(path.join(rnRoot, "src", "App.tsx"), "utf8");
@@ -183,15 +184,24 @@ test("mobile-rn Round 3 closure invariants (P0-1..P0-2, P1-1..P1-8, P2)", () => 
   assert.match(chat, /parseExternalBotShareEnvelope/);
   assert.match(chat, /latestSummary/);
 
-  // P1-6: Reject non-401 login failures, dynamic SSE token read, bot session pending
+  // P1-6 & final review P1-A/P1-B: Reject non-401 login failures, dynamic SSE token read,
+  // no WS/SSE tear-down on token renewal, preserve session subscription, strict bot sessionPending check
   assert.match(appStore, /activeDeviceRef\.current\?\.token/);
-  assert.match(appStore, /sessionPending === true/);
-  assert.match(appStore, /activeDevice\?\.token/);
+  assert.match(appStore, /live\.start\(selectedSessionRef\.current \? \{ sessionId: selectedSessionRef\.current \} : \{\}\)/);
+  assert.match(appStore, /const bodyOk = res\.ok && res\.data\?\.ok !== false;/);
+  assert.match(appStore, /bodyOk && res\.data\?\.sessionPending === true/);
+  const connectEffectMatch = appStore.match(/wireDeviceClient\(activeDevice\);[\s\S]{0,300}\}, \[([\s\S]*?)\]\);/);
+  assert.ok(connectEffectMatch, "connect useEffect deps must be present");
+  assert.doesNotMatch(connectEffectMatch[1], /activeDevice\?\.token/);
+  assert.doesNotMatch(connectEffectMatch[1], /activeDevice\?\.peerToken/);
   assert.match(appStore, /setReconnectEpoch\(\(n\) => n \+ 1\)/);
+  assert.match(appStore, /setLastRttMs\(null\)/);
 
-  // P1-7: Close active session on authBanner/deepLink, prefill pair/bot-share, auth Image headers
+  // P1-7 & final review P1-C: Close active session on authBanner/deepLink, prefill pair/bot-share, auth Image headers
   assert.match(rootApp, /closeActiveSession\(\);\s*setActiveTab\("connect"\)/);
   assert.match(connect, /pendingDeepLinkPair/);
+  assert.match(connectGate, /pendingDeepLinkPair/);
+  assert.match(connectGate, /consumePendingDeepLinkPair/);
   assert.match(contacts, /pendingDeepLinkBotShare/);
   assert.match(chat, /buildSameOriginImageSource/);
   assert.match(chat, /attachments:/);
@@ -204,10 +214,16 @@ test("mobile-rn Round 3 closure invariants (P0-1..P0-2, P1-1..P1-8, P2)", () => 
   assert.match(wsJs, /\.replace\("\{name\}",\s*name\)/);
   assert.match(wsJs, /\.replace\("\{count\}",\s*"1"\)/);
 
-  // P2: Search race guard, composite linkedBot, visible diff scrollbar
+  // P2 & final polish: Search race guard, composite linkedBot, visible diff scrollbar,
+  // shared pendingIntentLock, and loadFiles before showBanner
   assert.match(messages, /serverSearchQuery === searchQuery\.trim\(\)/);
   assert.match(wsCss, /scrollbar-width:\s*thin/);
   assert.match(nativeMod, /while\s*\(offset < chunkSize\)/);
+  assert.match(nativeMod, /private val pendingIntentLock = Any\(\)/);
+  assert.match(nativeMod, /fun getInitialIntentPayload[\s\S]{0,120}synchronized\(pendingIntentLock\)/);
+  assert.match(nativeMod, /shareExecutor\.execute[\s\S]{0,1200}synchronized\(pendingIntentLock\)/);
+  assert.match(wsJs, /await loadFiles\(state\.cwd, state\.sub\);\s*showBanner\(createdMsg, "ok"\);/);
+  assert.match(wsJs, /await loadFiles\(state\.cwd, state\.sub\);\s*showBanner\(tr\("deleted"\)\.replace\("\{count\}", "1"\), "ok"\);/);
 });
 
 test("root 0.3.0 lock, 9 runtime deps, and Flutter mobile/ remain intact during Phase 2", () => {

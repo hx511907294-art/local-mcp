@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { QrCode, Link2 } from "lucide-react-native";
 import { DESIGN_METRICS } from "@localmcp/client-core";
@@ -6,12 +6,20 @@ import { LmcpBridge } from "../native/bridge";
 import { useAppStore } from "../state/AppStore";
 
 export function ConnectGateScreen() {
-  const { tokens, copy, pairDevice } = useAppStore();
+  const { tokens, copy, pairDevice, pendingDeepLinkPair, consumePendingDeepLinkPair } = useAppStore();
   const [endpoint, setEndpoint] = useState("");
   const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const rooms = copy.workbench.rooms;
+
+  useEffect(() => {
+    if (!pendingDeepLinkPair) return;
+    const raw = consumePendingDeepLinkPair();
+    if (raw) {
+      setEndpoint(raw);
+    }
+  }, [pendingDeepLinkPair, consumePendingDeepLinkPair]);
 
   const submit = async (overrideInput?: string) => {
     const target = (overrideInput ?? endpoint).trim();

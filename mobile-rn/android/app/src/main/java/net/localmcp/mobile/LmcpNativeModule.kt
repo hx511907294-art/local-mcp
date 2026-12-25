@@ -155,26 +155,29 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun getInitialIntentPayload(promise: Promise) {
-        val filesArr = JSONArray()
-        pendingShareFilesJson.let {
-            if (it.isNotBlank()) {
-                runCatching {
-                    val parsed = JSONArray(it)
-                    for (i in 0 until parsed.length()) filesArr.put(parsed.get(i))
+        val out = synchronized(pendingIntentLock) {
+            val filesArr = JSONArray()
+            pendingShareFilesJson.let {
+                if (it.isNotBlank()) {
+                    runCatching {
+                        val parsed = JSONArray(it)
+                        for (i in 0 until parsed.length()) filesArr.put(parsed.get(i))
+                    }
                 }
             }
+            val payload = JSONObject().apply {
+                put("deepLink", pendingDeepLink)
+                put("sessionId", pendingSessionId)
+                put("shareText", pendingShareText)
+                put("shareFiles", filesArr)
+            }
+            pendingDeepLink = ""
+            pendingSessionId = ""
+            pendingShareText = ""
+            pendingShareFilesJson = ""
+            initialIntentConsumed = true
+            payload
         }
-        val out = JSONObject().apply {
-            put("deepLink", pendingDeepLink)
-            put("sessionId", pendingSessionId)
-            put("shareText", pendingShareText)
-            put("shareFiles", filesArr)
-        }
-        pendingDeepLink = ""
-        pendingSessionId = ""
-        pendingShareText = ""
-        pendingShareFilesJson = ""
-        initialIntentConsumed = true
         promise.resolve(out.toString())
     }
 
@@ -983,6 +986,7 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
         private val STAGING_SUBDIRS = listOf("picked", "camera", "shared_intake")
 
         private val shareExecutor = Executors.newSingleThreadExecutor()
+        private val pendingIntentLock = Any()
 
         @Volatile
         private var activeModuleRef: LmcpNativeModule? = null
@@ -1110,17 +1114,21 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
 
         fun captureLaunchIntent(appContext: Context, intent: Intent?, deliverLive: Boolean) {
             if (intent == null) return
-            if (!deliverLive) initialIntentConsumed = false
+            if (!deliverLive) {
+                synchronized(pendingIntentLock) {
+                    initialIntentConsumed = false
+                }
+            }
             val link = intent.dataString?.trim().orEmpty()
             val sid = intent.getStringExtra(MainActivity.EXTRA_SESSION_ID)?.trim().orEmpty()
             val mod = activeModuleRef
             if (link.isNotEmpty()) {
                 if (deliverLive && mod != null) mod.emitEvent("lmcpDeepLink", link)
-                else pendingDeepLink = link
+                else synchronized(pendingIntentLock) { pendingDeepLink = link }
             }
             if (sid.isNotEmpty()) {
                 if (deliverLive && mod != null) mod.emitEvent("lmcpNotificationSessionTap", sid)
-                else pendingSessionId = sid
+                else synchronized(pendingIntentLock) { pendingSessionId = sid }
             }
             val action = intent.action ?: return
             if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
@@ -1147,7 +1155,7 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
                 if (deliverLive && mod != null) {
                     mod.emitEvent("lmcpShareIntake", JSONObject().put("text", sharedText).put("files", JSONArray()).toString())
                 } else {
-                    pendingShareText = sharedText
+                    synchronized(pendingIntentLock) { pendingShareText = sharedText }
                 }
                 return
             }
@@ -1169,13 +1177,17 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
                     filesArr.put(res)
                 }
                 val payload = JSONObject().put("text", sharedText).put("files", filesArr).toString()
-                val curMod = activeModuleRef
-                if ((deliverLive || initialIntentConsumed) && curMod != null) {
-                    curMod.emitEvent("lmcpShareIntake", payload)
-                } else {
-                    pendingShareText = sharedText
-                    pendingShareFilesJson = filesArr.toString()
+                val emitTarget = synchronized(pendingIntentLock) {
+                    val curMod = activeModuleRef
+                    if ((deliverLive || initialIntentConsumed) && curMod != null) {
+                        curMod
+                    } else {
+                        pendingShareText = sharedText
+                        pendingShareFilesJson = filesArr.toString()
+                        null
+                    }
                 }
+                emitTarget?.emitEvent("lmcpShareIntake", payload)
             }
         }
 

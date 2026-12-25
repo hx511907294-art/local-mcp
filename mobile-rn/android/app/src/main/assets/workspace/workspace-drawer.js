@@ -296,8 +296,8 @@
     state.createOpen = false;
     state.createName = "";
     var createdMsg = tr(createdKind === "dir" ? "createdFolder" : "createdFile").replace("{name}", name);
-    showBanner(createdMsg, "ok");
     await loadFiles(state.cwd, state.sub);
+    showBanner(createdMsg, "ok");
   }
 
   async function deleteEntry(targetPath) {
@@ -312,8 +312,8 @@
       renderFilesPane();
       return;
     }
-    showBanner(tr("deleted").replace("{count}", "1"), "ok");
     await loadFiles(state.cwd, state.sub);
+    showBanner(tr("deleted").replace("{count}", "1"), "ok");
   }
 
   function renderFilesPane() {
