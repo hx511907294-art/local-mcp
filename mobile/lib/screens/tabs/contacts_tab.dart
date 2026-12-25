@@ -80,19 +80,102 @@ class _ContactsTabState extends State<ContactsTab> {
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
                 children: [
-                  if (st.bots.isNotEmpty) ...[
-                    LmcpKickerLabel(
-                      '[ ${copy.text('rooms.contactsMyBotsTag', 'My Bots')} · ${st.bots.length} ]',
-                    ),
-                    const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      LmcpKickerLabel(
+                        '[ ${copy.text('rooms.contactsMyBotsTag', '我的 Bot')} · ${st.bots.length} ]',
+                      ),
+                      const Spacer(),
+                      InkWell(
+                        onTap: () => widget.controller.refreshContacts(),
+                        borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                        child: Container(
+                          width: 30,
+                          height: 30,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: p.surface,
+                            border: Border.all(color: p.borderStrong),
+                            borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                          ),
+                          child: Icon(LucideIcons.slidersHorizontal, size: 14, color: p.muted),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        height: 30,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            minimumSize: const Size(0, 30),
+                          ),
+                          onPressed: () => widget.onStartEngineChat?.call('antigravity'),
+                          icon: Icon(LucideIcons.plus, size: 13, color: p.goldFg),
+                          label: Text(
+                            copy.text('rooms.botCreate', '创建 Bot'),
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (st.bots.isEmpty)
+                    LmcpDashedCard(
+                      padding: const EdgeInsets.all(14),
+                      child: Center(
+                        child: Text(
+                          copy.text('rooms.botsTitle', '我的 Bot'),
+                          style: TextStyle(fontSize: 13.5, color: p.muted),
+                        ),
+                      ),
+                    )
+                  else
                     for (final b in st.bots) ...[
                       _BotCard(bot: b, copy: copy),
                       const SizedBox(height: 8),
                     ],
-                    const SizedBox(height: 8),
-                  ],
-                  LmcpKickerLabel(
-                    '[ ${copy.text('rooms.contactsExternalTag', 'External Agents')} · ${externalPeers.length} ]',
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      LmcpKickerLabel(
+                        '[ ${copy.text('rooms.contactsExternalTag', '外部联系人 Agent')} · ${externalPeers.length} ]',
+                      ),
+                      const Spacer(),
+                      SizedBox(
+                        height: 30,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            minimumSize: const Size(0, 30),
+                          ),
+                          onPressed: () => widget.controller.activeTabIndex.value = 2,
+                          icon: Icon(LucideIcons.plus, size: 13, color: p.goldFg),
+                          label: Text(
+                            copy.text('rooms.addExternalContactBtn', '添加'),
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 38,
+                    child: ElevatedButton.icon(
+                      onPressed: () {
+                        ScaffoldMessenger.maybeOf(context)
+                          ?..hideCurrentSnackBar()
+                          ..showSnackBar(
+                            SnackBar(content: Text(copy.text('rooms.externalContactShareInviteBtn', '分享邀请链接'))),
+                          );
+                      },
+                      icon: Icon(LucideIcons.share, size: 15, color: p.goldFg),
+                      label: Text(
+                        copy.text('rooms.externalContactShareInviteBtn', '分享邀请链接'),
+                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                      ),
+                    ),
                   ),
                   const SizedBox(height: 8),
                   if (externalPeers.isEmpty)
@@ -100,7 +183,7 @@ class _ContactsTabState extends State<ContactsTab> {
                       padding: const EdgeInsets.all(14),
                       child: Center(
                         child: Text(
-                          copy.text('rooms.emptyExternalContacts', 'No external agents yet'),
+                          copy.text('rooms.emptyExternalContacts', '暂无外部联系人 Agent'),
                           style: TextStyle(fontSize: 13.5, color: p.muted),
                         ),
                       ),

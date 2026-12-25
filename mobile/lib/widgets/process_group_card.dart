@@ -1,22 +1,30 @@
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_copy.dart';
 import '../models/session_models.dart';
+import '../state/app_controller.dart';
 import '../theme/lmcp_theme.dart';
 import 'status_dot.dart';
 
+/// Process Group Card matching `16_chat_detail_process_expanded.png` and
+/// `16b_chat_detail_step_detail_open.png` 1:1, with tappable lazy-loaded step detail drawers.
 class ProcessGroupCard extends StatefulWidget {
   const ProcessGroupCard({
     super.key,
     required this.item,
     required this.copy,
+    this.sessionId = '',
+    this.controller,
   });
 
   static const int maxInitialSteps = 20;
 
   final TimelineItem item;
   final AppCopy copy;
+  final String sessionId;
+  final AppController? controller;
 
   @override
   State<ProcessGroupCard> createState() => _ProcessGroupCardState();
@@ -44,7 +52,7 @@ class _ProcessGroupCardState extends State<ProcessGroupCard> {
     if (ms <= 0) return '';
     if (ms < 1000) return '${ms}ms';
     final sec = ms / 1000.0;
-    return sec < 60 ? '${sec.toStringAsFixed(1)}s' : '${(sec / 60).floor()}m ${(sec % 60).round()}s';
+    return sec < 60 ? '${sec.toStringAsFixed(0)}s' : '${(sec / 60).floor()}m ${(sec % 60).round()}s';
   }
 
   @override
@@ -52,16 +60,21 @@ class _ProcessGroupCardState extends State<ProcessGroupCard> {
     final p = context.lmcp;
     final it = widget.item;
     final dur = _formatDuration(it.durationMs);
+    final totalCount = it.stepCount > 0 ? it.stepCount : it.count;
+    final isZh = widget.copy.localeCode.startsWith('zh');
     final headline = it.active
         ? widget.copy.processRunning
         : (it.unrecoveredError && !it.hasFinalOutput)
             ? widget.copy.processFailed
-            : '${widget.copy.processCompleted} · ${it.count}';
+            : (isZh
+                ? (it.thinkingCount > 0 ? '已思考并执行 $totalCount 项操作' : '已执行 $totalCount 项操作')
+                : '${widget.copy.processCompleted} · $totalCount');
 
     final allSteps = it.steps;
     final omittedCount = (!_showAllSteps && allSteps.length > ProcessGroupCard.maxInitialSteps)
         ? allSteps.length - ProcessGroupCard.maxInitialSteps
         : 0;
+    final serverOmitted = it.omittedStepsCount;
     final visibleSteps = omittedCount > 0 ? allSteps.sublist(omittedCount) : allSteps;
 
     return Container(
@@ -104,14 +117,17 @@ class _ProcessGroupCardState extends State<ProcessGroupCard> {
                   if (dur.isNotEmpty) ...[
                     Text(
                       dur,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontFamily: 'monospace',
-                        color: p.muted,
-                      ),
+                      style: LmcpTheme.monoStyle(fontSize: 13, color: p.muted),
                     ),
                     const SizedBox(width: 6),
                   ],
+                  Text(
+                    _expanded
+                        ? widget.copy.text('session.capsuleCollapse', '收起')
+                        : widget.copy.text('session.capsuleExpand', '展开'),
+                    style: TextStyle(fontSize: 13, color: p.muted),
+                  ),
+                  const SizedBox(width: 2),
                   Icon(
                     _expanded ? LucideIcons.chevronDown : LucideIcons.chevronRight,
                     size: 14,
@@ -130,22 +146,32 @@ class _ProcessGroupCardState extends State<ProcessGroupCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (serverOmitted > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(
+                        '+$serverOmitted earlier step(s) omitted (${allSteps.length}/$totalCount)',
+                        style: LmcpTheme.monoStyle(fontSize: 13, color: p.muted),
+                      ),
+                    ),
                   if (omittedCount > 0)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 4),
                       child: InkWell(
                         onTap: () => setState(() => _showAllSteps = true),
                         child: Text(
-                          '+$omittedCount earlier steps',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: p.gold,
-                          ),
+                          isZh ? '+$omittedCount 项更早操作（点击展开）' : '+$omittedCount earlier steps',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.gold),
                         ),
                       ),
                     ),
-                  for (final step in visibleSteps) _ToolStepRow(step: step, copy: widget.copy),
+                  for (final step in visibleSteps)
+                    _InteractiveToolStepRow(
+                      step: step,
+                      copy: widget.copy,
+                      sessionId: widget.sessionId,
+                      controller: widget.controller,
+                    ),
                 ],
               ),
             ),
@@ -155,64 +181,213 @@ class _ProcessGroupCardState extends State<ProcessGroupCard> {
   }
 }
 
-class _ToolStepRow extends StatelessWidget {
-  const _ToolStepRow({required this.step, required this.copy});
+class _InteractiveToolStepRow extends StatefulWidget {
+  const _InteractiveToolStepRow({
+    required this.step,
+    required this.copy,
+    required this.sessionId,
+    this.controller,
+  });
 
   final ToolStep step;
   final AppCopy copy;
+  final String sessionId;
+  final AppController? controller;
+
+  @override
+  State<_InteractiveToolStepRow> createState() => _InteractiveToolStepRowState();
+}
+
+class _InteractiveToolStepRowState extends State<_InteractiveToolStepRow> {
+  bool _open = false;
+  bool _loading = false;
+  Map<String, dynamic>? _detail;
+
+  Future<void> _toggle() async {
+    final next = !_open;
+    setState(() => _open = next);
+    if (!next) return;
+    final st = widget.step;
+    if (_detail == null && widget.controller != null && widget.sessionId.isNotEmpty && st.stepId.isNotEmpty && (st.hasDetail || st.text.isEmpty)) {
+      setState(() => _loading = true);
+      final res = await widget.controller!.fetchStepDetailCached(widget.sessionId, st.stepId);
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _detail = res;
+        });
+      }
+    }
+  }
+
+  String _stepVerbLabel(ToolStep st) {
+    final isZh = widget.copy.localeCode.startsWith('zh');
+    if (st.stepKind == 'thinking') return widget.copy.thinkingTitle;
+    if (st.stepKind == 'commentary') return isZh ? '说明' : 'Note';
+    final name = st.toolName.isNotEmpty ? st.toolName : st.variant;
+    switch (name.toLowerCase()) {
+      case 'run_command':
+      case 'shell':
+      case 'bash':
+        return isZh ? '命令' : 'Run';
+      case 'read_file':
+      case 'read':
+        return isZh ? '读取' : 'Read';
+      case 'edit_file':
+      case 'write_file':
+      case 'apply_patch':
+        return isZh ? '编辑' : 'Edit';
+      case 'search':
+      case 'grep':
+        return isZh ? '搜索' : 'Search';
+      default:
+        return name.isNotEmpty ? name : (isZh ? '调用' : 'Tool');
+    }
+  }
+
+  IconData _stepIcon(ToolStep st) {
+    if (st.stepKind == 'thinking') return LucideIcons.brain;
+    if (st.stepKind == 'commentary') return LucideIcons.messageSquareText;
+    final v = '${st.toolName} ${st.variant}'.toLowerCase();
+    if (v.contains('read')) return LucideIcons.fileText;
+    if (v.contains('edit') || v.contains('write') || v.contains('patch')) return LucideIcons.filePen;
+    if (v.contains('search') || v.contains('grep')) return LucideIcons.search;
+    if (v.contains('image')) return LucideIcons.image;
+    return LucideIcons.terminal;
+  }
 
   @override
   Widget build(BuildContext context) {
     final p = context.lmcp;
-    final isThink = step.stepKind == 'thinking';
-    final label = isThink
-        ? copy.thinkingTitle
-        : (step.toolName.isNotEmpty ? step.toolName : step.variant);
-    final detail = step.target.isNotEmpty ? step.target : step.preview;
+    final st = widget.step;
+    final label = _stepVerbLabel(st);
+    final summary = st.target.isNotEmpty ? st.target : st.preview;
+    final isRunning = st.status == 'running';
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Icon(
-              isThink ? LucideIcons.brain : LucideIcons.terminal,
-              size: 13,
-              color: step.status == 'running' ? p.gold : p.muted,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text.rich(
-              TextSpan(
-                children: [
-                  TextSpan(
-                    text: label,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: p.fg,
+    final detailData = _detail?['step'] is Map ? Map<String, dynamic>.from(_detail!['step'] as Map) : _detail;
+    final fullText = (detailData?['text'] ?? detailData?['command'] ?? detailData?['input'] ?? st.text).toString();
+    final output = (detailData?['output'] ?? detailData?['stdout'] ?? detailData?['result'] ?? st.preview).toString();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          onTap: _toggle,
+          borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 2),
+            child: Row(
+              children: [
+                Icon(
+                  _stepIcon(st),
+                  size: 13.5,
+                  color: isRunning ? p.gold : p.muted,
+                ),
+                const SizedBox(width: 7),
+                Text(
+                  label,
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: isRunning ? p.gold : p.fg),
+                ),
+                if (summary.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
+                    child: Text('·', style: TextStyle(fontSize: 13, color: p.muted)),
+                  ),
+                  Expanded(
+                    child: Text(
+                      summary.replaceAll('\n', ' '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: LmcpTheme.monoStyle(fontSize: 13, color: p.muted),
                     ),
                   ),
-                  if (detail.isNotEmpty)
-                    TextSpan(
-                      text: '  $detail',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontFamily: isThink ? null : 'monospace',
-                        color: p.muted,
-                      ),
+                ] else
+                  const Spacer(),
+                if (isRunning) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: p.goldSoft,
+                      border: Border.all(color: p.gold.withValues(alpha: 0.7)),
+                      borderRadius: BorderRadius.circular(2),
                     ),
+                    child: Text(
+                      widget.copy.localeCode.startsWith('zh') ? '运行中' : 'Running',
+                      style: TextStyle(fontSize: 13, color: p.gold, height: 1.1),
+                    ),
+                  ),
                 ],
-              ),
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
+                const SizedBox(width: 4),
+                Icon(
+                  _open ? LucideIcons.chevronDown : LucideIcons.chevronRight,
+                  size: 13,
+                  color: p.muted,
+                ),
+              ],
             ),
           ),
-        ],
-      ),
+        ),
+        if (_open)
+          Container(
+            margin: const EdgeInsets.only(bottom: 6, left: 2),
+            padding: const EdgeInsets.all(9),
+            decoration: BoxDecoration(
+              color: p.codeBg,
+              border: Border.all(color: p.borderStrong),
+              borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+            ),
+            child: _loading
+                ? Text(widget.copy.text('session.loadingDetail', '加载中...'), style: TextStyle(fontSize: 13, color: p.muted))
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${st.variant.isNotEmpty ? st.variant.toUpperCase() : "STEP"} · ${st.toolName.isNotEmpty ? st.toolName : label}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: LmcpTheme.monoStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.muted),
+                            ),
+                          ),
+                          InkWell(
+                            onTap: () {
+                              final txt = fullText.isNotEmpty ? fullText : output;
+                              if (txt.isEmpty) return;
+                              Clipboard.setData(ClipboardData(text: txt));
+                              ScaffoldMessenger.maybeOf(context)
+                                ?..hideCurrentSnackBar()
+                                ..showSnackBar(SnackBar(content: Text(widget.copy.copied), duration: const Duration(milliseconds: 1200)));
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.all(2),
+                              child: Icon(LucideIcons.copy, size: 13.5, color: p.muted),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (fullText.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          fullText,
+                          style: LmcpTheme.monoStyle(fontSize: 13, color: p.fg, height: 1.45),
+                        ),
+                      ],
+                      if (output.isNotEmpty && output != fullText) ...[
+                        const SizedBox(height: 6),
+                        Divider(color: p.border, height: 1),
+                        const SizedBox(height: 6),
+                        Text(
+                          output.length > 1600 ? '${output.substring(0, 1600)}\n...' : output,
+                          style: LmcpTheme.monoStyle(fontSize: 13, color: p.muted, height: 1.45),
+                        ),
+                      ],
+                    ],
+                  ),
+          ),
+      ],
     );
   }
 }

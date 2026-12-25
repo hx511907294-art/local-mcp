@@ -20,6 +20,16 @@ class SessionSummary {
     required this.pinned,
     required this.archived,
     required this.runningSubagentCount,
+    this.pinScope = '',
+    this.pinnedAt = 0,
+    this.archivedAt = 0,
+    this.worktreeName = '',
+    this.hostLabel = '',
+    this.sourceDeviceId = '',
+    this.sourceDeviceName = '',
+    this.sourceDeviceType = '',
+    this.sourceDeviceIsSelf = true,
+    this.botId = '',
   });
 
   final String id;
@@ -38,6 +48,16 @@ class SessionSummary {
   final bool pinned;
   final bool archived;
   final int runningSubagentCount;
+  final String pinScope; // '' | 'global' | 'project'
+  final int pinnedAt;
+  final int archivedAt;
+  final String worktreeName;
+  final String hostLabel;
+  final String sourceDeviceId;
+  final String sourceDeviceName;
+  final String sourceDeviceType;
+  final bool sourceDeviceIsSelf;
+  final String botId;
 
   SessionSummary copyWith({
     String? title,
@@ -46,6 +66,11 @@ class SessionSummary {
     String? updatedAt,
     bool? canStop,
     int? queuedCount,
+    bool? pinned,
+    bool? archived,
+    String? pinScope,
+    int? pinnedAt,
+    int? archivedAt,
   }) {
     return SessionSummary(
       id: id,
@@ -61,9 +86,19 @@ class SessionSummary {
       canReply: canReply,
       canStop: canStop ?? this.canStop,
       queuedCount: queuedCount ?? this.queuedCount,
-      pinned: pinned,
-      archived: archived,
+      pinned: pinned ?? this.pinned,
+      archived: archived ?? this.archived,
       runningSubagentCount: runningSubagentCount,
+      pinScope: pinScope ?? this.pinScope,
+      pinnedAt: pinnedAt ?? this.pinnedAt,
+      archivedAt: archivedAt ?? this.archivedAt,
+      worktreeName: worktreeName,
+      hostLabel: hostLabel,
+      sourceDeviceId: sourceDeviceId,
+      sourceDeviceName: sourceDeviceName,
+      sourceDeviceType: sourceDeviceType,
+      sourceDeviceIsSelf: sourceDeviceIsSelf,
+      botId: botId,
     );
   }
 
@@ -72,6 +107,11 @@ class SessionSummary {
     final subCount = collab is Map
         ? ((collab['runningSubagentCount'] ?? collab['runningCount'] ?? 0) as num?)?.toInt() ?? 0
         : 0;
+    final rawScope = (j['pinScope'] ?? '').toString().trim().toLowerCase();
+    final isPinned = j['pinned'] == true || rawScope == 'global' || rawScope == 'project';
+    final effectiveScope = isPinned
+        ? (rawScope == 'project' ? 'project' : 'global')
+        : '';
     return SessionSummary(
       id: (j['id'] ?? '').toString(),
       engine: (j['engine'] ?? '').toString(),
@@ -86,9 +126,19 @@ class SessionSummary {
       canReply: j['canReply'] != false,
       canStop: j['canStop'] == true,
       queuedCount: (j['queuedCount'] as num?)?.toInt() ?? 0,
-      pinned: j['pinned'] == true || j['pinScope'] == 'global' || j['pinScope'] == 'project',
+      pinned: isPinned,
       archived: j['archived'] == true,
       runningSubagentCount: subCount,
+      pinScope: effectiveScope,
+      pinnedAt: (j['pinnedAt'] as num?)?.toInt() ?? 0,
+      archivedAt: (j['archivedAt'] as num?)?.toInt() ?? 0,
+      worktreeName: (j['worktreeName'] ?? '').toString(),
+      hostLabel: (j['hostLabel'] ?? '').toString(),
+      sourceDeviceId: (j['sourceDeviceId'] ?? '').toString(),
+      sourceDeviceName: (j['sourceDeviceName'] ?? '').toString(),
+      sourceDeviceType: (j['sourceDeviceType'] ?? '').toString(),
+      sourceDeviceIsSelf: j['sourceDeviceIsSelf'] != false,
+      botId: (j['botId'] ?? '').toString(),
     );
   }
 }
@@ -101,6 +151,14 @@ class ProjectGroup {
     required this.totalCount,
     required this.runningCount,
     required this.isUngrouped,
+    this.waitingCount = 0,
+    this.activeCount = 0,
+    this.rawPath = '',
+    this.isTempSessions = false,
+    this.sourceDeviceId = '',
+    this.sourceDeviceName = '',
+    this.sourceDeviceType = '',
+    this.sourceDeviceIsSelf = true,
   });
 
   final String key;
@@ -109,15 +167,33 @@ class ProjectGroup {
   final int totalCount;
   final int runningCount;
   final bool isUngrouped;
+  final int waitingCount;
+  final int activeCount;
+  final String rawPath;
+  final bool isTempSessions;
+  final String sourceDeviceId;
+  final String sourceDeviceName;
+  final String sourceDeviceType;
+  final bool sourceDeviceIsSelf;
 
   static ProjectGroup fromJson(Map<String, dynamic> j) {
+    final running = (j['runningCount'] as num?)?.toInt() ?? 0;
+    final waiting = (j['waitingCount'] as num?)?.toInt() ?? 0;
     return ProjectGroup(
       key: (j['key'] ?? '__ungrouped__').toString(),
       name: (j['name'] ?? '').toString(),
       path: (j['path'] ?? '').toString(),
       totalCount: (j['totalCount'] as num?)?.toInt() ?? 0,
-      runningCount: (j['runningCount'] as num?)?.toInt() ?? 0,
+      runningCount: running,
       isUngrouped: j['isUngrouped'] == true,
+      waitingCount: waiting,
+      activeCount: (j['activeCount'] as num?)?.toInt() ?? (running + waiting),
+      rawPath: (j['rawPath'] ?? j['path'] ?? '').toString(),
+      isTempSessions: j['isTempSessions'] == true || (j['key'] ?? '').toString() == '__temp_sessions__',
+      sourceDeviceId: (j['sourceDeviceId'] ?? '').toString(),
+      sourceDeviceName: (j['sourceDeviceName'] ?? '').toString(),
+      sourceDeviceType: (j['sourceDeviceType'] ?? '').toString(),
+      sourceDeviceIsSelf: j['sourceDeviceIsSelf'] != false,
     );
   }
 }
@@ -188,6 +264,11 @@ class TimelineItem {
     required this.toModel,
     required this.optimistic,
     required this.optimisticError,
+    this.attachments = const <Map<String, dynamic>>[],
+    this.skills = const <Map<String, dynamic>>[],
+    this.omittedStepsCount = 0,
+    this.stepCount = 0,
+    this.counts = const <String, int>{},
   });
 
   final String kind; // user | assistant | process_group | tool_group | handoff_divider
@@ -207,6 +288,11 @@ class TimelineItem {
   final String toModel;
   final bool optimistic;
   final String optimisticError;
+  final List<Map<String, dynamic>> attachments;
+  final List<Map<String, dynamic>> skills;
+  final int omittedStepsCount;
+  final int stepCount;
+  final Map<String, int> counts;
 
   static TimelineItem fromJson(Map<String, dynamic> j) {
     final rawSteps = j['steps'];
@@ -216,6 +302,23 @@ class TimelineItem {
             .map((e) => ToolStep.fromJson(Map<String, dynamic>.from(e)))
             .toList(growable: false)
         : const <ToolStep>[];
+    final rawAtt = j['attachments'];
+    final attachments = rawAtt is List
+        ? rawAtt.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final rawSkills = j['skills'];
+    final skills = rawSkills is List
+        ? rawSkills.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final rawCounts = j['counts'];
+    final counts = <String, int>{};
+    if (rawCounts is Map) {
+      rawCounts.forEach((k, v) {
+        final n = (v as num?)?.toInt() ?? 0;
+        if (n > 0) counts[k.toString()] = n;
+      });
+    }
+    final stepCnt = (j['stepCount'] as num?)?.toInt() ?? steps.length;
     return TimelineItem(
       kind: (j['kind'] ?? 'assistant').toString(),
       seq: (j['seq'] as num?)?.toInt() ?? 0,
@@ -226,7 +329,7 @@ class TimelineItem {
       settled: j['settled'] == true,
       hasFinalOutput: j['hasFinalOutput'] == true,
       unrecoveredError: j['unrecoveredError'] == true,
-      count: (j['count'] as num?)?.toInt() ?? steps.length,
+      count: (j['count'] as num?)?.toInt() ?? stepCnt,
       thinkingCount: (j['thinkingCount'] as num?)?.toInt() ?? 0,
       durationMs: (j['durationMs'] as num?)?.toInt() ?? 0,
       steps: steps,
@@ -234,6 +337,11 @@ class TimelineItem {
       toModel: (j['toModel'] ?? j['nextModel'] ?? '').toString(),
       optimistic: false,
       optimisticError: '',
+      attachments: attachments,
+      skills: skills,
+      omittedStepsCount: (j['omittedStepsCount'] as num?)?.toInt() ?? 0,
+      stepCount: stepCnt,
+      counts: counts,
     );
   }
 }
@@ -256,6 +364,20 @@ class SessionDetail {
     required this.hasOlder,
     required this.lastError,
     required this.timeline,
+    this.pinScope = '',
+    this.pinned = false,
+    this.archived = false,
+    this.stopMode = '',
+    this.model = '',
+    this.effort = '',
+    this.contextTokens = 0,
+    this.contextWindow = 0,
+    this.queuedMessages = const <Map<String, dynamic>>[],
+    this.activeBackgroundTasks = const <Map<String, dynamic>>[],
+    this.activeSubagents = const <Map<String, dynamic>>[],
+    this.pendingPermission,
+    this.pendingQuestion,
+    this.botId = '',
   });
 
   final String id;
@@ -274,6 +396,20 @@ class SessionDetail {
   final bool hasOlder;
   final String lastError;
   final List<TimelineItem> timeline;
+  final String pinScope;
+  final bool pinned;
+  final bool archived;
+  final String stopMode;
+  final String model;
+  final String effort;
+  final int contextTokens;
+  final int contextWindow;
+  final List<Map<String, dynamic>> queuedMessages;
+  final List<Map<String, dynamic>> activeBackgroundTasks;
+  final List<Map<String, dynamic>> activeSubagents;
+  final Map<String, dynamic>? pendingPermission;
+  final Map<String, dynamic>? pendingQuestion;
+  final String botId;
 
   SessionDetail copyWith({
     String? title,
@@ -288,6 +424,19 @@ class SessionDetail {
     bool? hasOlder,
     String? lastError,
     List<TimelineItem>? timeline,
+    String? pinScope,
+    bool? pinned,
+    bool? archived,
+    String? stopMode,
+    String? model,
+    String? effort,
+    int? contextTokens,
+    int? contextWindow,
+    List<Map<String, dynamic>>? queuedMessages,
+    List<Map<String, dynamic>>? activeBackgroundTasks,
+    List<Map<String, dynamic>>? activeSubagents,
+    Map<String, dynamic>? pendingPermission,
+    Map<String, dynamic>? pendingQuestion,
   }) {
     return SessionDetail(
       id: id,
@@ -306,6 +455,20 @@ class SessionDetail {
       hasOlder: hasOlder ?? this.hasOlder,
       lastError: lastError ?? this.lastError,
       timeline: timeline ?? this.timeline,
+      pinScope: pinScope ?? this.pinScope,
+      pinned: pinned ?? this.pinned,
+      archived: archived ?? this.archived,
+      stopMode: stopMode ?? this.stopMode,
+      model: model ?? this.model,
+      effort: effort ?? this.effort,
+      contextTokens: contextTokens ?? this.contextTokens,
+      contextWindow: contextWindow ?? this.contextWindow,
+      queuedMessages: queuedMessages ?? this.queuedMessages,
+      activeBackgroundTasks: activeBackgroundTasks ?? this.activeBackgroundTasks,
+      activeSubagents: activeSubagents ?? this.activeSubagents,
+      pendingPermission: pendingPermission ?? this.pendingPermission,
+      pendingQuestion: pendingQuestion ?? this.pendingQuestion,
+      botId: botId,
     );
   }
 
@@ -327,6 +490,10 @@ class SessionDetail {
       hasOlder: false,
       lastError: '',
       timeline: const <TimelineItem>[],
+      pinScope: s.pinScope,
+      pinned: s.pinned,
+      archived: s.archived,
+      botId: s.botId,
     );
   }
 
@@ -340,6 +507,26 @@ class SessionDetail {
         : const <TimelineItem>[];
     final oldest = (j['oldestSeq'] as num?)?.toInt() ?? (items.isNotEmpty ? items.first.seq : 0);
     final newest = (j['newestSeq'] as num?)?.toInt() ?? (items.isNotEmpty ? items.last.seq : 0);
+    final rawScope = (j['pinScope'] ?? '').toString().trim().toLowerCase();
+    final isPinned = j['pinned'] == true || rawScope == 'global' || rawScope == 'project';
+    final usage = j['contextUsage'] is Map
+        ? Map<String, dynamic>.from(j['contextUsage'] as Map)
+        : (j['usage'] is Map ? Map<String, dynamic>.from(j['usage'] as Map) : const <String, dynamic>{});
+    final ctxTokens = (j['contextTokens'] ?? usage['contextTokens'] ?? usage['tokens'] ?? usage['used'] ?? usage['inputTokens'] ?? 0) as num?;
+    final ctxWindow = (j['contextWindow'] ?? usage['contextWindow'] ?? usage['window'] ?? usage['limit'] ?? usage['maxTokens'] ?? 0) as num?;
+    final usageModel = (j['model'] ?? j['activeModel'] ?? usage['model'] ?? '').toString();
+    final rawQ = j['queuedItems'] ?? j['queuedMessages'] ?? j['queue'];
+    final qList = rawQ is List
+        ? rawQ.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final rawBg = j['activeBackgroundTasks'];
+    final bgList = rawBg is List
+        ? rawBg.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final rawSub = j['activeSubagents'];
+    final subList = rawSub is List
+        ? rawSub.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(growable: false)
+        : const <Map<String, dynamic>>[];
     return SessionDetail(
       id: (j['id'] ?? '').toString(),
       engine: (j['engine'] ?? '').toString(),
@@ -350,13 +537,27 @@ class SessionDetail {
       version: (j['version'] ?? '').toString(),
       canReply: j['canReply'] != false,
       canStop: j['canStop'] == true,
-      queuedCount: (j['queuedCount'] as num?)?.toInt() ?? 0,
+      queuedCount: (j['queuedCount'] as num?)?.toInt() ?? qList.length,
       totalTurns: (j['totalTurns'] as num?)?.toInt() ?? items.length,
       oldestSeq: oldest,
       newestSeq: newest,
       hasOlder: j['hasOlder'] == true || oldest > 1,
       lastError: (j['lastError'] ?? '').toString(),
       timeline: items,
+      pinScope: isPinned ? (rawScope == 'project' ? 'project' : 'global') : '',
+      pinned: isPinned,
+      archived: j['archived'] == true,
+      stopMode: (j['stopMode'] ?? '').toString(),
+      model: usageModel,
+      effort: (j['effort'] ?? j['reasoningEffort'] ?? '').toString(),
+      contextTokens: ctxTokens?.toInt() ?? 0,
+      contextWindow: ctxWindow?.toInt() ?? 0,
+      queuedMessages: qList,
+      activeBackgroundTasks: bgList,
+      activeSubagents: subList,
+      pendingPermission: j['pendingPermission'] is Map ? Map<String, dynamic>.from(j['pendingPermission'] as Map) : null,
+      pendingQuestion: j['pendingQuestion'] is Map ? Map<String, dynamic>.from(j['pendingQuestion'] as Map) : null,
+      botId: (j['botId'] ?? '').toString(),
     );
   }
 }
@@ -563,6 +764,11 @@ class BootstrapData {
     this.runningSendMode = 'steer',
     this.agentIdleStopMinutes = 0,
     this.botMemoryEnabled = true,
+    this.tempSessionsRoot = '',
+    this.allowedRoots = const <String>[],
+    this.waitingCount = 0,
+    this.runningCount = 0,
+    this.publicShareEnabled = true,
   });
 
   final String serverName;
@@ -583,6 +789,11 @@ class BootstrapData {
   final String runningSendMode;
   final int agentIdleStopMinutes;
   final bool botMemoryEnabled;
+  final String tempSessionsRoot;
+  final List<String> allowedRoots;
+  final int waitingCount;
+  final int runningCount;
+  final bool publicShareEnabled;
 
   static BootstrapData fromJson(Map<String, dynamic> j) {
     final sessions = (j['sessions'] is List ? j['sessions'] as List : const [])
@@ -590,6 +801,7 @@ class BootstrapData {
         .map((e) => SessionSummary.fromJson(Map<String, dynamic>.from(e)))
         .toList(growable: false);
     final stats = j['stats'] is Map ? Map<String, dynamic>.from(j['stats'] as Map) : const <String, dynamic>{};
+    final sc = stats['statusCounts'] is Map ? Map<String, dynamic>.from(stats['statusCounts'] as Map) : const <String, dynamic>{};
     final groups = (stats['projectGroups'] is List ? stats['projectGroups'] as List : const [])
         .whereType<Map>()
         .map((e) => ProjectGroup.fromJson(Map<String, dynamic>.from(e)))
@@ -608,6 +820,9 @@ class BootstrapData {
         .toList(growable: false);
     final caps = j['capabilities'] is Map ? Map<String, dynamic>.from(j['capabilities'] as Map) : const <String, dynamic>{};
     final rawSendMode = (j['runningSendMode'] ?? '').toString().trim().toLowerCase();
+    final roots = j['allowedRoots'] is List
+        ? (j['allowedRoots'] as List).map((e) => e.toString()).toList(growable: false)
+        : const <String>[];
     return BootstrapData(
       serverName: (j['serverName'] ?? 'LocalMCP').toString(),
       deviceId: (j['deviceId'] ?? '').toString(),
@@ -622,11 +837,123 @@ class BootstrapData {
       pendingQuestionCount: (j['pendingQuestionCount'] as num?)?.toInt() ?? questions.length,
       hasMoreSessions: j['hasMore'] == true,
       nextOffset: (j['nextOffset'] as num?)?.toInt() ?? sessions.length,
-      totalMatching: (j['totalMatching'] as num?)?.toInt() ?? sessions.length,
+      totalMatching: (j['totalMatching'] as num?)?.toInt() ?? (stats['totalCount'] as num?)?.toInt() ?? sessions.length,
       canDispatchAgents: caps['agents'] != false,
       runningSendMode: rawSendMode == 'queue' ? 'queue' : 'steer',
       agentIdleStopMinutes: (j['agentIdleStopMinutes'] as num?)?.toInt() ?? 0,
       botMemoryEnabled: j['botMemoryEnabled'] != false,
+      tempSessionsRoot: (j['tempSessionsRoot'] ?? '').toString(),
+      allowedRoots: roots,
+      waitingCount: (sc['waiting'] as num?)?.toInt() ?? 0,
+      runningCount: (sc['running'] as num?)?.toInt() ?? 0,
+      publicShareEnabled: caps['publicShare'] != false,
     );
   }
+}
+
+class ModelOption {
+  const ModelOption({
+    required this.id,
+    required this.label,
+    this.efforts = const <String>[],
+    this.defaultEffort = '',
+    this.description = '',
+  });
+
+  final String id;
+  final String label;
+  final List<String> efforts;
+  final String defaultEffort;
+  final String description;
+
+  static ModelOption fromJson(Map<String, dynamic> j) {
+    final effRaw = j['efforts'] ?? j['reasoningEfforts'] ?? j['thinkingLevels'];
+    final effList = effRaw is List
+        ? effRaw.map((e) => e is Map ? (e['id'] ?? e['value'] ?? '').toString() : e.toString()).where((s) => s.isNotEmpty).toList(growable: false)
+        : const <String>[];
+    final id = (j['id'] ?? j['model'] ?? j['name'] ?? '').toString();
+    return ModelOption(
+      id: id,
+      label: (j['label'] ?? j['displayName'] ?? j['name'] ?? id).toString(),
+      efforts: effList,
+      defaultEffort: (j['defaultEffort'] ?? j['defaultReasoningEffort'] ?? '').toString(),
+      description: (j['description'] ?? '').toString(),
+    );
+  }
+}
+
+class SkillItem {
+  const SkillItem({
+    required this.name,
+    required this.description,
+    this.path = '',
+  });
+
+  final String name;
+  final String description;
+  final String path;
+
+  static SkillItem fromJson(Map<String, dynamic> j) {
+    return SkillItem(
+      name: (j['name'] ?? '').toString(),
+      description: (j['description'] ?? '').toString(),
+      path: (j['path'] ?? '').toString(),
+    );
+  }
+}
+
+class WorkspaceFileEntry {
+  const WorkspaceFileEntry({
+    required this.name,
+    required this.relPath,
+    required this.path,
+    this.isDir = false,
+  });
+
+  final String name;
+  final String relPath;
+  final String path;
+  final bool isDir;
+
+  static WorkspaceFileEntry fromJson(Map<String, dynamic> j) {
+    final rel = (j['relPath'] ?? j['relativePath'] ?? j['path'] ?? j['name'] ?? '').toString();
+    return WorkspaceFileEntry(
+      name: (j['name'] ?? rel.split(RegExp(r'[\\/]')).last).toString(),
+      relPath: rel,
+      path: (j['path'] ?? rel).toString(),
+      isDir: j['isDir'] == true || j['type'] == 'dir' || j['type'] == 'directory',
+    );
+  }
+}
+
+class PermModeOption {
+  const PermModeOption({required this.id, required this.label});
+
+  final String id;
+  final String label;
+
+  static PermModeOption fromJson(Map<String, dynamic> j) {
+    final id = (j['id'] ?? j['value'] ?? '').toString();
+    return PermModeOption(
+      id: id,
+      label: (j['label'] ?? id).toString(),
+    );
+  }
+}
+
+class PermModeState {
+  const PermModeState({
+    required this.mode,
+    required this.options,
+  });
+
+  final String mode;
+  final List<PermModeOption> options;
+
+  static const List<PermModeOption> defaultOptions = <PermModeOption>[
+    PermModeOption(id: 'prompt_all', label: 'Request Review'),
+    PermModeOption(id: 'balanced', label: 'Default'),
+    PermModeOption(id: 'auto_approve', label: 'Full Auto'),
+    PermModeOption(id: 'strict_deny', label: 'Strict'),
+  ];
 }

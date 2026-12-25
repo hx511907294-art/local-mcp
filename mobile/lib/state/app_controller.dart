@@ -27,10 +27,28 @@ class SessionsViewState {
     this.pendingQuestions = const <PendingQuestion>[],
     this.pendingQuestionCount = 0,
     this.canDispatchAgents = true,
-    this.sessionView = 'recent',
+    this.publicShareEnabled = true,
+    this.tempSessionsRoot = '',
+    this.allowedRoots = const <String>[],
+    this.sessionView = 'projects',
     this.searchQuery = '',
     this.error = '',
     this.totalMatching = 0,
+    this.waitingCount = 0,
+    this.runningCount = 0,
+    this.hasMoreSessions = false,
+    this.nextOffset = 0,
+    this.engineFilters = const <String>{},
+    this.projectFilters = const <String>{},
+    this.deviceFilters = const <String>{},
+    this.runningOnly = false,
+    this.statusFilter = '',
+    this.showArchived = false,
+    this.projectsDefaultCollapsed = false,
+    this.listRefreshPaused = false,
+    this.batchMode = false,
+    this.selectedBatchIds = const <String>{},
+    this.loadingMore = false,
   });
 
   final bool loading;
@@ -44,10 +62,36 @@ class SessionsViewState {
   final List<PendingQuestion> pendingQuestions;
   final int pendingQuestionCount;
   final bool canDispatchAgents;
-  final String sessionView; // recent | projects
+  final bool publicShareEnabled;
+  final String tempSessionsRoot;
+  final List<String> allowedRoots;
+  final String sessionView; // projects | recent
   final String searchQuery;
   final String error;
   final int totalMatching;
+  final int waitingCount;
+  final int runningCount;
+  final bool hasMoreSessions;
+  final int nextOffset;
+  final Set<String> engineFilters;
+  final Set<String> projectFilters;
+  final Set<String> deviceFilters;
+  final bool runningOnly;
+  final String statusFilter; // '' | 'waiting'
+  final bool showArchived;
+  final bool projectsDefaultCollapsed;
+  final bool listRefreshPaused;
+  final bool batchMode;
+  final Set<String> selectedBatchIds;
+  final bool loadingMore;
+
+  bool get hasActiveFilters =>
+      engineFilters.isNotEmpty ||
+      projectFilters.isNotEmpty ||
+      deviceFilters.isNotEmpty ||
+      runningOnly ||
+      statusFilter.isNotEmpty ||
+      sessionView != 'projects';
 
   SessionsViewState copyWith({
     bool? loading,
@@ -61,10 +105,28 @@ class SessionsViewState {
     List<PendingQuestion>? pendingQuestions,
     int? pendingQuestionCount,
     bool? canDispatchAgents,
+    bool? publicShareEnabled,
+    String? tempSessionsRoot,
+    List<String>? allowedRoots,
     String? sessionView,
     String? searchQuery,
     String? error,
     int? totalMatching,
+    int? waitingCount,
+    int? runningCount,
+    bool? hasMoreSessions,
+    int? nextOffset,
+    Set<String>? engineFilters,
+    Set<String>? projectFilters,
+    Set<String>? deviceFilters,
+    bool? runningOnly,
+    String? statusFilter,
+    bool? showArchived,
+    bool? projectsDefaultCollapsed,
+    bool? listRefreshPaused,
+    bool? batchMode,
+    Set<String>? selectedBatchIds,
+    bool? loadingMore,
   }) {
     return SessionsViewState(
       loading: loading ?? this.loading,
@@ -78,10 +140,28 @@ class SessionsViewState {
       pendingQuestions: pendingQuestions ?? this.pendingQuestions,
       pendingQuestionCount: pendingQuestionCount ?? this.pendingQuestionCount,
       canDispatchAgents: canDispatchAgents ?? this.canDispatchAgents,
+      publicShareEnabled: publicShareEnabled ?? this.publicShareEnabled,
+      tempSessionsRoot: tempSessionsRoot ?? this.tempSessionsRoot,
+      allowedRoots: allowedRoots ?? this.allowedRoots,
       sessionView: sessionView ?? this.sessionView,
       searchQuery: searchQuery ?? this.searchQuery,
       error: error ?? this.error,
       totalMatching: totalMatching ?? this.totalMatching,
+      waitingCount: waitingCount ?? this.waitingCount,
+      runningCount: runningCount ?? this.runningCount,
+      hasMoreSessions: hasMoreSessions ?? this.hasMoreSessions,
+      nextOffset: nextOffset ?? this.nextOffset,
+      engineFilters: engineFilters ?? this.engineFilters,
+      projectFilters: projectFilters ?? this.projectFilters,
+      deviceFilters: deviceFilters ?? this.deviceFilters,
+      runningOnly: runningOnly ?? this.runningOnly,
+      statusFilter: statusFilter ?? this.statusFilter,
+      showArchived: showArchived ?? this.showArchived,
+      projectsDefaultCollapsed: projectsDefaultCollapsed ?? this.projectsDefaultCollapsed,
+      listRefreshPaused: listRefreshPaused ?? this.listRefreshPaused,
+      batchMode: batchMode ?? this.batchMode,
+      selectedBatchIds: selectedBatchIds ?? this.selectedBatchIds,
+      loadingMore: loadingMore ?? this.loadingMore,
     );
   }
 }
@@ -191,6 +271,25 @@ class AppController {
       ValueNotifier<AppVersionInfo>(const AppVersionInfo());
   final ValueNotifier<AppUpdateState> appUpdateState =
       ValueNotifier<AppUpdateState>(const AppUpdateState());
+  final ValueNotifier<Map<String, List<ModelOption>>> modelsByEngine =
+      ValueNotifier<Map<String, List<ModelOption>>>(const <String, List<ModelOption>>{});
+  final ValueNotifier<Map<String, String>> defaultModelByEngine =
+      ValueNotifier<Map<String, String>>(const <String, String>{});
+  final ValueNotifier<Map<String, dynamic>> quotaSnapshot =
+      ValueNotifier<Map<String, dynamic>>(const <String, dynamic>{});
+  final ValueNotifier<List<SkillItem>> skillsList =
+      ValueNotifier<List<SkillItem>>(const <SkillItem>[]);
+  final ValueNotifier<Map<String, PermModeState>> permModesByKey =
+      ValueNotifier<Map<String, PermModeState>>(const <String, PermModeState>{});
+  final ValueNotifier<List<Map<String, dynamic>>> tempFiles =
+      ValueNotifier<List<Map<String, dynamic>>>(const <Map<String, dynamic>>[]);
+
+  // Per-session composer state & caches
+  final Map<String, String> draftBySession = <String, String>{};
+  final Map<String, String> selectedModelBySession = <String, String>{};
+  final Map<String, String> selectedEffortBySession = <String, String>{};
+  final Map<String, List<String>> selectedSkillsBySession = <String, List<String>>{};
+  final Map<String, Map<String, dynamic>> stepDetailCache = <String, Map<String, dynamic>>{};
 
   // Bounded LRU in-memory detail cache for instant 1-frame cached session open.
   final Map<String, SessionDetail> _detailCache = <String, SessionDetail>{};
@@ -626,6 +725,13 @@ class AppController {
           pendingQuestions: cached.pendingQuestions,
           pendingQuestionCount: cached.pendingQuestionCount,
           canDispatchAgents: cached.canDispatchAgents,
+          publicShareEnabled: cached.publicShareEnabled,
+          tempSessionsRoot: cached.tempSessionsRoot,
+          allowedRoots: cached.allowedRoots,
+          waitingCount: cached.waitingCount,
+          runningCount: cached.runningCount,
+          hasMoreSessions: cached.hasMoreSessions,
+          nextOffset: cached.nextOffset,
           totalMatching: cached.totalMatching,
           error: '',
         );
@@ -719,6 +825,13 @@ class AppController {
         pendingQuestions: b.pendingQuestions,
         pendingQuestionCount: b.pendingQuestionCount,
         canDispatchAgents: b.canDispatchAgents,
+        publicShareEnabled: b.publicShareEnabled,
+        tempSessionsRoot: b.tempSessionsRoot,
+        allowedRoots: b.allowedRoots,
+        waitingCount: b.waitingCount,
+        runningCount: b.runningCount,
+        hasMoreSessions: b.hasMoreSessions,
+        nextOffset: b.nextOffset,
         totalMatching: b.totalMatching,
         error: '',
       );
@@ -807,6 +920,314 @@ class AppController {
     sessionsState.value = sessionsState.value.copyWith(sessionView: view);
     await store.setSessionViewPref(view);
     await refreshBootstrap(force: true);
+  }
+
+  void toggleEngineFilter(String engine) {
+    final cur = Set<String>.from(sessionsState.value.engineFilters);
+    if (engine == 'all') {
+      cur.clear();
+    } else if (!cur.add(engine)) {
+      cur.remove(engine);
+    }
+    sessionsState.value = sessionsState.value.copyWith(engineFilters: cur);
+  }
+
+  void clearEngineFilters() {
+    sessionsState.value = sessionsState.value.copyWith(engineFilters: const <String>{});
+  }
+
+  void toggleProjectFilter(String projectKey) {
+    final cur = Set<String>.from(sessionsState.value.projectFilters);
+    if (projectKey == 'all') {
+      cur.clear();
+    } else if (!cur.add(projectKey)) {
+      cur.remove(projectKey);
+    }
+    sessionsState.value = sessionsState.value.copyWith(projectFilters: cur);
+  }
+
+  void clearProjectFilters() {
+    sessionsState.value = sessionsState.value.copyWith(projectFilters: const <String>{});
+  }
+
+  void toggleDeviceFilter(String deviceId) {
+    final cur = Set<String>.from(sessionsState.value.deviceFilters);
+    if (deviceId == 'all') {
+      cur.clear();
+    } else if (!cur.add(deviceId)) {
+      cur.remove(deviceId);
+    }
+    sessionsState.value = sessionsState.value.copyWith(deviceFilters: cur);
+  }
+
+  void setRunningOnly(bool v) {
+    sessionsState.value = sessionsState.value.copyWith(runningOnly: v);
+  }
+
+  void toggleStatusFilter(String status) {
+    final next = sessionsState.value.statusFilter == status ? '' : status;
+    sessionsState.value = sessionsState.value.copyWith(statusFilter: next);
+  }
+
+  void setShowArchived(bool v) {
+    sessionsState.value = sessionsState.value.copyWith(showArchived: v);
+    if (v) unawaited(loadMoreSessions(archived: true, reset: true));
+  }
+
+  void toggleListRefreshPaused() {
+    sessionsState.value = sessionsState.value.copyWith(
+      listRefreshPaused: !sessionsState.value.listRefreshPaused,
+    );
+  }
+
+  void setBatchMode(bool enabled) {
+    sessionsState.value = sessionsState.value.copyWith(
+      batchMode: enabled,
+      selectedBatchIds: enabled ? sessionsState.value.selectedBatchIds : const <String>{},
+    );
+  }
+
+  void toggleBatchSelect(String sessionId) {
+    final next = Set<String>.from(sessionsState.value.selectedBatchIds);
+    if (!next.add(sessionId)) next.remove(sessionId);
+    sessionsState.value = sessionsState.value.copyWith(selectedBatchIds: next);
+  }
+
+  void selectAllBatch(Iterable<String> ids) {
+    sessionsState.value = sessionsState.value.copyWith(
+      selectedBatchIds: Set<String>.from(ids),
+    );
+  }
+
+  Future<void> batchArchiveSelected() async {
+    final ids = sessionsState.value.selectedBatchIds.toList(growable: false);
+    if (ids.isEmpty) return;
+    for (final id in ids) {
+      await archiveSession(id, true);
+    }
+    setBatchMode(false);
+  }
+
+  Future<void> loadMoreSessions({bool archived = false, bool reset = false}) async {
+    final st = sessionsState.value;
+    if (st.loadingMore) return;
+    sessionsState.value = st.copyWith(loadingMore: true);
+    final res = await api.fetchSessions(
+      view: st.sessionView,
+      search: st.searchQuery,
+      engines: st.engineFilters.toList(growable: false),
+      projects: st.projectFilters.toList(growable: false),
+      devices: st.deviceFilters.toList(growable: false),
+      runningOnly: st.runningOnly,
+      status: st.statusFilter,
+      archived: archived,
+      limit: 60,
+      offset: reset ? 0 : st.nextOffset,
+    );
+    final latest = sessionsState.value;
+    if (res.ok && res.data != null) {
+      final existing = latest.sessions.map((e) => e.id).toSet();
+      final merged = reset
+          ? res.data!.sessions
+          : <SessionSummary>[
+              ...latest.sessions,
+              ...res.data!.sessions.where((e) => !existing.contains(e.id)),
+            ];
+      sessionsState.value = latest.copyWith(
+        loadingMore: false,
+        sessions: merged,
+        hasMoreSessions: res.data!.hasMoreSessions,
+        nextOffset: reset ? res.data!.nextOffset : latest.nextOffset + res.data!.sessions.length,
+        totalMatching: res.data!.totalMatching,
+      );
+    } else {
+      sessionsState.value = latest.copyWith(loadingMore: false);
+    }
+  }
+
+  Future<bool> pinSession(String id, {required bool pinned, String scope = ''}) async {
+    final effScope = pinned ? (scope == 'project' ? 'project' : 'global') : '';
+    final st = sessionsState.value;
+    final prevList = st.sessions;
+    final updatedList = st.sessions
+        .map((s) => s.id == id ? s.copyWith(pinned: pinned, pinScope: effScope, pinnedAt: pinned ? DateTime.now().millisecondsSinceEpoch : 0) : s)
+        .toList(growable: false);
+    sessionsState.value = st.copyWith(sessions: updatedList);
+    if (activeDetail.value?.id == id) {
+      activeDetail.value = activeDetail.value!.copyWith(pinned: pinned, pinScope: effScope);
+    }
+    final res = await api.pinSession(id: id, pinned: pinned, scope: effScope);
+    if (!res.ok) {
+      sessionsState.value = sessionsState.value.copyWith(sessions: prevList);
+      return false;
+    }
+    return true;
+  }
+
+  Future<bool> renameSession(String id, String title) async {
+    final clean = title.trim();
+    if (clean.isEmpty) return false;
+    final res = await api.renameSession(id: id, title: clean);
+    if (!res.ok) return false;
+    final st = sessionsState.value;
+    sessionsState.value = st.copyWith(
+      sessions: st.sessions.map((s) => s.id == id ? s.copyWith(title: clean) : s).toList(growable: false),
+    );
+    if (activeDetail.value?.id == id) {
+      activeDetail.value = activeDetail.value!.copyWith(title: clean);
+    }
+    return true;
+  }
+
+  Future<bool> archiveSession(String id, bool archived) async {
+    final res = await api.archiveSession(id: id, archived: archived);
+    if (!res.ok) return false;
+    final st = sessionsState.value;
+    sessionsState.value = st.copyWith(
+      sessions: st.sessions.map((s) => s.id == id ? s.copyWith(archived: archived) : s).toList(growable: false),
+    );
+    if (activeDetail.value?.id == id) {
+      activeDetail.value = activeDetail.value!.copyWith(archived: archived);
+    }
+    return true;
+  }
+
+  Future<String?> shareSession(String id) async {
+    final res = await api.createPublicShare(id);
+    if (!res.ok || res.data == null) return null;
+    final d = res.data!;
+    final rawUrl = (d['url'] ?? d['shareUrl'] ?? d['publicUrl'] ?? '').toString().trim();
+    if (rawUrl.isNotEmpty) return rawUrl;
+    final share = d['share'];
+    if (share is Map) {
+      return (share['url'] ?? share['shareUrl'] ?? '').toString().trim();
+    }
+    return null;
+  }
+
+  Future<void> ensureModelsLoaded({bool refresh = false}) async {
+    if (!refresh && modelsByEngine.value.isNotEmpty) return;
+    final res = await api.fetchModels(refresh: refresh);
+    if (!res.ok || res.data == null) return;
+    final out = <String, List<ModelOption>>{};
+    final defaults = <String, String>{};
+    final rawEngines = res.data!['engines'] ?? res.data!['modelsByEngine'] ?? res.data!['catalog'];
+    if (rawEngines is Map) {
+      rawEngines.forEach((eng, val) {
+        final engKey = eng.toString().toLowerCase();
+        if (val is Map) {
+          final dm = (val['defaultModel'] ?? '').toString().trim();
+          if (dm.isNotEmpty) defaults[engKey] = dm;
+        }
+        final listRaw = val is Map ? (val['models'] ?? val['items'] ?? const []) : val;
+        if (listRaw is List) {
+          out[engKey] = listRaw
+              .whereType<Map>()
+              .map((e) => ModelOption.fromJson(Map<String, dynamic>.from(e)))
+              .where((m) => m.id.isNotEmpty)
+              .toList(growable: false);
+        }
+      });
+    } else if (res.data!['models'] is Map) {
+      (res.data!['models'] as Map).forEach((eng, val) {
+        if (val is List) {
+          out[eng.toString().toLowerCase()] = val
+              .whereType<Map>()
+              .map((e) => ModelOption.fromJson(Map<String, dynamic>.from(e)))
+              .where((m) => m.id.isNotEmpty)
+              .toList(growable: false);
+        }
+      });
+    }
+    modelsByEngine.value = out;
+    if (defaults.isNotEmpty) defaultModelByEngine.value = defaults;
+  }
+
+  Future<void> ensureQuotaLoaded({bool refresh = false}) async {
+    if (!refresh && quotaSnapshot.value.isNotEmpty) return;
+    final res = await api.fetchQuota(refresh: refresh);
+    if (res.ok && res.data != null) {
+      quotaSnapshot.value = res.data!;
+    }
+  }
+
+  Future<void> ensureSkillsLoaded() async {
+    if (skillsList.value.isNotEmpty) return;
+    final res = await api.fetchSkills();
+    if (res.ok && res.data != null) {
+      skillsList.value = res.data!;
+    }
+  }
+
+  Future<PermModeState?> ensurePermModeLoaded(String engine, {String sessionId = ''}) async {
+    final key = '${engine.toLowerCase()}::$sessionId';
+    final hit = permModesByKey.value[key];
+    if (hit != null) return hit;
+    final res = await api.fetchPermissionMode(engine: engine, sessionId: sessionId);
+    if (!res.ok || res.data == null) return null;
+    final data = res.data!;
+    final mode = (data['mode'] ?? data['preset'] ?? data['currentMode'] ?? 'balanced').toString();
+    final rawOpts = data['options'] ?? data['presets'];
+    final opts = rawOpts is List
+        ? rawOpts
+            .whereType<Map>()
+            .map((e) => PermModeOption.fromJson(Map<String, dynamic>.from(e)))
+            .where((o) => o.id.isNotEmpty)
+            .toList(growable: false)
+        : PermModeState.defaultOptions;
+    final state = PermModeState(mode: mode, options: opts.isNotEmpty ? opts : PermModeState.defaultOptions);
+    permModesByKey.value = <String, PermModeState>{...permModesByKey.value, key: state};
+    return state;
+  }
+
+  Future<bool> updatePermMode(String engine, String mode, {String sessionId = ''}) async {
+    final res = await api.setPermissionMode(engine: engine, mode: mode, sessionId: sessionId);
+    if (!res.ok) return false;
+    final key = '${engine.toLowerCase()}::$sessionId';
+    final prev = permModesByKey.value[key];
+    permModesByKey.value = <String, PermModeState>{
+      ...permModesByKey.value,
+      key: PermModeState(mode: mode, options: prev?.options ?? PermModeState.defaultOptions),
+    };
+    return true;
+  }
+
+  Future<Map<String, dynamic>?> fetchStepDetailCached(String sessionId, String stepId) async {
+    final cacheKey = '$sessionId::$stepId';
+    final hit = stepDetailCache[cacheKey];
+    if (hit != null) return hit;
+    final res = await api.fetchStepDetail(sessionId, stepId);
+    if (res.ok && res.data != null) {
+      stepDetailCache[cacheKey] = res.data!;
+      return res.data!;
+    }
+    return null;
+  }
+
+  Future<void> refreshTempFiles() async {
+    final res = await api.fetchTempFiles();
+    if (res.ok && res.data != null) {
+      tempFiles.value = res.data!;
+    }
+  }
+
+  Future<int?> probeLinkRtt() async {
+    final res = await api.pingRtt();
+    if (res.ok && res.data != null) {
+      linkStatus.value = LinkStatusSnapshot(state: linkStatus.value.state, rttMs: res.data!);
+      return res.data!;
+    }
+    return null;
+  }
+
+  String buildSessionDeepLink(String sessionId) {
+    final orig = Uri.encodeQueryComponent(api.baseUrl);
+    final sid = Uri.encodeQueryComponent(sessionId);
+    return 'localmcp://session?origin=$orig&sessionId=$sid';
+  }
+
+  String buildSessionWebLink(SessionSummary s) {
+    return '${api.baseUrl}/remote/chat/${Uri.encodeComponent(s.engine)}/session/${Uri.encodeComponent(s.sessionId)}';
   }
 
   /// Opens a session with instant Frame-1 cached display + two-stage `limit=15` fetch.
@@ -1233,8 +1654,12 @@ class AppController {
       clientMsgId: clientMsgId,
       steer: isSteer,
       forceQueue: isQueue,
+      model: selectedModelBySession[cur.id] ?? '',
+      effort: selectedEffortBySession[cur.id] ?? '',
+      skills: selectedSkillsBySession[cur.id],
       attachments: readyAtts,
     );
+    draftBySession.remove(cur.id);
     sending.value = false;
     if (!res.ok) {
       final latest = activeDetail.value;
@@ -1461,5 +1886,11 @@ class AppController {
     standaloneNode.dispose();
     appVersionInfo.dispose();
     appUpdateState.dispose();
+    modelsByEngine.dispose();
+    defaultModelByEngine.dispose();
+    quotaSnapshot.dispose();
+    skillsList.dispose();
+    permModesByKey.dispose();
+    tempFiles.dispose();
   }
 }

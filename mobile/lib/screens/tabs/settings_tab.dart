@@ -42,11 +42,21 @@ class SettingsTab extends StatelessWidget {
                         children: [
                           _SettingsRow(
                             icon: LucideIcons.slidersHorizontal,
-                            label: copy.text('rooms.mePolicyTag', 'Collab & Runtime'),
-                            trailingText: copy.text('rooms.mePolicyRuntimeTitle', ''),
+                            label: copy.text('rooms.mePolicyTag', '协作与运行'),
+                            trailingText: copy.text('rooms.meFullCapabilityTag', '默认放行'),
                             onTap: () => Navigator.of(context).push(
                               CupertinoPageRoute<void>(
                                 builder: (_) => _RuntimeSettingsScreen(controller: controller),
+                              ),
+                            ),
+                          ),
+                          Divider(color: p.border, height: 1),
+                          _SettingsRow(
+                            icon: LucideIcons.fileText,
+                            label: copy.text('rooms.meTempFilesRow', '临时文件'),
+                            onTap: () => Navigator.of(context).push(
+                              CupertinoPageRoute<void>(
+                                builder: (_) => _TempFilesScreen(controller: controller),
                               ),
                             ),
                           ),
@@ -54,7 +64,7 @@ class SettingsTab extends StatelessWidget {
                             Divider(color: p.border, height: 1),
                             _SettingsRow(
                               icon: LucideIcons.shield,
-                              label: copy.text('rooms.mePermsRow', 'Permissions & Status'),
+                              label: copy.text('rooms.mePermsRow', '权限与安全'),
                               onTap: () => Navigator.of(context).push(
                                 CupertinoPageRoute<void>(
                                   builder: (_) => NodeSettingsScreen(controller: controller),
@@ -197,6 +207,35 @@ class _RuntimeSettingsScreen extends StatelessWidget {
           body: ListView(
             padding: const EdgeInsets.fromLTRB(12, 14, 12, 24),
             children: [
+              LmcpCard(
+                child: Column(
+                  children: [
+                    _SettingsRow(
+                      icon: LucideIcons.monitor,
+                      label: copy.text('workbench.peers.pairedDevicesSettingsRow', '已配对设备'),
+                      trailingText: '${controller.savedDevices.value.isNotEmpty ? controller.savedDevices.value.length : 1}',
+                      onTap: () => controller.activeTabIndex.value = 2,
+                    ),
+                    Divider(color: p.border, height: 1),
+                    _SettingsRow(
+                      icon: LucideIcons.zap,
+                      label: copy.text('rooms.meAutomationRow', '自动化与待办'),
+                      trailingText: controller.sessionsState.value.pendingQuestionCount > 0
+                          ? '${controller.sessionsState.value.pendingQuestionCount}'
+                          : '',
+                      highlightTrailing: controller.sessionsState.value.pendingQuestionCount > 0,
+                      onTap: () => controller.activeTabIndex.value = 0,
+                    ),
+                    Divider(color: p.border, height: 1),
+                    _SettingsRow(
+                      icon: LucideIcons.gauge,
+                      label: copy.text('session.quotaBtn', '额度'),
+                      onTap: () => controller.ensureQuotaLoaded(refresh: true),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
               LmcpKickerLabel(copy.text('rooms.mePolicyRuntimeTitle', 'Session Runtime'), mono: false),
               const SizedBox(height: 8),
               LmcpCard(
@@ -361,10 +400,10 @@ class _GeneralSettingsScreen extends StatelessWidget {
                                   const SizedBox(height: 10),
                                   _SegmentedBar<String>(
                                     value: themePref,
-                                    options: const <(String, String)>[
-                                      ('auto', 'Auto'),
-                                      ('light', 'ZENITH'),
-                                      ('dark', 'ECLIPSE'),
+                                    options: <(String, String)>[
+                                      ('auto', copy.text('rooms.meRouteAutoShort', 'Auto')),
+                                      ('light', copy.localeCode.startsWith('zh') ? '极昼' : 'Light'),
+                                      ('dark', copy.localeCode.startsWith('zh') ? '曜黑' : 'Dark'),
                                     ],
                                     onChanged: controller.setThemeModePref,
                                   ),
@@ -374,9 +413,28 @@ class _GeneralSettingsScreen extends StatelessWidget {
                             Divider(color: p.border, height: 1),
                             _SettingsRow(
                               icon: LucideIcons.languages,
-                              label: copy.text('rooms.meLanguageTag', 'Language'),
+                              label: copy.text('rooms.meLanguageTag', '界面语言'),
                               trailingText: AppCopy.nativeLocaleLabels[localePref] ?? localePref,
                               onTap: () => _showLanguageSheet(context, localePref),
+                            ),
+                            Divider(color: p.border, height: 1),
+                            ValueListenableBuilder<LinkStatusSnapshot>(
+                              valueListenable: controller.linkStatus,
+                              builder: (context, link, _) => _SettingsRow(
+                                icon: LucideIcons.radio,
+                                label: copy.text('rooms.meNetworkRow', '连接与网络'),
+                                trailingText: link.rttMs > 0
+                                    ? '${link.rttMs}ms'
+                                    : (copy.localeCode.startsWith('zh') ? '测速' : 'Probe'),
+                                onTap: () async {
+                                  final rtt = await controller.probeLinkRtt();
+                                  if (context.mounted && rtt != null) {
+                                    ScaffoldMessenger.maybeOf(context)
+                                      ?..hideCurrentSnackBar()
+                                      ..showSnackBar(SnackBar(content: Text('RTT: ${rtt}ms')));
+                                  }
+                                },
+                              ),
                             ),
                           ],
                         ),
@@ -389,6 +447,93 @@ class _GeneralSettingsScreen extends StatelessWidget {
           },
         );
       },
+    );
+  }
+}
+
+class _TempFilesScreen extends StatefulWidget {
+  const _TempFilesScreen({required this.controller});
+
+  final AppController controller;
+
+  @override
+  State<_TempFilesScreen> createState() => _TempFilesScreenState();
+}
+
+class _TempFilesScreenState extends State<_TempFilesScreen> {
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.refreshTempFiles();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.lmcp;
+    final copy = widget.controller.copy.value;
+    return _SettingsSubScaffold(
+      parentLabel: copy.tabMe,
+      title: copy.text('rooms.meTempFilesRow', '临时文件'),
+      body: ValueListenableBuilder<List<Map<String, dynamic>>>(
+        valueListenable: widget.controller.tempFiles,
+        builder: (context, items, _) {
+          return RefreshIndicator(
+            color: p.gold,
+            backgroundColor: p.surface,
+            onRefresh: widget.controller.refreshTempFiles,
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(12, 14, 12, 24),
+              children: [
+                if (items.isEmpty)
+                  LmcpDashedCard(
+                    padding: const EdgeInsets.all(20),
+                    child: Center(
+                      child: Text(
+                        copy.text('rooms.tempFilesEmpty', '暂无临时文件链接'),
+                        style: TextStyle(fontSize: 13.5, color: p.muted),
+                      ),
+                    ),
+                  )
+                else
+                  for (final it in items) ...[
+                    LmcpCard(
+                      padding: const EdgeInsets.all(12),
+                      child: Row(
+                        children: [
+                          Icon(LucideIcons.fileText, size: 16, color: p.gold),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              (it['fileName'] ?? it['name'] ?? it['path'] ?? 'file').toString(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 14, color: p.fg),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () async {
+                              final sid = (it['shareId'] ?? it['id'] ?? '').toString();
+                              if (sid.isNotEmpty) {
+                                await widget.controller.api.revokeTempFile(sid);
+                                await widget.controller.refreshTempFiles();
+                              }
+                            },
+                            child: Text(
+                              copy.localeCode.startsWith('zh') ? '撤销' : 'Revoke',
+                              style: TextStyle(fontSize: 13, color: p.err),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 }
