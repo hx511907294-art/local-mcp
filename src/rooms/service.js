@@ -249,6 +249,10 @@ function buildFallbackEnhancedRoomPrompt({
   return parts.join("\n\n");
 }
 
+function isExternalRestrictedMember(member) {
+  return Boolean(member && (member.kind === "shared_bot_contact" || member.memberOrigin === "external_contact"));
+}
+
 export function createRoomService({
   uiDb = null,
   config = null,
@@ -270,6 +274,7 @@ export function createRoomService({
   getBotStore = null,
   getExternalBotAdapter = null,
   getExternalAuthority = null,
+  getSharedBotContactsService = null,
 } = {}) {
   let activeDb = uiDb?.rooms ? uiDb : null;
   let ownsDb = false;
@@ -282,7 +287,19 @@ export function createRoomService({
   const taskBindings = new Map();
   const handledTerminalTasks = new Set();
   const scheduleLastRunMs = new Map();
+  const sharedBotPollTimers = new Map();
   let closed = false;
+
+  function clearSharedBotPollTimers({ roomId = "", memberId = "" } = {}) {
+    for (const [key, entry] of sharedBotPollTimers.entries()) {
+      const matchRoom = !roomId || entry?.roomId === roomId;
+      const matchMember = !memberId || entry?.memberId === memberId;
+      if (matchRoom && matchMember) {
+        if (entry?.timer) clearTimeout(entry.timer);
+        sharedBotPollTimers.delete(key);
+      }
+    }
+  }
   let scheduleTimer = null;
   let remoteTaskPollTimer = null;
   let remoteTaskPollInFlight = false;
@@ -435,10 +452,11 @@ export function createRoomService({
     }
     const aiMembers = members.filter((m) => !isHumanMember(m));
     const humanMembers = members.filter((m) => isHumanMember(m));
+    const masterCandidates = aiMembers.filter((m) => !isExternalRestrictedMember(m));
     const masterMember =
-      aiMembers.find((m) => m.id === room.masterMemberId) ||
-      aiMembers.find((m) => m.role === "master") ||
-      aiMembers[0] ||
+      masterCandidates.find((m) => m.id === room.masterMemberId) ||
+      masterCandidates.find((m) => m.role === "master") ||
+      masterCandidates[0] ||
       null;
     const ownerMember =
       humanMembers.find((m) => m.role === "owner") ||
@@ -630,7 +648,7 @@ export function createRoomService({
       if (!target && targetId) {
         throw new Error("Only an AI member can be assigned as room master.");
       }
-      if (target && target.memberOrigin === "external_contact") {
+      if (target && isExternalRestrictedMember(target)) {
         throw new Error("External contact cannot be assigned as room master or owner.");
       }
       if (target) {
@@ -694,6 +712,7 @@ export function createRoomService({
     for (const [tid, binding] of taskBindings.entries()) {
       if (binding?.roomId === room.id) taskBindings.delete(tid);
     }
+    clearSharedBotPollTimers({ roomId: room.id });
     maybeStopRemoteTaskPoller();
     const ok = repo.deleteRoom(room.id);
     if (ok) {
@@ -803,6 +822,46 @@ export function createRoomService({
       deviceId: runtime.deviceId, engine: runtime.engine, sessionId: runtime.sessionId,
       model: bot.defaultModel || "", role: input.role, setAsMaster: input.setAsMaster,
     }, { validatedBot: bot });
+  }
+
+  async function bindSharedBotContactMember(roomId, input = {}) {
+    const room = repo.getRoom(roomId);
+    if (!room) throw new Error(`Room not found: ${roomId}`);
+    if (typeof getSharedBotContactsService !== "function") {
+      throw new Error("Shared external Bot contacts service is unavailable.");
+    }
+    if (input.setAsMaster || (input.role && input.role !== "worker")) {
+      throw new Error("Shared external Bot currently supports the worker role only.");
+    }
+    const sharedContactId = String(input.sharedContactId || input.contactId || "").trim();
+    if (!sharedContactId) throw new Error("sharedContactId is required.");
+    const svc = await getSharedBotContactsService();
+    const contact = svc?.getContact?.(sharedContactId) || null;
+    if (!contact) throw new Error("Shared external Bot contact not found.");
+    if (contact.status === "revoked" || contact.status === "expired" || contact.status === "blocked") {
+      throw new Error("Shared external Bot link is expired, revoked, or blocked.");
+    }
+    if (repo.listMembers(roomId).some((m) => m.kind === "shared_bot_contact" && m.sharedContactId === contact.contactId)) {
+      throw new Error("Shared Bot is already a member of this room.");
+    }
+    const member = repo.addMember({
+      roomId,
+      kind: "shared_bot_contact",
+      role: "worker",
+      memberOrigin: "external_contact",
+      sharedContactId: contact.contactId,
+      alias: input.alias || contact.name,
+      displayName: input.displayName || contact.name,
+      deviceId: "",
+      deviceLabel: contact.sourceHost || contact.endpointOrigin,
+      engine: "shared-bot",
+      cwd: "",
+      policyAcked: false,
+      restrictedSandbox: true,
+      status: contact.status === "active" ? "ready" : "offline",
+    });
+    emit({ type: "room_updated", roomId, action: "member_added", memberId: member.id });
+    return member;
   }
 
   function addHumanMember(roomId, input = {}, { actorMemberId = "" } = {}) {
@@ -968,12 +1027,44 @@ export function createRoomService({
     }
 
     assertRoomManagePermission(room, actor?.id || "", { ownerOnly: false });
-    const updated = repo.updateMember(member.id, cleanPatch);
-    if (cleanPatch.role === "master" || cleanPatch.setAsMaster || cleanPatch.setMaster) {
-      updateRoom(room.id, { masterMemberId: member.id }, { actorMemberId: actor?.id || "" });
-    } else {
+    if (isExternalRestrictedMember(member)) {
+      const triesForbiddenChange =
+        Boolean(cleanPatch.setAsMaster || cleanPatch.setMaster) ||
+        (cleanPatch.role !== undefined && cleanPatch.role !== member.role) ||
+        (cleanPatch.memberOrigin !== undefined && cleanPatch.memberOrigin !== member.memberOrigin) ||
+        (cleanPatch.restrictedSandbox !== undefined && cleanPatch.restrictedSandbox !== true) ||
+        (cleanPatch.cwd !== undefined && String(cleanPatch.cwd || "").trim() !== "") ||
+        (cleanPatch.policyAcked !== undefined && Boolean(cleanPatch.policyAcked)) ||
+        (cleanPatch.policyAckToken !== undefined && String(cleanPatch.policyAckToken || "").trim() !== "") ||
+        (cleanPatch.engine !== undefined && cleanPatch.engine !== member.engine) ||
+        (cleanPatch.sessionId !== undefined && cleanPatch.sessionId !== member.sessionId) ||
+        (cleanPatch.sessionKey !== undefined && cleanPatch.sessionKey !== member.sessionKey) ||
+        (cleanPatch.sharedContactId !== undefined && cleanPatch.sharedContactId !== member.sharedContactId);
+      if (triesForbiddenChange) {
+        throw new Error("External or shared Bot member settings are restricted.");
+      }
+      const allowedExtPatch = {};
+      if (cleanPatch.alias !== undefined) allowedExtPatch.alias = cleanPatch.alias;
+      if (cleanPatch.displayName !== undefined) allowedExtPatch.displayName = cleanPatch.displayName;
+      if (cleanPatch.nickname !== undefined) allowedExtPatch.nickname = cleanPatch.nickname;
+      const updatedExt = repo.updateMember(member.id, allowedExtPatch);
       emit({ type: "room_updated", roomId: room.id, action: "member_updated", memberId: member.id });
+      return repo.getMember(member.id) || updatedExt;
     }
+
+    const wantsMaster = Boolean(cleanPatch.role === "master" || cleanPatch.setAsMaster || cleanPatch.setMaster);
+    if (wantsMaster) {
+      updateRoom(room.id, { masterMemberId: member.id }, { actorMemberId: actor?.id || "" });
+      const restPatch = { ...cleanPatch };
+      delete restPatch.role;
+      delete restPatch.setAsMaster;
+      delete restPatch.setMaster;
+      const updated = Object.keys(restPatch).length > 0 ? repo.updateMember(member.id, restPatch) : repo.getMember(member.id);
+      emit({ type: "room_updated", roomId: room.id, action: "member_updated", memberId: member.id });
+      return repo.getMember(member.id) || updated;
+    }
+    const updated = repo.updateMember(member.id, cleanPatch);
+    emit({ type: "room_updated", roomId: room.id, action: "member_updated", memberId: member.id });
     return repo.getMember(member.id) || updated;
   }
 
@@ -997,6 +1088,7 @@ export function createRoomService({
     for (const [tid, binding] of taskBindings.entries()) {
       if (binding?.memberId === memberId) taskBindings.delete(tid);
     }
+    clearSharedBotPollTimers({ roomId, memberId });
     maybeStopRemoteTaskPoller();
     const ok = repo.removeMember(memberId);
     if (ok) {
@@ -1032,7 +1124,7 @@ export function createRoomService({
   function getMasterMember(roomId) {
     const room = repo.getRoom(roomId);
     if (!room) return null;
-    const aiMembers = repo.listMembers(room.id).filter((m) => !isHumanMember(m));
+    const aiMembers = repo.listMembers(room.id).filter((m) => !isHumanMember(m) && !isExternalRestrictedMember(m));
     if (room.masterMemberId) {
       const explicit = aiMembers.find((m) => m.id === room.masterMemberId);
       if (explicit) return explicit;
@@ -1104,6 +1196,7 @@ export function createRoomService({
     title = "",
     effort = "",
   }) {
+    if (member.kind === "shared_bot_contact") throw new Error("Shared external Bot supports message-only dispatch.");
     if (member.botId) throw new Error("Bot group delivery is unavailable until its permissions and delivery recovery are connected.");
     requireAgentDispatchEnabled();
     const self = getSelfDeviceInfo();
@@ -1205,6 +1298,136 @@ export function createRoomService({
     requireAgentDispatchEnabled();
     if (isHumanMember(member)) {
       return { ok: false, error: "Cannot dispatch agent task to human member.", member };
+    }
+    if (member.kind === "shared_bot_contact") {
+      const deliveryId = parentSeq
+        ? `sbr_${createHash("sha256").update(JSON.stringify([room.id, member.id, parentSeq, chainId, chainStep])).digest("hex").slice(0, 32)}`
+        : `sbr_${randomBytes(12).toString("hex")}`;
+      const projectSharedBotOutcome = (outcome) => {
+        if (closed) return;
+        const liveRoom = repo.getRoom(room.id);
+        const liveMember = repo.getMember(member.id);
+        if (!liveRoom || !liveMember || liveMember.roomId !== room.id) return;
+        const msgObj = outcome?.message || null;
+        const msgStatus = String(msgObj?.status || "").toLowerCase();
+        const replyText = String(msgObj?.replyText || "").trim();
+        const clientMsgId = `sharedbot_${deliveryId}`;
+        if (outcome?.ok && msgStatus === "completed" && replyText) {
+          repo.updateMember(member.id, { status: "ready", currentTaskId: "" });
+          const existing = repo.getMessageByClientMsgId?.(room.id, clientMsgId);
+          const projected = existing || repo.appendMessage({
+            roomId: room.id,
+            parentSeq,
+            senderKind: "agent",
+            senderId: member.id,
+            senderAlias: member.alias,
+            senderEngine: "shared-bot",
+            role: "assistant",
+            kind: "result",
+            content: replyText,
+            summary: summarizeLine(replyText, 120),
+            chainId,
+            chainStep,
+            status: "ok",
+            clientMsgId,
+            meta: {
+              origin: "shared_bot_contact",
+              sharedContactId: member.sharedContactId,
+              deliveryId,
+            },
+          });
+          if (!existing) emit({ type: "room_message", roomId: room.id, message: projected });
+          emit({ type: "room_updated", roomId: room.id, action: "member_completed", memberId: member.id });
+          return;
+        }
+        const errCode = String(outcome?.code || msgObj?.errorCode || "").toUpperCase();
+        const isRevokedOrExpired = errCode === "BOT_SHARE_REVOKED" || errCode === "BOT_SHARE_EXPIRED";
+        const errText = String(outcome?.error || msgObj?.errorMessage || "Shared external Bot did not return a reply.").trim();
+        repo.updateMember(member.id, { status: isRevokedOrExpired ? "offline" : "error", currentTaskId: "" });
+        const errClientMsgId = `sharedbot_err_${deliveryId}`;
+        if (!repo.getMessageByClientMsgId?.(room.id, errClientMsgId)) {
+          const errMsg = repo.appendMessage({
+            roomId: room.id,
+            parentSeq,
+            senderKind: "system",
+            senderId: "system",
+            senderAlias: "system",
+            role: "system",
+            kind: "error",
+            content: `@${member.alias}: ${errText}`,
+            summary: summarizeLine(errText, 120),
+            chainId,
+            chainStep,
+            status: "failed",
+            clientMsgId: errClientMsgId,
+            meta: { origin: "shared_bot_contact", sharedContactId: member.sharedContactId, deliveryId, errorCode: errCode },
+          });
+          emit({ type: "room_message", roomId: room.id, message: errMsg });
+        }
+        emit({ type: "room_updated", roomId: room.id, action: "dispatch_error", memberId: member.id });
+      };
+      const scheduleSharedBotPoll = (svc, contactId, messageId, startedAt = Date.now(), delayMs = 800) => {
+        if (closed || !messageId) return;
+        const pollKey = `${room.id}:${deliveryId}`;
+        const existingEntry = sharedBotPollTimers.get(pollKey);
+        if (existingEntry?.timer) clearTimeout(existingEntry.timer);
+        const timer = setTimeout(async () => {
+          sharedBotPollTimers.delete(pollKey);
+          const liveMember = repo.getMember(member.id);
+          if (closed || !repo.getRoom(room.id) || !liveMember || liveMember.roomId !== room.id) return;
+          if (Date.now() - startedAt > 90_000) {
+            projectSharedBotOutcome({ ok: false, error: "Shared external Bot reply timed out." });
+            return;
+          }
+          try {
+            const polled = await svc.pollMessage(contactId, messageId);
+            if (polled?.pending) {
+              scheduleSharedBotPoll(svc, contactId, messageId, startedAt, Math.min(2000, delayMs + 300));
+            } else {
+              projectSharedBotOutcome(polled);
+            }
+          } catch (err) {
+            projectSharedBotOutcome({ ok: false, code: err?.code || "", error: String(err?.message || "Shared Bot polling failed.") });
+          }
+        }, delayMs);
+        timer.unref?.();
+        sharedBotPollTimers.set(pollKey, { timer, roomId: room.id, memberId: member.id });
+      };
+      try {
+        if (typeof getSharedBotContactsService !== "function") {
+          throw new Error("Shared external Bot contacts service is unavailable.");
+        }
+        const svc = await getSharedBotContactsService();
+        const contact = svc?.getContact?.(member.sharedContactId) || null;
+        if (!contact) throw new Error("Shared external Bot contact was removed.");
+        const compactPrompt = `[Room: ${room.title}] @${senderAlias || "member"}: ${String(prompt || "").trim()}`.slice(0, 7800);
+        repo.updateMember(member.id, { status: "running", currentTaskId: deliveryId });
+        emit({ type: "room_updated", roomId: room.id, action: "member_dispatched", memberId: member.id });
+        const result = await svc.sendMessage(contact.contactId, {
+          content: compactPrompt,
+          senderLabel: String(senderAlias || room.title || "Room").slice(0, 80),
+          waitMs: 25_000,
+          roomId: room.id,
+          deliveryId,
+        });
+        if (result?.pending && result?.message?.messageId) {
+          scheduleSharedBotPoll(svc, contact.contactId, result.message.messageId);
+          return { ok: true, member, deliveryId, status: "running", engine: "shared-bot" };
+        }
+        projectSharedBotOutcome(result);
+        return {
+          ok: Boolean(result?.ok),
+          member,
+          deliveryId,
+          status: result?.message?.status || (result?.ok ? "completed" : "failed"),
+          engine: "shared-bot",
+          ...(result?.error ? { error: result.error } : {}),
+        };
+      } catch (err) {
+        const outcome = { ok: false, code: err?.code || "", error: String(err?.message || "Shared external Bot dispatch failed.") };
+        projectSharedBotOutcome(outcome);
+        return { ok: false, error: outcome.error, code: outcome.code, member, deliveryId };
+      }
     }
     if (member.botId && member.engine === "external") {
       try {
@@ -1543,7 +1766,8 @@ export function createRoomService({
         arbiterCount: chain.arbiterCount + 1,
         status: "arbitrating",
       });
-      const arbiterTarget = master || members[0] || null;
+      const eligibleArbiters = members.filter((m) => !isHumanMember(m) && !isExternalRestrictedMember(m));
+      const arbiterTarget = (master && !isExternalRestrictedMember(master) ? master : null) || eligibleArbiters[0] || null;
       if (!arbiterTarget) {
         return { halted: true, mode: "no_arbiter" };
       }
@@ -2544,6 +2768,7 @@ export function createRoomService({
       }
     }
     maybeStopRemoteTaskPoller();
+    clearSharedBotPollTimers({ roomId: room.id });
     repo.updateRoom(room.id, { status: "killed", activeChainId: "" });
     const killMsg = repo.appendMessage({
       roomId: room.id,
@@ -3407,6 +3632,10 @@ export function createRoomService({
       clearInterval(remoteTaskPollTimer);
       remoteTaskPollTimer = null;
     }
+    for (const entry of sharedBotPollTimers.values()) {
+      if (entry?.timer) clearTimeout(entry.timer);
+    }
+    sharedBotPollTimers.clear();
     unsubHubTask?.();
     taskBindings.clear();
     if (ownsDb) {
@@ -3427,6 +3656,7 @@ export function createRoomService({
     addHumanMember,
     bindExistingSessionMember,
     bindBotMember,
+    bindSharedBotContactMember,
     addMemberFromTemplate,
     updateMember,
     removeMember,

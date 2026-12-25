@@ -134,11 +134,23 @@ export function renderBotShareModalMarkup({
     ? `
       <div class="bot-share-created-card" role="status">
         <div class="bot-share-created-title">${esc(c.botShareCreatedOnce || "Share token issued (shown once)")}</div>
+        ${
+          created.shareUri
+            ? `
+          <div class="field-group">
+            <label class="field-label" for="bot-share-created-uri">${esc(c.botShareCopyInviteLink || "LocalMCP Share Link")}</label>
+            <div class="bot-share-copy-row">
+              <input id="bot-share-created-uri" class="field-input" type="text" readonly value="${esc(created.shareUri)}" />
+              <button type="button" class="btn btn-compact btn-gold" data-action="copy-raw" data-copy="${esc(created.shareUri)}">${icons.copy || ""}<span>${esc(c.copyBtn || "Copy")}</span></button>
+            </div>
+          </div>`
+            : ""
+        }
         <div class="field-group">
           <label class="field-label" for="bot-share-created-token">${esc(c.botShareCopyToken || "Share Token")}</label>
           <div class="bot-share-copy-row">
             <input id="bot-share-created-token" class="field-input" type="text" readonly value="${esc(created.shareToken || "")}" />
-            <button type="button" class="btn btn-compact btn-gold" data-action="copy-raw" data-copy="${esc(created.shareToken || "")}">${icons.copy || ""}<span>${esc(c.copyBtn || "Copy")}</span></button>
+            <button type="button" class="btn btn-compact${created.shareUri ? "" : " btn-gold"}" data-action="copy-raw" data-copy="${esc(created.shareToken || "")}">${icons.copy || ""}<span>${esc(c.copyBtn || "Copy")}</span></button>
           </div>
         </div>
         ${

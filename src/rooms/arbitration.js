@@ -175,7 +175,14 @@ export function selectBypassArbiter(members = [], { excludeMemberIds = [], maste
   const excluded = new Set((Array.isArray(excludeMemberIds) ? excludeMemberIds : []).filter(Boolean));
   if (masterMemberId) excluded.add(masterMemberId);
   const candidates = (Array.isArray(members) ? members : []).filter(
-    (m) => m && m.id && !excluded.has(m.id) && m.status !== "offline"
+    (m) =>
+      m &&
+      m.id &&
+      !excluded.has(m.id) &&
+      m.status !== "offline" &&
+      m.kind !== "human" &&
+      m.kind !== "shared_bot_contact" &&
+      m.memberOrigin !== "external_contact"
   );
   const explicitArbiter = candidates.find((m) => m.role === "arbiter");
   if (explicitArbiter) return explicitArbiter;

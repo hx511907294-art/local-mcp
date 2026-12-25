@@ -17,6 +17,7 @@ import {
   BOT_SHARE_DEFAULT_TTL_HOURS,
   BOT_SHARE_MAX_TTL_MS,
   BOT_SHARE_RISK_ACK_VERSION,
+  buildBotShareInviteUri,
 } from "./share-auth.js";
 import {
   MEMORY_CONSOLIDATE_AUTOMATION_ID,
@@ -468,6 +469,10 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           const mcpPath = String(config?.state?.mcpPath || "/mcp");
           const previewPath = `/api/bot-shares/${encodeURIComponent(targetShareId)}/preview`;
           const messagesPath = `/api/bot-shares/${encodeURIComponent(targetShareId)}/messages`;
+          let shareUri = "";
+          if (baseOrigin && token) {
+            try { shareUri = buildBotShareInviteUri(baseOrigin, token); } catch {}
+          }
           return {
             shareBaseUrl: baseOrigin,
             mcpPath,
@@ -475,6 +480,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
             messagesPath,
             ...(baseOrigin ? { previewUrl: `${baseOrigin}${previewPath}`, mcpUrl: `${baseOrigin}${mcpPath}` } : {}),
             ...(baseOrigin && token ? { mcpQueryUrl: `${baseOrigin}${mcpPath}?secret-key=${encodeURIComponent(token)}` } : {}),
+            ...(shareUri ? { shareUri } : {}),
           };
         };
         if (!shareId && req.method === "GET") {

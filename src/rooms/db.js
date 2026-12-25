@@ -2,11 +2,15 @@ import { randomBytes } from "node:crypto";
 
 export const ROOM_MODES = Object.freeze(["locked_master", "open_mention"]);
 export const MEMBER_ROLES = Object.freeze(["owner", "admin", "member", "master", "worker", "arbiter"]);
-export const MEMBER_KINDS = Object.freeze(["human", "bound_session", "template_session"]);
+export const MEMBER_KINDS = Object.freeze(["human", "bound_session", "template_session", "shared_bot_contact"]);
 export const HUMAN_MEMBER_ROLES = Object.freeze(["owner", "admin", "member"]);
 
 export function isHumanMember(member) {
   return Boolean(member && member.kind === "human");
+}
+
+function isExternalRestrictedMember(member) {
+  return Boolean(member && (member.kind === "shared_bot_contact" || member.memberOrigin === "external_contact"));
 }
 
 function makeId(prefix) {
@@ -238,6 +242,7 @@ export function initGroupMeshTables(db) {
   ensureColumn("bot_templates", "restricted_sandbox", "restricted_sandbox INTEGER NOT NULL DEFAULT 0");
   ensureColumn("collab_room_members", "restricted_sandbox", "restricted_sandbox INTEGER NOT NULL DEFAULT 0");
   ensureColumn("collab_room_members", "bot_id", "bot_id TEXT NOT NULL DEFAULT ''");
+  ensureColumn("collab_room_members", "shared_contact_id", "shared_contact_id TEXT NOT NULL DEFAULT ''");
   ensureColumn("collab_room_members", "owner_id", "owner_id TEXT NOT NULL DEFAULT ''");
   ensureColumn("collab_room_members", "nickname", "nickname TEXT NOT NULL DEFAULT ''");
   ensureColumn("collab_room_members", "member_origin", "member_origin TEXT NOT NULL DEFAULT 'local'");
@@ -338,6 +343,7 @@ function rowToMember(row) {
     nickname: row.nickname || "",
     ownerId: row.owner_id || "",
     botId: row.bot_id || "",
+    sharedContactId: row.shared_contact_id || "",
     kind: row.kind || "bound_session",
     role: row.role || "worker",
     memberOrigin: row.member_origin || "local",
@@ -819,12 +825,12 @@ export function createGroupMeshRepository(db) {
 
     db.prepare(`
       INSERT INTO collab_room_members (
-        id, room_id, alias, display_name, nickname, owner_id, bot_id, kind, role, member_origin, device_id, device_label,
+        id, room_id, alias, display_name, nickname, owner_id, bot_id, shared_contact_id, kind, role, member_origin, device_id, device_label,
         engine, session_id, session_key, template_id, model, cwd,
         sandbox_roots_json, policy_ack_token, policy_acked, restricted_sandbox, status, current_task_id, telemetry_json,
         joined_at, updated_at
       ) VALUES (
-        @id, @room_id, @alias, @display_name, @nickname, @owner_id, @bot_id, @kind, @role, @member_origin, @device_id, @device_label,
+        @id, @room_id, @alias, @display_name, @nickname, @owner_id, @bot_id, @shared_contact_id, @kind, @role, @member_origin, @device_id, @device_label,
         @engine, @session_id, @session_key, @template_id, @model, @cwd,
         @sandbox_roots_json, @policy_ack_token, @policy_acked, @restricted_sandbox, @status, @current_task_id, @telemetry_json,
         @joined_at, @updated_at
@@ -837,6 +843,7 @@ export function createGroupMeshRepository(db) {
       nickname: String(input.nickname || "").trim().slice(0, 64),
       owner_id: String(input.ownerId || "").trim(),
       bot_id: String(input.botId || "").trim(),
+      shared_contact_id: String(input.sharedContactId || "").trim(),
       kind,
       role,
       member_origin: memberOrigin,
@@ -866,16 +873,30 @@ export function createGroupMeshRepository(db) {
     const cur = getMember(memberId);
     if (!cur) return null;
     const now = new Date().toISOString();
+    const restrictedExt = isExternalRestrictedMember(cur);
     const nextAlias = patch.alias !== undefined ? normalizeRoomAlias(patch.alias, cur.alias) : cur.alias;
-    const nextRole = patch.role !== undefined && MEMBER_ROLES.includes(patch.role) ? patch.role : cur.role;
-    const nextEngine = patch.engine !== undefined ? String(patch.engine || "").trim() : cur.engine;
-    const nextSid = patch.sessionId !== undefined ? String(patch.sessionId || "").trim() : cur.sessionId;
-    const nextSessionKey =
-      patch.sessionKey !== undefined
-        ? String(patch.sessionKey || "").trim()
-        : nextEngine && nextSid
-        ? `${nextEngine}:${nextSid}`
-        : cur.sessionKey;
+    const nextRole = restrictedExt
+      ? cur.role || "worker"
+      : patch.role !== undefined && MEMBER_ROLES.includes(patch.role)
+      ? patch.role
+      : cur.role;
+    const nextEngine = restrictedExt
+      ? cur.engine
+      : patch.engine !== undefined
+      ? String(patch.engine || "").trim()
+      : cur.engine;
+    const nextSid = restrictedExt
+      ? cur.sessionId
+      : patch.sessionId !== undefined
+      ? String(patch.sessionId || "").trim()
+      : cur.sessionId;
+    const nextSessionKey = restrictedExt
+      ? cur.sessionKey
+      : patch.sessionKey !== undefined
+      ? String(patch.sessionKey || "").trim()
+      : nextEngine && nextSid
+      ? `${nextEngine}:${nextSid}`
+      : cur.sessionKey;
 
     db.prepare(`
       UPDATE collab_room_members SET
@@ -908,24 +929,46 @@ export function createGroupMeshRepository(db) {
       display_name: patch.displayName !== undefined ? String(patch.displayName || "").trim() : cur.displayName,
       nickname: patch.nickname !== undefined ? String(patch.nickname || "").trim().slice(0, 64) : cur.nickname,
       owner_id: patch.ownerId !== undefined ? String(patch.ownerId || "").trim() : cur.ownerId,
-      bot_id: patch.botId !== undefined ? String(patch.botId || "").trim() : cur.botId,
+      bot_id: restrictedExt ? cur.botId : patch.botId !== undefined ? String(patch.botId || "").trim() : cur.botId,
       role: nextRole,
-      member_origin:
-        patch.memberOrigin !== undefined && ["local", "own_device", "external_contact"].includes(String(patch.memberOrigin).trim())
-          ? String(patch.memberOrigin).trim()
-          : cur.memberOrigin || "local",
-      device_id: patch.deviceId !== undefined ? String(patch.deviceId || "").trim() : cur.deviceId,
+      member_origin: restrictedExt
+        ? cur.memberOrigin || "external_contact"
+        : patch.memberOrigin !== undefined && ["local", "own_device", "external_contact"].includes(String(patch.memberOrigin).trim())
+        ? String(patch.memberOrigin).trim()
+        : cur.memberOrigin || "local",
+      device_id: restrictedExt ? cur.deviceId : patch.deviceId !== undefined ? String(patch.deviceId || "").trim() : cur.deviceId,
       device_label: patch.deviceLabel !== undefined ? String(patch.deviceLabel || "").trim() : cur.deviceLabel,
       engine: nextEngine,
       session_id: nextSid,
       session_key: nextSessionKey,
-      model: patch.model !== undefined ? String(patch.model || "").trim() : cur.model,
-      cwd: patch.cwd !== undefined ? String(patch.cwd || "").trim() : cur.cwd,
-      sandbox_roots_json: JSON.stringify(Array.isArray(patch.sandboxRoots) ? patch.sandboxRoots : cur.sandboxRoots),
-      policy_ack_token: patch.policyAckToken !== undefined ? String(patch.policyAckToken || "").trim() : cur.policyAckToken,
-      policy_acked: patch.policyAcked !== undefined ? (patch.policyAcked ? 1 : 0) : cur.policyAcked ? 1 : 0,
-      restricted_sandbox:
-        patch.restrictedSandbox !== undefined ? (patch.restrictedSandbox ? 1 : 0) : cur.restrictedSandbox ? 1 : 0,
+      model: restrictedExt ? cur.model : patch.model !== undefined ? String(patch.model || "").trim() : cur.model,
+      cwd: restrictedExt ? "" : patch.cwd !== undefined ? String(patch.cwd || "").trim() : cur.cwd,
+      sandbox_roots_json: restrictedExt
+        ? JSON.stringify([])
+        : JSON.stringify(Array.isArray(patch.sandboxRoots) ? patch.sandboxRoots : cur.sandboxRoots),
+      policy_ack_token: restrictedExt
+        ? ""
+        : patch.policyAckToken !== undefined
+        ? String(patch.policyAckToken || "").trim()
+        : cur.policyAckToken,
+      policy_acked: restrictedExt
+        ? 0
+        : patch.policyAcked !== undefined
+        ? patch.policyAcked
+          ? 1
+          : 0
+        : cur.policyAcked
+        ? 1
+        : 0,
+      restricted_sandbox: restrictedExt
+        ? 1
+        : patch.restrictedSandbox !== undefined
+        ? patch.restrictedSandbox
+          ? 1
+          : 0
+        : cur.restrictedSandbox
+        ? 1
+        : 0,
       status: patch.status !== undefined ? String(patch.status || "ready").trim() : cur.status,
       current_task_id: patch.currentTaskId !== undefined ? String(patch.currentTaskId || "").trim() : cur.currentTaskId,
       telemetry_json: JSON.stringify(
@@ -950,7 +993,9 @@ export function createGroupMeshRepository(db) {
       if (Number(res?.changes || 0) > 0) {
         const room = getRoom(cur.roomId);
         if (room && room.masterMemberId === cur.id) {
-          const remainingAi = listMembers(cur.roomId).filter((m) => m.kind !== "human");
+          const remainingAi = listMembers(cur.roomId).filter(
+            (m) => m.kind !== "human" && !isExternalRestrictedMember(m)
+          );
           const nextMaster = remainingAi.find((m) => m.role === "master") || remainingAi[0] || null;
           if (nextMaster) {
             updateMember(nextMaster.id, { role: "master" });
