@@ -375,11 +375,11 @@ function detectUpgradeFlags({ changedFiles = [], androidChanged = null, hotDelta
     typeof androidChanged === "boolean"
       ? androidChanged
       : normFiles.length > 0
-        ? normFiles.some((f) => f.startsWith("android/"))
+        ? normFiles.some((f) => f.startsWith("android/") || f.startsWith("mobile/"))
         : (Array.isArray(commits) ? commits : []).some((c) => {
             const scope = typeof c === "string" ? "" : String(c?.scope || "");
             const subj = typeof c === "string" ? c : String(c?.subject || "");
-            return /^(?:android|apk)$/i.test(scope) || /\b(?:android|apk|MainActivity\.kt|AppUpdater\.kt)\b/i.test(subj);
+            return /^(?:android|apk|mobile)$/i.test(scope) || /\b(?:android|apk|flutter|MainActivity\.kt|AppUpdater\.kt)\b/i.test(subj);
           });
   let resolvedHot = false;
   if (typeof hotDeltaEligible === "boolean") {
@@ -388,6 +388,7 @@ function detectUpgradeFlags({ changedFiles = [], androidChanged = null, hotDelta
     const hasNativeOrMain = normFiles.some(
       (f) =>
         f.startsWith("android/") ||
+        f.startsWith("mobile/") ||
         f === "desktop/main.cjs" ||
         f.startsWith("desktop/build/") ||
         f === "package.json" ||

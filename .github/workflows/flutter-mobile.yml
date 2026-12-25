@@ -100,9 +100,13 @@ jobs:
         run: |
           set -euo pipefail
           KEYSTORE_FILE="${RUNNER_TEMP}/localmcp-flutter-release.jks"
-          ANDROID_VER_CODE="$((30000 + GITHUB_RUN_NUMBER))"
+          NEXT_BASE="$(node -p "const [a,b,c]=require('./package.json').version.split('.').map(Number); \`\${a}.\${b}.\${c+1}\`")"
+          PRERELEASE_SEQ="$(( ((GITHUB_RUN_NUMBER - 1) % 999) + 1 ))"
+          FLUTTER_PREVIEW_VER="${NEXT_BASE}-beta.${PRERELEASE_SEQ}"
+          ANDROID_VER_CODE="$(node scripts/generate-android-version.mjs --compute-code "${FLUTTER_PREVIEW_VER}")"
           echo "ANDROID_VERSION_CODE=${ANDROID_VER_CODE}" >> "${GITHUB_ENV}"
           echo "version_code=${ANDROID_VER_CODE}" >> "${GITHUB_OUTPUT}"
+          echo "version_name=${FLUTTER_PREVIEW_VER}" >> "${GITHUB_OUTPUT}"
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
             printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n[:space:]' | base64 --decode > "${KEYSTORE_FILE}"
             echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
@@ -132,7 +136,7 @@ jobs:
       - name: Build Flutter Release APK (arm64-v8a)
         working-directory: mobile
         env:
-          ANDROID_VERSION_NAME: 0.3.1-flutter.${{ github.run_number }}
+          ANDROID_VERSION_NAME: ${{ steps.signing.outputs.version_name }}
           ANDROID_UPDATE_CHANNEL: preview
         run: flutter build apk --release --target-platform android-arm64
 
@@ -193,7 +197,7 @@ jobs:
           {
             echo "### LocalMCP Flutter Android APK"
             echo ""
-            echo "- **Version**: \`0.3.1-flutter.${{ github.run_number }}\` (\`versionCode=${{ steps.signing.outputs.version_code }}\`)"
+            echo "- **Version**: \`${{ steps.signing.outputs.version_name }}\` (\`versionCode=${{ steps.signing.outputs.version_code }}\`)"
             echo "- **Size**: \`${SIZE_MB} MB\` (\`${SIZE_BYTES}\` bytes, gate \`< 100 MB\`)"
             echo "- **Sidecars**: \`liblocalmcp-node.so\`, \`libtsfunnel.so\`, \`libcloudflared.so\`, \`libfrpc.so\`"
             echo "- **Signing**: \`${{ steps.signing.outputs.signing_mode }}\`"
