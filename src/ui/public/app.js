@@ -5108,6 +5108,24 @@ function sessionStatusLabel(session) {
   return statusLabel(session?.status);
 }
 
+function resolveWaitingSummaryLabel(sessions, expectedCount = null) {
+  const waiting = Array.isArray(sessions)
+    ? sessions.filter((s) => s && String(s.status || "") === "waiting")
+    : [];
+  const totalWaiting =
+    expectedCount !== null && expectedCount !== undefined ? Number(expectedCount) : waiting.length;
+  if (waiting.length === 0 || (Number.isFinite(totalWaiting) && totalWaiting > waiting.length)) {
+    return UI_COPY.status.waiting || "Waiting";
+  }
+  if (waiting.every((s) => hasPendingAskQuestion(s))) {
+    return UI_COPY.status.waitingQuestion || UI_COPY.status.waiting || "Waiting";
+  }
+  if (waiting.every((s) => Boolean(s?.pendingQuestion?.resultVerification))) {
+    return UI_COPY.status.waitingVerify || UI_COPY.status.waiting || "Waiting";
+  }
+  return UI_COPY.status.waiting || "Waiting";
+}
+
 function sessionStatusIcon(session) {
   const st = String(session?.status || "ready");
   if (st === "running") return ICONS.statusRunning;
@@ -21495,7 +21513,10 @@ function renderStatusSummaryBarMarkup() {
     return "";
   }
   const isSelected = activeKey === "waiting";
-  const label = UI_COPY.status.waitingQuestion || UI_COPY.status.waiting || "Waiting";
+  const waitingSessions = (state.sessions || []).filter(
+    (s) => s && !state.hiddenSessionIds.has(s.id) && !Boolean(s.archived) && String(s.status || "") === "waiting"
+  );
+  const label = resolveWaitingSummaryLabel(waitingSessions, waitingCount);
   return `<button type="button" class="status-summary-chip status-waiting status-waiting-banner${isSelected ? " is-active" : ""}${waitingCount > 0 ? " has-count" : ""}" data-action="toggle-status-filter" data-status="waiting" aria-pressed="${isSelected ? "true" : "false"}"><span class="status-waiting-banner-main"><span class="status-dot"></span><span>${esc(label)}</span><span class="status-summary-num">${waitingCount}</span></span><span class="status-waiting-banner-tail">${isSelected ? ICONS.close : ICONS.chevronRight}</span></button>`;
 }
 
@@ -23113,7 +23134,7 @@ function renderSessionListMarkup() {
           grpWaitingCount > 0 || grpRunningCount > 0
             ? `<span class="project-status-badges">${
                 grpWaitingCount > 0
-                  ? `<span class="project-status-badge status-waiting" title="${esc(`${UI_COPY.status.waitingQuestion || UI_COPY.status.waiting} ${grpWaitingCount}`)}"><span class="status-dot"></span><span>${grpWaitingCount}</span></span>`
+                  ? `<span class="project-status-badge status-waiting" title="${esc(`${resolveWaitingSummaryLabel(items, grpWaitingCount)} ${grpWaitingCount}`)}"><span class="status-dot"></span><span>${grpWaitingCount}</span></span>`
                   : ""
               }${
                 grpRunningCount > 0

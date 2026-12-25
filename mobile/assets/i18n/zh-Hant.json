@@ -166,6 +166,7 @@
     "running": "執行中",
     "waiting": "等待確認",
     "waitingQuestion": "待詢問",
+    "waitingVerify": "待核驗結果",
     "ready": "已就緒",
     "completed": "已完成",
     "error": "異常中斷"

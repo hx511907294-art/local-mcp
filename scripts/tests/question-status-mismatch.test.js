@@ -306,3 +306,100 @@ test("app.js status helpers exclude resultVerification and empty questions from 
   assert.ok(src.includes('hasPendingAskQuestion(s) ? " is-question" : ""'));
   assert.ok(src.includes("pendingInteractionSig(existingListSess) !== pendingInteractionSig(updated)"));
 });
+
+test("Issue #141: resolveWaitingSummaryLabel, status summary bar, and project badge differentiate waiting reasons", () => {
+  const appPath = path.resolve("src/ui/public/app.js");
+  const src = readFileSync(appPath, "utf8");
+  const snippets = [
+    extractFunctionSource(src, "hasPendingAskQuestion"),
+    extractFunctionSource(src, "resolveWaitingSummaryLabel"),
+    extractFunctionSource(src, "renderStatusSummaryBarMarkup"),
+  ].join("\n\n");
+
+  const uiCopy = {
+    status: {
+      ready: "Ready",
+      waiting: "Waiting confirmation",
+      waitingQuestion: "Needs Input",
+      waitingVerify: "Verify Result",
+      error: "Error",
+    },
+  };
+  const state = {
+    statusFilter: "",
+    hiddenSessionIds: new Set(),
+    showArchived: false,
+    sessions: [],
+    stats: null,
+  };
+  const ctx = {
+    UI_COPY: uiCopy,
+    ICONS: { close: "X", chevronRight: ">" },
+    esc: (v) => String(v ?? ""),
+    state,
+    getStatusCounts() {
+      const waiting = state.sessions.filter((s) => s.status === "waiting").length;
+      return { all: state.sessions.length, waiting };
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(snippets, ctx);
+
+  const ask = {
+    id: "s1",
+    status: "waiting",
+    pendingQuestion: { requestId: "q1", questions: [{ question: "Pick one", options: [] }] },
+  };
+  const verify = {
+    id: "s2",
+    status: "waiting",
+    pendingQuestion: { resultVerification: true, requestId: "rv1", questions: [{ question: "Verify", options: [] }] },
+  };
+  const perm = {
+    id: "s3",
+    status: "waiting",
+    pendingPermission: { requestId: "p1", kind: "bash" },
+  };
+
+  // Pure ask -> waitingQuestion
+  assert.equal(ctx.resolveWaitingSummaryLabel([ask]), "Needs Input");
+  state.sessions = [ask];
+  assert.match(ctx.renderStatusSummaryBarMarkup(), /<span>Needs Input<\/span>/);
+
+  // Pure resultVerification -> waitingVerify
+  assert.equal(ctx.resolveWaitingSummaryLabel([verify]), "Verify Result");
+  state.sessions = [verify];
+  assert.match(ctx.renderStatusSummaryBarMarkup(), /<span>Verify Result<\/span>/);
+
+  // Permission-only -> waiting
+  assert.equal(ctx.resolveWaitingSummaryLabel([perm]), "Waiting confirmation");
+  state.sessions = [perm];
+  assert.match(ctx.renderStatusSummaryBarMarkup(), /<span>Waiting confirmation<\/span>/);
+
+  // Mixed reasons -> waiting
+  assert.equal(ctx.resolveWaitingSummaryLabel([ask, verify]), "Waiting confirmation");
+  assert.equal(ctx.resolveWaitingSummaryLabel([ask, perm]), "Waiting confirmation");
+  state.sessions = [ask, verify];
+  assert.match(ctx.renderStatusSummaryBarMarkup(), /<span>Waiting confirmation<\/span>/);
+
+  // Paginated / incomplete session list -> waiting (do not guess unloaded sessions)
+  assert.equal(ctx.resolveWaitingSummaryLabel([ask], 2), "Waiting confirmation");
+  state.sessions = [ask];
+  state.stats = { statusCounts: { all: 2, waiting: 2 } };
+  ctx.getStatusCounts = () => state.stats.statusCounts;
+  assert.match(ctx.renderStatusSummaryBarMarkup(), /<span>Waiting confirmation<\/span>/);
+
+  // Project badge uses resolveWaitingSummaryLabel(items, grpWaitingCount)
+  assert.ok(src.includes('resolveWaitingSummaryLabel(items, grpWaitingCount)'));
+  assert.equal(
+    src.includes('title="${esc(`${UI_COPY.status.waitingQuestion || UI_COPY.status.waiting} ${grpWaitingCount}`)}"'),
+    false
+  );
+
+  // Verify all 9 locales in mobile/assets/i18n carry status.waitingVerify
+  const locales = ["zh", "zh-Hant", "en", "ja", "es", "ko", "fr", "de", "pt"];
+  for (const code of locales) {
+    const data = JSON.parse(readFileSync(path.resolve(`mobile/assets/i18n/${code}.json`), "utf8"));
+    assert.ok(typeof data?.status?.waitingVerify === "string" && data.status.waitingVerify.trim().length > 0, `missing status.waitingVerify in ${code}.json`);
+  }
+});

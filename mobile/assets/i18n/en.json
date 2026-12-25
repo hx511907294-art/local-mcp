@@ -166,6 +166,7 @@
     "running": "Running",
     "waiting": "Waiting",
     "waitingQuestion": "Needs Input",
+    "waitingVerify": "Verify Result",
     "ready": "Ready",
     "completed": "Done",
     "error": "Interrupted"

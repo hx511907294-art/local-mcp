@@ -67,13 +67,115 @@ function dshTextFingerprint(value) {
   return text ? createHash("sha256").update(text).digest("hex") : "";
 }
 
+const DSH_EVENT_INITIAL_MAX_MESSAGES = 64;
+const DSH_EVENT_WINDOW_STEPS = [128, 256, 512];
+const DSH_EVENT_MAX_TOTAL_RECORDS = 8192;
+
+function getDshEventSeq(record) {
+  const seq = record?.event?.seq ?? record?.seq;
+  return Number.isSafeInteger(seq) && seq >= 0 ? seq : null;
+}
+
+function countDshDialogMessages(records) {
+  let count = 0;
+  for (const rec of records) {
+    const type = rec?.event?.type || rec?.type;
+    if (type === "user/message" || type === "assistant/message") count += 1;
+  }
+  return count;
+}
+
+async function readDshEventsForVerification(server, sessionId, task, runFetch) {
+  const address = { kind: "session", sessionId };
+  let initial;
+  try {
+    initial = await callDshRpc(
+      server,
+      "session/events",
+      { request: { address, maxMessages: DSH_EVENT_INITIAL_MAX_MESSAGES } },
+      runFetch
+    );
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(initial?.records)) return null;
+
+  let records = initial.records;
+  let pageCursor = Number.isSafeInteger(initial.cursor) && initial.cursor >= 0 ? initial.cursor : null;
+  let hasMore = initial.hasMore;
+  let prevBudget = DSH_EVENT_INITIAL_MAX_MESSAGES;
+
+  for (const stepBudget of DSH_EVENT_WINDOW_STEPS) {
+    const failureInfo = inspectVerifiedDshTurnFailure(records, task);
+    const summary = failureInfo.failed ? "" : extractDshNewReply(records, task);
+    if (failureInfo.failed || summary) {
+      return { records, failureInfo, summary };
+    }
+    if (hasMore === false || records.length >= DSH_EVENT_MAX_TOTAL_RECORDS) {
+      return { records, failureInfo, summary };
+    }
+    const shouldTryBackward = hasMore === true;
+    const shouldTryProgressive = hasMore === undefined && countDshDialogMessages(records) >= prevBudget;
+    if (!shouldTryBackward && !shouldTryProgressive) {
+      return { records, failureInfo, summary };
+    }
+
+    const oldestSeq = records.length > 0 ? getDshEventSeq(records[0]) : null;
+    const canUseBeforeSeq = shouldTryBackward && pageCursor !== null && oldestSeq !== null && oldestSeq > 0;
+    let nextPage;
+    try {
+      const request = canUseBeforeSeq
+        ? { address, throughSeq: pageCursor, beforeSeq: oldestSeq, maxMessages: stepBudget }
+        : { address, maxMessages: stepBudget };
+      nextPage = await callDshRpc(server, "session/events", { request }, runFetch);
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(nextPage?.records)) return null;
+
+    if (canUseBeforeSeq) {
+      const older = nextPage.records.filter((rec) => {
+        const seq = getDshEventSeq(rec);
+        return seq !== null && seq < oldestSeq;
+      });
+      if (older.length === 0) {
+        return { records, failureInfo, summary };
+      }
+      const newOldest = getDshEventSeq(older[0]);
+      if (newOldest === null || newOldest >= oldestSeq) {
+        return { records, failureInfo, summary };
+      }
+      records = [...older, ...records];
+      hasMore = nextPage.hasMore;
+      prevBudget = stepBudget;
+    } else {
+      if (nextPage.records.length <= records.length) {
+        return { records, failureInfo, summary };
+      }
+      records = nextPage.records;
+      hasMore = nextPage.hasMore;
+      if (Number.isSafeInteger(nextPage.cursor) && nextPage.cursor >= 0) {
+        pageCursor = nextPage.cursor;
+      }
+      prevBudget = stepBudget;
+    }
+  }
+
+  const failureInfo = inspectVerifiedDshTurnFailure(records, task);
+  const summary = failureInfo.failed ? "" : extractDshNewReply(records, task);
+  return { records, failureInfo, summary };
+}
+
 async function captureDshEventBaseline(server, sessionId, prompt, runFetch) {
   const dshExpectedUserHash = dshTextFingerprint(prompt);
   try {
     const page = await callDshRpc(server, "session/events", {
-      request: { address: { kind: "session", sessionId }, maxMessages: 64 },
+      request: { address: { kind: "session", sessionId }, maxMessages: DSH_EVENT_INITIAL_MAX_MESSAGES },
     }, runFetch);
     if (!Array.isArray(page?.records)) return { dshBaselineKnown: false, dshBaselineHashes: [], dshExpectedUserHash };
+    if (page.hasMore === true && page.records.length === 0) {
+      return { dshBaselineKnown: false, dshBaselineHashes: [], dshExpectedUserHash };
+    }
     const hashes = page.records.map(dshEventFingerprint);
     if (hashes.some((hash) => !hash)) return { dshBaselineKnown: false, dshBaselineHashes: [], dshExpectedUserHash };
     return { dshBaselineKnown: true, dshBaselineHashes: hashes, dshExpectedUserHash };
@@ -414,35 +516,102 @@ export function findDshSessionCanonicalId(targetId, dshHome, liveItems = []) {
   return clean;
 }
 
-function resolveDshSessionCwd(sessionId, dshHome) {
+const DSH_PRESET_UNSUPPORTED_RE = /one-shot runner does not compose/i;
+const DSH_PRESET_NAME_RE = /runs under agent preset "([^"]+)"/i;
+const DSH_PRESET_SESSION_RE = /session "([^"]+)" runs under agent preset/i;
+
+function formatDshDesktopRequiredMessage(preset = "", sessionId = "") {
+  const cleanPreset = String(preset || "").trim();
+  const cleanSid = String(sessionId || "").trim();
+  const target = cleanSid ? `DSH session "${cleanSid}"` : "This DSH session";
+  const presetDesc = cleanPreset ? `agent preset "${cleanPreset}"` : "a Desktop-only agent preset";
+  return `${target} uses ${presetDesc}, which the headless CLI one-shot runner does not compose. Open or reconnect DeepSeek Harness Desktop to continue this session.`;
+}
+
+function createDshDesktopRequiredError(preset = "", sessionId = "") {
+  const err = new Error(formatDshDesktopRequiredMessage(preset, sessionId));
+  err.code = "DSH_DESKTOP_REQUIRED";
+  err.issue = "dsh_desktop_required";
+  if (preset) err.agentPreset = preset;
+  err.nextStep = "Open or reconnect DeepSeek Harness Desktop and retry sending to this session.";
+  return err;
+}
+
+function applyDshPresetError(rawText, state) {
+  const text = String(rawText || "").trim();
+  if (!text || !DSH_PRESET_UNSUPPORTED_RE.test(text)) return false;
+  const preset = text.match(DSH_PRESET_NAME_RE)?.[1] || "";
+  const sid = text.match(DSH_PRESET_SESSION_RE)?.[1] || state.sessionId || "";
+  state.errorMessage = formatDshDesktopRequiredMessage(preset, sid);
+  state.errorIssue = "dsh_desktop_required";
+  return true;
+}
+
+function resolveDshSessionMeta(sessionId, dshHome, { includePreset = false } = {}) {
   const canonical = findDshSessionCanonicalId(sessionId, dshHome, []);
-  if (!canonical) return "";
+  if (!canonical) return { cwd: "", agentPreset: "" };
   const root = resolveDshHome(dshHome);
   const cacheRoot = path.join(root, "storages", "session_projcache", "sessions");
+  let cwd = "";
+  let agentPreset = "";
   for (const name of [`${canonical}.json`, `${String(sessionId || "").trim()}.json`]) {
     if (!name || name === ".json") continue;
     const cacheFile = path.join(cacheRoot, name);
     if (!existsSync(cacheFile)) continue;
     try {
       const meta = JSON.parse(readFileSync(cacheFile, "utf8"));
-      const cwd = String(meta?.record?.identity?.cwd || "").trim();
-      if (cwd) return cwd.replace(/^\\\\\?\\/, "");
+      if (!cwd) {
+        const cachedCwd = String(meta?.record?.identity?.cwd || "").trim();
+        if (cachedCwd) cwd = cachedCwd.replace(/^\\\\\?\\/, "");
+      }
+      if (includePreset && !agentPreset) {
+        const cachedPreset = meta?.record?.rows?.agentPreset?.val;
+        if (typeof cachedPreset === "string" && cachedPreset.trim()) {
+          agentPreset = cachedPreset.trim();
+        }
+      }
+      if (cwd && (!includePreset || agentPreset)) {
+        return { cwd, agentPreset };
+      }
     } catch {}
   }
   const sessRoot = path.join(root, "sessions");
-  if (!existsSync(sessRoot) || typeof zlib.zstdDecompressSync !== "function") return "";
+  if (!existsSync(sessRoot) || typeof zlib.zstdDecompressSync !== "function") {
+    return { cwd, agentPreset };
+  }
   try {
     for (const wsSlug of readdirSync(sessRoot)) {
       const zf = path.join(sessRoot, wsSlug, canonical, "session.v4.jsonl.zstd");
       if (!existsSync(zf)) continue;
       const raw = decompressZstdSync(readFileSync(zf), { maxOutputLength: 8 * 1024 * 1024 }).toString("utf8");
-      const firstLine = raw.split(/\r?\n/, 1)[0];
+      const lines = includePreset ? raw.split(/\r?\n/) : raw.split(/\r?\n/, 1);
+      const firstLine = lines[0];
       if (!firstLine) continue;
-      const obj = JSON.parse(firstLine);
-      if (obj?.cwd) return String(obj.cwd).replace(/^\\\\\?\\/, "");
+      const header = JSON.parse(firstLine);
+      if (!cwd && header?.cwd) cwd = String(header.cwd).replace(/^\\\\\?\\/, "");
+      if (includePreset && !agentPreset) {
+        if (typeof header?.agentPreset === "string" && header.agentPreset.trim()) {
+          agentPreset = header.agentPreset.trim();
+        }
+        for (let i = 1; i < lines.length; i += 1) {
+          const line = lines[i];
+          if (!line || !line.includes("agent-preset/selected")) continue;
+          try {
+            const ev = JSON.parse(line);
+            if (ev?.type === "agent-preset/selected" && typeof ev?.data?.agentPreset === "string" && ev.data.agentPreset.trim()) {
+              agentPreset = ev.data.agentPreset.trim();
+            }
+          } catch {}
+        }
+      }
+      break;
     }
   } catch {}
-  return "";
+  return { cwd, agentPreset };
+}
+
+function resolveDshSessionCwd(sessionId, dshHome) {
+  return resolveDshSessionMeta(sessionId, dshHome, { includePreset: false }).cwd;
 }
 
 export async function callDshRpc(server, method, args, runFetch, { timeoutMs = 8000 } = {}) {
@@ -570,22 +739,35 @@ function extractDshReasonError(reason) {
   return msg || code || "DSH turn failed";
 }
 
-export function parseDshLine(line, state) {
+export function parseDshLine(line, state, stream = "stdout") {
+  const rawLine = String(line || "").trim();
+  if (!rawLine) return;
   try {
-    const obj = JSON.parse(line);
+    const obj = JSON.parse(rawLine);
     const sid = obj.session_id || obj.sessionId || obj.id;
     if (typeof sid === "string" && sid.trim()) state.sessionId = sid.trim();
+    if (obj.type === "error") {
+      const errText = String(obj.error?.message || obj.message || obj.error || "").trim();
+      if (errText && !applyDshPresetError(errText, state)) {
+        state.errorMessage = errText;
+      }
+      return;
+    }
     if (obj.type === "status") {
       if (obj.phase === "turn_end") {
         const errText = extractDshReasonError(obj.reason);
-        if (errText) state.errorMessage = errText;
+        if (errText && !applyDshPresetError(errText, state)) {
+          state.errorMessage = errText;
+        }
       }
       return;
     }
     if (obj.type === "final") {
       const errText = extractDshReasonError(obj.reason);
       if (errText) {
-        state.errorMessage = errText;
+        if (!applyDshPresetError(errText, state)) {
+          state.errorMessage = errText;
+        }
         return;
       }
       if (typeof obj.text === "string" && obj.text) {
@@ -596,6 +778,7 @@ export function parseDshLine(line, state) {
     if (obj.type === "tool_call" || obj.type === "tool_result" || obj.type === "thinking" || obj.type === "session") {
       return;
     }
+    if (stream === "stderr") return;
     if (typeof obj.result === "string" && obj.result) {
       state.finalMessage = obj.result;
     } else if (typeof obj.content === "string" && obj.content) {
@@ -606,7 +789,7 @@ export function parseDshLine(line, state) {
       state.finalMessage = obj.message;
     }
   } catch {
-    // Non-JSON line.
+    applyDshPresetError(rawLine, state);
   }
 }
 
@@ -1178,7 +1361,11 @@ export function createDshAdapter({
       });
       if (guard.cuaResult) return guard.cuaResult;
       const canonicalId = findDshSessionCanonicalId(targetId, resolvedDshHome, []);
-      const effectiveCwd = targetCwd || resolveCwdPath(resolveDshSessionCwd(canonicalId, resolvedDshHome)) || cwd;
+      const sessionMeta = resolveDshSessionMeta(canonicalId, resolvedDshHome, { includePreset: true });
+      if (sessionMeta.agentPreset) {
+        throw createDshDesktopRequiredError(sessionMeta.agentPreset, canonicalId);
+      }
+      const effectiveCwd = targetCwd || resolveCwdPath(sessionMeta.cwd) || cwd;
       const permArgs = resolveDshPermissionArgs(mode);
       const patchArgs = resolveDshHeadlessCredsPatchArgs(resolvedDshHome, {
         skip: typeof spawnCliOverride === "function",
@@ -1193,7 +1380,15 @@ export function createDshAdapter({
         "--json",
         message,
       ];
-      const child = runSpawnCli({ bin, args, cwd: effectiveCwd, taskId, store, parseLine: parseDshLine });
+      const child = runSpawnCli({
+        bin,
+        args,
+        cwd: effectiveCwd,
+        taskId,
+        store,
+        parseLine: parseDshLine,
+        parseStderr: true,
+      });
       return {
         delivered: true,
         transport: "dsh_cli",
@@ -1235,20 +1430,9 @@ export function createDshAdapter({
               };
             }
             if (st && !st.running && (!Array.isArray(st.queue) || st.queue.length === 0)) {
-              let records;
-              try {
-                const page = await callDshRpc(
-                  server,
-                  "session/events",
-                  { request: { address: { kind: "session", sessionId: task.sessionId }, maxMessages: 64 } },
-                  runFetch
-                );
-                if (!Array.isArray(page?.records)) return null;
-                records = page.records;
-              } catch {
-                return null;
-              }
-              const failureInfo = inspectVerifiedDshTurnFailure(records, task);
+              const verified = await readDshEventsForVerification(server, task.sessionId, task, runFetch);
+              if (!verified) return null;
+              const { failureInfo, summary } = verified;
               if (failureInfo.failed) {
                 const quota = failureInfo.errorPayload
                   ? detectQuotaSignal(failureInfo.errorPayload, { engine: "dsh", model: task.model, errorContext: true, nowMs: Date.now() })
@@ -1256,7 +1440,6 @@ export function createDshAdapter({
                 const message = quota ? formatQuotaSystemMessage(quota) : "DSH turn failed; inspect the target session for details.";
                 return { status: "failed", statusMessage: message, dshReplyUnverified: false, error: { code: -32000, message, ...(quota ? { quota } : {}) } };
               }
-              const summary = extractDshNewReply(records, task);
               if (!summary) {
                 return {
                   status: "input_required",
