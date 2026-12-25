@@ -1147,7 +1147,34 @@ export function createOpenCodeRpcRuntime({
     activeRunsByTaskId.set(run.taskId, run);
     activeRunsBySessionId.set(sid, run);
 
-    await ensureEventStream(cleanUrl, cwd);
+    const abortFailedDispatch = async (err, { errText = "", confirmedRejected = false } = {}) => {
+      if (run.settled) return;
+      const hadActivity = Boolean(run.outputText || run.sawTerminalMessage || run.partLengths.size > 0);
+      if (createdNewSession && (confirmedRejected || !hadActivity)) {
+        await cleanupCreatedSession(cleanUrl, sid, dirQuery, headers).catch(() => {});
+      }
+      if (deferFailure) {
+        run.settled = true;
+        clearRunGraceTimer(run);
+        pendingPermissions.delete(run.taskId);
+        activeRunsByTaskId.delete(run.taskId);
+        if (run.sessionId && activeRunsBySessionId.get(run.sessionId) === run) {
+          activeRunsBySessionId.delete(run.sessionId);
+        }
+        stopWatchdogIfIdle();
+        run.diskLogger?.logExit?.({ code: 1, status: "fallback" });
+        run.settleResolve?.("failed");
+        return;
+      }
+      const cleanErrMsg =
+        sanitizeSensitiveText(errText || (err instanceof Error ? err.message : String(err || ""))).slice(0, 300) ||
+        `${label} prompt dispatch failed`;
+      finishRun(run, {
+        status: "failed",
+        statusMessage: cleanErrMsg,
+        error: { code: -32000, message: cleanErrMsg },
+      });
+    };
 
     const markTaskWorking = () => {
       if (store && taskId && !run.settled) {
@@ -1163,23 +1190,31 @@ export function createOpenCodeRpcRuntime({
         });
       }
     };
-    if (!deferFailure) {
-      markTaskWorking();
-    }
 
     let usedSyncMessageEndpoint = false;
-    let msgRes = await runFetch(`${cleanUrl}/session/${encodeURIComponent(sid)}/prompt_async${dirQuery}`, {
-      method: "POST",
-      headers,
-      body,
-    });
-    if (msgRes.status === 404 || msgRes.status === 405 || (msgRes.ok && isHtmlResponse(msgRes))) {
-      usedSyncMessageEndpoint = true;
-      msgRes = await runFetch(`${cleanUrl}/session/${encodeURIComponent(sid)}/message${dirQuery}`, {
+    let msgRes = null;
+    try {
+      await ensureEventStream(cleanUrl, cwd);
+      if (!deferFailure) {
+        markTaskWorking();
+      }
+
+      msgRes = await runFetch(`${cleanUrl}/session/${encodeURIComponent(sid)}/prompt_async${dirQuery}`, {
         method: "POST",
         headers,
         body,
       });
+      if (msgRes.status === 404 || msgRes.status === 405 || (msgRes.ok && isHtmlResponse(msgRes))) {
+        usedSyncMessageEndpoint = true;
+        msgRes = await runFetch(`${cleanUrl}/session/${encodeURIComponent(sid)}/message${dirQuery}`, {
+          method: "POST",
+          headers,
+          body,
+        });
+      }
+    } catch (fetchErr) {
+      await abortFailedDispatch(fetchErr, { confirmedRejected: false });
+      throw fetchErr;
     }
     if (!msgRes.ok || isHtmlResponse(msgRes)) {
       const htmlResp = Boolean(msgRes.ok && isHtmlResponse(msgRes));
@@ -1190,26 +1225,9 @@ export function createOpenCodeRpcRuntime({
         status: msgRes.status,
         html: htmlResp,
       });
-      if (createdNewSession) {
-        await cleanupCreatedSession(cleanUrl, sid, dirQuery, headers);
-      }
-      if (deferFailure) {
-        run.settled = true;
-        clearRunGraceTimer(run);
-        pendingPermissions.delete(run.taskId);
-        activeRunsByTaskId.delete(run.taskId);
-        if (run.sessionId && activeRunsBySessionId.get(run.sessionId) === run) {
-          activeRunsBySessionId.delete(run.sessionId);
-        }
-        stopWatchdogIfIdle();
-        run.diskLogger?.logExit?.({ code: 1, status: "fallback" });
-        run.settleResolve?.("failed");
-        throw err;
-      }
-      finishRun(run, {
-        status: "failed",
-        statusMessage: errText || `${label} prompt failed (HTTP ${msgRes.status})`,
-        error: { code: -32000, message: errText || `${label} HTTP ${msgRes.status}` },
+      await abortFailedDispatch(err, {
+        errText: errText || `${label} prompt failed (HTTP ${msgRes.status})`,
+        confirmedRejected: true,
       });
       throw err;
     }
