@@ -673,12 +673,12 @@ with sync_playwright() as p:
         page.set_viewport_size({'width':width,'height':height})
         page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
         card.locator('summary').wait_for(state='visible', timeout=5000)
-        assert page.evaluate('document.documentElement.scrollWidth - innerWidth') <= 1, (width,height)
+        assert page.evaluate('() => document.documentElement.scrollWidth - innerWidth') <= 1, (width,height)
         rect = card.locator('summary').bounding_box()
         assert rect and rect['x'] >= 0 and rect['x'] + rect['width'] <= width + 1, (width,height,rect)
     # Deliver the same incremental session events as a running provider uses.
-    page.wait_for_function('window.__citationTestSocket && window.__citationTestSocket.readyState === 1')
-    seq = page.evaluate("Math.max(...Array.from(document.querySelectorAll('[data-turn-seq]'), el => Number(el.dataset.turnSeq) || 0)) + 1")
+    page.wait_for_function('() => Boolean(window.__citationTestSocket && window.__citationTestSocket.readyState === 1)')
+    seq = page.evaluate("() => Math.max(...Array.from(document.querySelectorAll('[data-turn-seq]'), el => Number(el.dataset.turnSeq) || 0)) + 1")
     def push(text, status):
         page.evaluate('''([seq, text, status]) => window.__citationTestSocket.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({
           type:'session_delta', sessionId:'codex:77777777-7777-4777-8777-777777777777', status,
