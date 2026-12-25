@@ -166,6 +166,7 @@
     "running": "Läuft",
     "waiting": "Wartet",
     "waitingQuestion": "Eingabe nötig",
+    "waitingVerify": "Ergebnis prüfen",
     "ready": "Bereit",
     "completed": "Fertig",
     "error": "Gestoppt"

@@ -293,7 +293,13 @@ export function spawnAsyncCli({
           statusMessage: errMsg,
           sessionId: state.sessionId || latest.sessionId,
           pid: null,
-          error: { code: -32000, message: errMsg, data: { exitCode: code ?? 1 } },
+          ...(state.errorIssue ? { issue: state.errorIssue } : {}),
+          error: {
+            code: -32000,
+            message: errMsg,
+            ...(state.errorIssue ? { issue: state.errorIssue } : {}),
+            data: { exitCode: code ?? 1, ...(state.errorIssue ? { issue: state.errorIssue } : {}) },
+          },
         });
       }
     } finally {

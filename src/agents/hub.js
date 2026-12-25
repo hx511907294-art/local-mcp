@@ -5028,6 +5028,7 @@ export class AgentHub {
             err?.issue === "ambiguous_session_id" ||
             err?.issue === "delivery_outcome_unknown" ||
             err?.issue === "delivery_persistence_failed" ||
+            err?.issue === "dsh_desktop_required" ||
             err?.issue === "quota_exhausted" ||
             quota
           ) {

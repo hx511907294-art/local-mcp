@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import zlib from "node:zlib";
 import { AgentStore } from "../../src/agents/store.js";
 
 import { createAntigravityAdapter } from "../../src/agents/providers/antigravity.js";
@@ -3823,4 +3824,224 @@ test("Issue #61: DSH dsh_cli fallback omits unsupported --model and bin-resolve 
 
   // Linux behavior stays untouched
   assert.equal(findBundledAppExecutable("dsh", { platform: "linux", home, env: { PATH: "" } }), "");
+});
+
+test("Issue #141: DSH long-turn verification paginates backward and preserves R06 fail-closed contract", async (t) => {
+  const dir = await makeTempDir(t);
+  const sessionId = "session-14100000-1111-2222-3333-444444444444";
+  const requestId = "req-long-turn-141";
+  const promptText = "Run a long multi-step refactor and report back";
+
+  const makePaginatedEvents = (log, reqArgs = {}) => {
+    const throughSeq = Number.isSafeInteger(reqArgs.throughSeq) ? Math.min(reqArgs.throughSeq, log.length - 1) : log.length - 1;
+    const end = reqArgs.beforeSeq !== undefined ? Math.min(throughSeq + 1, reqArgs.beforeSeq) : throughSeq + 1;
+    const maxMessages = Number.isSafeInteger(reqArgs.maxMessages) && reqArgs.maxMessages > 0 ? reqArgs.maxMessages : 50;
+    let count = 0;
+    let cut = 0;
+    for (let i = end - 1; i >= 0; i -= 1) {
+      const evType = log[i]?.event?.type || log[i]?.type;
+      if (evType === "user/message" || evType === "assistant/message") {
+        count += 1;
+        if (count >= maxMessages) {
+          cut = i;
+          break;
+        }
+      }
+    }
+    return { cursor: throughSeq, records: log.slice(cut, end), hasMore: cut > 0 };
+  };
+
+  let eventLog = [];
+  let rpcMode = "real-paginate";
+  let failSecondPage = false;
+  const seenRequests = [];
+
+  const okRpc = (value) =>
+    new Response(JSON.stringify({ type: "server-response", result: { ok: true, value } }), { status: 200 });
+
+  const dsh = createDshAdapter({
+    homeDir: dir,
+    dshHome: path.join(dir, ".dsh"),
+    env: {},
+    probeServer: async () => ({ url: "http://127.0.0.1:41999", cookie: "dsh-auth-test=ok" }),
+    fetchImpl: async (url, init = {}) => {
+      const method = String(url).split("/api/")[1] || "";
+      const args = init.body ? JSON.parse(String(init.body))?.payload?.args || {} : {};
+      if (method === "session/list") return okRpc({ items: [{ sessionId }] });
+      if (method === "session/state") return okRpc({ running: false, queue: [], pendingInput: [] });
+      if (method === "session/events") {
+        const req = args.request || {};
+        seenRequests.push(req);
+        if (rpcMode === "empty-has-more") {
+          return okRpc({ cursor: 10, records: [], hasMore: true });
+        }
+        if (rpcMode === "fail-second-page" && seenRequests.length >= 2 && failSecondPage) {
+          throw new Error("transient page-2 failure");
+        }
+        if (rpcMode === "max-messages-only") {
+          const paged = makePaginatedEvents(eventLog, { maxMessages: req.maxMessages });
+          return okRpc({ records: paged.records });
+        }
+        return okRpc(makePaginatedEvents(eventLog, req));
+      }
+      if (method === "session/prompt") return okRpc({});
+      return okRpc({});
+    },
+  });
+
+  // Build baseline (seq 0..5)
+  eventLog = [
+    { event: { type: "turn/start", seq: 0, time: 1, data: { turn: 1 } } },
+    { event: { type: "user/message", seq: 1, time: 2, data: { role: "user", content: "old prompt" } } },
+    { event: { type: "assistant/message", seq: 2, time: 3, data: { message: { role: "assistant", content: "old reply" } } } },
+    { event: { type: "turn/end", seq: 3, time: 4, data: { turn: 1, reason: { kind: "completed" } } } },
+  ];
+
+  const store = new AgentStore(path.join(dir, "store"), { homeDir: dir });
+  const taskMeta = store.createTask({ engine: "dsh", sessionId });
+  const sent = await dsh.pushMessage({ targetId: sessionId, message: promptText, taskId: taskMeta.taskId, store });
+  assert.equal(sent.baseline.dshBaselineKnown, true);
+
+  // Append a long turn: 145 dialog messages (1 user + 144 assistant/tool steps) and 430+ total events
+  let seq = eventLog.length;
+  eventLog.push({ event: { type: "turn/start", seq: seq++, time: 10, data: { turn: 2 } } });
+  eventLog.push({
+    event: {
+      type: "user/message",
+      seq: seq++,
+      time: 11,
+      data: { role: "user", source: { kind: "user", rpcId: sent.baseline.dshRequestId }, content: [{ type: "text", text: promptText }] },
+    },
+  });
+  for (let i = 0; i < 143; i += 1) {
+    eventLog.push({ event: { type: "tool/call", seq: seq++, time: 20 + i, data: { callId: `c${i}`, name: "bash" } } });
+    eventLog.push({ event: { type: "tool/result", seq: seq++, time: 20 + i, data: { callId: `c${i}`, output: "ok" } } });
+    eventLog.push({
+      event: {
+        type: "assistant/message",
+        seq: seq++,
+        time: 20 + i,
+        data: { message: { role: "assistant", content: [{ type: "text", text: `step ${i + 1}` }] } },
+      },
+    });
+  }
+  eventLog.push({
+    event: {
+      type: "assistant/message",
+      seq: seq++,
+      time: 900,
+      data: { message: { role: "assistant", content: [{ type: "text", text: "Final long-turn answer 141" }] } },
+    },
+  });
+  eventLog.push({ event: { type: "turn/end", seq: seq++, time: 901, data: { turn: 2, reason: { kind: "completed" } } } });
+  assert.ok(eventLog.length > 400);
+
+  const task = {
+    taskId: taskMeta.taskId,
+    status: "working",
+    transport: "dsh_http",
+    sessionId,
+    ...sent.baseline,
+  };
+
+  // 1. Real backward pagination via throughSeq + beforeSeq finds anchor and verifies final reply
+  seenRequests.length = 0;
+  const verified = await dsh.inspect(task);
+  assert.equal(verified?.status, "completed");
+  assert.equal(verified?.dshReplyUnverified, false);
+  assert.equal(verified?.result?.summary, "Final long-turn answer 141");
+  assert.ok(seenRequests.length >= 2);
+  assert.equal(seenRequests[0].maxMessages, 64);
+  assert.equal(seenRequests[1].beforeSeq !== undefined, true);
+  assert.equal(seenRequests[1].throughSeq !== undefined, true);
+
+  // 2. Progressive maxMessages fallback works when server omits cursor/hasMore
+  rpcMode = "max-messages-only";
+  seenRequests.length = 0;
+  const prog = await dsh.inspect(task);
+  assert.equal(prog?.status, "completed");
+  assert.equal(prog?.dshReplyUnverified, false);
+  assert.equal(prog?.result?.summary, "Final long-turn answer 141");
+  assert.deepEqual(
+    seenRequests.map((r) => r.maxMessages),
+    [64, 128, 256]
+  );
+
+  // 3. Transient failure on page 2 returns null (stays pending instead of false unverified)
+  rpcMode = "fail-second-page";
+  failSecondPage = true;
+  seenRequests.length = 0;
+  assert.equal(await dsh.inspect(task), null);
+  failSecondPage = false;
+
+  // 4. Missing anchor / mismatched rpcId STILL fails closed as input_required + dshReplyUnverified: true
+  rpcMode = "real-paginate";
+  await assertDshReplyUnverified(
+    dsh.inspect({ ...task, dshRequestId: "wrong-rpc-id" }),
+    "mismatched rpcId must stay unverified even after pagination"
+  );
+  await assertDshReplyUnverified(
+    dsh.inspect({ ...task, dshBaselineHashes: ["deadbeef".repeat(8)] }),
+    "missing baseline anchor must stay unverified even after pagination"
+  );
+
+  // 5. Empty baseline response with hasMore: true fails closed during captureDshEventBaseline
+  rpcMode = "empty-has-more";
+  const emptyMeta = store.createTask({ engine: "dsh", sessionId });
+  const badBase = await dsh.pushMessage({ targetId: sessionId, message: promptText, taskId: emptyMeta.taskId, store });
+  assert.equal(badBase.baseline.dshBaselineKnown, false);
+});
+
+test("Issue #141: DSH dsh_cli fallback rejects standard preset sessions with dsh_desktop_required", async (t) => {
+  const dir = await makeTempDir(t);
+  const dshHome = path.join(dir, ".dsh");
+  const sidCache = "session-std-cache-1111-2222-3333-444444444444";
+  const sidZstd = "session-std-zstd-1111-2222-3333-444444444444";
+  const cacheDir = path.join(dshHome, "storages", "session_projcache", "sessions");
+  const zstdDir = path.join(dshHome, "sessions", "--repo--", sidZstd);
+  await mkdir(cacheDir, { recursive: true });
+  await mkdir(zstdDir, { recursive: true });
+
+  await writeFile(
+    path.join(cacheDir, `${sidCache}.json`),
+    JSON.stringify({
+      record: {
+        identity: { cwd: dir },
+        rows: { agentPreset: { ver: 1, seq: 10, val: "standard" } },
+      },
+    }),
+    "utf8"
+  );
+
+  if (typeof zlib.zstdCompressSync === "function") {
+    const zstdPayload = [
+      JSON.stringify({ type: "session", version: 4, id: sidZstd, cwd: dir, agentPreset: "standard" }),
+      JSON.stringify({ type: "turn/start", seq: 1, time: 100, data: { turn: 1 } }),
+    ].join("\n");
+    await writeFile(path.join(zstdDir, "session.v4.jsonl.zstd"), zlib.zstdCompressSync(Buffer.from(zstdPayload, "utf8")));
+  }
+
+  let spawns = 0;
+  const dsh = createDshAdapter({
+    homeDir: dir,
+    dshHome,
+    env: {},
+    findBin: () => path.join(dir, "fake-dsh.cmd"),
+    spawnCli: () => {
+      spawns += 1;
+      return { pid: 5555 };
+    },
+  });
+
+  await assert.rejects(
+    () => dsh.pushMessage({ targetId: sidCache, message: "resume", cwd: dir, headless: true, allowCuaFallback: false }),
+    (err) => err?.issue === "dsh_desktop_required" && /standard/i.test(err.message) && /DeepSeek Harness Desktop/i.test(err.message)
+  );
+  if (typeof zlib.zstdCompressSync === "function") {
+    await assert.rejects(
+      () => dsh.pushMessage({ targetId: sidZstd, message: "resume", cwd: dir, headless: true, allowCuaFallback: false }),
+      (err) => err?.issue === "dsh_desktop_required" && /standard/i.test(err.message) && /DeepSeek Harness Desktop/i.test(err.message)
+    );
+  }
+  assert.equal(spawns, 0, "must not spawn dsh_cli for Desktop-only preset sessions");
 });

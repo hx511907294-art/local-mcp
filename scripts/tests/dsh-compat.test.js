@@ -255,3 +255,68 @@ test("spawnAsyncCli keeps task active through close handler so dead-PID calibrat
   assert.equal(finalTask?.sessionId, sid);
   assert.equal(finalTask?.result?.summary, "hi reply ok");
 });
+
+test("Issue #141: parseDshLine and spawnAsyncCli surface dsh_desktop_required on one-shot runner preset rejection", async (t) => {
+  const errMsg =
+    'Error: session "session-abc-123" runs under agent preset "standard", which the one-shot runner does not compose';
+
+  const stStderr = { sessionId: "", finalMessage: "", errorMessage: "", abortError: "" };
+  parseDshLine(errMsg, stStderr, "stderr");
+  assert.equal(stStderr.errorIssue, "dsh_desktop_required");
+  assert.match(stStderr.errorMessage, /standard/i);
+  assert.match(stStderr.errorMessage, /DeepSeek Harness Desktop/i);
+
+  // Completed assistant text quoting the message must NOT trigger dsh_desktop_required.
+  const stQuote = { sessionId: "", finalMessage: "", errorMessage: "", abortError: "" };
+  parseDshLine(JSON.stringify({ type: "final", reason: { kind: "completed" }, text: errMsg }), stQuote, "stdout");
+  assert.equal(stQuote.errorIssue, undefined);
+  assert.equal(stQuote.finalMessage, errMsg);
+
+  const logDir = await mkdtemp(path.join(os.tmpdir(), "dsh-preset-stderr-"));
+  t.after(() => rm(logDir, { recursive: true, force: true }));
+  const taskId = "task-dsh-preset-err";
+  const taskMap = new Map([
+    [
+      taskId,
+      {
+        taskId,
+        engine: "dsh",
+        status: "working",
+        sessionId: "session-abc-123",
+        pid: null,
+        createdAt: new Date().toISOString(),
+        lastUpdatedAt: new Date().toISOString(),
+      },
+    ],
+  ]);
+  const fakeStore = {
+    getTask: (id) => (taskMap.has(id) ? { ...taskMap.get(id) } : null),
+    updateTask: (id, patch) => {
+      const next = { ...(taskMap.get(id) || {}), ...patch, lastUpdatedAt: new Date().toISOString() };
+      taskMap.set(id, next);
+      return next;
+    },
+    appendTaskOutput: () => {},
+  };
+
+  await new Promise((resolve) => {
+    const child = spawnAsyncCli({
+      bin: process.execPath,
+      args: ["-e", `console.error(${JSON.stringify(errMsg)}); process.exit(1);`],
+      cwd: logDir,
+      taskId,
+      store: fakeStore,
+      logDir,
+      parseLine: parseDshLine,
+      parseStderr: true,
+      onDone: () => resolve(),
+    });
+    child.on("error", () => resolve());
+  });
+
+  const failedTask = fakeStore.getTask(taskId);
+  assert.equal(failedTask?.status, "failed");
+  assert.equal(failedTask?.issue, "dsh_desktop_required");
+  assert.equal(failedTask?.error?.issue, "dsh_desktop_required");
+  assert.match(failedTask?.statusMessage || "", /DeepSeek Harness Desktop/i);
+});

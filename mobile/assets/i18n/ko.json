@@ -166,6 +166,7 @@
     "running": "실행 중",
     "waiting": "대기 중",
     "waitingQuestion": "입력 필요",
+    "waitingVerify": "결과 확인 필요",
     "ready": "준비됨",
     "completed": "완료",
     "error": "중단됨"

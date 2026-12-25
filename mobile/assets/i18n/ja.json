@@ -166,6 +166,7 @@
     "running": "実行中",
     "waiting": "確認待ち",
     "waitingQuestion": "回答待ち",
+    "waitingVerify": "結果確認待ち",
     "ready": "待機中",
     "completed": "完了",
     "error": "異常終了"

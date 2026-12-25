@@ -166,6 +166,7 @@
     "running": "En cours",
     "waiting": "En attente",
     "waitingQuestion": "Action requise",
+    "waitingVerify": "Vérifier le résultat",
     "ready": "Prêt",
     "completed": "Terminé",
     "error": "Interrompu"
