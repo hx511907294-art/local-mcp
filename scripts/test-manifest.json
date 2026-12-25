@@ -140,6 +140,7 @@
   "scripts/tests/peer-gateway-remote-authz.test.js",
   "scripts/tests/peer-inbound-ui-subpath-traversal.test.js",
   "scripts/tests/peer-pairing-airdrop.test.js",
+  "scripts/tests/pi-concurrent-dispatch-collision.test.js",
   "scripts/tests/pre-push-gate.test.js",
   "scripts/tests/preview-hide-rooms.test.js",
   "scripts/tests/preview-release-pipeline.test.js",
