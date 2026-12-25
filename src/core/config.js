@@ -787,14 +787,16 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
       throw new Error("Private runtime path.");
     }
     if (isReadOnlyMode() || state.sensitivePathGuard) {
-      const relUnderTempSessions = tryResolveTempSessionRelativePath(candidate, {
-        config: { state },
-        homeDir,
-        env,
+      const sensitiveHit = candidates.some((item) => {
+        const relUnderTempSessions = tryResolveTempSessionRelativePath(item, {
+          config: { state },
+          homeDir,
+          env,
+        });
+        return relUnderTempSessions
+          ? isSensitiveReadOnlyPath(relUnderTempSessions, { homeDir: "" })
+          : isSensitiveReadOnlyPath(item);
       });
-      const sensitiveHit = relUnderTempSessions
-        ? isSensitiveReadOnlyPath(relUnderTempSessions, { homeDir: "" })
-        : isSensitiveReadOnlyPath(candidate);
       if (sensitiveHit) {
         throw new Error("Sensitive path blocked by sensitive path guard.");
       }
