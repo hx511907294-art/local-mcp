@@ -432,7 +432,11 @@ export function createAgentTools({ config, auth, audit = null, agentHub, getAgen
                   { caller: authContext?.caller }
                 );
               } catch (dispatchErr) {
-                if (reservation.inserted) {
+                const isAmbiguousOutcome =
+                  dispatchErr?.issue === "delivery_outcome_unknown" ||
+                  dispatchErr?.code === "delivery_outcome_unknown" ||
+                  dispatchErr?.uncertain === true;
+                if (reservation.inserted && !isAmbiguousOutcome) {
                   try { store.failUnsentDelivery(bot.botId, deliveryId); } catch {}
                 }
                 throw dispatchErr;

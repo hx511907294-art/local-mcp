@@ -193,7 +193,23 @@ test("MCP agent_dispatch(bot_id) rolls back unsent delivery when hub.dispatchTas
   );
   assert.equal(store.listOpenDeliveries(bot.botId).length, 0, "Failed MCP dispatchTask must not leave orphan running delivery");
 
-  // 2. Subsequent agent_dispatch succeeds immediately
+  // 2. Ambiguous delivery_outcome_unknown error MUST preserve running (uncertain) to prevent duplicate sends
+  const origDispatch = fakeHub.dispatchTask;
+  fakeHub.dispatchTask = async () => {
+    const err = new Error("Ambiguous steer outcome");
+    err.issue = "delivery_outcome_unknown";
+    throw err;
+  };
+  await assert.rejects(
+    () => dispatchTool.handler({ target: `bot:${bot.botId}`, prompt: "steer check" }, { authContext: { kind: "owner" } }),
+    /Ambiguous steer outcome/
+  );
+  const openAfterAmbiguous = store.listOpenDeliveries(bot.botId);
+  assert.equal(openAfterAmbiguous.length, 1, "delivery_outcome_unknown must remain running/uncertain rather than rolling back");
+  store.failUnsentDelivery(bot.botId, openAfterAmbiguous[0].delivery_id);
+  fakeHub.dispatchTask = origDispatch;
+
+  // 3. Subsequent agent_dispatch succeeds immediately
   shouldFail = false;
   const res = await dispatchTool.handler({ target: `bot:${bot.botId}`, prompt: "run check again" }, { authContext: { kind: "owner" } });
   const parsed = JSON.parse(res.content[0].text);
