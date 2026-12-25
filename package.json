@@ -7,6 +7,9 @@
   "author": "Tong Li (https://www.quietphoenix.top)",
   "type": "module",
   "main": "desktop/main.cjs",
+  "workspaces": [
+    "packages/*"
+  ],
   "description": "LocalMCP - Guarded stateless MCP server and cross-platform desktop client with smart tunneling and cross-agent orchestration.",
   "repository": {
     "type": "git",
@@ -33,6 +36,9 @@
     "ui:markdown": "node scripts/build-ui-markdown.mjs",
     "ui:bot-avatar": "node scripts/build-ui-bot-avatar.mjs",
     "ui:web": "node scripts/build-web-ui.mjs",
+    "client-core:codegen": "node packages/client-core/scripts/generate-i18n.mjs",
+    "client-core:typecheck": "node packages/client-core/scripts/build.mjs --typecheck-only",
+    "client-core:build": "node packages/client-core/scripts/build.mjs",
     "android:sync": "node scripts/sync-android-assets.mjs",
     "desktop:silent": "electron desktop/main.cjs --silent",
     "desktop:smoke": "electron desktop/main.cjs --smoke-test",
@@ -88,6 +94,7 @@
     "tailwind-merge": "^3.7.3",
     "tailwindcss": "^4.3.5",
     "tw-animate-css": "^1.4.0",
+    "typescript": "^5.8.3",
     "vite": "^8.4.1"
   }
 }
