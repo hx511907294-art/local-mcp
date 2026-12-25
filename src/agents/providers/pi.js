@@ -64,11 +64,30 @@ export function createPiAdapter({
   });
   const findBin = () => resolvePiBin().path;
 
-  const sessions = new Map(); // sessionKey -> { key, cwd, sessionId, rpc, isStreaming, idleTimer, activeRun }
+  const sessions = new Map(); // sessionKey -> { key, cwd, sessionId, rpc, isStreaming, reserved, idleTimer, activeRun }
   const activeRunsByTaskId = new Map();
   const pendingUiRequests = new Map();
+  let ephemeralSeq = 0;
   let closing = false;
   let approvalHandler = typeof onApprovalRequired === "function" ? onApprovalRequired : null;
+
+  function isEntryBusy(entry) {
+    return Boolean(
+      entry &&
+        !entry.rpc?.closed &&
+        (entry.reserved || entry.isStreaming || (entry.activeRun && !entry.activeRun.settled))
+    );
+  }
+
+  function unregisterEntry(entry) {
+    if (!entry) return;
+    if (entry.key && sessions.get(entry.key) === entry) {
+      sessions.delete(entry.key);
+    }
+    if (entry.sessionId && sessions.get(`sid:${entry.sessionId}`) === entry) {
+      sessions.delete(`sid:${entry.sessionId}`);
+    }
+  }
 
   function setApprovalHandler(fn) {
     approvalHandler = typeof fn === "function" ? fn : null;
@@ -83,9 +102,9 @@ export function createPiAdapter({
 
   function touchIdleTimer(entry) {
     clearIdleTimer(entry);
-    if (!entry || entry.rpc.closed || entry.activeRun || !idleTtlMs || idleTtlMs <= 0) return;
+    if (!entry || entry.rpc.closed || entry.activeRun || entry.reserved || !idleTtlMs || idleTtlMs <= 0) return;
     entry.idleTimer = setTimeout(() => {
-      sessions.delete(entry.key);
+      unregisterEntry(entry);
       void entry.rpc.close("Idle TTL expired").catch(() => {});
     }, idleTtlMs);
     entry.idleTimer.unref?.();
@@ -249,7 +268,7 @@ export function createPiAdapter({
     }
   }
 
-  async function acquireSession({ bin, cwd, sessionId = "", model = "", effort = "", mode = "", botContext = null, config: dispatchConfig = null, runtimeBaseDir = "" } = {}) {
+  async function acquireSession({ bin, cwd, sessionId = "", model = "", effort = "", mode = "", botContext = null, config: dispatchConfig = null, runtimeBaseDir = "", reserveForNewRun = false } = {}) {
     if (closing) throw new Error("Pi RPC provider is closed.");
     const cleanSid = String(sessionId || "").trim();
     const cleanModel = String(model || "").trim();
@@ -257,29 +276,44 @@ export function createPiAdapter({
     const cleanMode = resolvePiPermissionMode(mode);
     const wantReadOnlyTools = cleanMode === "read-only";
     const botId = String(botContext?.botId || "").trim();
-    const key = cleanSid ? `sid:${cleanSid}` : botId ? `bot:${botId}::${cwd}` : `cwd:${cwd}`;
-    const existing = sessions.get(key);
+    const poolKey = cleanSid ? `sid:${cleanSid}` : botId ? `bot:${botId}::${cwd}` : `cwd:${cwd}`;
+    const existing = sessions.get(poolKey);
+    const existingBusy = isEntryBusy(existing);
     const toolsChanged = Boolean(existing && cleanMode && Boolean(existing.readOnlyTools) !== wantReadOnlyTools);
-    if (existing && !existing.rpc.closed && !toolsChanged) {
+
+    // For a fresh dispatch without sessionId, never reuse or close a busy session on the same cwd/bot;
+    // isolate concurrent new dispatches into separate Pi RPC processes so activeRun is never clobbered.
+    const canReuseExisting = Boolean(
+      existing &&
+        !existing.rpc.closed &&
+        (cleanSid ? !toolsChanged || existingBusy : !toolsChanged && !existingBusy)
+    );
+    if (canReuseExisting) {
+      if (reserveForNewRun) existing.reserved = true;
       clearIdleTimer(existing);
-      if (cleanMode) existing.permissionMode = cleanMode;
-      if (cleanModel && existing.lastModel !== cleanModel) {
-        const slashIdx = cleanModel.indexOf("/");
-        const setModelCmd =
-          slashIdx > 0
-            ? { type: "set_model", provider: cleanModel.slice(0, slashIdx), modelId: cleanModel.slice(slashIdx + 1) }
-            : { type: "set_model", modelId: cleanModel };
-        await existing.rpc.command(setModelCmd, 5000).catch(() => {});
-        existing.lastModel = cleanModel;
+      try {
+        if (cleanMode && !existingBusy) existing.permissionMode = cleanMode;
+        if (cleanModel && existing.lastModel !== cleanModel && !existingBusy) {
+          const slashIdx = cleanModel.indexOf("/");
+          const setModelCmd =
+            slashIdx > 0
+              ? { type: "set_model", provider: cleanModel.slice(0, slashIdx), modelId: cleanModel.slice(slashIdx + 1) }
+              : { type: "set_model", modelId: cleanModel };
+          await existing.rpc.command(setModelCmd, 5000).catch(() => {});
+          existing.lastModel = cleanModel;
+        }
+        if (cleanEffort && existing.lastEffort !== cleanEffort && !existingBusy) {
+          await existing.rpc.command({ type: "set_thinking_level", level: cleanEffort }, 5000).catch(() => {});
+          existing.lastEffort = cleanEffort;
+        }
+        return existing;
+      } catch (err) {
+        if (reserveForNewRun) existing.reserved = false;
+        throw err;
       }
-      if (cleanEffort && existing.lastEffort !== cleanEffort) {
-        await existing.rpc.command({ type: "set_thinking_level", level: cleanEffort }, 5000).catch(() => {});
-        existing.lastEffort = cleanEffort;
-      }
-      return existing;
     }
-    if (existing) {
-      sessions.delete(key);
+    if (existing && !existingBusy) {
+      unregisterEntry(existing);
       await existing.rpc.close().catch(() => {});
     }
 
@@ -335,8 +369,9 @@ export function createPiAdapter({
       }
     };
 
+    const entryKey = !sessions.has(poolKey) ? poolKey : `${poolKey}#${++ephemeralSeq}`;
     const entry = {
-      key,
+      key: entryKey,
       cwd,
       sessionId: cleanSid,
       lastModel: cleanModel,
@@ -344,6 +379,7 @@ export function createPiAdapter({
       permissionMode: cleanMode || "default",
       readOnlyTools: wantReadOnlyTools,
       isStreaming: false,
+      reserved: Boolean(reserveForNewRun),
       idleTimer: null,
       activeRun: null,
       rpc: null,
@@ -366,7 +402,8 @@ export function createPiAdapter({
       onExit: ({ error }) => {
         runCleanups();
         entry.isStreaming = false;
-        if (sessions.get(entry.key) === entry) sessions.delete(entry.key);
+        entry.reserved = false;
+        unregisterEntry(entry);
         if (entry.activeRun && !entry.activeRun.settled) {
           finishRun(entry.activeRun, {
             status: "failed",
@@ -386,10 +423,13 @@ export function createPiAdapter({
       // Allow tests / lightweight Pi mocks without get_state handler to proceed cleanly.
     }
     if (!entry.sessionId) {
-      entry.sessionId = cleanSid || `pi_${Date.now()}`;
+      entry.sessionId = cleanSid || `pi_${Date.now()}_${++ephemeralSeq}`;
     }
 
-    sessions.set(key, entry);
+    if (sessions.has(entry.key) && sessions.get(entry.key) !== entry) {
+      entry.key = `${poolKey}#${++ephemeralSeq}`;
+    }
+    sessions.set(entry.key, entry);
     sessions.set(`sid:${entry.sessionId}`, entry);
     return entry;
   }
@@ -446,53 +486,60 @@ export function createPiAdapter({
         env: effectiveEnv,
         allowNativeFallback: true,
       });
-      const entry = await acquireSession({ bin, cwd: resolvedCwd, model: effectiveModel, effort: effectiveEffort, mode, botContext, config: dispatchConfig || config || null, runtimeBaseDir: store?.baseDir || "" });
+      const entry = await acquireSession({ bin, cwd: resolvedCwd, model: effectiveModel, effort: effectiveEffort, mode, botContext, config: dispatchConfig || config || null, runtimeBaseDir: store?.baseDir || "", reserveForNewRun: true });
 
-      const diskLogger =
-        taskId && store
-          ? createTaskDiskLogger({
-              taskId,
-              bin,
-              args: ["--mode", "rpc"],
-              cwd: resolvedCwd,
-              store,
-              homeDir: effectiveHome,
-              transport: "pi_rpc",
-            })
-          : null;
-      diskLogger?.logStart?.({ pid: entry.rpc.pid || null });
+      let run;
+      try {
+        const diskLogger =
+          taskId && store
+            ? createTaskDiskLogger({
+                taskId,
+                bin,
+                args: ["--mode", "rpc"],
+                cwd: resolvedCwd,
+                store,
+                homeDir: effectiveHome,
+                transport: "pi_rpc",
+              })
+            : null;
+        diskLogger?.logStart?.({ pid: entry.rpc.pid || null });
 
-      let settleResolve = null;
-      const settlePromise = new Promise((r) => {
-        settleResolve = r;
-      });
-      const run = {
-        taskId: taskId || `pi_rpc_${Date.now()}`,
-        sessionId: entry.sessionId,
-        entry,
-        store,
-        diskLogger,
-        outputText: "",
-        hasStreamedDeltas: false,
-        lastError: "",
-        settled: false,
-        settleResolve,
-        settlePromise,
-      };
-      entry.activeRun = run;
-      activeRunsByTaskId.set(run.taskId, run);
-
-      if (store && taskId) {
-        store.updateTask(taskId, {
-          sessionId: entry.sessionId,
-          pid: entry.rpc.pid || null,
-          status: "working",
-          statusMessage: `Pi RPC session started (${entry.sessionId.slice(0, 8)})`,
-          transport: "pi_rpc",
-          foregroundVisible: false,
-          remoteStopSupported: true,
-          ...(diskLogger?.logPath ? { logPath: diskLogger.logPath } : {}),
+        let settleResolve = null;
+        const settlePromise = new Promise((r) => {
+          settleResolve = r;
         });
+        run = {
+          taskId: taskId || `pi_rpc_${Date.now()}`,
+          sessionId: entry.sessionId,
+          entry,
+          store,
+          diskLogger,
+          outputText: "",
+          hasStreamedDeltas: false,
+          lastError: "",
+          settled: false,
+          settleResolve,
+          settlePromise,
+        };
+        entry.activeRun = run;
+        entry.reserved = false;
+        activeRunsByTaskId.set(run.taskId, run);
+
+        if (store && taskId) {
+          store.updateTask(taskId, {
+            sessionId: entry.sessionId,
+            pid: entry.rpc.pid || null,
+            status: "working",
+            statusMessage: `Pi RPC session started (${entry.sessionId.slice(0, 8)})`,
+            transport: "pi_rpc",
+            foregroundVisible: false,
+            remoteStopSupported: true,
+            ...(diskLogger?.logPath ? { logPath: diskLogger.logPath } : {}),
+          });
+        }
+      } catch (err) {
+        entry.reserved = false;
+        throw err;
       }
 
       await entry.rpc.command({ type: "prompt", message: prompt, streamingBehavior: "followUp" }, null).catch((err) => {
@@ -579,7 +626,7 @@ export function createPiAdapter({
           : null;
       diskLogger?.logStart?.({ pid: entry.rpc.pid || null });
 
-      if (entry.isStreaming && entry.activeRun && !entry.activeRun.settled) {
+      if (entry.activeRun && !entry.activeRun.settled) {
         if (deliveryMode === "queue") {
           try {
             await entry.rpc.command({ type: "follow_up", message }, 10_000);
