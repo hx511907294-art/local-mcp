@@ -39,11 +39,11 @@
 
 | Plataforma | Pacote | Download Direto |
 | :--- | :--- | :--- |
-| **Windows x64** | Instalador MSI Silencioso para Windows (Recomendado) | [LocalMCP-win-x64.msi](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
-| **Windows x64** | Windows Portátil ZIP (Sem instalação) | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
-| **macOS** | App Nativo macOS DMG (Apple Silicon) | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
-| **Linux x64** | Desktop (AppImage / deb; previsto para a próxima versão estável) | [Versões estáveis](https://github.com/ssesweb/local-mcp/releases/latest) · [Prévia](https://github.com/ssesweb/local-mcp/releases/tag/preview) |
-| **Android** | Cliente Android Nativo Prévia (APK Kotlin puro) | [LocalMCP-android.apk](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-android.apk) |
+| **Windows x64** | Instalador (Recomendado) | [LocalMCP-win-x64.msi](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
+| **Windows x64** | Portátil | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
+| **macOS** | Apple Silicon | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
+| **Linux x64** | Desktop (Em breve) | [Versões estáveis](https://github.com/ssesweb/local-mcp/releases/latest) · [Prévia](https://github.com/ssesweb/local-mcp/releases/tag/preview) |
+| **Android** | App (Prévia) | [LocalMCP-android.apk](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-android.apk) |
 
 - **Auto-Instalação e Config por IA (Win / macOS / Linux)** ([AGENT_SETUP.md](AGENT_SETUP.md)) — instale, fixe domínio ou diagnostique com um prompt:
 
