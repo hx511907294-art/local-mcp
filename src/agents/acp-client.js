@@ -633,6 +633,9 @@ export class AcpClient extends EventEmitter {
     this.started = false;
     this.initialized = false;
     this.closed = false;
+    this._startPromise = null;
+    this._lastProcessError = null;
+    this._closeEmitted = false;
     this.protocolVersion = null;
     this.agentCapabilities = normalizeAgentCapabilities({});
     this.agentInfo = null;
@@ -673,55 +676,157 @@ export class AcpClient extends EventEmitter {
     return this._sessions.get(sessionId) || null;
   }
 
+  _emitCloseOnce(info) {
+    if (this._closeEmitted) return;
+    this._closeEmitted = true;
+    this.emit("close", info);
+  }
+
+  _handleProcessError(child, err) {
+    const wrapped =
+      err instanceof AcpClientError
+        ? err
+        : new AcpClientError(`ACP agent process error: ${err?.message || String(err)}`, {
+            code: ACP_ERROR_CODES.INTERNAL_ERROR,
+          });
+    this._lastProcessError = wrapped;
+    this.closed = true;
+    if (!child || this.child === child) {
+      this.child = null;
+      this.pid = null;
+    }
+    this._recordLog(wrapped.message);
+    this._failAllPending(wrapped);
+    this._cancelPendingPermissionsForSession(null);
+    this._releaseAllTerminals();
+    // Only emit 'error' when callers explicitly subscribed; otherwise Node's EventEmitter
+    // throws an uncaught synchronous exception that crashes the entire host daemon.
+    if (this.listenerCount("error") > 0) {
+      this.emit("error", wrapped);
+    }
+    this._emitCloseOnce({ code: null, signal: null, stderr: this.getStderrTail(), error: wrapped });
+    return wrapped;
+  }
+
   async start() {
     if (this.closed) {
-      throw new AcpClientError("Cannot start a closed AcpClient.", { code: ACP_ERROR_CODES.INTERNAL_ERROR });
+      throw (
+        this._lastProcessError ||
+        new AcpClientError("Cannot start a closed AcpClient.", { code: ACP_ERROR_CODES.INTERNAL_ERROR })
+      );
     }
+    if (this._startPromise) return await this._startPromise;
     if (this.started && this.child) return this;
 
-    const invocation = resolveCliInvocation(this.command, this.args, this.env);
-    const child = spawn(invocation.bin, invocation.args, {
-      cwd: this.cwd,
-      env: invocation.env,
-      shell: false,
-      detached: os.platform() !== "win32",
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
+    const startPromise = (async () => {
+      let child;
+      try {
+        const invocation = resolveCliInvocation(this.command, this.args, this.env);
+        child = spawn(invocation.bin, invocation.args, {
+          cwd: this.cwd,
+          env: invocation.env,
+          shell: false,
+          detached: os.platform() !== "win32",
+          stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+        });
+      } catch (err) {
+        throw this._handleProcessError(null, err);
+      }
 
-    this.child = child;
-    this.pid = child.pid || null;
-    this.started = true;
+      this.child = child;
+      this.pid = child.pid || null;
+      this.started = true;
 
-    child.stdout?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk) => this._handleStdoutChunk(chunk));
+      child.stdout?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk) => this._handleStdoutChunk(chunk));
 
-    child.stderr?.setEncoding("utf8");
-    child.stderr?.on("data", (chunk) => this._handleStderrChunk(chunk));
+      child.stderr?.setEncoding("utf8");
+      child.stderr?.on("data", (chunk) => this._handleStderrChunk(chunk));
 
-    child.stdin?.on("error", (err) => {
-      this._recordLog(`stdin error: ${err.message}`);
-    });
-
-    child.once("error", (err) => {
-      const wrapped = new AcpClientError(`ACP agent process error: ${err.message}`, {
-        code: ACP_ERROR_CODES.INTERNAL_ERROR,
+      child.stdin?.on("error", (err) => {
+        this._recordLog(`stdin error: ${err.message}`);
       });
-      this._failAllPending(wrapped);
-      this.emit("error", wrapped);
-    });
 
-    child.once("close", (code, signal) => {
-      this.closed = true;
-      const tail = this.getStderrTail();
-      const errMsg = `ACP agent process exited (code=${code ?? "null"}, signal=${signal ?? "null"})${tail ? `: ${tail.slice(-300)}` : ""}`;
-      this._failAllPending(new AcpClientError(errMsg, { code: ACP_ERROR_CODES.INTERNAL_ERROR }));
-      this._cancelPendingPermissionsForSession(null);
-      this._releaseAllTerminals();
-      this.emit("close", { code, signal, stderr: tail });
-    });
+      const onRuntimeError = (err) => {
+        this._handleProcessError(child, err);
+      };
 
-    return this;
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        const cleanupStartup = () => {
+          child.off("spawn", onSpawn);
+          child.off("error", onStartupError);
+          child.off("close", onStartupClose);
+        };
+        const onSpawn = () => {
+          if (settled) return;
+          settled = true;
+          cleanupStartup();
+          this.pid = child.pid || this.pid;
+          child.once("error", onRuntimeError);
+          if (this.closed) {
+            reject(new AcpClientError("AcpClient closed.", { code: ACP_ERROR_CODES.REQUEST_CANCELLED }));
+            return;
+          }
+          resolve();
+        };
+        const onStartupError = (err) => {
+          if (settled) return;
+          settled = true;
+          cleanupStartup();
+          const wrapped = this._handleProcessError(child, err);
+          reject(wrapped);
+        };
+        const onStartupClose = (code, signal) => {
+          if (settled) return;
+          settled = true;
+          cleanupStartup();
+          this.closed = true;
+          if (this.child === child) {
+            this.child = null;
+            this.pid = null;
+          }
+          const tail = this.getStderrTail();
+          const errMsg = `ACP agent process exited (code=${code ?? "null"}, signal=${signal ?? "null"})${tail ? `: ${tail.slice(-300)}` : ""}`;
+          const exitErr = new AcpClientError(errMsg, { code: ACP_ERROR_CODES.INTERNAL_ERROR });
+          this._lastProcessError = exitErr;
+          this._failAllPending(exitErr);
+          this._cancelPendingPermissionsForSession(null);
+          this._releaseAllTerminals();
+          this._emitCloseOnce({ code, signal, stderr: tail });
+          reject(exitErr);
+        };
+        child.once("spawn", onSpawn);
+        child.once("error", onStartupError);
+        child.once("close", onStartupClose);
+      });
+
+      child.once("close", (code, signal) => {
+        this.closed = true;
+        if (this.child === child) {
+          this.child = null;
+          this.pid = null;
+        }
+        const tail = this.getStderrTail();
+        const errMsg = `ACP agent process exited (code=${code ?? "null"}, signal=${signal ?? "null"})${tail ? `: ${tail.slice(-300)}` : ""}`;
+        this._failAllPending(new AcpClientError(errMsg, { code: ACP_ERROR_CODES.INTERNAL_ERROR }));
+        this._cancelPendingPermissionsForSession(null);
+        this._releaseAllTerminals();
+        this._emitCloseOnce({ code, signal, stderr: tail });
+      });
+
+      return this;
+    })();
+
+    this._startPromise = startPromise;
+    try {
+      return await startPromise;
+    } finally {
+      if (this._startPromise === startPromise) {
+        this._startPromise = null;
+      }
+    }
   }
 
   _recordLog(rawLine) {
@@ -777,7 +882,10 @@ export class AcpClient extends EventEmitter {
       return Promise.reject(new AcpClientError("AcpClient has not been started.", { code: ACP_ERROR_CODES.INVALID_REQUEST }));
     }
     if (this.closed) {
-      return Promise.reject(new AcpClientError("AcpClient is already closed.", { code: ACP_ERROR_CODES.INTERNAL_ERROR }));
+      return Promise.reject(
+        this._lastProcessError ||
+          new AcpClientError("AcpClient is already closed.", { code: ACP_ERROR_CODES.INTERNAL_ERROR })
+      );
     }
     const id = this._nextId;
     this._nextId += 1;
@@ -1706,7 +1814,7 @@ export class AcpClient extends EventEmitter {
       }
     } catch {}
 
-    const alreadyExited = child.exitCode !== null || child.signalCode !== null;
+    const alreadyExited = !child.pid || child.exitCode !== null || child.signalCode !== null;
     if (!alreadyExited) {
       await new Promise((resolve) => {
         let done = false;
