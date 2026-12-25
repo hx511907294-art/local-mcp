@@ -5342,7 +5342,13 @@ export function createUiRouter({
     }
 
     if (req.method === "GET" && pathname.startsWith("/api/ui/handoffs/")) {
-      const ref = decodeURIComponent(pathname.slice("/api/ui/handoffs/".length));
+      let ref = "";
+      try {
+        ref = decodeURIComponent(pathname.slice("/api/ui/handoffs/".length));
+      } catch {
+        sendJson(res, 400, { ok: false, error: "Invalid handoff reference." }, SECURITY_HEADERS);
+        return true;
+      }
       const snap = sessionCtl.readHandoffSnapshot?.(ref) || null;
       if (!snap) {
         sendJson(res, 404, { ok: false, error: "Handoff snapshot not found." }, SECURITY_HEADERS);
