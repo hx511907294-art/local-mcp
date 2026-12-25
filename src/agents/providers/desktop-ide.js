@@ -25,6 +25,119 @@ import {
   spawnAsyncCli,
 } from "./cli-runner.js";
 
+function extractDesktopIdeContentText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const block of content) {
+    if (typeof block === "string" && block.trim()) {
+      parts.push(block);
+    } else if (block && typeof block === "object" && block.type === "text" && typeof block.text === "string" && block.text.trim()) {
+      parts.push(block.text);
+    }
+  }
+  return parts.join("\n");
+}
+
+function extractDesktopIdeErrorText(raw) {
+  if (!raw) return "";
+  if (typeof raw === "string") return raw.trim();
+  if (typeof raw === "object") {
+    const candidate = raw.message || raw.error || raw.detail || raw.result;
+    if (typeof candidate === "string") return candidate.trim();
+    if (candidate && typeof candidate === "object" && typeof candidate.message === "string") {
+      return candidate.message.trim();
+    }
+    try {
+      return JSON.stringify(raw);
+    } catch {
+      return String(raw);
+    }
+  }
+  return String(raw).trim();
+}
+
+/**
+ * Parse a single NDJSON (`--output-format stream-json`) or fallback text line
+ * emitted by headless desktop-IDE CLIs such as `cursor-agent`.
+ */
+export function parseDesktopIdeStreamLine(line, state, stream = "stdout") {
+  const trimmed = String(line || "").trim();
+  if (!trimmed) return;
+
+  if (trimmed.startsWith("{")) {
+    try {
+      const obj = JSON.parse(trimmed);
+      if (obj && typeof obj === "object") {
+        const sid =
+          obj.session_id ||
+          obj.sessionId ||
+          obj.chat_id ||
+          obj.chatId ||
+          obj.thread_id ||
+          obj.conversation_id ||
+          "";
+        if (sid) state.sessionId = String(sid).trim();
+
+        if (obj.type === "assistant") {
+          const text =
+            extractDesktopIdeContentText(obj.message?.content) ||
+            extractDesktopIdeContentText(obj.content) ||
+            (typeof obj.text === "string" ? obj.text : "");
+          if (text.trim()) {
+            state.finalMessage = text;
+          }
+          return;
+        }
+
+        if (obj.type === "result") {
+          if (obj.is_error === true || obj.subtype === "error") {
+            const errMsg = extractDesktopIdeErrorText(obj.error || obj.result || obj.message) || "CLI agent reported an error";
+            state.errorMessage = errMsg;
+            state.abortError = errMsg;
+            return;
+          }
+          const resultText =
+            typeof obj.result === "string"
+              ? obj.result
+              : extractDesktopIdeContentText(obj.result?.content) ||
+                (typeof obj.result?.text === "string" ? obj.result.text : "") ||
+                (typeof obj.text === "string" ? obj.text : "");
+          if (resultText.trim()) {
+            state.finalMessage = resultText;
+          }
+          return;
+        }
+
+        if (
+          (obj.type === "error" || obj.error) &&
+          !/^(?:tool|tool_result|tool_call|tool_output)$/i.test(String(obj.type || ""))
+        ) {
+          const errMsg = extractDesktopIdeErrorText(obj.error || obj.message || obj);
+          if (errMsg) {
+            state.errorMessage = errMsg;
+            if (obj.type === "error" || obj.is_error === true) {
+              state.abortError = errMsg;
+            }
+          }
+          return;
+        }
+
+        return;
+      }
+    } catch {
+      // Non-JSON line; fall through to plain-text handling below.
+    }
+  }
+
+  if (stream === "stderr") {
+    state.errorMessage = trimmed;
+    return;
+  }
+
+  state.finalMessage = state.finalMessage ? `${state.finalMessage}\n${trimmed}` : trimmed;
+}
+
 export function createDesktopIdeAdapter({
   engine,
   label,
@@ -124,7 +237,15 @@ export function createDesktopIdeAdapter({
         await guardMacAppQuarantine({ engine, bin: cli, checkQuarantine, allowCuaFallback: false });
         const permArgs = engine === "cursor" ? resolveCursorPermissionArgs(mode) : [];
         const args = ["-p", prompt, ...(cleanModel ? ["--model", cleanModel] : []), ...permArgs, "--output-format", "stream-json"];
-        const child = runSpawnCli({ bin: cli, args, cwd: targetCwd || cwd, taskId, store });
+        const child = runSpawnCli({
+          bin: cli,
+          args,
+          cwd: targetCwd || cwd,
+          taskId,
+          store,
+          parseLine: parseDesktopIdeStreamLine,
+          parseStderr: true,
+        });
         return {
           pid: child.pid || null,
           status: "working",
@@ -211,7 +332,15 @@ export function createDesktopIdeAdapter({
         if (guard.cuaResult) return guard.cuaResult;
         const permArgs = engine === "cursor" ? resolveCursorPermissionArgs(mode) : [];
         const args = ["-p", message, "--resume", effectiveTargetId, ...(cleanModel ? ["--model", cleanModel] : []), ...permArgs, "--output-format", "stream-json"];
-        const child = runSpawnCli({ bin: cli, args, cwd: targetCwd || cwd, taskId, store });
+        const child = runSpawnCli({
+          bin: cli,
+          args,
+          cwd: targetCwd || cwd,
+          taskId,
+          store,
+          parseLine: parseDesktopIdeStreamLine,
+          parseStderr: true,
+        });
         return {
           delivered: true,
           transport: `${engine}_cli`,

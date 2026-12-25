@@ -60,6 +60,7 @@
   "scripts/tests/contact-add-ui.test.js",
   "scripts/tests/contacts-master-detail.test.js",
   "scripts/tests/core-skill-split.test.js",
+  "scripts/tests/cursor-headless-cli-parse-line.test.js",
   "scripts/tests/deeplink-samesite-auth.test.js",
   "scripts/tests/desktop-boot-circuit.test.js",
   "scripts/tests/desktop-browser-view.test.js",
