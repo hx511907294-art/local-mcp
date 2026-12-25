@@ -1087,7 +1087,7 @@ export function createUiRouter({
     }
   }
 
-  function createLiveClientMeta({ kind, transport, clientId, sessionId = "", terminalId = "", workspaceCwd = "", isOwner = true }) {
+  function createLiveClientMeta({ kind, transport, clientId, sessionId = "", terminalId = "", workspaceCwd = "", isOwner = true, peerAuth = null }) {
     const meta = {
       id: clientId,
       kind,
@@ -1098,6 +1098,7 @@ export function createUiRouter({
       secretKey: String(config.state.secretKey || ""),
       connectionMode: config.state.connectionMode,
       isOwner: Boolean(isOwner),
+      peerAuth: Boolean(isOwner) ? null : peerAuth || null,
       sessionId: String(sessionId || "").trim(),
       terminalId: String(terminalId || "").trim(),
       workspaceCwd: String(workspaceCwd || "").trim(),
@@ -1645,7 +1646,9 @@ export function createUiRouter({
 
   function isOwnerUiAuthenticated(req, url) {
     const authState = resolveUiAuth(req, url);
-    return Boolean(authState.authenticated && authState.session?.kind !== "peer");
+    if (!authState.authenticated || authState.session?.kind === "peer") return false;
+    if (authState.via === "local" && auth.authenticatePeer?.(req, url)) return false;
+    return true;
   }
 
   function resolveUiPeerAuth(req, url) {
@@ -2091,6 +2094,50 @@ export function createUiRouter({
       return;
     }
 
+    const isOwnerP2p = Boolean(peer._isOwner);
+    let effectiveP2pPeerContext = null;
+    if (!isOwnerP2p) {
+      const isCrossDeviceP2pPath =
+        parsed.pathname.startsWith("/api/peers/") ||
+        Boolean(String(parsed.searchParams.get("device") || "").trim());
+      if (isCrossDeviceP2pPath || !peer._peerContext) {
+        peer.sendJson({
+          type: "p2p_http_err",
+          id: reqId,
+          status: 403,
+          code: "OWNER_REQUIRED",
+          error: "Owner authorization required.",
+        });
+        return;
+      }
+      const boundPeerId = String(peer._peerContext.peerDeviceId || peer._peerContext.deviceId || "").trim();
+      const liveRec = boundPeerId && peerStore?.getPeer ? peerStore.getPeer(boundPeerId) : peer._peerContext.localRecord || null;
+      if (boundPeerId && peerStore?.getPeer && !liveRec) {
+        peer.sendJson({
+          type: "p2p_http_err",
+          id: reqId,
+          status: 401,
+          code: "PEER_REVOKED",
+          error: "Peer pairing has been revoked.",
+        });
+        return;
+      }
+      if (liveRec?.contactType === "contact") {
+        peer.sendJson({
+          type: "p2p_http_err",
+          id: reqId,
+          status: 403,
+          code: "CONTACT_SCOPE_DENIED",
+          error: "This endpoint is unavailable to external contacts.",
+        });
+        return;
+      }
+      effectiveP2pPeerContext = {
+        ...peer._peerContext,
+        ...(liveRec ? { permission: liveRec.permission || peer._peerContext.permission, localRecord: liveRec } : {}),
+      };
+    }
+
     const activeCount = Number(peer._activeP2pHttpCount || 0);
     if (activeCount >= MAX_CONCURRENT_P2P_HTTP_PER_PEER) {
       peer.sendJson({
@@ -2105,19 +2152,21 @@ export function createUiRouter({
     peer._activeP2pHttpCount = activeCount + 1;
 
     try {
+      const remoteAddr = isOwnerP2p ? "127.0.0.1" : "peer-tunnel";
       const syntheticReq = {
         method: "GET",
         url: `${parsed.pathname}${parsed.search}`,
         headers: {
           host: "127.0.0.1",
         },
-        socket: { remoteAddress: "127.0.0.1" },
-        connection: { remoteAddress: "127.0.0.1" },
+        socket: { remoteAddress: remoteAddr },
+        connection: { remoteAddress: remoteAddr },
       };
       const captureRes = createInternalHttpCaptureResponse(MAX_P2P_HTTP_BODY_BYTES);
       const handled = await handle(syntheticReq, captureRes, parsed, {
-        peerContext: null,
-        internalP2pAuth: true,
+        peerContext: effectiveP2pPeerContext,
+        internalP2pAuth: isOwnerP2p,
+        skipPeerProxy: !isOwnerP2p,
       });
       if (!handled && !captureRes.writableEnded && !captureRes.tooLarge && !captureRes.destroyed) {
         sendJson(captureRes, 404, { ok: false, error: "Not found" }, SECURITY_HEADERS);
@@ -2188,7 +2237,13 @@ export function createUiRouter({
     }
   }
 
-  function createBoundWebRtcPeer({ meta = null, clientId = "", secretKey = String(config.state.secretKey || "") }) {
+  function createBoundWebRtcPeer({
+    meta = null,
+    clientId = "",
+    secretKey = String(config.state.secretKey || ""),
+    isOwner = meta ? Boolean(meta.isOwner) : false,
+    peerContext = meta?.peerAuth || null,
+  }) {
     const resolvedClientId = meta?.id || normalizeLiveClientId(clientId);
     const peer = webrtcMgr.createPeer({
       clientId: resolvedClientId,
@@ -2222,6 +2277,8 @@ export function createUiRouter({
       },
     });
     peer._secretKey = secretKey;
+    peer._isOwner = Boolean(isOwner);
+    peer._peerContext = peer._isOwner ? null : peerContext || null;
     return peer;
   }
 
@@ -2822,16 +2879,30 @@ export function createUiRouter({
       const proxyAuth = isPeerUiPath
         ? resolveUiAuth(req, url, { allowWsTicket: allowProxyTicket, allowMediaTicket: allowProxyMediaTicket })
         : null;
+      const directProxyPeerAuth =
+        isPeerUiPath && (!proxyAuth?.authenticated || proxyAuth.via === "local")
+          ? auth.authenticatePeer?.(req, url) || null
+          : null;
+      const isProxyOwner =
+        Boolean(internalP2pAuth) ||
+        Boolean(proxyAuth?.authenticated && proxyAuth.session?.kind !== "peer" && !directProxyPeerAuth);
+      const isProxyPeerCaller =
+        !isProxyOwner &&
+        Boolean((proxyAuth?.authenticated && proxyAuth.session?.kind === "peer") || directProxyPeerAuth);
       const isConnectionInfoProxy = /^\/api\/peers\/[^/]+\/ui\/connection-info\/?$/.test(pathname) ||
         /^\/api\/peers\/[^/]+\/ui\/direct-session\/?$/.test(pathname) ||
         ((pathname === "/api/ui/connection-info" || pathname === "/api/ui/direct-session") && isPeerUiPath);
-      if (isConnectionInfoProxy && (internalP2pAuth || !proxyAuth?.authenticated || proxyAuth.session?.kind === "peer")) {
+      if (isConnectionInfoProxy && (internalP2pAuth || !isProxyOwner)) {
+        sendJson(res, 403, { ok: false, code: "OWNER_REQUIRED", error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
+      if (isPeerUiPath && isProxyPeerCaller) {
         sendJson(res, 403, { ok: false, code: "OWNER_REQUIRED", error: "Owner authorization required." }, SECURITY_HEADERS);
         return true;
       }
       if (isPeerUiPath) {
         res._lmcpUiCorsManaged = true;
-        const proxyRenewal = proxyAuth?.authenticated
+        const proxyRenewal = isProxyOwner && proxyAuth?.authenticated
           ? buildSlidingRenewal(req, proxyAuth, {
               includeBearerHeader:
                 proxyAuth.isBearerLike || isMobileClientHeader(req) || isTrustedMobileOriginHeader(req),
@@ -2846,7 +2917,9 @@ export function createUiRouter({
       const proxied = await peerGateway.handleUiProxyRequest(req, res, url, {
         checkSameOriginPost: (r) => checkSameOriginMutation(r, proxyAuth || resolveUiAuth(r, url)),
         isUiAuthenticated: (r, u) =>
-          Boolean(internalP2pAuth) || Boolean(proxyAuth?.authenticated) || isUiAuthenticated(r, u),
+          Boolean(internalP2pAuth) ||
+          Boolean(proxyAuth?.authenticated && proxyAuth.session?.kind !== "peer" && !directProxyPeerAuth) ||
+          isOwnerUiAuthenticated(r, u),
         handleLocalUi: (localReq, localRes, localUrl) =>
           handle(localReq, localRes, localUrl, { peerContext: null, internalP2pAuth, skipPeerProxy: true }),
       });
@@ -8039,6 +8112,7 @@ export function createUiRouter({
         terminalId: subscribedTerminalId,
         workspaceCwd: subscribedWorkspaceCwd,
         isOwner: Boolean(isOwner && !peerContext && !peerAuth && !internalP2pAuth),
+        peerAuth: peerContext || peerAuth || null,
       });
       sseClients.set(res, meta);
       sseClientsById.set(clientId, meta);
@@ -8118,7 +8192,30 @@ export function createUiRouter({
       }
       const action = String(body.action || "offer").trim().toLowerCase();
       const rawClientId = String(body.clientId || "").trim();
-      const linkedMeta = rawClientId ? wsClientsById.get(rawClientId) || sseClientsById.get(rawClientId) || null : null;
+      const callerIsOwner = Boolean(isOwner && !peerContext && !peerAuth && !internalP2pAuth);
+      const callerPeerContext = callerIsOwner ? null : peerContext || peerAuth || null;
+      const callerPeerDeviceId = String(
+        callerPeerContext?.peerDeviceId || callerPeerContext?.deviceId || ""
+      ).trim();
+      const rawLinkedMeta = rawClientId ? wsClientsById.get(rawClientId) || sseClientsById.get(rawClientId) || null : null;
+      const linkedMeta =
+        rawLinkedMeta &&
+        Boolean(rawLinkedMeta.isOwner) === callerIsOwner &&
+        (callerIsOwner ||
+          (callerPeerDeviceId &&
+            String(rawLinkedMeta.peerAuth?.peerDeviceId || rawLinkedMeta.peerAuth?.deviceId || "").trim() ===
+              callerPeerDeviceId))
+          ? rawLinkedMeta
+          : null;
+      const canManageWebRtcPeer = (p) => {
+        if (!p) return false;
+        if (Boolean(p._isOwner) !== callerIsOwner) return false;
+        if (!callerIsOwner) {
+          const boundPeerId = String(p._peerContext?.peerDeviceId || p._peerContext?.deviceId || "").trim();
+          if (!callerPeerDeviceId || boundPeerId !== callerPeerDeviceId) return false;
+        }
+        return true;
+      };
 
       if (action === "offer") {
         const sdp = String(body.sdp || "");
@@ -8132,6 +8229,8 @@ export function createUiRouter({
             meta: linkedMeta,
             clientId: linkedMeta?.id || rawClientId,
             secretKey: String(config.state.secretKey || ""),
+            isOwner: callerIsOwner,
+            peerContext: callerPeerContext,
           });
           const ans = await peer.acceptOffer(sdp);
           sendJson(
@@ -8163,7 +8262,7 @@ export function createUiRouter({
         const peerId = String(body.peerId || "").trim();
         const candidate = String(body.candidate || "").trim();
         const peer = webrtcMgr.getPeer(peerId);
-        if (!peer || (rawClientId && peer.clientId !== rawClientId)) {
+        if (!peer || !canManageWebRtcPeer(peer) || (rawClientId && peer.clientId !== rawClientId)) {
           sendJson(res, 404, { ok: false, error: "WebRTC peer not found" }, SECURITY_HEADERS);
           return true;
         }
@@ -8177,7 +8276,7 @@ export function createUiRouter({
       if (action === "close") {
         const peerId = String(body.peerId || "").trim();
         const peer = webrtcMgr.getPeer(peerId);
-        if (peer && (!rawClientId || peer.clientId === rawClientId)) {
+        if (peer && canManageWebRtcPeer(peer) && (!rawClientId || peer.clientId === rawClientId)) {
           if (linkedMeta && linkedMeta.p2pPeer === peer) {
             detachP2pFromMeta(linkedMeta, { closePeer: true, reason: "client_signal_close", notifyWs: false });
           } else {
@@ -8240,6 +8339,8 @@ export function createUiRouter({
           meta,
           clientId: meta.id,
           secretKey: meta.secretKey,
+          isOwner: Boolean(meta.isOwner),
+          peerContext: meta.isOwner ? null : meta.peerAuth || null,
         });
       } catch (err) {
         ws.sendJson({
@@ -8320,11 +8421,34 @@ export function createUiRouter({
     if (!peerContext && !skipPeerProxy && peerGateway && (hasPeerPath || hasPeerSelector)) {
       syncSecretRotationState();
       const proxyWsAuth = resolveUiAuth(req, url, { allowWsSubprotocol: true, allowWsTicket: true });
-      const proxyWsPeerAuth = proxyWsAuth.authenticated ? null : resolveUiPeerAuth(req, url);
-      const proxyWsRenewal = buildSlidingRenewal(req, proxyWsAuth, {
-        includeBearerHeader:
-          proxyWsAuth.isBearerLike || isMobileClientHeader(req) || isTrustedMobileOriginHeader(req),
-      });
+      const proxyWsPeerAuth =
+        proxyWsAuth.authenticated && proxyWsAuth.session?.kind === "peer"
+          ? {
+              deviceId: proxyWsAuth.session.peerDeviceId,
+              alias: proxyWsAuth.session.peerAlias,
+              permission: proxyWsAuth.session.permission,
+            }
+          : !proxyWsAuth.authenticated || proxyWsAuth.via === "local"
+            ? auth.authenticatePeer?.(req, url) || null
+            : null;
+      const isProxyWsOwner = Boolean(
+        proxyWsAuth.authenticated && proxyWsAuth.session?.kind !== "peer" && !proxyWsPeerAuth
+      );
+      if (!isProxyWsOwner && proxyWsPeerAuth) {
+        try {
+          socket.write(
+            'HTTP/1.1 403 Forbidden\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\n\r\n{"ok":false,"code":"OWNER_REQUIRED","error":"Owner authorization required."}'
+          );
+          socket.destroy();
+        } catch {}
+        return true;
+      }
+      const proxyWsRenewal = isProxyWsOwner
+        ? buildSlidingRenewal(req, proxyWsAuth, {
+            includeBearerHeader:
+              proxyWsAuth.isBearerLike || isMobileClientHeader(req) || isTrustedMobileOriginHeader(req),
+          })
+        : { headers: {} };
       const proxyWsExtraHeaders = {
         ...SECURITY_HEADERS,
         ...proxyWsRenewal.headers,
@@ -8333,7 +8457,7 @@ export function createUiRouter({
       void peerGateway
         .handleUiProxyUpgrade(req, socket, head, url, {
           checkSameOriginRequest: (r) => checkUiOriginForRequest(r, proxyWsAuth),
-          isUiAuthenticated: () => Boolean(proxyWsAuth.authenticated || proxyWsPeerAuth),
+          isUiAuthenticated: () => isProxyWsOwner,
           extraHeaders: proxyWsExtraHeaders,
           handleLocalUpgrade: (localReq, localSocket, localHead, localUrl) =>
             handleUpgrade(localReq, localSocket, localHead, localUrl, { peerContext: null, skipPeerProxy: true }),
@@ -8399,6 +8523,7 @@ export function createUiRouter({
       terminalId: subscribedTerminalId,
       workspaceCwd: subscribedWorkspaceCwd,
       isOwner: Boolean(!peerContext && wsAuth.authenticated && wsAuth.session?.kind !== "peer" && !wsPeerAuth),
+      peerAuth: peerContext || wsPeerAuth || null,
     });
 
     const ws = acceptWebSocketUpgrade(req, socket, head, {
@@ -8443,7 +8568,7 @@ export function createUiRouter({
     return true;
   }
 
-  function attachPeerWsStream(peerStream, parsedUrl = null) {
+  function attachPeerWsStream(peerStream, parsedUrl = null, { peerContext = null } = {}) {
     if (!peerStream) return false;
     let url = parsedUrl;
     if (!url) {
@@ -8486,6 +8611,7 @@ export function createUiRouter({
       terminalId: subscribedTerminalId,
       workspaceCwd: subscribedWorkspaceCwd,
       isOwner: false,
+      peerAuth: peerContext || null,
     });
     wsClients.set(virtualWs, meta);
 
