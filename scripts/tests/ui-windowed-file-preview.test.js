@@ -124,6 +124,54 @@ function buildMainCjsFixture(filePath) {
   writeFileSync(filePath, `${lines.join("\n")}\n`, "utf8");
 }
 
+function buildReadmeZhFixture(filePath) {
+  const lines = [];
+  for (let i = 1; i <= 169; i += 1) {
+    if (i === 1) lines.push("# LocalMCP Top Title");
+    else if (i === 95) lines.push("<details>");
+    else if (i === 96) lines.push("<summary>Details Block</summary>");
+    else if (i === 97) lines.push("- **Connection key**: keep private");
+    else if (i === 102) lines.push("</details>");
+    else if (i === 104) lines.push("## 核心能力");
+    else if (i === 105) lines.push("Target paragraph at line 105");
+    else if (i === 147) lines.push("Target range end at line 147");
+    else if (i === 169) lines.push("END_OF_README_169");
+    else lines.push(`Readme line ${i}`);
+  }
+  writeFileSync(filePath, `${lines.join("\n")}\n`, "utf8");
+}
+
+function buildLargeMdFixture(filePath) {
+  const lines = [];
+  for (let i = 1; i <= 850; i += 1) {
+    if (i === 1) lines.push("# Large Doc Top Title");
+    else if (i === 595) lines.push("<details>");
+    else if (i === 596) lines.push("<summary>Preceding Details</summary>");
+    else if (i === 598) lines.push("</details>");
+    else if (i === 600) lines.push("## Section 600");
+    else if (i === 605) lines.push("```bash");
+    else if (i === 606) lines.push("# shell comment should be ignored");
+    else if (i === 607) lines.push("echo ok");
+    else if (i === 608) lines.push("```");
+    else if (i === 620) lines.push("Target line 620 inside Section 600");
+    else if (i === 850) lines.push("END_OF_LARGE_850");
+    else lines.push(`Doc row ${i}`);
+  }
+  writeFileSync(filePath, `${lines.join("\n")}\n`, "utf8");
+}
+
+function buildOversizedMdFixture(filePath) {
+  const pad = "x".repeat(580);
+  const lines = [];
+  for (let i = 1; i <= 1000; i += 1) {
+    if (i === 1) lines.push("# Oversized Doc Title");
+    else if (i === 600) lines.push("## Oversized Section 600");
+    else if (i === 620) lines.push(`Target oversized line 620 ${pad}`);
+    else lines.push(`Oversized line ${i} ${pad}`);
+  }
+  writeFileSync(filePath, `${lines.join("\n")}\n`, "utf8");
+}
+
 test("readWorkspaceTextWindow streams 200,000-line files, aligns to function start, clamps EOF, and supports fast early stop", async (t) => {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), "lmcp-file-win-200k-"));
   t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
@@ -242,6 +290,38 @@ test("matchDeclarationLabel, findEnclosingFunctionStart, ultra-long line cap, CR
   assert.ok(outLines[0].endsWith(" ..."));
   assert.ok(outLines[0].length <= 1030);
   assert.equal(outLines[1], "const second = 2;");
+
+  // Markdown fenced code blocks must not masquerade as section headings
+  const mdFound = findEnclosingFunctionStart(
+    [
+      { lineNo: 10, text: "## Real Heading" },
+      { lineNo: 11, text: "```bash" },
+      { lineNo: 12, text: "# shell comment" },
+      { lineNo: 13, text: "echo hi" },
+      { lineNo: 14, text: "```" },
+      { lineNo: 15, text: "paragraph after fence" },
+    ],
+    15,
+    ".md"
+  );
+  assert.equal(mdFound.line, 10);
+  assert.equal(mdFound.symbol, "## Real Heading");
+
+  // Large Markdown anchor starts directly at the matched heading (0 lead context)
+  const largeMdPath = path.join(tmpDir, "large-align.md");
+  buildLargeMdFixture(largeMdPath);
+  const mdAnchored = await readWorkspaceTextWindow(largeMdPath, {
+    fileExt: ".md",
+    line: 620,
+    maxLines: 500,
+    alignFunction: true,
+  });
+  assert.equal(mdAnchored.alignedToLine, 600);
+  assert.equal(mdAnchored.alignedSymbol, "## Section 600");
+  assert.equal(mdAnchored.startLine, 600);
+  assert.equal(mdAnchored.hasMoreAbove, true);
+  assert.equal(mdAnchored.partial, true);
+  assert.equal(mdAnchored.content.split("\n")[0], "## Section 600");
 });
 
 test("code-editor-helpers supports offset line numbers, baseLine highlight, and sliding mergeFileWindowSlice", () => {
@@ -324,10 +404,16 @@ test("HTTP /api/ui/workspace/file supports windowed 200k-line reads, function al
   const hugeJs = path.join(allowedRoot, "huge-200k.js");
   const smallJs = path.join(allowedRoot, "small.js");
   const docMd = path.join(allowedRoot, "README.md");
+  const readmeZhMd = path.join(allowedRoot, "README_ZH.md");
+  const largeMd = path.join(allowedRoot, "LARGE_DOC.md");
+  const oversizedMd = path.join(allowedRoot, "oversized.md");
   buildMainCjsFixture(mainCjs);
   build200kLinesJsFixture(hugeJs);
   writeFileSync(smallJs, "function hi() {\n  return 42;\n}\n", "utf8");
   writeFileSync(docMd, `${Array.from({ length: 650 }, (_, i) => `line ${i + 1}`).join("\n")}\n`, "utf8");
+  buildReadmeZhFixture(readmeZhMd);
+  buildLargeMdFixture(largeMd);
+  buildOversizedMdFixture(oversizedMd);
 
   const config = createRuntimeConfig({
     cwd: allowedRoot,
@@ -452,6 +538,84 @@ test("HTTP /api/ui/workspace/file supports windowed 200k-line reads, function al
   const mdFullJson = await mdFullRes.json();
   assert.equal(mdFullJson.kind, "text");
   assert.equal(mdFullJson.partial, false);
+
+  // 7. Medium .md (169 lines <= 500) opened with line/endLine returns full file (never truncated or falsely editable)
+  const zhWinRes = await fetch(
+    `${origin}/api/ui/workspace/file?path=${encodeURIComponent(readmeZhMd)}&windowed=1&line=105&endLine=147&align=function&maxLines=500`,
+    { headers: { Cookie: cookie } }
+  );
+  const zhWinJson = await zhWinRes.json();
+  assert.equal(zhWinJson.kind, "text");
+  assert.equal(zhWinJson.partial, false);
+  assert.equal(zhWinJson.startLine, 1);
+  assert.equal(zhWinJson.endLine, 169);
+  assert.equal(zhWinJson.totalLines, 169);
+  assert.equal(zhWinJson.hasMoreAbove, false);
+  assert.equal(zhWinJson.hasMoreBelow, false);
+  assert.equal(zhWinJson.editable, true);
+  assert.ok(zhWinJson.content.startsWith("# LocalMCP Top Title\n"));
+  assert.ok(zhWinJson.content.includes("END_OF_README_169"));
+  const normalEtag = zhWinRes.headers.get("etag");
+
+  // 7b. Stale / overlapping EOF range (L168-176) and beyond-EOF (L200) still return full 1..169 file
+  const zhTailRes = await fetch(
+    `${origin}/api/ui/workspace/file?path=${encodeURIComponent(readmeZhMd)}&windowed=1&line=168&endLine=176&maxLines=500`,
+    { headers: { Cookie: cookie } }
+  );
+  const zhTailJson = await zhTailRes.json();
+  assert.equal(zhTailJson.partial, false);
+  assert.equal(zhTailJson.startLine, 1);
+  assert.equal(zhTailJson.endLine, 169);
+  assert.equal(zhTailJson.editable, true);
+  assert.ok(zhTailJson.content.startsWith("# LocalMCP Top Title\n"));
+
+  const zhClampRes = await fetch(
+    `${origin}/api/ui/workspace/file?path=${encodeURIComponent(readmeZhMd)}&windowed=1&line=200&maxLines=500`,
+    { headers: { Cookie: cookie, ...(normalEtag ? { "If-None-Match": normalEtag } : {}) } }
+  );
+  assert.equal(zhClampRes.status, 200);
+  const zhClampJson = await zhClampRes.json();
+  assert.equal(zhClampJson.partial, false);
+  assert.equal(zhClampJson.clamped, true);
+  assert.equal(zhClampJson.startLine, 1);
+  assert.equal(zhClampJson.endLine, 169);
+  assert.notEqual(zhClampRes.headers.get("etag"), normalEtag);
+
+  // 8. Large .md (850 lines, <=512KB) anchored at L620-645 stays strictly partial/read-only and aligns to ## Section 600
+  const largeMdRes = await fetch(
+    `${origin}/api/ui/workspace/file?path=${encodeURIComponent(largeMd)}&windowed=1&line=620&endLine=645&align=function&maxLines=500`,
+    { headers: { Cookie: cookie } }
+  );
+  const largeMdJson = await largeMdRes.json();
+  assert.equal(largeMdJson.kind, "text");
+  assert.equal(largeMdJson.partial, true);
+  assert.equal(largeMdJson.startLine, 600);
+  assert.equal(largeMdJson.hasMoreAbove, true);
+  assert.equal(largeMdJson.editable, false);
+  assert.equal(largeMdJson.canEditFull, true);
+  assert.equal(largeMdJson.fullPreviewAllowed, true);
+
+  const largeMdFullRes = await fetch(
+    `${origin}/api/ui/workspace/file?path=${encodeURIComponent(largeMd)}&full=1`,
+    { headers: { Cookie: cookie } }
+  );
+  const largeMdFullJson = await largeMdFullRes.json();
+  assert.equal(largeMdFullJson.partial, false);
+  assert.equal(largeMdFullJson.editable, true);
+  assert.ok(largeMdFullJson.content.startsWith("# Large Doc Top Title\n"));
+  assert.ok(largeMdFullJson.content.includes("END_OF_LARGE_850"));
+
+  // 9. Oversized .md (>512KB) anchored at L620 blocks full preview and editing
+  const oversizedMdRes = await fetch(
+    `${origin}/api/ui/workspace/file?path=${encodeURIComponent(oversizedMd)}&windowed=1&line=620&maxLines=500`,
+    { headers: { Cookie: cookie } }
+  );
+  const oversizedMdJson = await oversizedMdRes.json();
+  assert.equal(oversizedMdJson.kind, "text");
+  assert.equal(oversizedMdJson.partial, true);
+  assert.equal(oversizedMdJson.fullPreviewAllowed, false);
+  assert.equal(oversizedMdJson.editable, false);
+  assert.equal(oversizedMdJson.canEditFull, false);
 });
 
 test("Playwright 7-viewport E2E verifies line-link concise preview, upward expand anchor, 200k jump, and zero overflow", async (t) => {
@@ -469,8 +633,14 @@ test("Playwright 7-viewport E2E verifies line-link concise preview, upward expan
 
   const mainCjs = path.join(allowedRoot, "main.cjs");
   const hugeJs = path.join(allowedRoot, "huge-200k.js");
+  const readmeZhMd = path.join(allowedRoot, "README_ZH.md");
+  const largeMd = path.join(allowedRoot, "LARGE_DOC.md");
+  const oversizedMd = path.join(allowedRoot, "oversized.md");
   buildMainCjsFixture(mainCjs);
   build200kLinesJsFixture(hugeJs);
+  buildReadmeZhFixture(readmeZhMd);
+  buildLargeMdFixture(largeMd);
+  buildOversizedMdFixture(oversizedMd);
 
   const config = createRuntimeConfig({
     cwd: allowedRoot,
@@ -529,6 +699,9 @@ main_cjs = sys.argv[2]
 huge_js = sys.argv[3]
 allowed_root = sys.argv[4]
 ck_name, ck_val = sys.argv[5].split("=", 1)
+readme_zh_md = sys.argv[6]
+large_md = sys.argv[7]
+oversized_md = sys.argv[8]
 
 viewports = [
     (375, 812),
@@ -632,6 +805,76 @@ with sync_playwright() as p:
         assert metrics["jumpFont"] >= 13, f"Viewport {w}x{h} jump font < 13px: {metrics}"
         assert metrics["edgeFont"] >= 13, f"Viewport {w}x{h} edge font < 13px: {metrics}"
 
+    page.set_viewport_size({"width": 1440, "height": 900})
+
+    # Medium README_ZH.md (169 lines) opened at L105-147 loads full file, scrolls to top, and previews from top
+    page.evaluate("""({ readmePath }) => {
+      const btn = document.createElement('button');
+      btn.id = 'test-jump-readme-zh';
+      btn.dataset.action = 'open-file-link';
+      btn.dataset.filePath = readmePath;
+      btn.dataset.fileLine = '105';
+      btn.dataset.fileEndLine = '147';
+      btn.textContent = 'README_ZH.md L105-147';
+      document.body.appendChild(btn);
+    }""", {"readmePath": readme_zh_md})
+    page.click("#test-jump-readme-zh")
+    page.wait_for_selector('.wb-code-line.is-target[data-line="105"]', timeout=10000)
+    assert page.locator('.wb-slice-bar').count() == 0, "169-line README_ZH.md must not be sliced"
+    readme_pre = page.locator('.wb-file-preview-pre').inner_text()
+    assert '# LocalMCP Top Title' in readme_pre, "Line 1 missing from README_ZH.md source"
+    assert 'END_OF_README_169' in readme_pre, "Line 169 missing from README_ZH.md source"
+    assert page.locator('[data-action="file-start-edit"]').count() == 1
+    page.evaluate("() => { const el = document.querySelector('.wb-file-preview'); if (el) el.scrollTop = 400; }")
+    page.click('[data-action="file-set-mode"][data-mode="preview"]')
+    page.wait_for_selector('.wb-md-preview', timeout=10000)
+    md_preview_text = page.locator('.wb-md-preview').inner_text()
+    assert 'LocalMCP Top Title' in md_preview_text
+    assert '核心能力' in md_preview_text
+    md_scroll_top = page.evaluate("() => document.querySelector('.wb-md-preview').scrollTop")
+    assert md_scroll_top == 0, f"Expected markdown preview scrollTop=0 after switching from source, got {md_scroll_top}"
+    page.evaluate("() => { const el = document.querySelector('.wb-file-preview'); if (el) el.scrollTop = 0; }")
+
+    # Large Markdown (850 lines, <=512KB) opened at L620-645 stays sliced, loads upward, and expands on Preview click
+    page.evaluate("""({ largePath }) => {
+      const btn = document.createElement('button');
+      btn.id = 'test-jump-large-md';
+      btn.dataset.action = 'open-file-link';
+      btn.dataset.filePath = largePath;
+      btn.dataset.fileLine = '620';
+      btn.dataset.fileEndLine = '645';
+      btn.textContent = 'LARGE_DOC.md L620-645';
+      document.body.appendChild(btn);
+    }""", {"largePath": large_md})
+    page.click("#test-jump-large-md")
+    page.wait_for_selector('.wb-slice-bar', timeout=10000)
+    page.wait_for_selector('.wb-code-line.is-target[data-line="620"]', timeout=10000)
+    assert page.locator('[data-action="file-load-more"][data-dir="up"]').count() == 1
+    assert page.locator('[data-action="file-expand-full"]').count() == 1
+    page.click('[data-action="file-load-more"][data-dir="up"]')
+    page.wait_for_function("() => { const t = document.querySelector('.wb-slice-meta')?.innerText || ''; return t.includes('100'); }", timeout=10000)
+    page.click('[data-action="file-set-mode"][data-mode="preview"]')
+    page.wait_for_function("() => Boolean(document.querySelector('.wb-md-preview')) && !document.querySelector('.wb-slice-bar')", timeout=10000)
+    assert 'Large Doc Top Title' in page.locator('.wb-md-preview').inner_text()
+
+    # Oversized Markdown (>512KB) hides Preview, Expand Full, and Edit
+    page.evaluate("""({ oversizedPath }) => {
+      const btn = document.createElement('button');
+      btn.id = 'test-jump-oversized-md';
+      btn.dataset.action = 'open-file-link';
+      btn.dataset.filePath = oversizedPath;
+      btn.dataset.fileLine = '620';
+      btn.textContent = 'oversized.md L620';
+      document.body.appendChild(btn);
+    }""", {"oversizedPath": oversized_md})
+    page.click("#test-jump-oversized-md")
+    page.wait_for_selector('.wb-slice-bar', timeout=10000)
+    page.wait_for_selector('.wb-code-line.is-target[data-line="620"]', timeout=10000)
+    assert page.locator('[data-action="file-set-mode"][data-mode="preview"]').count() == 0
+    assert page.locator('[data-action="file-expand-full"]').count() == 0
+    assert page.locator('[data-action="file-start-edit"]').count() == 0
+    assert page.locator('.wb-slice-actions a[download]').count() == 1
+
     assert len(errors) == 0, f"Console/page errors: {errors}"
     browser.close()
 print("ALL_7_VIEWPORTS_OK")
@@ -639,7 +882,11 @@ print("ALL_7_VIEWPORTS_OK")
 
   const scriptFile = path.join(tmpDir, "run_e2e.py");
   writeFileSync(scriptFile, pyScript, "utf8");
-  const result = await runPythonAsync(pyBin, [scriptFile, origin, mainCjs, hugeJs, allowedRoot, cookiePair], 120000);
+  const result = await runPythonAsync(
+    pyBin,
+    [scriptFile, origin, mainCjs, hugeJs, allowedRoot, cookiePair, readmeZhMd, largeMd, oversizedMd],
+    120000
+  );
   assert.equal(
     result.status,
     0,
