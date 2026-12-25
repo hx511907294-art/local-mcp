@@ -6,7 +6,7 @@
 
 <p><strong>Sem servidor LocalMCP — para cada IA local.</strong></p>
 
-<p>Zero servidor central, zero contas e zero telemetria. Conecte ChatGPT e Gemini Web a 21 ferramentas MCP locais e controle 67+ motores IA no PC, Mac, celular e Linux.</p>
+<p>Sem login · URL pública grátis · ChatGPT / Gemini / Muse / Grok Bot · Rede Codex / AGY / Claude · Controle móvel</p>
 
 <p>
   <a href="https://localmcp.net/pt/"><img src="https://img.shields.io/badge/Website-localmcp.net-dfb053?labelColor=151412" alt="localmcp.net" /></a>
@@ -51,24 +51,24 @@
 Leia https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md para instalar, configurar (incluindo domínio fixo) e iniciar o LocalMCP automaticamente nesta máquina
 ```
 
-## Início Rápido
+## Conecte Gemini, ChatGPT, Muse e Grok Bot em 1 min
 
 <table>
   <tr>
     <td width="33.3%" valign="top">
       <strong>01 · Iniciar e Copiar URL</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-pt.webp?v=20261219v1" width="100%" alt="01 · Iniciar e Copiar URL" /><br>
-      <sub>Clique no círculo central. Após conectar, clique em <strong>Copiar URL</strong> para obter a URL <code>/mcp</code>.</sub>
+      <sub>Clique no círculo central e depois em <strong>Copiar URL</strong>.</sub>
     </td>
     <td width="33.3%" valign="top">
-      <strong>02 · Conectar IA na Nuvem</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="100%" alt="02 · Conectar IA na Nuvem" /><br>
-      <sub>Cole a URL criptografada <code>/mcp</code> no Gemini Web (<code>Personalizar</code>) ou ChatGPT (<code>Custom MCP</code>).</sub>
+      <strong>02 · Colar URL</strong><br><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="100%" alt="02 · Colar URL" /><br>
+      <sub>Gemini (<code>Personalizar</code>) · ChatGPT (<code>Custom MCP</code>) · Muse · Grok Bot.</sub>
     </td>
     <td width="33.3%" valign="top">
-      <strong>03 · Usar @LocalMCP ao Vivo</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="100%" alt="03 · Usar @LocalMCP ao Vivo" /><br>
-      <sub>Digite <code>@LocalMCP</code> no chat para ver status, buscar arquivos ou executar comandos.</sub>
+      <strong>03 · Digite @LocalMCP</strong><br><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="100%" alt="03 · Digite @LocalMCP" /><br>
+      <sub>Ver status, buscar arquivos, editar ou executar comandos.</sub>
     </td>
   </tr>
 </table>
@@ -108,15 +108,15 @@ Após conectar, abra **Painel** e escaneie com a câmera para abrir a web, ou to
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-light.webp" />
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" width="900" alt="Exponha seu computador como MCP Padrão" />
 </picture></p>
-<p align="center"><sub><code>↖ IA na Nuvem</code> · <code>↙ Estação Local</code> · <code>↗ Malha Multi-Agente</code> · <code>↘ Conexão entre Usuários</code> — <strong>Exponha seu computador como MCP Padrão</strong> com pastas permitidas e revogação em 1 clique.</sub></p>
+<p align="center"><sub>Pastas permitidas · revogação de chave em 1 clique.</sub></p>
 
-- **21 Ferramentas MCP**: Busca rápida, edição segura, shell estrito, controle unificado `computer`, portas, arquivos e criação de Bots.
-- **67+ Motores IA Nativos**: Reúne `Antigravity`, `Claude Code`, `Codex`, `Gemini CLI` e 50+ ACP CLIs.
-- **Workbench Unificado**: Desktop, web (`/remote/chat`) e Android com LAN/WebRTC e despacho de tarefas.
-- **Skills em 9 Idiomas**: Sincroniza `GUIDE.md`, skills locais e pacotes de malha, calendário e Windows PowerShell.
+- **Controle seu computador**: Busque arquivos rápido, leia e edite conteúdo, rode comandos, opere apps em segundo plano e compartilhe arquivos ou sites locais.
+- **Reúna suas IAs locais**: Gerencie Claude Code, Codex, Cursor, Gemini CLI e 60+ ferramentas com suas assinaturas atuais em um só lugar.
+- **Pela web ou celular**: Conecte via navegador ou Android para ver mídia e repassar tarefas entre sessões de IA.
+- **Mantenha seus hábitos**: Sincronize automaticamente suas regras pessoais e skills integradas (mesh, calendário e PowerShell).
 
 <details>
-<summary><strong>Ver todas as 21 ferramentas MCP e pacotes de skills integrados</strong></summary>
+<summary><strong>Ver lista completa de ferramentas (21)</strong></summary>
 
 | Categoria | Ferramenta / Skill | Descrição |
 | :--- | :--- | :--- |

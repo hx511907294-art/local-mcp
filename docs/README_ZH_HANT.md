@@ -6,7 +6,7 @@
 
 <p><strong>零中心伺服器 LocalMCP — 全端直連本機 AI 與工具。</strong></p>
 
-<p>零官方帳號、零收費牆、零後台遙測。讓 ChatGPT / Gemini 網頁端一鍵直連本機 21 項系統級 MCP 工具，在 PC、Mac、手機與無頭伺服器上統一掌控 67+ 原版 AI 引擎。</p>
+<p>免登入 · 免費公網 · 直連 ChatGPT / Gemini / Muse / Grok Bot · Codex / AGY / Claude 代理互聯 · 行動遠端控制</p>
 
 <p>
   <a href="https://localmcp.net/zh-hant/"><img src="https://img.shields.io/badge/Website-localmcp.net-dfb053?labelColor=151412" alt="localmcp.net" /></a>
@@ -51,24 +51,24 @@
 閱讀 https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md ，為目前裝置自動安裝、設定（含固定網址）並啟動 LocalMCP
 ```
 
-## 三步快速接入
+## 1 分鐘連接 Gemini / ChatGPT / Muse / Grok Bot
 
 <table>
   <tr>
     <td width="33.3%" valign="top">
       <strong>01 · 啟動並複製位址</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-zh-hant.webp?v=20261219v1" width="100%" alt="01 · 啟動並複製位址" /><br>
-      <sub>點中央圓環。連線後點「複製連線網址」，複製 <code>/mcp</code> 網址。</sub>
+      <sub>點中央圓環啟動，再點「複製連線網址」。</sub>
     </td>
     <td width="33.3%" valign="top">
-      <strong>02 · 接入雲端 AI</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-zh.webp" width="100%" alt="02 · 接入雲端 AI" /><br>
-      <sub>於 Gemini 網頁版（<code>自訂</code>）或 ChatGPT（<code>新增自訂 MCP</code>）貼上位址即可完成綁定。</sub>
+      <strong>02 · 貼上位址</strong><br><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-zh.webp" width="100%" alt="02 · 貼上位址" /><br>
+      <sub>Gemini（<code>自訂</code>）· ChatGPT（<code>新增自訂 MCP</code>）· Muse · Grok Bot。</sub>
     </td>
     <td width="33.3%" valign="top">
-      <strong>03 · 對話中即時操控</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-zh.webp" width="100%" alt="03 · 對話中即時操控" /><br>
-      <sub>在對話框輸入 <code>@LocalMCP</code> 即可讀取本機狀態、毫秒搜檔、改程式碼或執行指令。</sub>
+      <strong>03 · 輸入 @LocalMCP</strong><br><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-zh.webp" width="100%" alt="03 · 輸入 @LocalMCP" /><br>
+      <sub>查狀態、搜檔案、改程式碼、執行指令。</sub>
     </td>
   </tr>
 </table>
@@ -108,15 +108,15 @@
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-light.webp" />
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" width="900" alt="把本機能力封裝為標準對外 MCP" />
 </picture></p>
-<p align="center"><sub><code>↖ 雲端 AI</code> · <code>↙ 本機工作站</code> · <code>↗ 多代理協同</code> · <code>↘ 跨用戶互聯</code> — <strong>把本機能力封裝為標準對外 MCP</strong>，受目錄白名單與金鑰一鍵作廢保護。</sub></p>
+<p align="center"><sub>目錄白名單 · 金鑰一鍵作廢。</sub></p>
 
-- **21 項本機 MCP 工具**：毫秒搜檔、白名單讀寫、嚴格模式終端機、統一 `computer` 操控、免 SSH 連接埠透出、檔案直傳與 Bot 建立。
-- **67+ 原版 AI 引擎**：統一納管 `Antigravity`、`Claude Code`、`Codex`、`Gemini CLI` 等本機訂閱與 50+ ACP CLI。
-- **三端統一遠端工作台**：桌面、Web（`/remote/chat`）與 Android 極簡同步，LAN/WebRTC 直連並支援跨對話派工。
-- **9 語規則與技能同步**：自動同步 `GUIDE.md`、本機技能及內建協作 / 行事曆 / Windows PowerShell 技能包。
+- **操控這台電腦**：秒搜檔案、讀寫改內容、執行指令、背景操作軟體、分享檔案與本機網頁。
+- **統一管理本機 AI**：把電腦上已裝的 Claude Code、Codex、Cursor、Gemini CLI 等 60+ 工具收進同一個介面。
+- **手機網頁都能連**：用瀏覽器或 Android 隨時連上電腦、看圖片影片、讓不同 AI 接力做事。
+- **記住你的習慣**：自動同步個人規則與內建技能（協作、行事曆、PowerShell）。
 
 <details>
-<summary><strong>查看全部 21 項內建 MCP 工具與技能清單</strong></summary>
+<summary><strong>查看全部工具清單（21 項）</strong></summary>
 
 | 類別 | 工具 / 技能 | 說明 |
 | :--- | :--- | :--- |

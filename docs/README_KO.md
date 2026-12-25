@@ -6,7 +6,7 @@
 
 <p><strong>중앙 서버 없는 LocalMCP — 모든 로컬 AI를 하나로.</strong></p>
 
-<p>중앙 서버·계정·텔레메트리 제로. ChatGPT와 Gemini 웹을 로컬 21개 시스템 MCP 도구에 직결하고 PC·Mac·모바일·Linux에서 67+ 로컬 AI를 통합 관리하세요.</p>
+<p>로그인 불필요 · 무료 공개 URL · ChatGPT / Gemini / Muse / Grok Bot · Codex / AGY / Claude 연동 · 모바일 원격 제어</p>
 
 <p>
   <a href="https://localmcp.net/ko/"><img src="https://img.shields.io/badge/Website-localmcp.net-dfb053?labelColor=151412" alt="localmcp.net" /></a>
@@ -51,24 +51,24 @@
 https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 문서를 읽고 이 기기에 LocalMCP를 자동 설치·설정(고정 주소 포함)하고 시작해 주세요
 ```
 
-## 3단계 빠른 시작
+## 1분 만에 Gemini / ChatGPT / Muse / Grok Bot 연결
 
 <table>
   <tr>
     <td width="33.3%" valign="top">
       <strong>01 · 시작 및 URL 복사</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-ko.webp?v=20261219v1" width="100%" alt="01 · 시작 및 URL 복사" /><br>
-      <sub>중앙 원을 누르고 연결되면 <strong>연결 URL 복사</strong> 버튼으로 <code>/mcp</code> 주소를 복사하세요.</sub>
+      <sub>중앙 원을 누른 뒤 <strong>연결 URL 복사</strong>를 클릭하세요.</sub>
     </td>
     <td width="33.3%" valign="top">
-      <strong>02 · 클라우드 AI 연결</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="100%" alt="02 · 클라우드 AI 연결" /><br>
-      <sub>Gemini 웹(<code>맞춤설정</code>) 또는 ChatGPT(<code>커스텀 MCP</code>)에 암호화된 URL을 붙여넣습니다.</sub>
+      <strong>02 · URL 붙여넣기</strong><br><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="100%" alt="02 · URL 붙여넣기" /><br>
+      <sub>Gemini(<code>맞춤설정</code>) · ChatGPT(<code>커스텀 MCP</code>) · Muse · Grok Bot.</sub>
     </td>
     <td width="33.3%" valign="top">
-      <strong>03 · 채팅에서 @LocalMCP 호출</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="100%" alt="03 · 채팅에서 @LocalMCP 호출" /><br>
-      <sub>채팅창에 <code>@LocalMCP</code>를 입력해 상태 조회, 초고속 파일 검색, 명령 실행을 수행합니다.</sub>
+      <strong>03 · @LocalMCP 입력</strong><br><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="100%" alt="03 · @LocalMCP 입력" /><br>
+      <sub>상태 조회, 파일 검색, 코드 수정, 명령 실행.</sub>
     </td>
   </tr>
 </table>
@@ -108,15 +108,15 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 문
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-light.webp" />
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" width="900" alt="로컬 시스템 기능을 그대로 표준 외부 MCP로" />
 </picture></p>
-<p align="center"><sub><code>↖ 클라우드 AI</code> · <code>↙ 로컬 워크스테이션</code> · <code>↗ 멀티 에이전트 협업</code> · <code>↘ 사용자 간 상호 연결</code> — <strong>로컬 기능을 표준 외부 MCP로</strong>. 허용 폴더 제한과 원클릭 키 폐기 보호.</sub></p>
+<p align="center"><sub>허용 폴더 제한 · 원클릭 키 폐기.</sub></p>
 
-- **21개 로컬 MCP 도구**: 초고속 검색, 안전 편집, 엄격 셸, 통합 `computer` 제어, 포트 공유, 파일 전송, Bot 생성.
-- **67+ 네이티브 AI 엔진**: `Antigravity`, `Claude Code`, `Codex`, `Gemini CLI` 및 50+ ACP CLI 통합 관리.
-- **통합 원격 워크벤치**: 데스크톱, 웹(`/remote/chat`), Android 간 LAN/WebRTC 직결 및 작업 위임 지원.
-- **9개 언어 스킬 동기화**: `GUIDE.md`, 로컬 스킬 및 내장 협업·일정·Windows PowerShell 팩 자동 동기화.
+- **이 컴퓨터 제어**: 빠른 파일 검색, 읽기·편집, 명령 실행, 백그라운드 앱 조작, 파일 및 로컬 웹 공유.
+- **로컬 AI 한곳에 관리**: Claude Code, Codex, Cursor, Gemini CLI 등 60+ 도구를 기존 구독 그대로 통합.
+- **웹과 휴대폰에서 연결**: 브라우저나 Android로 접속해 미디어 확인과 AI 간 작업 인계를 처리.
+- **내 규칙 유지**: 개인 규칙과 내장 스킬(협업, 캘린더, PowerShell)을 자동 동기화.
 
 <details>
-<summary><strong>내장된 21개 MCP 도구 및 스킬 팩 전체 보기</strong></summary>
+<summary><strong>전체 도구 목록 보기 (21개)</strong></summary>
 
 | 분류 | 도구 / 스킬 | 설명 |
 | :--- | :--- | :--- |

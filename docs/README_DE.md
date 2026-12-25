@@ -6,7 +6,7 @@
 
 <p><strong>Serverloses LocalMCP — für jede lokale KI.</strong></p>
 
-<p>Kein zentraler Server, keine Konten, keine Telemetrie. Verbinde ChatGPT & Gemini Web mit 21 lokalen MCP-Tools und steuere 67+ KI-Engines auf PC, Mac, Handy & Linux.</p>
+<p>Ohne Login · Kostenlose öffentliche URL · ChatGPT / Gemini / Muse / Grok Bot · Codex / AGY / Claude · Mobil steuern</p>
 
 <p>
   <a href="https://localmcp.net/de/"><img src="https://img.shields.io/badge/Website-localmcp.net-dfb053?labelColor=151412" alt="localmcp.net" /></a>
@@ -51,24 +51,24 @@
 Lies https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md, um LocalMCP auf diesem Gerät automatisch zu installieren, einzurichten (inkl. fester Adresse) und zu starten
 ```
 
-## Schnellstart
+## Gemini, ChatGPT, Muse & Grok Bot in 1 Min verbinden
 
 <table>
   <tr>
     <td width="33.3%" valign="top">
       <strong>01 · Starten & URL Kopieren</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-de.webp?v=20261219v1" width="100%" alt="01 · Starten & URL Kopieren" /><br>
-      <sub>Klicke auf den mittleren Ring. Klicke nach dem Verbinden auf <strong>URL kopieren</strong>, um die <code>/mcp</code>-URL zu kopieren.</sub>
+      <sub>Mittleren Ring klicken, dann <strong>URL kopieren</strong>.</sub>
     </td>
     <td width="33.3%" valign="top">
-      <strong>02 · Cloud-KI Verbinden</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="100%" alt="02 · Cloud-KI Verbinden" /><br>
-      <sub>Füge die verschlüsselte <code>/mcp</code>-URL in Gemini Web (<code>Anpassen</code>) oder ChatGPT (<code>Custom MCP</code>) ein.</sub>
+      <strong>02 · URL einfügen</strong><br><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="100%" alt="02 · URL einfügen" /><br>
+      <sub>Gemini (<code>Anpassen</code>) · ChatGPT (<code>Custom MCP</code>) · Muse · Grok Bot.</sub>
     </td>
     <td width="33.3%" valign="top">
-      <strong>03 · @LocalMCP Live Nutzen</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="100%" alt="03 · @LocalMCP Live Nutzen" /><br>
-      <sub>Tippe <code>@LocalMCP</code> im Chat, um Status zu prüfen, Dateien zu suchen oder Befehle auszuführen.</sub>
+      <strong>03 · @LocalMCP eingeben</strong><br><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="100%" alt="03 · @LocalMCP eingeben" /><br>
+      <sub>Status prüfen, Dateien suchen, Code ändern, Befehle ausführen.</sub>
     </td>
   </tr>
 </table>
@@ -108,15 +108,15 @@ Lies https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-light.webp" />
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" width="900" alt="Lokale Power als Standard-MCP" />
 </picture></p>
-<p align="center"><sub><code>↖ Cloud-KI</code> · <code>↙ Lokale Workstation</code> · <code>↗ Multi-Agent-Mesh</code> · <code>↘ Nutzerübergreifender Link</code> — <strong>Lokale Power als Standard-MCP</strong> mit Ordner-Whitelist und 1-Klick-Key-Reset.</sub></p>
+<p align="center"><sub>Erlaubte Ordner · Key-Reset mit 1 Klick.</sub></p>
 
-- **21 MCP-Tools**: Schnellsuche, sichere Edits, strikte Shell, einheitliches `computer`-Tool, Port-Relay, Dateifreigabe & Bot-Erstellung.
-- **67+ KI-Engines**: `Antigravity`, `Claude Code`, `Codex`, `Gemini CLI` & 50+ ACP CLIs vereint.
-- **Einheitliche Workbench**: Desktop, Web (`/remote/chat`) & Android mit LAN/WebRTC und Dispatching.
-- **Skills in 9 Sprachen**: Synchronisiert `GUIDE.md`, lokale Skills sowie Mesh-, Kalender- & Windows-PowerShell-Pakete.
+- **Computer steuern**: Dateien blitzschnell suchen, lesen und bearbeiten, Befehle ausführen, Apps im Hintergrund bedienen sowie Dateien oder lokale Web-Apps teilen.
+- **Lokale KI bündeln**: Claude Code, Codex, Cursor, Gemini CLI und 60+ weitere Tools mit bestehenden Abos an einem Ort verwalten.
+- **Per Web oder Handy**: Im Browser oder auf Android verbinden, Medien ansehen und Aufgaben zwischen KI-Sitzungen übergeben.
+- **Eigene Regeln behalten**: Persönliche Regeln und integrierte Skills (Mesh, Kalender & PowerShell) automatisch synchronisieren.
 
 <details>
-<summary><strong>Alle 21 integrierten MCP-Tools & Skill-Pakete anzeigen</strong></summary>
+<summary><strong>Alle Tools anzeigen (21)</strong></summary>
 
 | Kategorie | Tool / Skill | Beschreibung |
 | :--- | :--- | :--- |
