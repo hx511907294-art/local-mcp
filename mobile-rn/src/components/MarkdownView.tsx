@@ -1,6 +1,6 @@
 import React, { useMemo } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
-import { Copy } from "lucide-react-native";
+import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { AlertTriangle, Copy, ExternalLink } from "lucide-react-native";
 import { DESIGN_METRICS, type ThemePaletteTokens } from "@localmcp/client-core";
 import { LmcpBridge } from "../native/bridge";
 
@@ -55,9 +55,51 @@ function parseBlocks(raw: string): Block[] {
   return blocks;
 }
 
-function renderInlineSegments(text: string, tokens: ThemePaletteTokens, keyPrefix: string) {
-  const parts = String(text || "").split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+function isSafeHttpUrl(raw: string): boolean {
+  return /^https?:\/\/[^\s"'<>]+$/i.test(String(raw || "").trim());
+}
+
+const INLINE_TOKEN_RE = /(!\[[^\]]*\]\(https?:\/\/[^)\s]+\)|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\*\*[^*]+\*\*|`[^`]+`)/g;
+const FILE_REF_RE = /^(?:[a-zA-Z]:[\\/]|[./])?[A-Za-z0-9_.\-/\\]+\.[A-Za-z0-9]{1,10}(?::(\d+))?$/;
+
+function renderInlineSegments(
+  text: string,
+  tokens: ThemePaletteTokens,
+  keyPrefix: string,
+  onOpenUrl?: (url: string) => void,
+  onOpenFileRef?: (filePath: string) => void
+) {
+  const parts = String(text || "").split(INLINE_TOKEN_RE);
   return parts.map((part, idx) => {
+    if (!part) return null;
+    if (part.startsWith("![") && part.includes("](") && part.endsWith(")")) {
+      const m = part.match(/^!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)$/);
+      if (m && isSafeHttpUrl(m[2])) {
+        return (
+          <Text
+            key={`${keyPrefix}_img_${idx}`}
+            style={[styles.linkText, { color: tokens.accentText }]}
+            onPress={() => onOpenUrl?.(m[2])}
+          >
+            {m[1] || m[2]}
+          </Text>
+        );
+      }
+    }
+    if (part.startsWith("[") && part.includes("](") && part.endsWith(")")) {
+      const m = part.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
+      if (m && isSafeHttpUrl(m[2])) {
+        return (
+          <Text
+            key={`${keyPrefix}_lnk_${idx}`}
+            style={[styles.linkText, { color: tokens.accentText }]}
+            onPress={() => onOpenUrl?.(m[2])}
+          >
+            {m[1]}
+          </Text>
+        );
+      }
+    }
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return (
         <Text key={`${keyPrefix}_b_${idx}`} style={[styles.bold, { color: tokens.textPrimary }]}>
@@ -66,12 +108,26 @@ function renderInlineSegments(text: string, tokens: ThemePaletteTokens, keyPrefi
       );
     }
     if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      const inner = part.slice(1, -1);
+      const isFileRef = Boolean(onOpenFileRef && FILE_REF_RE.test(inner.trim()) && !inner.includes(" "));
+      if (isFileRef) {
+        const cleanPath = inner.trim().replace(/:\d+$/, "");
+        return (
+          <Text
+            key={`${keyPrefix}_f_${idx}`}
+            onPress={() => onOpenFileRef?.(cleanPath)}
+            style={[styles.inlineCode, styles.linkText, { backgroundColor: tokens.bgSecondary, color: tokens.accentText }]}
+          >
+            {inner}
+          </Text>
+        );
+      }
       return (
         <Text
           key={`${keyPrefix}_i_${idx}`}
-          style={[styles.inlineCode, { backgroundColor: tokens.bgSecondary, color: tokens.accent }]}
+          style={[styles.inlineCode, { backgroundColor: tokens.bgSecondary, color: tokens.accentText }]}
         >
-          {part.slice(1, -1)}
+          {inner}
         </Text>
       );
     }
@@ -79,21 +135,55 @@ function renderInlineSegments(text: string, tokens: ThemePaletteTokens, keyPrefi
   });
 }
 
+function extractImageUrls(raw: string): readonly { alt: string; url: string }[] {
+  const out: { alt: string; url: string }[] = [];
+  const re = /!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(String(raw || ""))) !== null && out.length < 4) {
+    if (isSafeHttpUrl(match[2])) {
+      out.push({ alt: match[1] || "", url: match[2] });
+    }
+  }
+  return out;
+}
+
 export function MarkdownView({
   text,
   tokens,
   copyLabel,
+  codeLabel,
+  untrustedExternal = false,
+  untrustedNoticeText = "",
   onCopied,
+  onOpenFileRef,
 }: {
   readonly text: string;
   readonly tokens: ThemePaletteTokens;
   readonly copyLabel: string;
+  readonly codeLabel: string;
+  readonly untrustedExternal?: boolean;
+  readonly untrustedNoticeText?: string;
   readonly onCopied?: () => void;
+  readonly onOpenFileRef?: (filePath: string) => void;
 }) {
   const blocks = useMemo(() => parseBlocks(text), [text]);
+  const images = useMemo(() => (untrustedExternal ? [] : extractImageUrls(text)), [text, untrustedExternal]);
+
+  const handleOpenUrl = (url: string) => {
+    if (!isSafeHttpUrl(url)) return;
+    void LmcpBridge.openExternalUrl(url);
+  };
 
   return (
     <View style={styles.root}>
+      {untrustedExternal && untrustedNoticeText ? (
+        <View style={[styles.warnStrip, { borderColor: tokens.statusWaiting, backgroundColor: tokens.bgSecondary }]}>
+          <AlertTriangle size={13} color={tokens.statusWaiting} strokeWidth={1.75} />
+          <Text style={[styles.warnText, { color: tokens.textSecondary }]} numberOfLines={2}>
+            {untrustedNoticeText}
+          </Text>
+        </View>
+      ) : null}
       {blocks.map((block, idx) => {
         if (block.kind === "code") {
           return (
@@ -103,7 +193,7 @@ export function MarkdownView({
             >
               <View style={[styles.codeHeader, { borderBottomColor: tokens.border }]}>
                 <Text style={[styles.codeLang, { color: tokens.textSecondary }]}>
-                  {block.lang || "code"}
+                  {block.lang || codeLabel}
                 </Text>
                 <Pressable
                   onPress={() => {
@@ -131,10 +221,24 @@ export function MarkdownView({
         }
         return (
           <Text key={`t_${idx}`} style={[styles.body, { color: tokens.textPrimary }]} selectable>
-            {renderInlineSegments(block.content, tokens, `t_${idx}`)}
+            {renderInlineSegments(block.content, tokens, `t_${idx}`, handleOpenUrl, untrustedExternal ? undefined : onOpenFileRef)}
           </Text>
         );
       })}
+      {images.length > 0 ? (
+        <View style={styles.imgRow}>
+          {images.map((img, i) => (
+            <Pressable
+              key={`img_${i}`}
+              onPress={() => handleOpenUrl(img.url)}
+              style={[styles.imgCard, { borderColor: tokens.border, backgroundColor: tokens.bgApp }]}
+            >
+              <Image source={{ uri: img.url }} style={styles.imgThumb} resizeMode="cover" />
+              <ExternalLink size={12} color={tokens.accentText} strokeWidth={1.75} />
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -142,6 +246,19 @@ export function MarkdownView({
 const styles = StyleSheet.create({
   root: {
     gap: 6,
+  },
+  warnStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderRadius: 3,
+  },
+  warnText: {
+    flex: 1,
+    fontSize: DESIGN_METRICS.minFontSizePx,
   },
   heading: {
     fontSize: 15,
@@ -154,6 +271,9 @@ const styles = StyleSheet.create({
   },
   bold: {
     fontWeight: "700",
+  },
+  linkText: {
+    textDecorationLine: "underline",
   },
   inlineCode: {
     fontFamily: "monospace",
@@ -189,5 +309,24 @@ const styles = StyleSheet.create({
     fontSize: DESIGN_METRICS.minFontSizePx,
     fontFamily: "monospace",
     lineHeight: 19,
+  },
+  imgRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+    marginTop: 4,
+  },
+  imgCard: {
+    borderWidth: 1,
+    borderRadius: 3,
+    overflow: "hidden",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingRight: 6,
+  },
+  imgThumb: {
+    width: 72,
+    height: 54,
   },
 });

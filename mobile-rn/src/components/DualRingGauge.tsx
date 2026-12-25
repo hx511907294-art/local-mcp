@@ -12,8 +12,10 @@ export function DualRingGauge({
   readonly tokens: ThemePaletteTokens;
   readonly onPress?: () => void;
 }) {
-  const outerRatio = Math.max(0, Math.min(1, Number((quota as { contextRatio?: number } | null)?.contextRatio ?? 0.35)));
-  const innerRatio = Math.max(0, Math.min(1, Number((quota as { quotaRatio?: number } | null)?.quotaRatio ?? 0.6)));
+  const ctxPct = quota?.ctxPct;
+  const quotaPct = quota?.quotaPct;
+  const outerRatio = typeof ctxPct === "number" && Number.isFinite(ctxPct) ? Math.max(0, Math.min(1, ctxPct / 100)) : 0;
+  const innerRatio = typeof quotaPct === "number" && Number.isFinite(quotaPct) ? Math.max(0, Math.min(1, quotaPct / 100)) : 0;
   const size = 26;
   const cx = size / 2;
   const rOuter = 10.5;
@@ -30,7 +32,7 @@ export function DualRingGauge({
             cx={cx}
             cy={cx}
             r={rOuter}
-            stroke={tokens.accent}
+            stroke={tokens.accentBorder}
             strokeWidth={2}
             fill="none"
             strokeDasharray={`${cOuter} ${cOuter}`}

@@ -20,8 +20,10 @@ import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 
@@ -34,6 +36,23 @@ object LmcpWorkspaceHost {
     private const val TAG = "LMCP_WORKSPACE"
     private const val WORKSPACE_URL = "https://${EndpointPolicy.EMBEDDED_ASSET_HOST}/assets/workspace/workspace-drawer.html"
     private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+
+    private val ALLOWED_WORKSPACE_PATHS: Set<String> = setOf(
+        "/api/ui/workspace/files",
+        "/api/ui/workspace/file",
+        "/api/ui/workspace/create",
+        "/api/ui/workspace/delete",
+        "/api/ui/workspace/diff",
+        "/api/ui/workspace/commit",
+        "/api/ui/shell/list",
+        "/api/ui/shell/open",
+        "/api/ui/shell/output",
+        "/api/ui/shell/input",
+        "/api/ui/shell/complete",
+        "/api/ui/shell/interrupt",
+        "/api/ui/shell/clear",
+        "/api/ui/shell/close",
+    )
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newFixedThreadPool(4)
@@ -86,13 +105,19 @@ object LmcpWorkspaceHost {
 
     private fun isAllowedWorkspaceApiPath(rawPath: String): Boolean {
         val clean = rawPath.trim()
-        if (!clean.startsWith("/api/ui/workspace/") && !clean.startsWith("/api/ui/shell/")) {
+        if (clean.isEmpty() || !clean.startsWith("/")) return false
+        if (clean.startsWith("//") || clean.contains("://") || clean.contains('\\')) return false
+        if (clean.contains('\r') || clean.contains('\n') || clean.contains('\u0000')) return false
+        val pathname = clean.substringBefore('?').substringBefore('#')
+        val decodedPath = try {
+            URLDecoder.decode(pathname, StandardCharsets.UTF_8.name())
+        } catch (_: Exception) {
             return false
         }
-        if (clean.contains("://") || clean.startsWith("//") || clean.contains("..")) {
+        if (decodedPath.contains("..") || decodedPath.contains('\\') || decodedPath.contains('\u0000')) {
             return false
         }
-        return true
+        return ALLOWED_WORKSPACE_PATHS.contains(decodedPath)
     }
 
     fun prewarm(context: Context, theme: String, copyJson: String) {
@@ -110,18 +135,22 @@ object LmcpWorkspaceHost {
 
     fun updateContext(context: Context, contextJson: String) {
         val appCtx = context.applicationContext
-        pendingContextJson = contextJson
-        runCatching {
+        val validated = try {
             val obj = JSONObject(contextJson)
             if (obj.has("theme")) {
                 currentTheme = if (obj.optString("theme").equals("light", ignoreCase = true)) "light" else "dark"
             }
+            obj.toString()
+        } catch (_: Exception) {
+            return
         }
+        pendingContextJson = validated
         mainHandler.post {
             val wv = ensureWebViewOnUiThread(appCtx)
             wv.setBackgroundColor(themeBgColor(currentTheme))
             if (isPageReady) {
-                wv.evaluateJavascript("window.__LMCP_APPLY_CONTEXT__ && window.__LMCP_APPLY_CONTEXT__($contextJson);", null)
+                val quoted = JSONObject.quote(validated)
+                wv.evaluateJavascript("window.__LMCP_APPLY_CONTEXT__ && window.__LMCP_APPLY_CONTEXT__(JSON.parse($quoted));", null)
             }
         }
     }
@@ -213,12 +242,16 @@ object LmcpWorkspaceHost {
             }
             addJavascriptInterface(WorkspaceBridge(), "LmcpWorkspaceBridge")
             webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                    val uri = request?.url ?: return null
-                    if (uri.host.equals(EndpointPolicy.EMBEDDED_ASSET_HOST, ignoreCase = true)) {
-                        return assetLoader.shouldInterceptRequest(uri)
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse {
+                    val uri = request?.url
+                    val isEmbeddedHttps = uri != null &&
+                        uri.scheme.equals("https", ignoreCase = true) &&
+                        uri.host.equals(EndpointPolicy.EMBEDDED_ASSET_HOST, ignoreCase = true)
+                    if (isEmbeddedHttps && uri != null) {
+                        val assetResp = assetLoader.shouldInterceptRequest(uri)
+                        if (assetResp != null) return assetResp
                     }
-                    // Strictly block external requests inside the offline workspace WebView.
+                    // Strictly block external requests and missing asset fallbacks inside offline WebView.
                     return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), null)
                 }
 
@@ -240,18 +273,20 @@ object LmcpWorkspaceHost {
         if (!isPageReady) return
         val copy = pendingCopyJson
         if (copy.isNotBlank()) {
-            wv.evaluateJavascript("window.__LMCP_APPLY_COPY__ && window.__LMCP_APPLY_COPY__($copy);", null)
+            val quotedCopy = JSONObject.quote(copy)
+            wv.evaluateJavascript("window.__LMCP_APPLY_COPY__ && window.__LMCP_APPLY_COPY__(JSON.parse($quotedCopy));", null)
         }
         val ctx = pendingContextJson
         if (ctx.isNotBlank()) {
-            wv.evaluateJavascript("window.__LMCP_APPLY_CONTEXT__ && window.__LMCP_APPLY_CONTEXT__($ctx);", null)
+            val quotedCtx = JSONObject.quote(ctx)
+            wv.evaluateJavascript("window.__LMCP_APPLY_CONTEXT__ && window.__LMCP_APPLY_CONTEXT__(JSON.parse($quotedCtx));", null)
         }
     }
 
-    private fun replyBridge(reqId: String, ok: Boolean, status: Int, bodyText: String, errorText: String) {
+    private fun replyBridge(reqId: String, ok: Boolean, status: Int, bodyText: String, errorCode: String) {
         val idJson = JSONObject.quote(reqId)
         val bodyJson = JSONObject.quote(bodyText)
-        val errJson = JSONObject.quote(errorText)
+        val errJson = JSONObject.quote(errorCode)
         mainHandler.post {
             val wv = webView ?: return@post
             wv.evaluateJavascript(
@@ -295,16 +330,16 @@ object LmcpWorkspaceHost {
             if (reqId.isBlank()) return
             val origin = trustedOrigin
             if (origin.isBlank()) {
-                replyBridge(reqId, false, 0, "", "No active device")
+                replyBridge(reqId, false, 0, "", "ERR_NO_DEVICE")
                 return
             }
             if (!isAllowedWorkspaceApiPath(pathWithQuery)) {
-                replyBridge(reqId, false, 403, "", "Blocked workspace path")
+                replyBridge(reqId, false, 403, "", "ERR_BLOCKED_PATH")
                 return
             }
             val fullUrl = "$origin$pathWithQuery"
             if (!isSameOriginExact(fullUrl, origin)) {
-                replyBridge(reqId, false, 403, "", "Cross-origin request blocked")
+                replyBridge(reqId, false, 403, "", "ERR_CROSS_ORIGIN")
                 return
             }
             val cleanMethod = method.trim().uppercase().let { if (it == "POST") "POST" else "GET" }
@@ -321,7 +356,7 @@ object LmcpWorkspaceHost {
                         connectTimeout = 10_000
                         readTimeout = 20_000
                         instanceFollowRedirects = false
-                        setRequestProperty("X-LocalMCP-Client", "android-rn-workspace")
+                        setRequestProperty("X-LocalMCP-Client", "mobile-rn")
                         if (tok.isNotEmpty()) setRequestProperty("Authorization", "Bearer $tok")
                         if (peerTok.isNotEmpty()) setRequestProperty("x-peer-token", peerTok)
                         if (devId.isNotEmpty()) setRequestProperty("X-LocalMCP-Device", devId)
@@ -339,7 +374,7 @@ object LmcpWorkspaceHost {
                     val stream = if (status in 200..299) conn.inputStream else conn.errorStream
                     val text = if (stream != null) {
                         val buf = ByteArray(8192)
-                        val out = java.io.ByteArrayOutputStream()
+                        val out = ByteArrayOutputStream()
                         var total = 0
                         while (true) {
                             val n = stream.read(buf)
@@ -354,9 +389,9 @@ object LmcpWorkspaceHost {
                         ""
                     }
                     val ok = status in 200..299
-                    replyBridge(reqId, ok, status, text, if (ok) "" else "HTTP $status")
-                } catch (err: Exception) {
-                    replyBridge(reqId, false, 0, "", err.message ?: "Network error")
+                    replyBridge(reqId, ok, status, text, if (ok) "" else "ERR_HTTP")
+                } catch (_: Exception) {
+                    replyBridge(reqId, false, 0, "", "ERR_NETWORK")
                 } finally {
                     conn?.disconnect()
                 }

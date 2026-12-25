@@ -26,7 +26,11 @@ class MainActivity : ReactActivity() {
             window.attributes = lp
         }
         requestHighestRefreshRate()
-        LmcpNativeModule.captureLaunchIntent(intent, deliverLive = false)
+        val savedCamPath = savedInstanceState?.getString(STATE_PENDING_CAMERA_PATH).orEmpty()
+        if (savedCamPath.isNotEmpty()) {
+            LmcpNativeModule.restorePendingCameraPath(savedCamPath)
+        }
+        LmcpNativeModule.captureLaunchIntent(applicationContext, intent, deliverLive = false)
         NotificationHelper(applicationContext).ensureChannels()
         KeepAliveService.onExitRequestedListener = {
             runOnUiThread {
@@ -36,6 +40,21 @@ class MainActivity : ReactActivity() {
         if (BridgeService.isStandaloneNodeEnabled(this)) {
             KeepAliveService.start(this, "", startNode = true)
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        val camPath = LmcpNativeModule.getPendingCameraPath()
+        if (camPath.isNotEmpty()) {
+            outState.putString(STATE_PENDING_CAMERA_PATH, camPath)
+        }
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        if (LmcpNativeModule.handlePermissionResult(requestCode, grantResults)) {
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
     override fun onResume() {
@@ -52,7 +71,7 @@ class MainActivity : ReactActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        LmcpNativeModule.captureLaunchIntent(intent, deliverLive = true)
+        LmcpNativeModule.captureLaunchIntent(applicationContext, intent, deliverLive = true)
     }
 
     override fun onDestroy() {
@@ -88,5 +107,6 @@ class MainActivity : ReactActivity() {
 
     companion object {
         const val EXTRA_SESSION_ID = "localmcp.extra.session_id"
+        private const val STATE_PENDING_CAMERA_PATH = "lmcp_rn_pending_camera_path"
     }
 }

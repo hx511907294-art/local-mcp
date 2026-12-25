@@ -1,15 +1,14 @@
 import React, { useEffect, useRef } from "react";
-import { Animated, Dimensions, Pressable, StyleSheet, View } from "react-native";
+import { Animated, BackHandler, Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
 import { WorkspaceNativeView } from "../native/WorkspaceNativeView";
 import { LmcpBridge } from "../native/bridge";
 import { useAppStore } from "../state/AppStore";
 
-const SCREEN_W = Dimensions.get("window").width;
-const DRAWER_W = Math.min(SCREEN_W * 0.92, 460);
-
 export function WorkspaceDrawer({ mounted }: { readonly mounted: boolean }) {
   const { workspace, closeWorkspace, tokens } = useAppStore();
-  const translateX = useRef(new Animated.Value(DRAWER_W)).current;
+  const { width: screenWidth } = useWindowDimensions();
+  const drawerW = Math.min(Math.max(screenWidth, 280) * 0.92, 460);
+  const translateX = useRef(new Animated.Value(drawerW)).current;
   const openStartRef = useRef(0);
 
   useEffect(() => {
@@ -20,11 +19,20 @@ export function WorkspaceDrawer({ mounted }: { readonly mounted: boolean }) {
       });
     }
     Animated.timing(translateX, {
-      toValue: workspace.open ? 0 : DRAWER_W,
+      toValue: workspace.open ? 0 : drawerW,
       duration: workspace.open ? 160 : 140,
       useNativeDriver: true,
     }).start();
-  }, [workspace.open, translateX]);
+  }, [workspace.open, drawerW, translateX]);
+
+  useEffect(() => {
+    if (!workspace.open) return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      closeWorkspace();
+      return true;
+    });
+    return () => sub.remove();
+  }, [workspace.open, closeWorkspace]);
 
   if (!mounted) return null;
 
@@ -40,7 +48,7 @@ export function WorkspaceDrawer({ mounted }: { readonly mounted: boolean }) {
         style={[
           styles.panel,
           {
-            width: DRAWER_W,
+            width: drawerW,
             backgroundColor: tokens.bgApp,
             borderLeftColor: tokens.border,
             transform: [{ translateX }],

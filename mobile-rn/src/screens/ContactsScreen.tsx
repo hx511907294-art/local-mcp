@@ -1,7 +1,14 @@
-import React, { useMemo } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import React, { useMemo, useState } from "react";
+import { Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { FlashList } from "@shopify/flash-list";
-import { DESIGN_METRICS, resolveBotAvatarState, sortBotsByRecent, type BotRecord, type SharedBotContact } from "@localmcp/client-core";
+import { Plus, X } from "lucide-react-native";
+import {
+  DESIGN_METRICS,
+  resolveBotAvatarState,
+  sortBotsByRecent,
+  type BotRecord,
+  type SharedBotContact,
+} from "@localmcp/client-core";
 import { BotAvatarCard } from "../components/BotAvatarCard";
 import { useAppStore } from "../state/AppStore";
 
@@ -12,8 +19,24 @@ type ContactItem =
   | { readonly key: string; readonly kind: "empty"; readonly label: string };
 
 export function ContactsScreen() {
-  const { copy, tokens, bots, sharedBotContacts, openBotChat } = useAppStore();
+  const {
+    copy,
+    tokens,
+    bots,
+    sharedBotContacts,
+    openBotChat,
+    openSharedBotChat,
+    previewSharedBot,
+    addSharedBot,
+    showToast,
+  } = useAppStore();
   const rooms = copy.workbench.rooms;
+  const [addOpen, setAddOpen] = useState(false);
+  const [shareInput, setShareInput] = useState("");
+  const [originInput, setOriginInput] = useState("");
+  const [noteInput, setNoteInput] = useState("");
+  const [previewInfo, setPreviewInfo] = useState<string>("");
+  const [busy, setBusy] = useState(false);
 
   const items = useMemo<ContactItem[]>(() => {
     const out: ContactItem[] = [];
@@ -40,10 +63,47 @@ export function ContactsScreen() {
     return out;
   }, [bots, sharedBotContacts, rooms, copy.session.emptyTitle]);
 
+  const handlePreview = async () => {
+    if (!shareInput.trim()) return;
+    setBusy(true);
+    const res = await previewSharedBot(shareInput, originInput);
+    setBusy(false);
+    if (res && (res.name || res.botName || (res.preview as { name?: string } | undefined)?.name)) {
+      const pName = String(res.name || res.botName || (res.preview as { name?: string } | undefined)?.name || "");
+      setPreviewInfo(pName);
+    } else {
+      setPreviewInfo(String(res?.error || copy.workbench.errorGeneric));
+    }
+  };
+
+  const handleConfirmAdd = async () => {
+    if (!shareInput.trim()) return;
+    setBusy(true);
+    const res = await addSharedBot(shareInput, originInput, noteInput);
+    setBusy(false);
+    if (res.ok) {
+      setAddOpen(false);
+      setShareInput("");
+      setOriginInput("");
+      setNoteInput("");
+      setPreviewInfo("");
+      showToast(rooms.botSaved);
+    } else if (res.error) {
+      showToast(res.error);
+    }
+  };
+
   return (
     <View style={[styles.root, { backgroundColor: tokens.bgApp }]}>
       <View style={[styles.topBar, { backgroundColor: tokens.bgPanel, borderBottomColor: tokens.border }]}>
         <Text style={[styles.title, { color: tokens.textPrimary }]}>{rooms.tabContacts}</Text>
+        <Pressable
+          onPress={() => setAddOpen(true)}
+          style={[styles.addBtn, { borderColor: tokens.accentBorder, backgroundColor: tokens.accentSoftBg }]}
+        >
+          <Plus size={15} color={tokens.accentText} strokeWidth={2} />
+          <Text style={[styles.addBtnText, { color: tokens.accentText }]}>{rooms.sharedBotAddBtn}</Text>
+        </Pressable>
       </View>
       <FlashList
         data={items}
@@ -69,7 +129,10 @@ export function ContactsScreen() {
           if (item.kind === "shared") {
             const name = item.contact.name || item.contact.remoteBotId || item.contact.contactId || "";
             return (
-              <View style={[styles.card, { backgroundColor: tokens.bgPanel, borderColor: tokens.border }]}>
+              <Pressable
+                onPress={() => void openSharedBotChat(item.contact)}
+                style={[styles.card, { backgroundColor: tokens.bgPanel, borderColor: tokens.border }]}
+              >
                 <BotAvatarCard name={name} botId={item.contact.contactId || name} size={36} tokens={tokens} />
                 <View style={styles.body}>
                   <Text style={[styles.name, { color: tokens.textPrimary }]} numberOfLines={1}>
@@ -79,7 +142,7 @@ export function ContactsScreen() {
                     {rooms.sharedBotBadge}
                   </Text>
                 </View>
-              </View>
+              </Pressable>
             );
           }
           return (
@@ -106,6 +169,65 @@ export function ContactsScreen() {
           );
         }}
       />
+
+      <Modal visible={addOpen} animationType="fade" transparent onRequestClose={() => setAddOpen(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: tokens.bgPanel, borderColor: tokens.border }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: tokens.textPrimary }]}>{rooms.sharedBotAddTitle}</Text>
+              <Pressable onPress={() => setAddOpen(false)} style={styles.iconBtn}>
+                <X size={18} color={tokens.textPrimary} strokeWidth={1.75} />
+              </Pressable>
+            </View>
+            <TextInput
+              value={shareInput}
+              onChangeText={setShareInput}
+              placeholder={rooms.sharedBotInputPlaceholder}
+              placeholderTextColor={tokens.textSecondary}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={[styles.input, { borderColor: tokens.border, backgroundColor: tokens.bgApp, color: tokens.textPrimary }]}
+            />
+            <TextInput
+              value={originInput}
+              onChangeText={setOriginInput}
+              placeholder={rooms.sharedBotOriginOptionalLabel}
+              placeholderTextColor={tokens.textSecondary}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={[styles.input, { borderColor: tokens.border, backgroundColor: tokens.bgApp, color: tokens.textPrimary }]}
+            />
+            <TextInput
+              value={noteInput}
+              onChangeText={setNoteInput}
+              placeholder={rooms.sharedBotNoteLabel}
+              placeholderTextColor={tokens.textSecondary}
+              style={[styles.input, { borderColor: tokens.border, backgroundColor: tokens.bgApp, color: tokens.textPrimary }]}
+            />
+            {previewInfo ? (
+              <Text style={[styles.meta, { color: tokens.accentText }]}>{previewInfo}</Text>
+            ) : null}
+            <View style={styles.modalActions}>
+              <Pressable
+                disabled={busy}
+                onPress={() => void handlePreview()}
+                style={[styles.modalBtn, { borderColor: tokens.border, backgroundColor: tokens.bgSecondary }]}
+              >
+                <Text style={[styles.addBtnText, { color: tokens.textPrimary }]}>{rooms.sharedBotPreviewBtn}</Text>
+              </Pressable>
+              <Pressable
+                disabled={busy}
+                onPress={() => void handleConfirmAdd()}
+                style={[styles.modalBtn, { borderColor: tokens.accent, backgroundColor: tokens.accent }]}
+              >
+                <Text style={[styles.addBtnText, { color: tokens.accentForeground }]}>
+                  {rooms.sharedBotConfirmAddBtn}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -115,13 +237,29 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   topBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     paddingHorizontal: 12,
-    paddingVertical: 12,
+    paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   title: {
     fontSize: 18,
     fontFamily: "ChakraPetch-Bold",
+  },
+  addBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    height: 32,
+    borderWidth: 1,
+    borderRadius: 3,
+  },
+  addBtnText: {
+    fontSize: DESIGN_METRICS.minFontSizePx,
+    fontFamily: "ChakraPetch-SemiBold",
   },
   list: {
     paddingHorizontal: 10,
@@ -161,5 +299,51 @@ const styles = StyleSheet.create({
   empty: {
     paddingVertical: 18,
     alignItems: "center",
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.65)",
+    justifyContent: "center",
+    padding: 16,
+  },
+  modalCard: {
+    borderWidth: 1,
+    borderRadius: 3,
+    padding: 14,
+    gap: 10,
+  },
+  modalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  modalTitle: {
+    fontSize: 15,
+    fontFamily: "ChakraPetch-Bold",
+  },
+  iconBtn: {
+    width: 30,
+    height: 30,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  input: {
+    height: 40,
+    borderWidth: 1,
+    borderRadius: 3,
+    paddingHorizontal: 10,
+    fontSize: DESIGN_METRICS.minFontSizePx,
+  },
+  modalActions: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  modalBtn: {
+    flex: 1,
+    height: 38,
+    borderWidth: 1,
+    borderRadius: 3,
+    alignItems: "center",
+    justifyContent: "center",
   },
 });

@@ -14,7 +14,6 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
-import android.util.Base64
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -37,6 +36,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 
@@ -73,6 +73,10 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
     init {
         reactContext.addActivityEventListener(this)
         activeModuleRef = this
+        if (restoredCameraPath.isNotEmpty()) {
+            pendingCameraFile = File(restoredCameraPath)
+            restoredCameraPath = ""
+        }
         LmcpWorkspaceHost.setEventListener { name, payload ->
             emitEvent(name, payload)
         }
@@ -82,6 +86,13 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
 
     override fun invalidate() {
         reactContext.removeActivityEventListener(this)
+        pendingQrPromise?.resolve("")
+        pendingQrPromise = null
+        pendingPickPromise?.resolve(JSONObject().put("ok", false).put("code", "CANCELLED").toString())
+        pendingPickPromise = null
+        pendingCameraPromise?.resolve(JSONObject().put("ok", false).put("code", "CANCELLED").toString())
+        pendingCameraPromise = null
+        pendingCameraFile = null
         if (activeModuleRef === this) activeModuleRef = null
         LmcpWorkspaceHost.setEventListener(null)
         lanDiscovery.stop()
@@ -144,14 +155,25 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun getInitialIntentPayload(promise: Promise) {
+        val filesArr = JSONArray()
+        pendingShareFilesJson.let {
+            if (it.isNotBlank()) {
+                runCatching {
+                    val parsed = JSONArray(it)
+                    for (i in 0 until parsed.length()) filesArr.put(parsed.get(i))
+                }
+            }
+        }
         val out = JSONObject().apply {
             put("deepLink", pendingDeepLink)
             put("sessionId", pendingSessionId)
             put("shareText", pendingShareText)
+            put("shareFiles", filesArr)
         }
         pendingDeepLink = ""
         pendingSessionId = ""
         pendingShareText = ""
+        pendingShareFilesJson = ""
         promise.resolve(out.toString())
     }
 
@@ -177,14 +199,14 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun upsertDevice(recordJson: String, setActive: Boolean, promise: Promise) {
+    fun upsertDevice(recordJson: String, setActive: Boolean, preserveExistingMeta: Boolean, promise: Promise) {
         val ok = runCatching {
             val rec = DeviceRecord.fromJson(JSONObject(recordJson)) ?: return@runCatching false
             deviceStore.upsertDevice(
                 rec,
                 setActive = setActive,
                 allowAutoActivate = setActive,
-                preserveExistingMeta = false,
+                preserveExistingMeta = preserveExistingMeta,
             )
             true
         }.getOrDefault(false)
@@ -207,6 +229,10 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
         promise.resolve(deviceStore.updateRenewedToken(deviceId, renewedToken))
     }
 
+    /**
+     * Mirrors only non-sensitive metadata and UI preferences to FlutterSharedPreferences.xml.
+     * Plaintext token and peerToken MUST stay exclusively inside Keystore-backed SecureDeviceStore.
+     */
     @ReactMethod
     fun syncPreferencesMirror(
         theme: String,
@@ -218,21 +244,23 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
         promise: Promise,
     ) {
         runCatching {
+            val cleanNotif = if (notifMode == "all" || notifMode == "off") notifMode else "action_only"
             val flutterSp = reactContext.getSharedPreferences(FLUTTER_SHARED_PREFS_XML, Context.MODE_PRIVATE)
             flutterSp.edit().apply {
                 putString("flutter.lmcp_flutter_theme_v1", theme)
                 putString("flutter.lmcp_flutter_locale_v1", locale)
                 putString("flutter.lmcp_flutter_session_view_v1", sessionView)
-                putString("flutter.lmcp_flutter_notif_mode_v1", notifMode)
+                putString("flutter.lmcp_flutter_notif_mode_v1", cleanNotif)
                 if (devicesJson.isNotBlank()) {
-                    putString("flutter.lmcp_flutter_devices_v1", devicesJson)
+                    putString("flutter.lmcp_flutter_devices_v1", stripSecretsFromDevicesJson(devicesJson))
                 }
                 if (activeDeviceId.isNotBlank()) {
                     putString("flutter.lmcp_flutter_active_device_v1", activeDeviceId)
+                } else {
+                    remove("flutter.lmcp_flutter_active_device_v1")
                 }
                 apply()
             }
-            val cleanNotif = if (notifMode == "all" || notifMode == "off") notifMode else "action_only"
             reactContext.getSharedPreferences(LEGACY_NOTIF_PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_NOTIFICATION_MODE, cleanNotif)
@@ -244,6 +272,11 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun setActiveWorkspaceSession(origin: String, bearerToken: String, peerToken: String, deviceId: String) {
         LmcpWorkspaceHost.setActiveCredentials(origin, bearerToken, peerToken, deviceId)
+    }
+
+    @ReactMethod
+    fun clearWorkspaceSession() {
+        LmcpWorkspaceHost.clearCredentials()
     }
 
     @ReactMethod
@@ -354,12 +387,23 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
                 data = Uri.parse("package:${reactContext.packageName}")
             }
         }
-        val ok = runCatching {
+        val launched = runCatching {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             activity.startActivity(intent)
             true
         }.getOrDefault(false)
-        promise.resolve(ok)
+        if (!launched && key == "battery") {
+            val fallbackOk = runCatching {
+                activity.startActivity(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                true
+            }.getOrDefault(false)
+            promise.resolve(fallbackOk)
+            return
+        }
+        promise.resolve(launched)
     }
 
     @ReactMethod
@@ -455,7 +499,7 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
     fun pickFile(promise: Promise) {
         val activity = reactContext.currentActivity
         if (activity == null || pendingPickPromise != null) {
-            promise.resolve(JSONObject().put("ok", false).toString())
+            promise.resolve(JSONObject().put("ok", false).put("code", "BUSY").toString())
             return
         }
         pendingPickPromise = promise
@@ -467,7 +511,7 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
             activity.startActivityForResult(intent, REQ_PICK_FILE)
         }.onFailure {
             pendingPickPromise = null
-            promise.resolve(JSONObject().put("ok", false).toString())
+            promise.resolve(JSONObject().put("ok", false).put("code", "LAUNCH_FAILED").toString())
         }
     }
 
@@ -475,18 +519,28 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
     fun capturePhoto(promise: Promise) {
         val activity = reactContext.currentActivity
         if (activity == null || pendingCameraPromise != null) {
-            promise.resolve(JSONObject().put("ok", false).toString())
+            promise.resolve(JSONObject().put("ok", false).put("code", "BUSY").toString())
+            return
+        }
+        val probe = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+        if (probe.resolveActivity(activity.packageManager) == null) {
+            promise.resolve(JSONObject().put("ok", false).put("code", "NO_CAMERA_APP").toString())
             return
         }
         val granted = ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         if (!granted) {
+            pendingCameraPromise = promise
             ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.CAMERA), REQ_CAMERA_PERM)
-            promise.resolve(JSONObject().put("ok", false).put("code", "PERMISSION_REQUIRED").toString())
             return
         }
         pendingCameraPromise = promise
+        launchCameraIntent(activity)
+    }
+
+    private fun launchCameraIntent(activity: Activity) {
         runCatching {
             val camDir = File(reactContext.cacheDir, "camera").apply { mkdirs() }
+            pruneStagingCaches(reactContext.cacheDir)
             val outFile = File(camDir, "photo_${System.currentTimeMillis()}.jpg")
             val uri = FileProvider.getUriForFile(reactContext, "${reactContext.packageName}.fileprovider", outFile)
             val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
@@ -496,12 +550,28 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
             pendingCameraFile = outFile
             activity.startActivityForResult(intent, REQ_CAPTURE_PHOTO)
         }.onFailure {
+            val p = pendingCameraPromise
             pendingCameraPromise = null
             pendingCameraFile = null
-            promise.resolve(JSONObject().put("ok", false).toString())
+            p?.resolve(JSONObject().put("ok", false).put("code", "LAUNCH_FAILED").toString())
         }
     }
 
+    private fun onCameraPermissionResult(granted: Boolean) {
+        val activity = reactContext.currentActivity
+        if (granted && activity != null && pendingCameraPromise != null) {
+            launchCameraIntent(activity)
+            return
+        }
+        val p = pendingCameraPromise
+        pendingCameraPromise = null
+        p?.resolve(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").toString())
+    }
+
+    /**
+     * Validates canonical path is strictly inside cacheDir/{picked,camera,shared_intake},
+     * enforces 50 MB max size, and uploads raw binary chunks per src/ui/api.js contract.
+     */
     @ReactMethod
     fun uploadFileChunked(
         origin: String,
@@ -512,21 +582,34 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
         fileName: String,
         mimeType: String,
         sessionId: String,
+        cwd: String,
         promise: Promise,
     ) {
         val normOrigin = EndpointPolicy.normalizeOrigin(origin)
         if (normOrigin == null) {
-            promise.resolve(JSONObject().put("ok", false).put("error", "Invalid origin").toString())
+            promise.resolve(JSONObject().put("ok", false).put("code", "ERR_INVALID_ORIGIN").toString())
             return
         }
         ioExecutor.execute {
             runCatching {
-                val file = File(filePath)
-                if (!file.exists() || !file.isFile) {
-                    promise.resolve(JSONObject().put("ok", false).put("error", "File not found").toString())
+                val allowedRoots = STAGING_SUBDIRS.map { File(reactContext.cacheDir, it).canonicalFile }
+                val candidate = File(filePath).canonicalFile
+                val inSandbox = allowedRoots.any { root ->
+                    val rootPrefix = root.path.trimEnd(File.separatorChar) + File.separatorChar
+                    candidate.path.startsWith(rootPrefix)
+                }
+                if (!inSandbox || !candidate.exists() || !candidate.isFile) {
+                    promise.resolve(JSONObject().put("ok", false).put("code", "ERR_FORBIDDEN_PATH").toString())
                     return@execute
                 }
-                val fileSize = file.length()
+                val fileSize = candidate.length()
+                if (fileSize <= 0L || fileSize > MAX_UPLOAD_FILE_BYTES) {
+                    promise.resolve(JSONObject().put("ok", false).put("code", "ERR_FILE_SIZE").toString())
+                    return@execute
+                }
+                val safeName = sanitizeUploadFilename(fileName.ifBlank { candidate.name })
+                val cleanMime = mimeType.trim().ifBlank { "application/octet-stream" }
+
                 val initRes = postJsonSameOrigin(
                     "$normOrigin/api/ui/attachments/upload/init",
                     normOrigin,
@@ -534,62 +617,91 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
                     peerToken,
                     deviceId,
                     JSONObject().apply {
-                        put("name", fileName.ifBlank { file.name })
-                        put("size", fileSize)
-                        put("mime", mimeType.ifBlank { "application/octet-stream" })
+                        put("name", safeName)
+                        put("mimeType", cleanMime)
+                        put("totalSize", fileSize)
                         if (sessionId.isNotBlank()) put("sessionId", sessionId)
+                        if (cwd.isNotBlank()) put("cwd", cwd)
                     }.toString(),
                 )
-                val initJson = JSONObject(initRes.second)
-                val uploadId = initJson.optString("uploadId", "")
-                val chunkSize = initJson.optInt("chunkSize", 512 * 1024).coerceIn(64 * 1024, 2 * 1024 * 1024)
-                if (!initRes.first || uploadId.isEmpty()) {
-                    promise.resolve(JSONObject().put("ok", false).put("error", initJson.optString("error", "Init failed")).toString())
+                if (!initRes.first) {
+                    promise.resolve(JSONObject().put("ok", false).put("code", "ERR_INIT_FAILED").put("detail", initRes.second.take(240)).toString())
                     return@execute
                 }
-                var index = 0
-                var offset = 0L
+                val initJson = runCatching { JSONObject(initRes.second) }.getOrNull()
+                val uploadId = initJson?.optString("uploadId", "").orEmpty()
+                val chunkSize = (initJson?.optInt("chunkSize", 512 * 1024) ?: (512 * 1024))
+                    .coerceIn(64 * 1024, 2 * 1024 * 1024)
+                if (uploadId.isEmpty()) {
+                    promise.resolve(JSONObject().put("ok", false).put("code", "ERR_INIT_NO_ID").toString())
+                    return@execute
+                }
+
+                var chunkIndex = 0
                 val buf = ByteArray(chunkSize)
-                FileInputStream(file).use { fis ->
+                val encUploadId = URLEncoder.encode(uploadId, StandardCharsets.UTF_8.name())
+                FileInputStream(candidate).use { fis ->
                     while (true) {
                         val read = fis.read(buf)
                         if (read <= 0) break
-                        val slice = if (read == buf.size) buf else buf.copyOf(read)
-                        val b64 = Base64.encodeToString(slice, Base64.NO_WRAP)
-                        val chunkRes = postJsonSameOrigin(
-                            "$normOrigin/api/ui/attachments/upload/chunk",
-                            normOrigin,
-                            bearerToken,
-                            peerToken,
-                            deviceId,
-                            JSONObject().apply {
-                                put("uploadId", uploadId)
-                                put("index", index)
-                                put("offset", offset)
-                                put("dataBase64", b64)
-                            }.toString(),
+                        val chunkUrl = "$normOrigin/api/ui/attachments/upload/chunk?uploadId=$encUploadId&chunkIndex=$chunkIndex"
+                        val chunkOk = postBinaryChunkSameOrigin(
+                            targetUrl = chunkUrl,
+                            trustedOrigin = normOrigin,
+                            bearer = bearerToken,
+                            peer = peerToken,
+                            devId = deviceId,
+                            uploadId = uploadId,
+                            chunkIndex = chunkIndex,
+                            bytes = buf,
+                            length = read,
                         )
-                        if (!chunkRes.first) {
-                            promise.resolve(JSONObject().put("ok", false).put("error", "Chunk failed").toString())
+                        if (!chunkOk.first) {
+                            promise.resolve(JSONObject().put("ok", false).put("code", "ERR_CHUNK_FAILED").toString())
                             return@execute
                         }
-                        index += 1
-                        offset += read
+                        chunkIndex += 1
                     }
                 }
+
                 val doneRes = postJsonSameOrigin(
                     "$normOrigin/api/ui/attachments/upload/complete",
                     normOrigin,
                     bearerToken,
                     peerToken,
                     deviceId,
-                    JSONObject().put("uploadId", uploadId).toString(),
+                    JSONObject().apply {
+                        put("uploadId", uploadId)
+                        if (sessionId.isNotBlank()) put("sessionId", sessionId)
+                        if (cwd.isNotBlank()) put("cwd", cwd)
+                    }.toString(),
                 )
-                promise.resolve(doneRes.second.ifBlank { JSONObject().put("ok", doneRes.first).toString() })
-            }.onFailure { err ->
-                promise.resolve(JSONObject().put("ok", false).put("error", err.message ?: "Upload failed").toString())
+                if (!doneRes.first) {
+                    promise.resolve(JSONObject().put("ok", false).put("code", "ERR_COMPLETE_FAILED").toString())
+                    return@execute
+                }
+                promise.resolve(doneRes.second.ifBlank { JSONObject().put("ok", true).toString() })
+            }.onFailure {
+                promise.resolve(JSONObject().put("ok", false).put("code", "ERR_UPLOAD").toString())
             }
         }
+    }
+
+    private fun readBoundedStream(stream: java.io.InputStream?): String {
+        if (stream == null) return ""
+        val buf = ByteArray(8192)
+        val out = ByteArrayOutputStream()
+        var total = 0
+        stream.use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > MAX_RESPONSE_BYTES) break
+                out.write(buf, 0, n)
+            }
+        }
+        return String(out.toByteArray(), StandardCharsets.UTF_8)
     }
 
     private fun postJsonSameOrigin(
@@ -601,7 +713,7 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
         jsonBody: String,
     ): Pair<Boolean, String> {
         if (!LmcpWorkspaceHost.isSameOriginExact(targetUrl, trustedOrigin)) {
-            return false to "{\"ok\":false,\"error\":\"Cross-origin blocked\"}"
+            return false to ""
         }
         var conn: HttpURLConnection? = null
         return try {
@@ -612,7 +724,7 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
                 instanceFollowRedirects = false
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("X-LocalMCP-Client", "android-rn")
+                setRequestProperty("X-LocalMCP-Client", "mobile-rn")
                 if (bearer.isNotBlank()) setRequestProperty("Authorization", "Bearer $bearer")
                 if (peer.isNotBlank()) setRequestProperty("x-peer-token", peer)
                 if (devId.isNotBlank()) setRequestProperty("X-LocalMCP-Device", devId)
@@ -623,9 +735,51 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val out = ByteArrayOutputStream()
-            stream?.use { it.copyTo(out) }
-            (code in 200..299) to String(out.toByteArray(), StandardCharsets.UTF_8)
+            (code in 200..299) to readBoundedStream(stream)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun postBinaryChunkSameOrigin(
+        targetUrl: String,
+        trustedOrigin: String,
+        bearer: String,
+        peer: String,
+        devId: String,
+        uploadId: String,
+        chunkIndex: Int,
+        bytes: ByteArray,
+        length: Int,
+    ): Pair<Boolean, String> {
+        if (!LmcpWorkspaceHost.isSameOriginExact(targetUrl, trustedOrigin)) {
+            return false to ""
+        }
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 30_000
+                instanceFollowRedirects = false
+                doOutput = true
+                setFixedLengthStreamingMode(length)
+                setRequestProperty("Content-Type", "application/octet-stream")
+                setRequestProperty("Content-Length", length.toString())
+                setRequestProperty("x-upload-id", uploadId)
+                setRequestProperty("x-chunk-index", chunkIndex.toString())
+                setRequestProperty("X-LocalMCP-Client", "mobile-rn")
+                if (bearer.isNotBlank()) setRequestProperty("Authorization", "Bearer $bearer")
+                if (peer.isNotBlank()) setRequestProperty("x-peer-token", peer)
+                if (devId.isNotBlank()) setRequestProperty("X-LocalMCP-Device", devId)
+                BufferedOutputStream(outputStream).use { bos ->
+                    bos.write(bytes, 0, length)
+                    bos.flush()
+                }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            (code in 200..299) to readBoundedStream(stream)
         } finally {
             conn?.disconnect()
         }
@@ -641,14 +795,15 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
         promise: Promise,
     ) {
         val ok = runCatching {
-            val parsed = Uri.parse(url.trim())
+            val cleanUrl = url.trim()
+            val parsed = Uri.parse(cleanUrl)
             val scheme = parsed.scheme?.lowercase().orEmpty()
             if (scheme != "http" && scheme != "https") return@runCatching false
-            val safeName = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
-                .ifEmpty { "localmcp_download_${System.currentTimeMillis()}" }
+            if (!EndpointPolicy.isAllowedNetworkUrl(cleanUrl)) return@runCatching false
+            val safeName = sanitizeUploadFilename(rawName.ifBlank { "localmcp_download_${System.currentTimeMillis()}" })
             val dm = reactContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
                 ?: return@runCatching false
-            val allowAuth = LmcpWorkspaceHost.isSameOriginExact(url, trustedOrigin)
+            val allowAuth = LmcpWorkspaceHost.isSameOriginExact(cleanUrl, trustedOrigin)
             val req = DownloadManager.Request(parsed).apply {
                 setTitle(safeName)
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -679,7 +834,7 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
                 val f = pendingCameraFile
                 pendingCameraPromise = null
                 pendingCameraFile = null
-                if (resultCode == Activity.RESULT_OK && f != null && f.exists() && f.length() > 0L) {
+                if (resultCode == Activity.RESULT_OK && f != null && f.exists() && f.length() in 1..MAX_UPLOAD_FILE_BYTES) {
                     p?.resolve(
                         JSONObject()
                             .put("ok", true)
@@ -691,7 +846,7 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
                     )
                 } else {
                     runCatching { f?.delete() }
-                    p?.resolve(JSONObject().put("ok", false).toString())
+                    p?.resolve(JSONObject().put("ok", false).put("code", "CANCELLED").toString())
                 }
             }
             REQ_PICK_FILE -> {
@@ -699,11 +854,11 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
                 pendingPickPromise = null
                 val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
                 if (uri == null || p == null) {
-                    p?.resolve(JSONObject().put("ok", false).toString())
+                    p?.resolve(JSONObject().put("ok", false).put("code", "CANCELLED").toString())
                     return
                 }
                 ioExecutor.execute {
-                    val res = copyUriToCache(uri)
+                    val res = copyUriToCache(reactContext.applicationContext, uri, "picked")
                     p.resolve(res.toString())
                 }
             }
@@ -711,39 +866,7 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
     }
 
     override fun onNewIntent(intent: Intent) {
-        captureLaunchIntent(intent, deliverLive = true)
-    }
-
-    private fun copyUriToCache(uri: Uri): JSONObject {
-        return runCatching {
-            val resolver = reactContext.contentResolver
-            var name = "upload_${System.currentTimeMillis()}"
-            var size = 0L
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val n = c.getString(0)
-                    if (!n.isNullOrBlank()) name = n
-                    size = c.getLong(1)
-                }
-            }
-            val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
-            val dir = File(reactContext.cacheDir, "picked").apply { mkdirs() }
-            val dst = File(dir, "${System.currentTimeMillis()}_$safeName")
-            resolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(dst).use { output ->
-                    input.copyTo(output)
-                }
-            } ?: return JSONObject().put("ok", false)
-            val mime = resolver.getType(uri) ?: "application/octet-stream"
-            JSONObject()
-                .put("ok", true)
-                .put("path", dst.absolutePath)
-                .put("name", safeName)
-                .put("mime", mime)
-                .put("size", if (size > 0L) size else dst.length())
-        }.getOrElse {
-            JSONObject().put("ok", false).put("error", it.message ?: "Read failed")
-        }
+        captureLaunchIntent(reactContext.applicationContext, intent, deliverLive = true)
     }
 
     companion object {
@@ -754,9 +877,18 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
         private const val REQ_CAPTURE_PHOTO = 4202
         private const val REQ_PICK_FILE = 4203
         private const val REQ_CAMERA_PERM = 4204
+        private const val MAX_SHARE_FILES = 10
+        private const val MAX_UPLOAD_FILE_BYTES = 50L * 1024L * 1024L
+        private const val MAX_STAGING_TOTAL_BYTES = 120L * 1024L * 1024L
+        private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+        private val STAGING_SUBDIRS = listOf("picked", "camera", "shared_intake")
+
+        private val shareExecutor = Executors.newSingleThreadExecutor()
 
         @Volatile
         private var activeModuleRef: LmcpNativeModule? = null
+        @Volatile
+        private var restoredCameraPath: String = ""
         @Volatile
         private var isForeground: Boolean = true
         @Volatile
@@ -765,25 +897,177 @@ class LmcpNativeModule(private val reactContext: ReactApplicationContext) :
         private var pendingSessionId: String = ""
         @Volatile
         private var pendingShareText: String = ""
+        @Volatile
+        private var pendingShareFilesJson: String = ""
 
-        fun captureLaunchIntent(intent: Intent?, deliverLive: Boolean) {
+        fun getPendingCameraPath(): String = activeModuleRef?.pendingCameraFile?.absolutePath.orEmpty()
+
+        fun restorePendingCameraPath(path: String) {
+            restoredCameraPath = path.trim()
+        }
+
+        fun handlePermissionResult(requestCode: Int, grantResults: IntArray): Boolean {
+            if (requestCode == REQ_CAMERA_PERM) {
+                val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+                activeModuleRef?.onCameraPermissionResult(granted)
+                return true
+            }
+            return false
+        }
+
+        private fun sanitizeUploadFilename(raw: String): String {
+            val cleaned = raw
+                .replace(Regex("[\\x00-\\x1f\\x7f\\\\/:*?\"<>|]+"), "_")
+                .replace("..", "_")
+                .trim()
+                .trim('.')
+            val fallback = if (cleaned.isEmpty()) "upload_${System.currentTimeMillis()}" else cleaned
+            return if (fallback.length > 120) fallback.take(120) else fallback
+        }
+
+        private fun stripSecretsFromDevicesJson(rawJson: String): String {
+            return runCatching {
+                val arr = JSONArray(rawJson)
+                val safeArr = JSONArray()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val copy = JSONObject(item.toString())
+                    copy.remove("token")
+                    copy.remove("peerToken")
+                    safeArr.put(copy)
+                }
+                safeArr.toString()
+            }.getOrDefault("[]")
+        }
+
+        private fun pruneStagingCaches(cacheDir: File) {
+            runCatching {
+                val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+                val allFiles = mutableListOf<File>()
+                for (sub in STAGING_SUBDIRS) {
+                    val dir = File(cacheDir, sub)
+                    if (!dir.exists()) continue
+                    dir.listFiles()?.filter { it.isFile }?.forEach { allFiles.add(it) }
+                }
+                allFiles.sortByDescending { it.lastModified() }
+                var totalBytes = 0L
+                allFiles.forEachIndexed { idx, file ->
+                    val tooOld = file.lastModified() < cutoff
+                    val tooMany = idx >= 30
+                    val overCap = totalBytes + file.length() > MAX_STAGING_TOTAL_BYTES
+                    if (tooOld || tooMany || overCap) {
+                        runCatching { file.delete() }
+                    } else {
+                        totalBytes += file.length()
+                    }
+                }
+            }
+        }
+
+        private fun copyUriToCache(appContext: Context, uri: Uri, subdir: String): JSONObject {
+            return runCatching {
+                pruneStagingCaches(appContext.cacheDir)
+                val resolver = appContext.contentResolver
+                var name = "upload_${System.currentTimeMillis()}"
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val n = c.getString(0)
+                        if (!n.isNullOrBlank()) name = n
+                    }
+                }
+                val safeName = sanitizeUploadFilename(name)
+                val dir = File(appContext.cacheDir, subdir).apply { mkdirs() }
+                val dst = File(dir, "${System.currentTimeMillis()}_$safeName")
+                var written = 0L
+                val buf = ByteArray(16 * 1024)
+                resolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(dst).use { output ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            written += n
+                            if (written > MAX_UPLOAD_FILE_BYTES) {
+                                output.close()
+                                runCatching { dst.delete() }
+                                return JSONObject().put("ok", false).put("code", "ERR_FILE_SIZE")
+                            }
+                            output.write(buf, 0, n)
+                        }
+                    }
+                } ?: return JSONObject().put("ok", false).put("code", "ERR_READ")
+                val mime = resolver.getType(uri) ?: "application/octet-stream"
+                JSONObject()
+                    .put("ok", true)
+                    .put("path", dst.absolutePath)
+                    .put("name", safeName)
+                    .put("mime", mime)
+                    .put("size", written)
+            }.getOrElse {
+                JSONObject().put("ok", false).put("code", "ERR_READ")
+            }
+        }
+
+        fun captureLaunchIntent(appContext: Context, intent: Intent?, deliverLive: Boolean) {
             if (intent == null) return
             val link = intent.dataString?.trim().orEmpty()
-            val sid = intent.getStringExtra("localmcp.extra.session_id")?.trim().orEmpty()
-            val shared = if (intent.action == Intent.ACTION_SEND) {
-                intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-            } else {
-                ""
-            }
+            val sid = intent.getStringExtra(MainActivity.EXTRA_SESSION_ID)?.trim().orEmpty()
             val mod = activeModuleRef
-            if (deliverLive && mod != null) {
-                if (link.isNotEmpty()) mod.emitEvent("lmcpDeepLink", link)
-                if (sid.isNotEmpty()) mod.emitEvent("lmcpNotificationSessionTap", sid)
-                if (shared.isNotEmpty()) mod.emitEvent("lmcpShareText", shared)
+            if (link.isNotEmpty()) {
+                if (deliverLive && mod != null) mod.emitEvent("lmcpDeepLink", link)
+                else pendingDeepLink = link
+            }
+            if (sid.isNotEmpty()) {
+                if (deliverLive && mod != null) mod.emitEvent("lmcpNotificationSessionTap", sid)
+                else pendingSessionId = sid
+            }
+            val action = intent.action ?: return
+            if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+            val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+            val uris = mutableListOf<Uri>()
+            @Suppress("DEPRECATION")
+            if (action == Intent.ACTION_SEND) {
+                val single = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (single != null) uris.add(single)
             } else {
-                if (link.isNotEmpty()) pendingDeepLink = link
-                if (sid.isNotEmpty()) pendingSessionId = sid
-                if (shared.isNotEmpty()) pendingShareText = shared
+                val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                if (list != null) uris.addAll(list.take(MAX_SHARE_FILES))
+            }
+            if (sharedText.isEmpty() && uris.isEmpty()) return
+            if (uris.isEmpty()) {
+                if (deliverLive && mod != null) {
+                    mod.emitEvent("lmcpShareIntake", JSONObject().put("text", sharedText).put("files", JSONArray()).toString())
+                } else {
+                    pendingShareText = sharedText
+                }
+                return
+            }
+            shareExecutor.execute {
+                val filesArr = JSONArray()
+                var totalBytes = 0L
+                for (u in uris) {
+                    val res = copyUriToCache(appContext, u, "shared_intake")
+                    if (!res.optBoolean("ok", false)) continue
+                    val sz = res.optLong("size", 0L)
+                    if (totalBytes + sz > MAX_STAGING_TOTAL_BYTES) break
+                    totalBytes += sz
+                    filesArr.put(res)
+                }
+                val payload = JSONObject().put("text", sharedText).put("files", filesArr).toString()
+                val curMod = activeModuleRef
+                if (deliverLive && curMod != null) {
+                    curMod.emitEvent("lmcpShareIntake", payload)
+                } else {
+                    pendingShareText = sharedText
+                    pendingShareFilesJson = filesArr.toString()
+                }
             }
         }
 

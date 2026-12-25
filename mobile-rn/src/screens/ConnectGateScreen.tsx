@@ -40,7 +40,7 @@ export function ConnectGateScreen() {
       keyboardShouldPersistTaps="handled"
     >
       <View style={[styles.card, { backgroundColor: tokens.bgPanel, borderColor: tokens.border }]}>
-        <Text style={[styles.brandTag, { color: tokens.accent }]}>
+        <Text style={[styles.brandTag, { color: tokens.accentText }]}>
           {copy.brand.name}
         </Text>
         <Text style={[styles.title, { color: tokens.textPrimary }]}>
@@ -95,13 +95,13 @@ export function ConnectGateScreen() {
           onPress={() => void submit()}
           style={[
             styles.submitBtn,
-            { borderColor: tokens.accent, backgroundColor: tokens.accentSoftBg, opacity: busy ? 0.6 : 1 },
+            { borderColor: tokens.accentBorder, backgroundColor: tokens.accentSoftBg, opacity: busy ? 0.6 : 1 },
           ]}
         >
           {busy ? (
-            <ActivityIndicator size="small" color={tokens.accent} />
+            <ActivityIndicator size="small" color={tokens.accentText} />
           ) : (
-            <Link2 size={16} color={tokens.accent} strokeWidth={1.75} />
+            <Link2 size={16} color={tokens.accentText} strokeWidth={1.75} />
           )}
           <Text style={[styles.submitText, { color: tokens.textPrimary }]}>
             {busy ? rooms.connectConnectingBtn : rooms.connectSubmitBtn}

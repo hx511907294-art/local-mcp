@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 const rnRoot = path.resolve(import.meta.dirname, "..");
 const repoRoot = path.resolve(rnRoot, "..");
 const srcDir = path.join(rnRoot, "src");
+const wsAssetsDir = path.join(rnRoot, "android", "app", "src", "main", "assets", "workspace");
 const clientCoreDist = path.join(repoRoot, "packages", "client-core", "dist", "index.js");
 
 if (!fs.existsSync(clientCoreDist)) {
@@ -31,6 +32,11 @@ function walkFiles(dir, out = []) {
 }
 
 const files = walkFiles(srcDir);
+for (const name of ["workspace-drawer.html", "workspace-drawer.js"]) {
+  const full = path.join(wsAssetsDir, name);
+  if (fs.existsSync(full)) files.push(full);
+}
+
 const violations = [];
 for (const file of files) {
   const text = fs.readFileSync(file, "utf8");

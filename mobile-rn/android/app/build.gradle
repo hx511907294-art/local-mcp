@@ -57,9 +57,7 @@ android {
         main {
             java.srcDirs += [sharedJavaOut.get().asFile.absolutePath]
             res.srcDirs += [file("../../../android/app/src/main/res").absolutePath]
-            if (sharedJniLibsDir.exists()) {
-                jniLibs.srcDirs += [sharedJniLibsDir.absolutePath]
-            }
+            jniLibs.srcDirs += [sharedJniLibsDir.absolutePath]
         }
     }
 
@@ -98,7 +96,14 @@ android {
         }
         release {
             def releaseSigning = signingConfigs.release
-            signingConfig (releaseSigning.storeFile != null ? releaseSigning : signingConfigs.debug)
+            def allowDebugReleaseSign = (project.findProperty("lmcpAllowDebugReleaseSigning") ?: "false").toString().toBoolean()
+            if (releaseSigning.storeFile != null) {
+                signingConfig releaseSigning
+            } else if (allowDebugReleaseSign) {
+                signingConfig signingConfigs.debug
+            } else {
+                signingConfig null
+            }
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "../../../android/app/proguard-rules.pro"
             if (!customAppIdSuffix.isEmpty()) {
@@ -146,8 +151,23 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }
 
+tasks.register("verifyReleaseSigningConfig") {
+    doLast {
+        def releaseSigning = android.signingConfigs.release
+        def allowDebugReleaseSign = (project.findProperty("lmcpAllowDebugReleaseSigning") ?: "false").toString().toBoolean()
+        if (releaseSigning.storeFile == null && !allowDebugReleaseSign) {
+            throw new GradleException(
+                "Missing ANDROID_KEYSTORE_PATH for release build (fail-closed). Set ANDROID_KEYSTORE_* env vars or pass -PlmcpAllowDebugReleaseSigning=true for local emulator verification only."
+            )
+        }
+    }
+}
+
 tasks.configureEach { task ->
     if (task.name == "preBuild" || task.name.endsWith("Kotlin") || task.name.endsWith("JavaWithJavac")) {
         task.dependsOn(tasks.named("syncSharedAndroidNative"))
+    }
+    if (task.name == "validateSigningRelease" || task.name == "assembleRelease" || task.name == "bundleRelease") {
+        task.dependsOn(tasks.named("verifyReleaseSigningConfig"))
     }
 }

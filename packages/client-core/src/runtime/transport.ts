@@ -857,6 +857,10 @@ export class LmcpLiveTransport {
     return this.clientId;
   }
 
+  setBearerToken(token: string): void {
+    this.bearerToken = String(token || "").trim();
+  }
+
   start(initialSub: LiveSubscription = {}): void {
     this.stopped = false;
     this.sub = { ...initialSub };

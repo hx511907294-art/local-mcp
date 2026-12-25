@@ -40,7 +40,7 @@ export function BottomTabBar() {
     <View style={[styles.bar, { backgroundColor: tokens.bgRail, borderTopColor: tokens.border }]}>
       {MOBILE_TAB_ORDER.map((tab) => {
         const active = activeTab === tab;
-        const color = active ? tokens.accent : tokens.textSecondary;
+        const color = active ? tokens.accentText : tokens.textSecondary;
         return (
           <Pressable
             key={tab}
@@ -49,7 +49,12 @@ export function BottomTabBar() {
             onPress={() => setActiveTab(tab)}
             style={styles.tabItem}
           >
-            {active ? <View style={[styles.activeTopLine, { backgroundColor: tokens.accent }]} /> : null}
+            <View
+              style={[
+                styles.activeTopLine,
+                { backgroundColor: active ? tokens.accentBorder : "transparent" },
+              ]}
+            />
             {renderIcon(tab, color)}
             <Text style={[styles.label, { color, fontWeight: active ? "700" : "500" }]} numberOfLines={1}>
               {labelFor(tab)}
@@ -70,15 +75,16 @@ const styles = StyleSheet.create({
   tabItem: {
     flex: 1,
     alignItems: "center",
-    justifyContent: "center",
-    gap: 3,
-    position: "relative",
+    justifyContent: "flex-start",
+    paddingBottom: 6,
+    gap: 4,
   },
   activeTopLine: {
-    position: "absolute",
-    top: 0,
-    width: 28,
-    height: 2,
+    width: 32,
+    height: 3,
+    marginBottom: 6,
+    borderBottomLeftRadius: 2,
+    borderBottomRightRadius: 2,
   },
   label: {
     fontSize: DESIGN_METRICS.minFontSizePx,

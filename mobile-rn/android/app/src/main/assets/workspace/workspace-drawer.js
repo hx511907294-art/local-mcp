@@ -32,6 +32,7 @@
     confirmDeletePath: "",
     gitData: null,
     gitCommitDetail: null,
+    loadingCommit: false,
     shells: [],
     activeShellId: "",
     shellOutput: "",
@@ -52,6 +53,42 @@
   function tr(key) {
     var val = state.copy && state.copy[key];
     return typeof val === "string" && val.length > 0 ? val : key;
+  }
+
+  function resolveErrorText(res, fallbackKey) {
+    var code = res && typeof res.error === "string" ? res.error : "";
+    if (code === "ERR_NO_DEVICE") return tr("errNoDevice");
+    if (code === "ERR_BLOCKED_PATH") return tr("errBlockedPath");
+    if (code === "ERR_CROSS_ORIGIN") return tr("errCrossOrigin");
+    if (code === "ERR_NETWORK") return tr("errNetwork");
+    if (code === "ERR_HTTP") {
+      return res && res.data && typeof res.data.error === "string" && res.data.error
+        ? res.data.error
+        : tr("errHttp");
+    }
+    if (code) return code;
+    return tr(fallbackKey || "loadFailed");
+  }
+
+  function statusLabel(rawStatus) {
+    var s = String(rawStatus || "").trim().toLowerCase();
+    if (!s) return "-";
+    if (s === "running" || s === "active") return tr("status_running");
+    if (s === "waiting" || s === "queued" || s === "pending") return tr("status_waiting");
+    if (s === "ready" || s === "idle") return tr("status_ready");
+    if (s === "completed" || s === "done" || s === "finished") return tr("status_completed");
+    if (s === "stopped" || s === "cancelled" || s === "canceled" || s === "interrupted") return tr("status_stopped");
+    if (s === "error" || s === "failed") return tr("status_error");
+    return s;
+  }
+
+  function joinWorkspacePath(root, rel) {
+    var cleanRoot = String(root || "").replace(/[\\/]+$/, "");
+    var cleanRel = String(rel || "").replace(/^[\\/]+/, "");
+    if (!cleanRoot) return cleanRel;
+    if (!cleanRel) return cleanRoot;
+    var sep = cleanRoot.indexOf("\\") >= 0 && cleanRoot.indexOf("/") < 0 ? "\\" : "/";
+    return cleanRoot + sep + cleanRel.replace(/\//g, sep);
   }
 
   function esc(str) {
@@ -186,7 +223,7 @@
     var res = await apiRequest("GET", "/api/ui/workspace/files?" + qs, null);
     state.loadingFiles = false;
     if (!res.ok || !res.data || res.data.ok === false) {
-      showBanner(res.error || tr("loadFailed"), "error");
+      showBanner(resolveErrorText(res, "loadFailed"), "error");
       renderFilesPane();
       return;
     }
@@ -211,7 +248,7 @@
     var qs = "path=" + encodeURIComponent(filePath) + "&cwd=" + encodeURIComponent(state.cwd);
     var res = await apiRequest("GET", "/api/ui/workspace/file?" + qs, null);
     if (!res.ok || !res.data || res.data.ok === false) {
-      showBanner(res.error || tr("loadFailed"), "error");
+      showBanner(resolveErrorText(res, "loadFailed"), "error");
       return;
     }
     showBanner("", "");
@@ -233,7 +270,7 @@
       content: state.openFileContent,
     });
     if (!res.ok || !res.data || res.data.ok === false) {
-      showBanner(res.error || tr("saveFailed"), "error");
+      showBanner(resolveErrorText(res, "saveFailed"), "error");
       return;
     }
     state.openFileOriginal = state.openFileContent;
@@ -252,7 +289,7 @@
       content: "",
     });
     if (!res.ok || !res.data || res.data.ok === false) {
-      showBanner(res.error || tr("createFailed"), "error");
+      showBanner(resolveErrorText(res, "createFailed"), "error");
       return;
     }
     state.createOpen = false;
@@ -269,7 +306,7 @@
     });
     state.confirmDeletePath = "";
     if (!res.ok || !res.data || res.data.ok === false) {
-      showBanner(res.error || tr("deleteFailed"), "error");
+      showBanner(resolveErrorText(res, "deleteFailed"), "error");
       renderFilesPane();
       return;
     }
@@ -478,7 +515,7 @@
     var res = await apiRequest("GET", "/api/ui/workspace/diff?cwd=" + encodeURIComponent(state.cwd), null);
     state.loadingGit = false;
     if (!res.ok || !res.data || res.data.ok === false) {
-      showBanner(res.error || tr("loadFailed"), "error");
+      showBanner(resolveErrorText(res, "loadFailed"), "error");
       renderGitPane();
       return;
     }
@@ -490,11 +527,19 @@
 
   async function loadCommitDetail(hash) {
     if (!state.cwd || !hash) return;
+    state.loadingCommit = true;
+    renderGitPane();
     var res = await apiRequest("GET", "/api/ui/workspace/commit?cwd=" + encodeURIComponent(state.cwd) + "&hash=" + encodeURIComponent(hash), null);
-    if (res.ok && res.data && res.data.ok !== false) {
-      state.gitCommitDetail = res.data;
+    state.loadingCommit = false;
+    if (!res.ok || !res.data || res.data.ok === false) {
+      showBanner(resolveErrorText(res, "loadFailed"), "error");
       renderGitPane();
+      return;
     }
+    var commit = res.data.commit && typeof res.data.commit === "object" ? res.data.commit : res.data;
+    state.gitCommitDetail = commit;
+    showBanner("", "");
+    renderGitPane();
   }
 
   function renderDiffHtml(diffText) {
@@ -530,33 +575,63 @@
       return;
     }
     var sc = g.statusCounts || { staged: 0, unstaged: 0, untracked: 0 };
+    var nStaged = Number(sc.staged) || 0;
+    var nUnstaged = Number(sc.unstaged) || 0;
+    var nUntracked = Number(sc.untracked) || 0;
+    var nAhead = Number(g.ahead) || 0;
+    var nBehind = Number(g.behind) || 0;
     var metaHtml =
       '<div class="ws-meta-bar">' +
       '  <span class="ws-badge is-ok">' + esc(g.branch || "HEAD") + (g.headHash ? " · " + esc(g.headHash) : "") + "</span>" +
-      '  <span class="ws-badge">S ' + sc.staged + "</span>" +
-      '  <span class="ws-badge is-warn">U ' + sc.unstaged + "</span>" +
-      '  <span class="ws-badge">? ' + sc.untracked + "</span>" +
-      (g.ahead || g.behind ? '  <span class="ws-badge">+' + (g.ahead || 0) + "/-" + (g.behind || 0) + "</span>" : "") +
+      '  <span class="ws-badge">' + esc(tr("staged")) + " " + nStaged + "</span>" +
+      '  <span class="ws-badge is-warn">' + esc(tr("unstaged")) + " " + nUnstaged + "</span>" +
+      '  <span class="ws-badge">' + esc(tr("untracked")) + " " + nUntracked + "</span>" +
+      (nAhead || nBehind ? '  <span class="ws-badge">' + ("+" + nAhead + "/-" + nBehind) + "</span>" : "") +
       "</div>";
 
     var body = '<div class="ws-scroll">';
-    if (state.gitCommitDetail) {
+    if (state.loadingCommit) {
+      body += '<div class="ws-empty">' + esc(tr("commitLoading")) + "</div>";
+    } else if (state.gitCommitDetail) {
+      var cd = state.gitCommitDetail;
       body +=
         '<div class="ws-row">' +
         '  <div class="ws-row-main">' +
-        '    <div class="ws-row-title">' + esc(state.gitCommitDetail.shortHash || "") + " " + esc(state.gitCommitDetail.subject || "") + "</div>" +
-        '    <div class="ws-row-meta">' + esc(state.gitCommitDetail.author || "") + "</div>" +
+        '    <div class="ws-row-title">' + esc(cd.shortHash || "") + " " + esc(cd.subject || "") + "</div>" +
+        '    <div class="ws-row-meta">' + esc(cd.author || "") + (cd.email ? " &lt;" + esc(cd.email) + "&gt;" : "") + "</div>" +
         "  </div>" +
         '  <button type="button" class="ws-btn" id="btn-commit-close">' + esc(tr("close")) + "</button>" +
         "</div>";
-      if (state.gitCommitDetail.diff) body += renderDiffHtml(state.gitCommitDetail.diff);
+      if (cd.body) {
+        body += '<div class="ws-commit-body">' + esc(cd.body) + "</div>";
+      }
+      if (Array.isArray(cd.files) && cd.files.length > 0) {
+        for (var cf = 0; cf < cd.files.length; cf += 1) {
+          var cfile = cd.files[cf];
+          var ins = cfile.insertions === null || cfile.insertions === undefined ? null : (Number(cfile.insertions) || 0);
+          var del = cfile.deletions === null || cfile.deletions === undefined ? null : (Number(cfile.deletions) || 0);
+          var statText = ins !== null && del !== null ? " · +" + ins + "/-" + del : "";
+          body +=
+            '<div class="ws-row" data-commit-file="' + esc(cfile.path || "") + '">' +
+            '  <span class="ws-badge">' + esc(cfile.status || "M") + "</span>" +
+            '  <div class="ws-row-main">' +
+            '    <div class="ws-row-title">' + esc(cfile.path || "") + "</div>" +
+            (statText ? '    <div class="ws-row-meta">' + esc(statText.slice(3)) + "</div>" : "") +
+            "  </div>" +
+            "</div>";
+        }
+      } else if (cd.diff) {
+        body += renderDiffHtml(cd.diff);
+      } else {
+        body += '<div class="ws-empty">' + esc(tr("commitEmpty")) + "</div>";
+      }
     }
     if (Array.isArray(g.files) && g.files.length > 0) {
       body += '<div class="ws-section-title">' + esc(tr("changes")) + " (" + g.files.length + ")</div>";
       for (var i = 0; i < g.files.length; i += 1) {
         var f = g.files[i];
         body +=
-          '<div class="ws-row">' +
+          '<div class="ws-row" data-open-git-file="' + esc(f.path || "") + '">' +
           '  <span class="ws-badge">' + esc(f.code) + "</span>" +
           '  <div class="ws-row-main"><div class="ws-row-title">' + esc(f.path) + "</div></div>" +
           "</div>";
@@ -572,12 +647,14 @@
       body += '<div class="ws-section-title">' + esc(tr("commits")) + "</div>";
       for (var c = 0; c < g.commits.length; c += 1) {
         var cm = g.commits[c];
+        var cmIns = Number(cm.insertions) || 0;
+        var cmDel = Number(cm.deletions) || 0;
         body +=
           '<div class="ws-row" data-commit-hash="' + esc(cm.hash) + '">' +
           '  <span class="ws-badge">' + esc(cm.shortHash) + "</span>" +
           '  <div class="ws-row-main">' +
           '    <div class="ws-row-title">' + esc(cm.subject) + "</div>" +
-          '    <div class="ws-row-meta">' + esc(cm.author) + " · +" + (cm.insertions || 0) + "/-" + (cm.deletions || 0) + "</div>" +
+          '    <div class="ws-row-meta">' + esc(cm.author) + " · +" + cmIns + "/-" + cmDel + "</div>" +
           "  </div>" +
           "</div>";
       }
@@ -591,6 +668,17 @@
     for (var k = 0; k < commitRows.length; k += 1) {
       commitRows[k].onclick = function () { loadCommitDetail(this.getAttribute("data-commit-hash") || ""); };
     }
+    var fileJumpRows = pane.querySelectorAll("[data-commit-file],[data-open-git-file]");
+    for (var jf = 0; jf < fileJumpRows.length; jf += 1) {
+      fileJumpRows[jf].onclick = function () {
+        var rel = this.getAttribute("data-commit-file") || this.getAttribute("data-open-git-file") || "";
+        if (!rel || !state.cwd) return;
+        state.activeTab = "files";
+        applyStaticChrome();
+        syncShellPolling();
+        openFile(joinWorkspacePath(state.cwd, rel));
+      };
+    }
   }
 
   async function loadShellList() {
@@ -598,7 +686,7 @@
     var res = await apiRequest("GET", "/api/ui/shell/list", null);
     state.loadingShell = false;
     if (!res.ok || !res.data) {
-      showBanner(res.error || tr("loadFailed"), "error");
+      showBanner(resolveErrorText(res, "loadFailed"), "error");
       renderShellPane();
       return;
     }
@@ -621,7 +709,7 @@
   async function openNewShell() {
     var res = await apiRequest("POST", "/api/ui/shell/open", { cwd: state.cwd || "" });
     if (!res.ok || !res.data || !res.data.shell) {
-      showBanner(res.error || tr("shellFailed"), "error");
+      showBanner(resolveErrorText(res, "shellFailed"), "error");
       return;
     }
     state.activeShellId = res.data.shell.id;
@@ -632,14 +720,29 @@
 
   async function pollShellOutput() {
     if (!state.activeShellId) return;
+    var reqShellId = state.activeShellId;
     var res = await apiRequest(
       "GET",
-      "/api/ui/shell/output?id=" + encodeURIComponent(state.activeShellId) + "&since=" + state.shellSeq,
+      "/api/ui/shell/output?id=" + encodeURIComponent(reqShellId) + "&since=" + state.shellSeq,
       null
     );
-    if (!res.ok || !res.data) return;
-    if (typeof res.data.output === "string" && res.data.output.length > 0) {
-      state.shellOutput += res.data.output;
+    if (!res.ok || !res.data || reqShellId !== state.activeShellId) return;
+    var appended = "";
+    var maxSeq = state.shellSeq;
+    if (Array.isArray(res.data.chunks)) {
+      for (var i = 0; i < res.data.chunks.length; i += 1) {
+        var ch = res.data.chunks[i];
+        if (!ch || typeof ch.data !== "string") continue;
+        var seq = Number(ch.seq);
+        if (Number.isFinite(seq) && seq <= state.shellSeq) continue;
+        appended += ch.data;
+        if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+      }
+    } else if (typeof res.data.output === "string" && res.data.output.length > 0) {
+      appended = res.data.output;
+    }
+    if (appended.length > 0) {
+      state.shellOutput += appended;
       if (state.shellOutput.length > 120000) state.shellOutput = state.shellOutput.slice(-120000);
       var pre = document.getElementById("ws-term-output");
       if (pre) {
@@ -647,8 +750,12 @@
         pre.scrollTop = pre.scrollHeight;
       }
     }
-    if (typeof res.data.nextSince === "number") state.shellSeq = res.data.nextSince;
-    else if (typeof res.data.seq === "number") state.shellSeq = res.data.seq;
+    if (typeof res.data.latestSeq === "number" && res.data.latestSeq > maxSeq) {
+      maxSeq = res.data.latestSeq;
+    } else if (typeof res.data.nextSince === "number" && res.data.nextSince > maxSeq) {
+      maxSeq = res.data.nextSince;
+    }
+    state.shellSeq = maxSeq;
   }
 
   async function sendShellInput() {
@@ -709,12 +816,15 @@
       pane.innerHTML =
         '<div class="ws-chip-row">' + chips + "</div>" +
         '<pre class="ws-term" id="ws-term-output">' + esc(state.shellOutput) + "</pre>" +
+        '<div class="ws-shell-actions">' +
+        '  <button type="button" class="ws-btn" id="btn-shell-ctrlc">^C</button>' +
+        '  <button type="button" class="ws-btn" id="btn-shell-clear">' + esc(tr("clear")) + "</button>" +
+        '  <span style="flex:1"></span>' +
+        '  <button type="button" class="ws-icon-btn" id="btn-shell-close" aria-label="' + esc(tr("close")) + '">' + ICON_SVG.trash + "</button>" +
+        "</div>" +
         '<div class="ws-toolbar">' +
         '  <input type="text" class="ws-input" id="input-shell-cmd" value="' + esc(state.shellCommandDraft) + '" placeholder="' + esc(tr("shellPlaceholder")) + '" />' +
         '  <button type="button" class="ws-btn ws-btn-accent" id="btn-shell-send">' + esc(tr("run")) + "</button>" +
-        '  <button type="button" class="ws-btn" id="btn-shell-ctrlc">^C</button>' +
-        '  <button type="button" class="ws-btn" id="btn-shell-clear">' + esc(tr("clear")) + "</button>" +
-        '  <button type="button" class="ws-icon-btn" id="btn-shell-close" aria-label="' + esc(tr("close")) + '">' + ICON_SVG.trash + "</button>" +
         "</div>";
     }
     var newBtn = document.getElementById("btn-shell-new");
@@ -759,14 +869,14 @@
       var sa = state.subagents[i];
       var sid = sa.conversationId || sa.id || "";
       var st = sa.status || "";
-      var badgeCls = st === "running" ? "is-ok" : st === "waiting" ? "is-warn" : st === "error" ? "is-err" : "";
+      var badgeCls = st === "running" ? "is-ok" : st === "waiting" ? "is-warn" : st === "error" || st === "failed" ? "is-err" : "";
       html +=
         '<div class="ws-row">' +
         '  <div class="ws-row-main" data-open-sub="' + esc(sid) + '">' +
         '    <div class="ws-row-title">' + esc(sa.title || sa.role || sid) + "</div>" +
         '    <div class="ws-row-meta">' + esc(sa.role || "") + "</div>" +
         "  </div>" +
-        '  <span class="ws-badge ' + badgeCls + '">' + esc(st || "-") + "</span>" +
+        '  <span class="ws-badge ' + badgeCls + '">' + esc(statusLabel(st)) + "</span>" +
         '  <button type="button" class="ws-btn ws-btn-accent" data-followup-sub="' + esc(sid) + '">' + esc(tr("open")) + "</button>" +
         "</div>";
     }
@@ -810,6 +920,25 @@
 
   window.__LMCP_APPLY_CONTEXT__ = function (ctx) {
     if (!ctx || typeof ctx !== "object") return;
+    if (ctx.reset === true) {
+      state.cwd = "";
+      state.sub = "";
+      state.manualPathDraft = "";
+      state.entries = [];
+      state.openFilePath = "";
+      state.openFileName = "";
+      state.openFileContent = "";
+      state.openFileOriginal = "";
+      state.gitData = null;
+      state.gitCommitDetail = null;
+      state.loadingCommit = false;
+      state.shells = [];
+      state.activeShellId = "";
+      state.shellOutput = "";
+      state.shellSeq = 0;
+      state.subagents = [];
+      showBanner("", "");
+    }
     var cwdChanged = typeof ctx.cwd === "string" && ctx.cwd !== state.cwd;
     if (typeof ctx.theme === "string") state.theme = ctx.theme === "light" ? "light" : "dark";
     if (typeof ctx.visible === "boolean") state.visible = ctx.visible;
@@ -821,6 +950,7 @@
         state.manualPathDraft = ctx.cwd;
         state.gitData = null;
         state.gitCommitDetail = null;
+        state.loadingCommit = false;
       }
     }
     if (Array.isArray(ctx.subagents)) state.subagents = ctx.subagents;
@@ -830,9 +960,16 @@
     }
     applyStaticChrome();
     syncShellPolling();
-    if (state.visible && (cwdChanged || state.entries.length === 0)) {
+    if (state.visible && typeof ctx.openFilePath === "string" && ctx.openFilePath) {
+      state.activeTab = "files";
+      applyStaticChrome();
+      openFile(ctx.openFilePath);
+    } else if (state.visible && (cwdChanged || state.entries.length === 0)) {
       refreshActiveTab();
     } else {
+      renderFilesPane();
+      renderGitPane();
+      renderShellPane();
       renderSubagentsPane();
     }
   };

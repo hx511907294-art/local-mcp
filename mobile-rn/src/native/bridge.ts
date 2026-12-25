@@ -21,10 +21,19 @@ export interface AppVersionInfo {
   readonly packageName: string;
 }
 
+export interface SharedFileItem {
+  readonly ok: boolean;
+  readonly path?: string;
+  readonly name?: string;
+  readonly mime?: string;
+  readonly size?: number;
+}
+
 export interface InitialIntentPayload {
   readonly deepLink: string;
   readonly sessionId: string;
   readonly shareText: string;
+  readonly shareFiles?: readonly SharedFileItem[];
 }
 
 export interface PickedFileResult {
@@ -42,7 +51,7 @@ interface LmcpNativeInterface {
   getDisplayInfo(): Promise<DisplayInfo>;
   getInitialIntentPayload(): Promise<string>;
   readDualStoreSnapshot(): Promise<string>;
-  upsertDevice(recordJson: string, setActive: boolean): Promise<boolean>;
+  upsertDevice(recordJson: string, setActive: boolean, preserveExistingMeta: boolean): Promise<boolean>;
   selectDevice(deviceId: string, preferredOrigin: string): Promise<boolean>;
   removeDevice(deviceId: string): Promise<boolean>;
   updateRenewedToken(deviceId: string, renewedToken: string): Promise<boolean>;
@@ -60,6 +69,7 @@ interface LmcpNativeInterface {
     peerToken: string,
     deviceId: string
   ): void;
+  clearWorkspaceSession(): void;
   prewarmWorkspace(theme: string, copyJson: string): void;
   updateWorkspaceContext(contextJson: string): void;
   startQrScan(): Promise<string>;
@@ -92,7 +102,8 @@ interface LmcpNativeInterface {
     filePath: string,
     fileName: string,
     mimeType: string,
-    sessionId: string
+    sessionId: string,
+    cwd: string
   ): Promise<string>;
   downloadToDownloads(
     url: string,
@@ -111,6 +122,7 @@ export const lmcpEventEmitter =
 export function buildWorkspaceCopyDict(copy: UiCopy): Record<string, string> {
   const wb = copy.workbench;
   const s = copy.session;
+  const lib = copy.desktop.library;
   return {
     tab_files: wb.tabFiles,
     tab_git: wb.tabDiff,
@@ -137,7 +149,7 @@ export function buildWorkspaceCopyDict(copy: UiCopy): Record<string, string> {
     loading: wb.filesLoading,
     emptyDir: wb.filesEmpty,
     parentDir: wb.filesUp,
-    folder: wb.tabFiles,
+    folder: wb.filesKindFolder,
     pathPlaceholder: wb.filesPathPlaceholder,
     go: wb.filesPathGo,
     loadFailed: wb.fileOpenFailed,
@@ -146,7 +158,10 @@ export function buildWorkspaceCopyDict(copy: UiCopy): Record<string, string> {
     changes: wb.diffTabChanges,
     staged: wb.diffStaged,
     unstaged: wb.diffUnstaged,
+    untracked: wb.diffUntracked,
     commits: wb.diffTabCommits,
+    commitLoading: wb.diffCommitLoading,
+    commitEmpty: wb.diffCommitEmpty,
     newShell: wb.shellNew,
     noShell: wb.shellDisabled,
     shellFailed: wb.errorGeneric,
@@ -156,6 +171,17 @@ export function buildWorkspaceCopyDict(copy: UiCopy): Record<string, string> {
     noSubagents: wb.subagentsEmpty,
     open: s.bgTasks.openSubagent,
     noBridge: wb.errorNetwork,
+    status_running: lib.statusRunning,
+    status_waiting: s.runningWaiting,
+    status_ready: lib.statusReady,
+    status_completed: s.processCompleted,
+    status_stopped: s.processStopped,
+    status_error: s.processFailed,
+    errNoDevice: wb.filesNoCwd,
+    errBlockedPath: wb.errorPermission,
+    errCrossOrigin: wb.errorPermission,
+    errNetwork: wb.errorNetwork,
+    errHttp: wb.errorGeneric,
   };
 }
 
@@ -173,11 +199,11 @@ export const LmcpBridge = {
     return nativeMod.getDisplayInfo();
   },
   async getInitialIntentPayload(): Promise<InitialIntentPayload> {
-    if (!nativeMod) return { deepLink: "", sessionId: "", shareText: "" };
+    if (!nativeMod) return { deepLink: "", sessionId: "", shareText: "", shareFiles: [] };
     try {
       return JSON.parse(await nativeMod.getInitialIntentPayload()) as InitialIntentPayload;
     } catch {
-      return { deepLink: "", sessionId: "", shareText: "" };
+      return { deepLink: "", sessionId: "", shareText: "", shareFiles: [] };
     }
   },
   async readDualStoreSnapshot(): Promise<DualStoreSnapshotRaw> {
@@ -190,8 +216,12 @@ export const LmcpBridge = {
       return { nativeSecureDevicesJson: "[]", nativeActiveDeviceJson: "", flutterPrefs: {} };
     }
   },
-  async upsertDevice(recordJson: string, setActive: boolean): Promise<boolean> {
-    return nativeMod ? nativeMod.upsertDevice(recordJson, setActive) : false;
+  async upsertDevice(
+    recordJson: string,
+    setActive: boolean,
+    preserveExistingMeta = true
+  ): Promise<boolean> {
+    return nativeMod ? nativeMod.upsertDevice(recordJson, setActive, preserveExistingMeta) : false;
   },
   async selectDevice(deviceId: string, preferredOrigin = ""): Promise<boolean> {
     return nativeMod ? nativeMod.selectDevice(deviceId, preferredOrigin) : false;
@@ -221,6 +251,9 @@ export const LmcpBridge = {
     deviceId: string
   ): void {
     nativeMod?.setActiveWorkspaceSession(origin, bearerToken, peerToken, deviceId);
+  },
+  clearWorkspaceSession(): void {
+    nativeMod?.clearWorkspaceSession();
   },
   prewarmWorkspace(theme: "light" | "dark", copy: UiCopy): void {
     nativeMod?.prewarmWorkspace(theme, JSON.stringify(buildWorkspaceCopyDict(copy)));
@@ -317,6 +350,7 @@ export const LmcpBridge = {
     fileName: string;
     mimeType: string;
     sessionId: string;
+    cwd?: string;
   }): Promise<Record<string, unknown>> {
     if (!nativeMod) return { ok: false };
     try {
@@ -329,7 +363,8 @@ export const LmcpBridge = {
           params.filePath,
           params.fileName,
           params.mimeType,
-          params.sessionId
+          params.sessionId,
+          params.cwd || ""
         )
       ) as Record<string, unknown>;
     } catch {

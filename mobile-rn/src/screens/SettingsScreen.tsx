@@ -14,6 +14,7 @@ export function SettingsScreen() {
   const {
     copy,
     tokens,
+    devices,
     themePref,
     setThemePref,
     localePref,
@@ -21,6 +22,8 @@ export function SettingsScreen() {
     notifMode,
     setNotifMode,
     displayInfo,
+    appUpdateState,
+    setActiveTab,
     showToast,
   } = useAppStore();
   const rooms = copy.workbench.rooms;
@@ -30,9 +33,13 @@ export function SettingsScreen() {
     channel: "preview",
     packageName: "net.localmcp.mobile",
   });
+  const [channel, setChannel] = useState<"preview" | "stable">("preview");
 
   useEffect(() => {
-    void LmcpBridge.getAppVersionInfo().then(setVer);
+    void LmcpBridge.getAppVersionInfo().then((info) => {
+      setVer(info);
+      setChannel(info.channel === "stable" ? "stable" : "preview");
+    });
   }, []);
 
   const themeOptions: readonly { id: ThemePreference; label: string }[] = [
@@ -49,12 +56,36 @@ export function SettingsScreen() {
 
   const localeOptions: readonly UiLocalePreference[] = ["auto", ...SUPPORTED_LOCALE_CODES];
 
+  const switchChannel = async (next: "preview" | "stable") => {
+    setChannel(next);
+    await LmcpBridge.setUpdateChannel(next);
+    showToast(
+      `${copy.workbench.appUpdateChannelSwitched}${
+        next === "preview" ? copy.workbench.appUpdateChannelPreview : copy.workbench.appUpdateChannelStable
+      }`
+    );
+  };
+
+  const updateStatusLabel = (() => {
+    const st = String(appUpdateState.status || "").toLowerCase();
+    if (st === "checking") return copy.workbench.appUpdateChecking;
+    if (st === "downloading") return `${copy.workbench.appUpdateDownloading} ${Math.round(Number(appUpdateState.progress || 0))}%`;
+    if (st === "verifying") return copy.workbench.appUpdateVerifying;
+    if (st === "installing") return copy.workbench.appUpdateInstalling;
+    if (st === "available" && appUpdateState.latestVersion) {
+      return `${copy.workbench.appUpdateAvailable}: ${appUpdateState.latestVersion}`;
+    }
+    if (st === "up_to_date") return copy.workbench.appUpdateUpToDate;
+    if (st === "error") return appUpdateState.error || copy.workbench.appUpdateFailed;
+    return "";
+  })();
+
   return (
     <ScrollView style={[styles.root, { backgroundColor: tokens.bgApp }]} contentContainerStyle={styles.content}>
       <Text style={[styles.header, { color: tokens.textPrimary }]}>{rooms.meSettingsTitle}</Text>
 
       <View style={[styles.panel, { backgroundColor: tokens.bgPanel, borderColor: tokens.border }]}>
-        <Text style={[styles.groupTitle, { color: tokens.accent }]}>{rooms.meAppearanceTag}</Text>
+        <Text style={[styles.groupTitle, { color: tokens.accentText }]}>{rooms.meAppearanceTag}</Text>
         <View style={styles.chipGrid}>
           {themeOptions.map((opt) => {
             const active = themePref === opt.id;
@@ -65,12 +96,12 @@ export function SettingsScreen() {
                 style={[
                   styles.chip,
                   {
-                    borderColor: active ? tokens.accent : tokens.border,
+                    borderColor: active ? tokens.accentBorder : tokens.border,
                     backgroundColor: active ? tokens.accentSoftBg : tokens.bgApp,
                   },
                 ]}
               >
-                <Text style={[styles.chipText, { color: active ? tokens.accent : tokens.textPrimary }]}>
+                <Text style={[styles.chipText, { color: active ? tokens.accentText : tokens.textPrimary }]}>
                   {opt.label}
                 </Text>
               </Pressable>
@@ -80,7 +111,7 @@ export function SettingsScreen() {
       </View>
 
       <View style={[styles.panel, { backgroundColor: tokens.bgPanel, borderColor: tokens.border }]}>
-        <Text style={[styles.groupTitle, { color: tokens.accent }]}>{rooms.meLanguageTag}</Text>
+        <Text style={[styles.groupTitle, { color: tokens.accentText }]}>{rooms.meLanguageTag}</Text>
         <View style={styles.chipGrid}>
           {localeOptions.map((code) => {
             const active = localePref === code;
@@ -91,12 +122,12 @@ export function SettingsScreen() {
                 style={[
                   styles.chip,
                   {
-                    borderColor: active ? tokens.accent : tokens.border,
+                    borderColor: active ? tokens.accentBorder : tokens.border,
                     backgroundColor: active ? tokens.accentSoftBg : tokens.bgApp,
                   },
                 ]}
               >
-                <Text style={[styles.chipText, { color: active ? tokens.accent : tokens.textPrimary }]}>
+                <Text style={[styles.chipText, { color: active ? tokens.accentText : tokens.textPrimary }]}>
                   {copy.lang[code]}
                 </Text>
               </Pressable>
@@ -106,7 +137,7 @@ export function SettingsScreen() {
       </View>
 
       <View style={[styles.panel, { backgroundColor: tokens.bgPanel, borderColor: tokens.border }]}>
-        <Text style={[styles.groupTitle, { color: tokens.accent }]}>{rooms.meNotifTag}</Text>
+        <Text style={[styles.groupTitle, { color: tokens.accentText }]}>{rooms.meNotifTag}</Text>
         <View style={styles.chipGrid}>
           {notifOptions.map((opt) => {
             const active = notifMode === opt.id;
@@ -117,12 +148,12 @@ export function SettingsScreen() {
                 style={[
                   styles.chip,
                   {
-                    borderColor: active ? tokens.accent : tokens.border,
+                    borderColor: active ? tokens.accentBorder : tokens.border,
                     backgroundColor: active ? tokens.accentSoftBg : tokens.bgApp,
                   },
                 ]}
               >
-                <Text style={[styles.chipText, { color: active ? tokens.accent : tokens.textPrimary }]}>
+                <Text style={[styles.chipText, { color: active ? tokens.accentText : tokens.textPrimary }]}>
                   {opt.label}
                 </Text>
               </Pressable>
@@ -132,19 +163,69 @@ export function SettingsScreen() {
       </View>
 
       <View style={[styles.panel, { backgroundColor: tokens.bgPanel, borderColor: tokens.border }]}>
+        <Text style={[styles.groupTitle, { color: tokens.accentText }]}>
+          {copy.workbench.peers.pairedDevicesSettingsRow}
+        </Text>
+        <Pressable
+          onPress={() => setActiveTab("connect")}
+          style={[styles.actionBtn, { borderColor: tokens.border, backgroundColor: tokens.bgApp }]}
+        >
+          <Text style={[styles.chipText, { color: tokens.textPrimary }]}>
+            {`${rooms.connectDevicesTag} (${devices.length})`}
+          </Text>
+        </Pressable>
+      </View>
+
+      <View style={[styles.panel, { backgroundColor: tokens.bgPanel, borderColor: tokens.border }]}>
         <Text style={[styles.groupTitle, { color: tokens.textSecondary }]}>{rooms.meVersionRow}</Text>
         <Text style={[styles.valueText, { color: tokens.textPrimary }]}>
           {`${ver.versionName} (${ver.versionCode}) · ${Math.round(displayInfo.refreshRate)} Hz`}
         </Text>
+        <Text style={[styles.metaText, { color: tokens.textSecondary }]}>
+          {copy.workbench.appUpdateChannelLabel}
+        </Text>
+        <View style={styles.chipGrid}>
+          {(["preview", "stable"] as const).map((ch) => {
+            const active = channel === ch;
+            return (
+              <Pressable
+                key={ch}
+                onPress={() => void switchChannel(ch)}
+                style={[
+                  styles.chip,
+                  {
+                    borderColor: active ? tokens.accentBorder : tokens.border,
+                    backgroundColor: active ? tokens.accentSoftBg : tokens.bgApp,
+                  },
+                ]}
+              >
+                <Text style={[styles.chipText, { color: active ? tokens.accentText : tokens.textPrimary }]}>
+                  {ch === "preview"
+                    ? copy.workbench.appUpdateChannelPreview
+                    : copy.workbench.appUpdateChannelStable}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        {updateStatusLabel ? (
+          <Text style={[styles.metaText, { color: tokens.accentText }]}>{updateStatusLabel}</Text>
+        ) : null}
         <Pressable
           onPress={() => {
-            void LmcpBridge.checkForAppUpdate(true);
-            showToast(copy.workbench.appUpdateChecking);
+            if (appUpdateState.status === "available") {
+              void LmcpBridge.startAppUpdate();
+            } else {
+              void LmcpBridge.checkForAppUpdate(true);
+              showToast(copy.workbench.appUpdateChecking);
+            }
           }}
-          style={[styles.actionBtn, { borderColor: tokens.accent, backgroundColor: tokens.accentSoftBg }]}
+          style={[styles.actionBtn, { borderColor: tokens.accentBorder, backgroundColor: tokens.accentSoftBg }]}
         >
-          <Text style={[styles.chipText, { color: tokens.accent }]}>
-            {copy.workbench.appUpdateCheck}
+          <Text style={[styles.chipText, { color: tokens.accentText }]}>
+            {appUpdateState.status === "available"
+              ? copy.workbench.appUpdateNow
+              : copy.workbench.appUpdateCheck}
           </Text>
         </Pressable>
       </View>
@@ -193,6 +274,9 @@ const styles = StyleSheet.create({
   valueText: {
     fontSize: 14,
     fontFamily: "ChakraPetch-Medium",
+  },
+  metaText: {
+    fontSize: DESIGN_METRICS.minFontSizePx,
   },
   actionBtn: {
     height: 36,

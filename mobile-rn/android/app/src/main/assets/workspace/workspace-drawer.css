@@ -29,6 +29,8 @@ html[data-theme="dark"] {
   --text-secondary: #9e988e;
   --border: rgba(242, 239, 233, 0.12);
   --accent: #dfb053;
+  --accent-text: #dfb053;
+  --accent-border: #dfb053;
   --accent-fg: #16130d;
   --accent-soft: rgba(223, 176, 83, 0.14);
   --ok: #3fb984;
@@ -44,16 +46,18 @@ html[data-theme="light"] {
   --bg-secondary: #eeece6;
   --bg-overlay: #ffffff;
   --text-primary: #161513;
-  --text-secondary: #666159;
-  --border: rgba(22, 21, 19, 0.13);
+  --text-secondary: #58534b;
+  --border: rgba(22, 21, 19, 0.16);
   --accent: #e0ac42;
+  --accent-text: #8a5a00;
+  --accent-border: #b0780c;
   --accent-fg: #16130d;
-  --accent-soft: rgba(224, 172, 66, 0.14);
-  --ok: #1f8a5b;
-  --warn: #c77a16;
-  --err: #c93b3b;
-  --diff-add-bg: rgba(31, 138, 91, 0.12);
-  --diff-del-bg: rgba(201, 59, 59, 0.12);
+  --accent-soft: rgba(176, 120, 12, 0.12);
+  --ok: #146c43;
+  --warn: #8f5100;
+  --err: #a82929;
+  --diff-add-bg: rgba(20, 108, 67, 0.11);
+  --diff-del-bg: rgba(168, 41, 41, 0.11);
 }
 
 * {
@@ -123,8 +127,8 @@ body {
 
 .ws-tab.is-active {
   background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--text-primary);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
 }
 
 .ws-icon-btn {
@@ -216,7 +220,7 @@ body {
 }
 
 .ws-input:focus {
-  border-color: var(--accent);
+  border-color: var(--accent-border);
 }
 
 .ws-btn {
@@ -291,8 +295,8 @@ body {
 }
 
 .ws-crumb.is-current {
-  border-color: var(--accent);
-  color: var(--text-primary);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
 }
 
 .ws-row {
@@ -397,6 +401,7 @@ body {
 .ws-diff-line {
   padding: 0 8px;
   white-space: pre;
+  min-width: max-content;
 }
 
 .ws-diff-line.is-add {
@@ -410,7 +415,7 @@ body {
 }
 
 .ws-diff-line.is-hunk {
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--accent-soft);
 }
 
@@ -458,9 +463,31 @@ body {
 }
 
 .ws-chip.is-active {
-  border-color: var(--accent);
+  border-color: var(--accent-border);
   background: var(--accent-soft);
-  color: var(--text-primary);
+  color: var(--accent-text);
+}
+
+.ws-shell-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.ws-commit-body {
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .ws-empty {

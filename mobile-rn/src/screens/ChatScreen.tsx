@@ -1,6 +1,10 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActivityIndicator,
+  BackHandler,
+  Image,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -8,16 +12,22 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from "react-native";
-import { FlashList } from "@shopify/flash-list";
+import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import {
   AlertTriangle,
   ArrowUp,
+  ChevronDown,
   ChevronLeft,
+  ChevronRight,
+  Download,
   MoreHorizontal,
   PanelRight,
+  Paperclip,
   Pin,
   Plus,
+  RotateCcw,
   Settings,
   Share2,
   ShieldCheck,
@@ -33,6 +43,8 @@ import {
   resolveChatTopbarState,
   type ChatTopbarActionId,
   type ComposerRightControlId,
+  type PermModeState,
+  type SessionAttachment,
   type TimelineTurn,
 } from "@localmcp/client-core";
 import { BotAvatarCard } from "../components/BotAvatarCard";
@@ -40,8 +52,28 @@ import { DualRingGauge } from "../components/DualRingGauge";
 import { MarkdownView } from "../components/MarkdownView";
 import { VideoPlayerModal } from "../components/VideoPlayerModal";
 import { WorkspaceDrawer } from "../components/WorkspaceDrawer";
-import { LmcpBridge } from "../native/bridge";
+import { LmcpBridge, type PickedFileResult } from "../native/bridge";
 import { useAppStore } from "../state/AppStore";
+
+interface PendingUploadItem {
+  readonly localId: string;
+  readonly localPath: string;
+  readonly name: string;
+  readonly mime: string;
+  readonly size: number;
+  readonly status: "uploading" | "done" | "error";
+  readonly uploadedAttachment?: SessionAttachment;
+}
+
+function resolveAbsoluteMediaUrl(rawUrl: string, origin: string): string {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return "";
+  if (/^https?:\/\//i.test(clean)) return clean;
+  if (clean.startsWith("/") && origin) {
+    return `${origin.replace(/\/+$/, "")}${clean}`;
+  }
+  return clean;
+}
 
 export function ChatScreen() {
   const {
@@ -53,34 +85,172 @@ export function ChatScreen() {
     skills,
     capabilities,
     quotaTelemetry,
+    loadingOlder,
     sending,
     stopping,
     workspace,
     openWorkspace,
     closeActiveSession,
+    loadOlderTurns,
     sendMessage,
     stopActiveSession,
+    getPermissionMode,
+    setPermissionMode,
+    pinSession,
     pendingCitePath,
     consumePendingCitePath,
+    pendingShareIntake,
+    consumePendingShareIntake,
+    getDraft,
+    setDraft: persistDraft,
+    getActiveCredentials,
     showToast,
   } = useAppStore();
 
-  const [draft, setDraft] = useState("");
+  const { width: screenWidth } = useWindowDimensions();
+  const isNarrowPhone = screenWidth < 430;
+  const sessionKey = activeDetail?.id || "";
+
+  const [draft, setDraftState] = useState(() => (sessionKey ? getDraft(sessionKey) : ""));
   const [plusOpen, setPlusOpen] = useState(false);
   const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
   const [selectedModel, setSelectedModel] = useState("");
+  const [selectedEffort, setSelectedEffort] = useState("");
+  const [selectedEngineOverride, setSelectedEngineOverride] = useState("");
+  const [pendingUploads, setPendingUploads] = useState<PendingUploadItem[]>([]);
+  const [expandedSteps, setExpandedSteps] = useState<Set<string>>(() => new Set());
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [permOpen, setPermOpen] = useState(false);
+  const [permState, setPermState] = useState<PermModeState | null>(null);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [previewImgUrl, setPreviewImgUrl] = useState("");
   const [videoModal, setVideoModal] = useState<{ open: boolean; url: string; title: string }>({
     open: false,
     url: "",
     title: "",
   });
 
+  const listRef = useRef<FlashListRef<TimelineTurn> | null>(null);
+  const scrolledSessionRef = useRef("");
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  const setDraft = (next: string) => {
+    setDraftState(next);
+    if (sessionKey) persistDraft(sessionKey, next);
+  };
+
+  useEffect(() => {
+    if (!sessionKey) return;
+    setDraftState(getDraft(sessionKey));
+    setSelectedModel("");
+    setSelectedEffort("");
+    setSelectedEngineOverride("");
+  }, [sessionKey, getDraft]);
+
   useEffect(() => {
     if (pendingCitePath) {
       const p = consumePendingCitePath();
-      if (p) setDraft((prev) => (prev ? `${prev} @${p} ` : `@${p} `));
+      if (p) setDraft(draftRef.current ? `${draftRef.current} @${p} ` : `@${p} `);
     }
-  }, [pendingCitePath, consumePendingCitePath]);
+  }, [pendingCitePath, consumePendingCitePath]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const startChunkUpload = async (picked: PickedFileResult) => {
+    if (!picked.ok || !picked.path) return;
+    const creds = getActiveCredentials();
+    const localId = `up_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const item: PendingUploadItem = {
+      localId,
+      localPath: picked.path,
+      name: picked.name || "file",
+      mime: picked.mime || "application/octet-stream",
+      size: Number(picked.size || 0),
+      status: "uploading",
+    };
+    setPendingUploads((prev) => [...prev, item]);
+    const res = await LmcpBridge.uploadFileChunked({
+      origin: creds.origin,
+      bearerToken: creds.bearer,
+      peerToken: creds.peer,
+      deviceId: creds.deviceId,
+      filePath: picked.path,
+      fileName: item.name,
+      mimeType: item.mime,
+      sessionId: activeDetail?.id || "",
+      cwd: activeDetail?.cwd || "",
+    });
+    if (res.ok) {
+      const saved = (res.attachment ?? res) as Record<string, unknown>;
+      const att: SessionAttachment = {
+        id: saved.id ? String(saved.id) : undefined,
+        name: String(saved.name || item.name),
+        path: saved.path ? String(saved.path) : undefined,
+        url: saved.url ? String(saved.url) : undefined,
+        mime: String(saved.mime || saved.mimeType || item.mime),
+        size: Number(saved.size || item.size),
+        kind: String(saved.kind || (item.mime.startsWith("image/") ? "image" : item.mime.startsWith("video/") ? "video" : "file")),
+      };
+      setPendingUploads((prev) =>
+        prev.map((x) => (x.localId === localId ? { ...x, status: "done", uploadedAttachment: att } : x))
+      );
+      showToast(copy.workbench.fileUploaded);
+    } else {
+      setPendingUploads((prev) => prev.map((x) => (x.localId === localId ? { ...x, status: "error" } : x)));
+      showToast(copy.workbench.uploadFailed);
+    }
+  };
+
+  useEffect(() => {
+    if (!pendingShareIntake) return;
+    const shared = consumePendingShareIntake();
+    if (!shared) return;
+    if (shared.text) {
+      setDraft(draftRef.current ? `${draftRef.current}\n${shared.text}` : shared.text);
+    }
+    if (Array.isArray(shared.files)) {
+      for (const f of shared.files) {
+        if (f.ok && f.path) {
+          void startChunkUpload(f);
+        }
+      }
+    }
+  }, [pendingShareIntake, consumePendingShareIntake]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Tiered Android Back key handling inside ChatScreen.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (videoModal.open) {
+        setVideoModal({ open: false, url: "", title: "" });
+        return true;
+      }
+      if (previewImgUrl) {
+        setPreviewImgUrl("");
+        return true;
+      }
+      if (modelOpen) {
+        setModelOpen(false);
+        return true;
+      }
+      if (permOpen) {
+        setPermOpen(false);
+        return true;
+      }
+      if (moreOpen) {
+        setMoreOpen(false);
+        return true;
+      }
+      if (plusOpen) {
+        setPlusOpen(false);
+        return true;
+      }
+      if (workspace.open) {
+        return false;
+      }
+      closeActiveSession();
+      return true;
+    });
+    return () => sub.remove();
+  }, [videoModal.open, previewImgUrl, modelOpen, permOpen, moreOpen, plusOpen, workspace.open, closeActiveSession]);
 
   const linkedBot = useMemo(
     () =>
@@ -91,8 +261,8 @@ export function ChatScreen() {
   );
 
   const engineCatalog = useMemo(
-    () => engines.find((e) => e.engine === activeDetail?.engine) ?? null,
-    [engines, activeDetail?.engine]
+    () => engines.find((e) => e.engine === (selectedEngineOverride || activeDetail?.engine)) ?? null,
+    [engines, selectedEngineOverride, activeDetail?.engine]
   );
 
   const topbar = useMemo(
@@ -141,13 +311,29 @@ export function ChatScreen() {
     ]
   );
 
+  const inputDisabled =
+    composer.mode === "readonly" ||
+    composer.mode === "readonly-launchable" ||
+    composer.mode === "agents-disabled";
   const slashMatch = useMemo(() => matchInlineSlashTrigger(draft), [draft]);
   const slashMatches = useMemo(
-    () => (slashMatch ? rankLocalSkills(skills, slashMatch.query).slice(0, 6) : []),
+    () => (slashMatch?.triggerChar === "/" ? rankLocalSkills(skills, slashMatch.query).slice(0, 6) : []),
     [skills, slashMatch]
   );
 
   const turns = useMemo<readonly TimelineTurn[]>(() => activeDetail?.timeline ?? [], [activeDetail?.timeline]);
+
+  useEffect(() => {
+    if (!sessionKey || turns.length === 0) return;
+    if (scrolledSessionRef.current === sessionKey) return;
+    scrolledSessionRef.current = sessionKey;
+    const timer = setTimeout(() => {
+      try {
+        listRef.current?.scrollToEnd({ animated: false });
+      } catch {}
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [sessionKey, turns.length]);
 
   const handleTopbarAction = (id: ChatTopbarActionId) => {
     switch (id) {
@@ -164,15 +350,18 @@ export function ChatScreen() {
         void LmcpBridge.copyToClipboard(activeDetail?.id || "");
         showToast(copy.session.sessionIdCopied);
         break;
+      case "more-or-pin":
+        setMoreOpen(true);
+        break;
       default:
-        showToast(copy.workbench.rooms.connectCopied);
+        setMoreOpen(true);
         break;
     }
   };
 
   const renderTopbarIcon = (actionId: ChatTopbarActionId) => {
     const desc = topbar.rightActions.find((a) => a.id === actionId);
-    const color = desc?.active ? tokens.accent : tokens.textPrimary;
+    const color = desc?.active ? tokens.accentText : tokens.textPrimary;
     const size = 16;
     switch (actionId) {
       case "net-alert":
@@ -198,35 +387,76 @@ export function ChatScreen() {
     }
   };
 
+  // On narrow phone widths (<430px), tuck secondary actions into the overflow menu so the title remains legible.
+  const displayedRightActionIds = useMemo(() => {
+    if (!isNarrowPhone) return topbar.visibleRightActionIds;
+    const primary = topbar.visibleRightActionIds.filter(
+      (id) => id === "net-alert" || id === "subagents" || id === "stop" || id === "workspace" || id === "more-or-pin"
+    );
+    return primary;
+  }, [isNarrowPhone, topbar.visibleRightActionIds]);
+
   const handlePrimaryAction = async () => {
+    if (inputDisabled) return;
     if (composer.primaryActionKind === "stop-hard" || composer.primaryActionKind === "stop-queue") {
       await stopActiveSession();
       return;
     }
-    if (!draft.trim()) return;
-    const ok = await sendMessage(draft, {
+    const readyAtts = pendingUploads
+      .filter((u) => u.status === "done" && u.uploadedAttachment)
+      .map((u) => u.uploadedAttachment!);
+    const stillUploading = pendingUploads.some((u) => u.status === "uploading");
+    if (stillUploading) {
+      showToast(copy.workbench.fileUploading);
+      return;
+    }
+    const sentDraft = draftRef.current;
+    if (!sentDraft.trim() && readyAtts.length === 0) return;
+    const ok = await sendMessage(sentDraft, {
       ...(selectedModel ? { model: selectedModel } : {}),
+      ...(selectedEffort ? { effort: selectedEffort } : {}),
+      ...(selectedEngineOverride ? { targetEngine: selectedEngineOverride } : {}),
       ...(selectedSkills.length ? { skills: selectedSkills } : {}),
+      ...(readyAtts.length ? { attachments: readyAtts } : {}),
     });
     if (ok) {
-      setDraft("");
+      if (draftRef.current === sentDraft) setDraft("");
       setSelectedSkills([]);
+      setPendingUploads([]);
       setPlusOpen(false);
     }
+  };
+
+  const openPermissionPicker = async () => {
+    if (!activeDetail) return;
+    setPermOpen(true);
+    const st = await getPermissionMode(activeDetail.id, activeDetail.engine || "");
+    setPermState(st);
   };
 
   const renderComposerRightControl = (id: ComposerRightControlId) => {
     switch (id) {
       case "dual-ring-quota":
-        return <DualRingGauge key={id} quota={quotaTelemetry} tokens={tokens} onPress={() => showToast(copy.workbench.quotaLabel)} />;
+        return (
+          <DualRingGauge
+            key={id}
+            quota={quotaTelemetry}
+            tokens={tokens}
+            onPress={() => {
+              const ctxText = quotaTelemetry?.ctxPct !== null && quotaTelemetry?.ctxPct !== undefined ? `${quotaTelemetry.ctxPct}%` : "--";
+              const qText = quotaTelemetry?.quotaPct !== null && quotaTelemetry?.quotaPct !== undefined ? `${quotaTelemetry.quotaPct}%` : "--";
+              showToast(`${copy.workbench.ringContextLabel}: ${ctxText} · ${copy.workbench.ringQuotaLabel}: ${qText}`);
+            }}
+          />
+        );
       case "perm-shield":
         return (
           <Pressable
             key={id}
             style={[styles.ctrlBtn, { borderColor: tokens.border, backgroundColor: tokens.bgSecondary }]}
-            onPress={() => showToast(copy.session.permissionTitle)}
+            onPress={() => void openPermissionPicker()}
           >
-            <ShieldCheck size={15} color={tokens.accent} strokeWidth={1.75} />
+            <ShieldCheck size={15} color={tokens.accentText} strokeWidth={1.75} />
           </Pressable>
         );
       case "draft-engine":
@@ -235,17 +465,11 @@ export function ChatScreen() {
         return (
           <Pressable
             key={id}
-            onPress={() => {
-              const families = composer.modelFamilies;
-              if (families.length === 0) return;
-              const curIdx = families.findIndex((f) => f.isActive || f.id === selectedModel);
-              const next = families[(curIdx + 1) % families.length];
-              if (next) setSelectedModel(next.id);
-            }}
+            onPress={() => setModelOpen(true)}
             style={[styles.modelPill, { borderColor: tokens.border, backgroundColor: tokens.bgSecondary }]}
           >
             <Text style={[styles.modelText, { color: tokens.textPrimary }]} numberOfLines={1}>
-              {composer.modelDisplayText || activeDetail?.engine || ""}
+              {selectedModel || composer.modelDisplayText || selectedEngineOverride || activeDetail?.engine || ""}
             </Text>
           </Pressable>
         );
@@ -254,12 +478,14 @@ export function ChatScreen() {
         return (
           <Pressable
             key={id}
+            disabled={!isStop && inputDisabled}
             accessibilityLabel={isStop ? copy.session.stop : copy.session.send}
             onPress={() => void handlePrimaryAction()}
             style={[
               styles.sendBtn,
               {
                 backgroundColor: isStop ? tokens.statusError : tokens.accent,
+                opacity: !isStop && inputDisabled ? 0.45 : 1,
               },
             ]}
           >
@@ -274,23 +500,47 @@ export function ChatScreen() {
     }
   };
 
-  const renderTurn = ({ item }: { item: TimelineTurn }) => {
+  const renderTurn = ({ item, index }: { item: TimelineTurn; index: number }) => {
     const isUser = item.kind === "user";
     if (item.kind === "process_group" || item.kind === "tool_group") {
+      const key = `${item.seq ?? index}`;
+      const expanded = expandedSteps.has(key);
       return (
-        <View style={[styles.toolCard, { backgroundColor: tokens.bgSecondary, borderColor: tokens.border }]}>
-          <Text style={[styles.toolText, { color: tokens.textSecondary }]} numberOfLines={2}>
+        <Pressable
+          onPress={() =>
+            setExpandedSteps((prev) => {
+              const next = new Set(prev);
+              if (next.has(key)) next.delete(key);
+              else next.add(key);
+              return next;
+            })
+          }
+          style={[styles.toolCard, { backgroundColor: tokens.bgSecondary, borderColor: tokens.border }]}
+        >
+          <View style={styles.toolHeader}>
+            {expanded ? (
+              <ChevronDown size={13} color={tokens.textSecondary} />
+            ) : (
+              <ChevronRight size={13} color={tokens.textSecondary} />
+            )}
+            <Text style={[styles.toolText, { color: tokens.textSecondary }]} numberOfLines={1}>
+              {expanded ? copy.session.collapseSteps : copy.session.expandSteps}
+            </Text>
+          </View>
+          <Text style={[styles.toolText, { color: tokens.textPrimary }]} numberOfLines={expanded ? 40 : 2}>
             {item.text || copy.session.processCompleted}
           </Text>
-        </View>
+        </Pressable>
       );
     }
+
+    const creds = getActiveCredentials();
     return (
       <View
         style={[
           styles.bubble,
           isUser
-            ? [styles.userBubble, { backgroundColor: tokens.accentSoftBg, borderColor: tokens.accent }]
+            ? [styles.userBubble, { backgroundColor: tokens.accentSoftBg, borderColor: tokens.accentBorder }]
             : [styles.assistantBubble, { backgroundColor: tokens.bgPanel, borderColor: tokens.border }],
         ]}
       >
@@ -298,25 +548,50 @@ export function ChatScreen() {
           text={String(item.text || "")}
           tokens={tokens}
           copyLabel={copy.session.copyCode}
+          codeLabel={copy.workbench.attachmentKindCode}
+          untrustedExternal={activeDetail?.runtimeKind === "external" && !isUser}
+          untrustedNoticeText={copy.workbench.rooms.sharedBotLocalOnlyHint}
           onCopied={() => showToast(copy.session.titleCopied)}
+          onOpenFileRef={(filePath) => openWorkspace("files", filePath)}
         />
+        {item._optimisticStatus === "failed" ? (
+          <Text style={[styles.optErrText, { color: tokens.statusError }]}>
+            {item._optimisticError || copy.session.sendFailed}
+          </Text>
+        ) : null}
         {Array.isArray(item.attachments) && item.attachments.length > 0 ? (
           <View style={styles.attRow}>
-            {item.attachments.map((att, i) => (
-              <Pressable
-                key={att.id || `${i}`}
-                onPress={() => {
-                  if (att.isVideo || att.kind === "video") {
-                    if (att.url) setVideoModal({ open: true, url: att.url, title: att.name });
-                  }
-                }}
-                style={[styles.attChip, { borderColor: tokens.border, backgroundColor: tokens.bgApp }]}
-              >
-                <Text style={[styles.attText, { color: tokens.textPrimary }]} numberOfLines={1}>
-                  {att.name}
-                </Text>
-              </Pressable>
-            ))}
+            {item.attachments.map((att, i) => {
+              const absUrl = resolveAbsoluteMediaUrl(att.url || att.previewUrl || "", creds.origin);
+              const isVid = Boolean(att.isVideo || att.kind === "video");
+              const isImg = att.kind === "image" || String(att.mime || "").startsWith("image/");
+              return (
+                <Pressable
+                  key={att.id || `${i}`}
+                  onPress={() => {
+                    if (!absUrl) return;
+                    if (isVid) {
+                      setVideoModal({ open: true, url: absUrl, title: att.name });
+                    } else if (isImg) {
+                      setPreviewImgUrl(absUrl);
+                    } else {
+                      void LmcpBridge.downloadToDownloads(absUrl, att.name, creds.bearer, creds.deviceId, creds.origin);
+                      showToast(copy.workbench.filesDownload);
+                    }
+                  }}
+                  style={[styles.attChip, { borderColor: tokens.border, backgroundColor: tokens.bgApp }]}
+                >
+                  {isImg && absUrl ? (
+                    <Image source={{ uri: absUrl }} style={styles.attThumb} />
+                  ) : (
+                    <Download size={12} color={tokens.textSecondary} />
+                  )}
+                  <Text style={[styles.attText, { color: tokens.textPrimary }]} numberOfLines={1}>
+                    {att.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </View>
         ) : null}
       </View>
@@ -351,7 +626,7 @@ export function ChatScreen() {
             <BotAvatarCard
               name={topbar.leftSlots.title}
               botId={topbar.leftSlots.botId}
-              size={30}
+              size={28}
               tokens={tokens}
             />
           ) : null}
@@ -374,7 +649,7 @@ export function ChatScreen() {
             </View>
           </View>
           <View style={styles.topbarActions}>
-            {topbar.visibleRightActionIds.map((id) => {
+            {displayedRightActionIds.map((id) => {
               const desc = topbar.rightActions.find((a) => a.id === id);
               const showBadge = Boolean(desc?.badgeText);
               return (
@@ -384,14 +659,14 @@ export function ChatScreen() {
                   style={[
                     showBadge ? styles.iconBadgeBtn : styles.iconBtn,
                     {
-                      borderColor: desc?.active ? tokens.accent : tokens.border,
+                      borderColor: desc?.active ? tokens.accentBorder : tokens.border,
                       backgroundColor: desc?.active ? tokens.accentSoftBg : tokens.bgSecondary,
                     },
                   ]}
                 >
                   {renderTopbarIcon(id)}
                   {showBadge ? (
-                    <Text style={[styles.badgeInline, { color: tokens.accent }]}>{desc?.badgeText}</Text>
+                    <Text style={[styles.badgeInline, { color: tokens.accentText }]}>{desc?.badgeText}</Text>
                   ) : null}
                 </Pressable>
               );
@@ -400,11 +675,29 @@ export function ChatScreen() {
         </View>
 
         <FlashList
+          ref={listRef}
           data={turns}
           keyExtractor={(item, idx) => `${item.seq ?? idx}_${item.clientMsgId ?? item.kind}`}
           renderItem={renderTurn}
           getItemType={(item) => item.kind}
           contentContainerStyle={styles.timeline}
+          ListHeaderComponent={
+            activeDetail?.hasOlder ? (
+              <Pressable
+                onPress={() => void loadOlderTurns()}
+                disabled={loadingOlder}
+                style={[styles.olderBtn, { borderColor: tokens.border, backgroundColor: tokens.bgSecondary }]}
+              >
+                {loadingOlder ? (
+                  <ActivityIndicator size="small" color={tokens.accentText} />
+                ) : (
+                  <Text style={[styles.toolText, { color: tokens.accentText }]}>
+                    {copy.session.loadOlderTurns.replace("{count}", String(activeDetail.olderCount ?? 0))}
+                  </Text>
+                )}
+              </Pressable>
+            ) : null
+          }
         />
 
         {slashMatches.length > 0 ? (
@@ -417,11 +710,13 @@ export function ChatScreen() {
                 key={sk.name}
                 onPress={() => {
                   setSelectedSkills((prev) => (prev.includes(sk.name) ? prev : [...prev, sk.name]));
-                  setDraft("");
+                  if (slashMatch) {
+                    setDraft(draft.slice(0, slashMatch.triggerIndex).trimEnd());
+                  }
                 }}
                 style={[styles.slashItem, { borderBottomColor: tokens.border }]}
               >
-                <Text style={[styles.slashName, { color: tokens.accent }]}>{`/${sk.name}`}</Text>
+                <Text style={[styles.slashName, { color: tokens.accentText }]}>{`/${sk.name}`}</Text>
                 <Text style={[styles.slashDesc, { color: tokens.textSecondary }]} numberOfLines={1}>
                   {sk.description || ""}
                 </Text>
@@ -449,10 +744,12 @@ export function ChatScreen() {
                   onPress={() => {
                     setPlusOpen(false);
                     if (menuId === "mention-file") openWorkspace("files");
-                    else if (menuId === "skills") setDraft("/");
-                    else if (menuId === "upload-file") void LmcpBridge.pickFile();
-                    else if (menuId === "take-photo") void LmcpBridge.capturePhoto();
-                    else showToast(label);
+                    else if (menuId === "skills") setDraft(draft ? `${draft} /` : "/");
+                    else if (menuId === "upload-file") {
+                      void LmcpBridge.pickFile().then((res) => void startChunkUpload(res));
+                    } else if (menuId === "take-photo") {
+                      void LmcpBridge.capturePhoto().then((res) => void startChunkUpload(res));
+                    } else showToast(label);
                   }}
                   style={[styles.plusMenuItem, { borderBottomColor: tokens.border }]}
                 >
@@ -463,34 +760,78 @@ export function ChatScreen() {
           </View>
         ) : null}
 
+        {/* Attached skill chips & pending binary chunk uploads tray */}
+        {selectedSkills.length > 0 || pendingUploads.length > 0 ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={[styles.tray, { backgroundColor: tokens.bgPanel, borderTopColor: tokens.border }]} contentContainerStyle={styles.trayContent}>
+            {selectedSkills.map((sk) => (
+              <Pressable
+                key={`sk_${sk}`}
+                onPress={() => setSelectedSkills((prev) => prev.filter((x) => x !== sk))}
+                style={[styles.trayChip, { borderColor: tokens.accentBorder, backgroundColor: tokens.accentSoftBg }]}
+              >
+                <Text style={[styles.attText, { color: tokens.accentText }]}>{`/${sk}`}</Text>
+                <X size={12} color={tokens.accentText} />
+              </Pressable>
+            ))}
+            {pendingUploads.map((up) => (
+              <View key={up.localId} style={[styles.trayChip, { borderColor: up.status === "error" ? tokens.statusError : tokens.border, backgroundColor: tokens.bgApp }]}>
+                <Paperclip size={12} color={tokens.textSecondary} />
+                <Text style={[styles.attText, { color: tokens.textPrimary }]} numberOfLines={1}>
+                  {up.name}
+                </Text>
+                {up.status === "uploading" ? <ActivityIndicator size="small" color={tokens.accentText} /> : null}
+                {up.status === "error" ? (
+                  <Pressable onPress={() => {
+                    setPendingUploads((prev) => prev.filter((x) => x.localId !== up.localId));
+                    void startChunkUpload({ ok: true, path: up.localPath, name: up.name, mime: up.mime, size: up.size });
+                  }}>
+                    <RotateCcw size={13} color={tokens.accentText} />
+                  </Pressable>
+                ) : null}
+                <Pressable onPress={() => setPendingUploads((prev) => prev.filter((x) => x.localId !== up.localId))}>
+                  <X size={12} color={tokens.textSecondary} />
+                </Pressable>
+              </View>
+            ))}
+          </ScrollView>
+        ) : null}
+
         {/* Two-row composer matching chat-chrome.ts contract */}
         <View style={[styles.composer, { backgroundColor: tokens.bgPanel, borderTopColor: tokens.border }]}>
           <TextInput
             value={draft}
+            editable={!inputDisabled}
             onChangeText={setDraft}
             multiline
-            placeholder={copy.session.inputPlaceholder}
+            placeholder={
+              composer.mode === "readonly" || composer.mode === "readonly-launchable"
+                ? copy.session.readOnlyHint
+                : composer.mode === "agents-disabled"
+                  ? copy.session.agentsDisabledHint
+                  : copy.session.inputPlaceholder
+            }
             placeholderTextColor={tokens.textSecondary}
-            style={[styles.input, { color: tokens.textPrimary }]}
+            style={[styles.input, { color: tokens.textPrimary, opacity: inputDisabled ? 0.6 : 1 }]}
           />
           <View style={styles.composerRow2}>
             <Pressable
+              disabled={inputDisabled}
               onPress={() => setPlusOpen((v) => !v)}
               style={[
                 styles.ctrlBtn,
                 {
-                  borderColor: composer.plusButton.isOpen ? tokens.accent : tokens.border,
+                  borderColor: composer.plusButton.isOpen ? tokens.accentBorder : tokens.border,
                   backgroundColor: composer.plusButton.isOpen ? tokens.accentSoftBg : tokens.bgSecondary,
                 },
               ]}
             >
               {composer.plusButton.icon === "close" ? (
-                <X size={16} color={tokens.accent} strokeWidth={2} />
+                <X size={16} color={tokens.accentText} strokeWidth={2} />
               ) : (
                 <Plus size={16} color={tokens.textPrimary} strokeWidth={2} />
               )}
-              {composer.plusButton.hasGoldDot ? (
-                <View style={[styles.goldDot, { backgroundColor: tokens.accent }]} />
+              {composer.plusButton.hasGoldDot || pendingUploads.length > 0 ? (
+                <View style={[styles.goldDot, { backgroundColor: tokens.accentBorder }]} />
               ) : null}
             </Pressable>
             <View style={styles.flex} />
@@ -500,6 +841,159 @@ export function ChatScreen() {
           </View>
         </View>
       </KeyboardAvoidingView>
+
+      {/* Overflow menu (tucked actions on narrow phones + pin) */}
+      <Modal visible={moreOpen} animationType="fade" transparent onRequestClose={() => setMoreOpen(false)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setMoreOpen(false)}>
+          <View style={[styles.modalCard, { backgroundColor: tokens.bgPanel, borderColor: tokens.border }]}>
+            <Pressable
+              onPress={() => {
+                setMoreOpen(false);
+                void LmcpBridge.copyToClipboard(activeDetail?.id || "");
+                showToast(copy.session.sessionIdCopied);
+              }}
+              style={[styles.menuRow, { borderColor: tokens.border }]}
+            >
+              <Share2 size={15} color={tokens.textPrimary} />
+              <Text style={[styles.menuText, { color: tokens.textPrimary }]}>{copy.session.copySessionId}</Text>
+            </Pressable>
+            {activeDetail ? (
+              <Pressable
+                onPress={() => {
+                  setMoreOpen(false);
+                  void pinSession(activeDetail.id, activeDetail.pinScope ? "" : "global");
+                }}
+                style={[styles.menuRow, { borderColor: tokens.border }]}
+              >
+                <Pin size={15} color={tokens.accentText} />
+                <Text style={[styles.menuText, { color: tokens.textPrimary }]}>
+                  {activeDetail.pinScope ? copy.session.unpin : copy.session.pinGlobal}
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              onPress={() => {
+                setMoreOpen(false);
+                openWorkspace("git");
+              }}
+              style={[styles.menuRow, { borderColor: tokens.border }]}
+            >
+              <PanelRight size={15} color={tokens.textPrimary} />
+              <Text style={[styles.menuText, { color: tokens.textPrimary }]}>{copy.workbench.tabDiff}</Text>
+            </Pressable>
+          </View>
+        </Pressable>
+      </Modal>
+
+      {/* Permission mode picker */}
+      <Modal visible={permOpen} animationType="fade" transparent onRequestClose={() => setPermOpen(false)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setPermOpen(false)}>
+          <View style={[styles.modalCard, { backgroundColor: tokens.bgPanel, borderColor: tokens.border }]}>
+            <Text style={[styles.modalTitle, { color: tokens.textPrimary }]}>{copy.session.permissionTitle}</Text>
+            {permState && permState.options.length > 0 ? (
+              permState.options.map((opt) => {
+                const active = opt.id === permState.mode;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    onPress={() => {
+                      if (!activeDetail) return;
+                      void setPermissionMode(activeDetail.id, activeDetail.engine || "", opt.id).then((ok) => {
+                        if (ok) {
+                          setPermState({ ...permState, mode: opt.id });
+                          setPermOpen(false);
+                        }
+                      });
+                    }}
+                    style={[styles.menuRow, { borderColor: active ? tokens.accentBorder : tokens.border }]}
+                  >
+                    <Text style={[styles.menuText, { color: active ? tokens.accentText : tokens.textPrimary }]}>
+                      {opt.label || opt.id}
+                    </Text>
+                  </Pressable>
+                );
+              })
+            ) : (
+              <Text style={[styles.toolText, { color: tokens.textSecondary }]}>
+                {copy.workbench.rooms.botPermissionsUnavailable}
+              </Text>
+            )}
+          </View>
+        </Pressable>
+      </Modal>
+
+      {/* Model / Effort / Engine picker */}
+      <Modal visible={modelOpen} animationType="fade" transparent onRequestClose={() => setModelOpen(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: tokens.bgPanel, borderColor: tokens.border, maxHeight: "75%" }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: tokens.textPrimary }]}>{copy.session.modelLabel}</Text>
+              <Pressable onPress={() => setModelOpen(false)}><X size={18} color={tokens.textPrimary} /></Pressable>
+            </View>
+            <ScrollView contentContainerStyle={{ gap: 8 }}>
+              <View style={styles.chipWrap}>
+                {composer.modelFamilies.map((fam) => {
+                  const active = selectedModel ? selectedModel === fam.id : fam.isActive;
+                  return (
+                    <Pressable
+                      key={fam.id}
+                      onPress={() => setSelectedModel(fam.id)}
+                      style={[styles.filterChip, { borderColor: active ? tokens.accentBorder : tokens.border, backgroundColor: active ? tokens.accentSoftBg : tokens.bgApp }]}
+                    >
+                      <Text style={[styles.toolText, { color: active ? tokens.accentText : tokens.textPrimary }]}>{fam.label}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              {engineCatalog?.efforts && engineCatalog.efforts.length > 0 ? (
+                <>
+                  <Text style={[styles.toolText, { color: tokens.textSecondary }]}>{copy.session.effortLabel}</Text>
+                  <View style={styles.chipWrap}>
+                    {engineCatalog.efforts.map((eff) => {
+                      const active = selectedEffort === eff;
+                      const label = (copy.session.effortLabels as Record<string, string>)[eff] || eff;
+                      return (
+                        <Pressable
+                          key={eff}
+                          onPress={() => setSelectedEffort(eff)}
+                          style={[styles.filterChip, { borderColor: active ? tokens.accentBorder : tokens.border, backgroundColor: active ? tokens.accentSoftBg : tokens.bgApp }]}
+                        >
+                          <Text style={[styles.toolText, { color: active ? tokens.accentText : tokens.textPrimary }]}>{label}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </>
+              ) : null}
+              <Text style={[styles.toolText, { color: tokens.textSecondary }]}>{copy.workbench.rooms.botSwitchEngineBtn}</Text>
+              <View style={styles.chipWrap}>
+                {engines.filter((e) => e.available !== false).slice(0, 12).map((eng) => {
+                  const active = (selectedEngineOverride || activeDetail?.engine) === eng.engine;
+                  return (
+                    <Pressable
+                      key={eng.engine}
+                      onPress={() => {
+                        setSelectedEngineOverride(eng.engine);
+                        setSelectedModel("");
+                      }}
+                      style={[styles.filterChip, { borderColor: active ? tokens.accentBorder : tokens.border, backgroundColor: active ? tokens.accentSoftBg : tokens.bgApp }]}
+                    >
+                      <Text style={[styles.toolText, { color: active ? tokens.accentText : tokens.textPrimary }]}>{eng.label || eng.engine}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Inline image preview modal */}
+      <Modal visible={Boolean(previewImgUrl)} animationType="fade" transparent onRequestClose={() => setPreviewImgUrl("")}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setPreviewImgUrl("")}>
+          {previewImgUrl ? <Image source={{ uri: previewImgUrl }} style={styles.fullImage} resizeMode="contain" /> : null}
+        </Pressable>
+      </Modal>
 
       {/* Prewarmed offline right workspace drawer */}
       <WorkspaceDrawer mounted />
@@ -524,13 +1018,13 @@ const styles = StyleSheet.create({
   topbar: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    gap: 5,
     paddingHorizontal: 8,
-    paddingVertical: 8,
+    paddingVertical: 7,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   iconBtn: {
-    width: 28,
+    width: 30,
     height: 30,
     borderRadius: 3,
     borderWidth: 1,
@@ -539,7 +1033,7 @@ const styles = StyleSheet.create({
   },
   iconBadgeBtn: {
     height: 30,
-    paddingHorizontal: 5,
+    paddingHorizontal: 6,
     borderRadius: 3,
     borderWidth: 1,
     flexDirection: "row",
@@ -553,7 +1047,7 @@ const styles = StyleSheet.create({
   },
   titleBlock: {
     flex: 1,
-    minWidth: 0,
+    minWidth: 92,
   },
   titleText: {
     fontSize: 14,
@@ -562,7 +1056,7 @@ const styles = StyleSheet.create({
   subtitleRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
+    gap: 4,
   },
   subtitleText: {
     fontSize: DESIGN_METRICS.minFontSizePx,
@@ -582,6 +1076,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 10,
   },
+  olderBtn: {
+    alignSelf: "center",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderWidth: 1,
+    borderRadius: 3,
+    marginBottom: 8,
+  },
   bubble: {
     borderWidth: 1,
     borderRadius: 3,
@@ -594,12 +1096,22 @@ const styles = StyleSheet.create({
   assistantBubble: {
     marginRight: 16,
   },
+  optErrText: {
+    fontSize: DESIGN_METRICS.minFontSizePx,
+    marginTop: 4,
+  },
   toolCard: {
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 3,
     paddingHorizontal: 10,
     paddingVertical: 7,
     marginBottom: 6,
+    gap: 3,
+  },
+  toolHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
   },
   toolText: {
     fontSize: DESIGN_METRICS.minFontSizePx,
@@ -611,13 +1123,22 @@ const styles = StyleSheet.create({
     marginTop: 6,
   },
   attChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderWidth: 1,
     borderRadius: 3,
   },
+  attThumb: {
+    width: 24,
+    height: 24,
+    borderRadius: 2,
+  },
   attText: {
     fontSize: DESIGN_METRICS.minFontSizePx,
+    maxWidth: 140,
   },
   slashMenu: {
     maxHeight: 200,
@@ -647,6 +1168,24 @@ const styles = StyleSheet.create({
   plusMenuText: {
     fontSize: 14,
     fontFamily: "ChakraPetch-Medium",
+  },
+  tray: {
+    maxHeight: 44,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  trayContent: {
+    alignItems: "center",
+    paddingHorizontal: 10,
+    gap: 6,
+  },
+  trayChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 8,
+    height: 28,
+    borderWidth: 1,
+    borderRadius: 3,
   },
   composer: {
     paddingHorizontal: 10,
@@ -706,5 +1245,52 @@ const styles = StyleSheet.create({
     borderRadius: 3,
     alignItems: "center",
     justifyContent: "center",
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.7)",
+    justifyContent: "center",
+    padding: 16,
+  },
+  modalCard: {
+    borderWidth: 1,
+    borderRadius: 3,
+    padding: 14,
+    gap: 10,
+  },
+  modalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  modalTitle: {
+    fontSize: 15,
+    fontFamily: "ChakraPetch-Bold",
+  },
+  chipWrap: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  filterChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderWidth: 1,
+    borderRadius: 3,
+  },
+  menuRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  menuText: {
+    fontSize: 14,
+    fontFamily: "ChakraPetch-Medium",
+  },
+  fullImage: {
+    width: "100%",
+    height: "80%",
   },
 });
