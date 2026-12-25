@@ -401,6 +401,10 @@ class EngineInfo {
     required this.running,
     required this.canLaunch,
     required this.issue,
+    this.canStopDesktop = false,
+    this.remoteLaunched = false,
+    this.vendor = '',
+    this.acpCapable = false,
   });
 
   final String engine;
@@ -409,6 +413,10 @@ class EngineInfo {
   final bool running;
   final bool canLaunch;
   final String issue;
+  final bool canStopDesktop;
+  final bool remoteLaunched;
+  final String vendor;
+  final bool acpCapable;
 
   static EngineInfo fromJson(Map<String, dynamic> j) {
     return EngineInfo(
@@ -418,6 +426,10 @@ class EngineInfo {
       running: j['running'] == true,
       canLaunch: j['canLaunch'] == true,
       issue: (j['issue'] ?? '').toString(),
+      canStopDesktop: j['canStopDesktop'] == true,
+      remoteLaunched: j['remoteLaunched'] == true,
+      vendor: (j['vendor'] ?? '').toString(),
+      acpCapable: j['acpCapable'] == true || (j['acpRegistryId'] ?? '').toString().isNotEmpty,
     );
   }
 }
@@ -504,6 +516,8 @@ class PeerDeviceInfo {
     required this.isSelf,
     required this.contactType,
     required this.origin,
+    this.platform = '',
+    this.latencyMs = 0,
   });
 
   final String deviceId;
@@ -512,6 +526,8 @@ class PeerDeviceInfo {
   final bool isSelf;
   final String contactType;
   final String origin;
+  final String platform;
+  final int latencyMs;
 
   static PeerDeviceInfo fromJson(Map<String, dynamic> j) {
     return PeerDeviceInfo(
@@ -521,6 +537,8 @@ class PeerDeviceInfo {
       isSelf: j['isSelf'] == true,
       contactType: (j['contactType'] ?? '').toString(),
       origin: (j['origin'] ?? j['publicUrl'] ?? j['tunnelUrl'] ?? '').toString(),
+      platform: (j['platform'] ?? j['os'] ?? j['osLabel'] ?? '').toString(),
+      latencyMs: (j['latencyMs'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -542,6 +560,9 @@ class BootstrapData {
     required this.nextOffset,
     required this.totalMatching,
     required this.canDispatchAgents,
+    this.runningSendMode = 'steer',
+    this.agentIdleStopMinutes = 0,
+    this.botMemoryEnabled = true,
   });
 
   final String serverName;
@@ -559,6 +580,9 @@ class BootstrapData {
   final int nextOffset;
   final int totalMatching;
   final bool canDispatchAgents;
+  final String runningSendMode;
+  final int agentIdleStopMinutes;
+  final bool botMemoryEnabled;
 
   static BootstrapData fromJson(Map<String, dynamic> j) {
     final sessions = (j['sessions'] is List ? j['sessions'] as List : const [])
@@ -583,6 +607,7 @@ class BootstrapData {
         .map((e) => PendingQuestion.fromJson(Map<String, dynamic>.from(e)))
         .toList(growable: false);
     final caps = j['capabilities'] is Map ? Map<String, dynamic>.from(j['capabilities'] as Map) : const <String, dynamic>{};
+    final rawSendMode = (j['runningSendMode'] ?? '').toString().trim().toLowerCase();
     return BootstrapData(
       serverName: (j['serverName'] ?? 'LocalMCP').toString(),
       deviceId: (j['deviceId'] ?? '').toString(),
@@ -599,6 +624,9 @@ class BootstrapData {
       nextOffset: (j['nextOffset'] as num?)?.toInt() ?? sessions.length,
       totalMatching: (j['totalMatching'] as num?)?.toInt() ?? sessions.length,
       canDispatchAgents: caps['agents'] != false,
+      runningSendMode: rawSendMode == 'queue' ? 'queue' : 'steer',
+      agentIdleStopMinutes: (j['agentIdleStopMinutes'] as num?)?.toInt() ?? 0,
+      botMemoryEnabled: j['botMemoryEnabled'] != false,
     );
   }
 }

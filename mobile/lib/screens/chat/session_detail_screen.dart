@@ -10,6 +10,7 @@ import '../../services/media_pipeline.dart';
 import '../../state/app_controller.dart';
 import '../../theme/lmcp_theme.dart';
 import '../../widgets/industrial_markdown.dart';
+import '../../widgets/lmcp_widgets.dart';
 import '../../widgets/process_group_card.dart';
 import '../../widgets/status_dot.dart';
 import 'workspace_webview_sheet.dart';
@@ -193,30 +194,47 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                   onPressed: () => Navigator.of(context).maybePop(),
                 ),
                 titleSpacing: 0,
-                title: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                title: Row(
                   children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: p.fg),
+                    EngineBrandIcon(
+                      engine: detail.engine,
+                      size: 16,
+                      framed: true,
+                      frameSize: 28,
                     ),
-                    ValueListenableBuilder<LinkStatusSnapshot>(
-                      valueListenable: widget.controller.linkStatus,
-                      builder: (context, link, _) {
-                        final rttPart = link.rttMs > 0 ? ' · ${link.rttMs}ms' : '';
-                        return Row(
-                          children: [
-                            StatusDot(status: detail.status, size: 7),
-                            const SizedBox(width: 6),
-                            Text(
-                              '${EngineBadge.displayName(detail.engine)}$rttPart',
-                              style: TextStyle(fontSize: 13, color: p.muted),
-                            ),
-                          ],
-                        );
-                      },
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.fg),
+                          ),
+                          ValueListenableBuilder<LinkStatusSnapshot>(
+                            valueListenable: widget.controller.linkStatus,
+                            builder: (context, link, _) {
+                              final rttPart = link.rttMs > 0 ? ' · ${link.rttMs}ms' : '';
+                              return Row(
+                                children: [
+                                  StatusDot(status: detail.status, size: 6.5),
+                                  const SizedBox(width: 5),
+                                  Flexible(
+                                    child: Text(
+                                      '${EngineBadge.displayName(detail.engine)}$rttPart',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: LmcpTheme.monoStyle(fontSize: 13, color: p.muted),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -372,24 +390,26 @@ class _TimelineTurnTile extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-                decoration: BoxDecoration(
-                  color: p.elevated,
-                  border: Border(
-                    top: BorderSide(color: p.borderStrong, width: 1),
-                    bottom: BorderSide(color: p.borderStrong, width: 1),
-                    left: BorderSide(color: p.borderStrong, width: 1),
-                    right: BorderSide(
-                      color: item.optimisticError.isNotEmpty ? p.err : p.gold,
-                      width: 3,
+              ClipRRect(
+                borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: p.elevated,
+                    border: Border(
+                      top: BorderSide(color: p.borderStrong, width: 1),
+                      bottom: BorderSide(color: p.borderStrong, width: 1),
+                      left: BorderSide(color: p.borderStrong, width: 1),
+                      right: BorderSide(
+                        color: item.optimisticError.isNotEmpty ? p.err : p.gold,
+                        width: 3,
+                      ),
                     ),
                   ),
-                  borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
-                ),
-                child: Text(
-                  item.text,
-                  style: TextStyle(fontSize: 15, height: 1.58, color: p.fg),
+                  child: Text(
+                    item.text,
+                    style: TextStyle(fontSize: 15, height: 1.58, color: p.fg),
+                  ),
                 ),
               ),
               if (item.optimisticError.isNotEmpty)

@@ -1,13 +1,15 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/app_copy.dart';
 import '../../models/device_profile.dart';
 import '../../models/session_models.dart';
 import '../../services/live_transport.dart';
+import '../../services/native_host.dart';
 import '../../state/app_controller.dart';
 import '../../theme/lmcp_theme.dart';
+import '../../widgets/lmcp_widgets.dart';
 import '../../widgets/status_dot.dart';
 import 'chat/session_detail_screen.dart';
 import 'tabs/connect_tab.dart';
@@ -15,10 +17,10 @@ import 'tabs/contacts_tab.dart';
 import 'tabs/messages_tab.dart';
 import 'tabs/settings_tab.dart';
 
-/// Unified 4-Tab mobile shell aligned 1:1 with AGENTS.md §0:
-/// - IndexedStack with RepaintBoundary per tab -> 1-frame (< 4ms) tab switching
-///   with ZERO widget teardown or scroll-position loss.
-/// - Single top Device Switcher consolidating saved & peer computers.
+/// Unified 4-Tab mobile shell aligned 1:1 with src/ui/public/mobile-tabs-module.js:
+/// - Topbar: BrandLogo + LocalMCP wordmark / active device switcher + link dot + `+` quick-add menu
+/// - IndexedStack with RepaintBoundary per tab -> 1-frame switching with zero state teardown
+/// - Bottom 4-Tab bar (`messages`, `contacts`, `connect`, `me`) with warm-gold active top bar
 class HomeShellScreen extends StatefulWidget {
   const HomeShellScreen({super.key, required this.controller});
 
@@ -63,10 +65,12 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: p.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(LmcpTheme.radiusMd)),
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(LmcpTheme.radiusMd)),
+        side: BorderSide(color: p.borderStrong),
       ),
       builder: (ctx) {
+        final c = widget.controller.copy.value;
         final saved = widget.controller.savedDevices.value;
         final activeId = widget.controller.activeDevice.value?.id ?? '';
         final activePeerId = widget.controller.activeRemotePeerId.value;
@@ -74,88 +78,90 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
             .where((d) => d.contactType != 'contact')
             .toList(growable: false);
         return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                LmcpHatchHeader(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
+                  child: Row(
+                    children: [
+                      LmcpKickerLabel('[ ${c.text('rooms.connectDevicesTag', 'DEVICES')} ]'),
+                      const Spacer(),
+                      TextButton.icon(
+                        onPressed: () {
+                          Navigator.of(ctx).pop();
+                          _showAddComputerDialog();
+                        },
+                        icon: Icon(LucideIcons.plus, size: 15, color: p.gold),
+                        label: Text(
+                          c.connectAddComputer,
+                          style: TextStyle(fontSize: 13.5, color: p.gold, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                for (final d in saved)
+                  ListTile(
+                    leading: DeviceAvatarIcon(
+                      osKey: resolveDeviceOsKey(deviceId: d.deviceId, alias: d.alias),
+                      active: d.id == activeId && activePeerId.isEmpty,
+                      size: 32,
+                      iconSize: 15,
+                    ),
+                    title: Text(d.alias, style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.fg)),
+                    subtitle: Text(
+                      d.origin.replaceFirst(RegExp(r'^https?://'), ''),
+                      style: LmcpTheme.monoStyle(fontSize: 13, color: p.muted),
+                    ),
+                    trailing: (d.id == activeId && activePeerId.isEmpty)
+                        ? Icon(LucideIcons.check, size: 16, color: p.gold)
+                        : null,
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      widget.controller.activateDevice(d);
+                    },
+                  ),
+                if (ownPeers.length > 1) ...[
+                  Divider(color: p.border, height: 1),
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-                    child: Row(
-                      children: [
-                        Text(
-                          'DEVICES',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontFamily: 'monospace',
-                            fontWeight: FontWeight.w600,
-                            color: p.muted,
-                          ),
-                        ),
-                        const Spacer(),
-                        TextButton.icon(
-                          onPressed: () {
-                            Navigator.of(ctx).pop();
-                            _showAddComputerDialog();
-                          },
-                          icon: Icon(LucideIcons.plus, size: 15, color: p.gold),
-                          label: Text(
-                            widget.controller.copy.value.connectAddComputer,
-                            style: TextStyle(color: p.gold),
-                          ),
-                        ),
-                      ],
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: LmcpKickerLabel(c.text('rooms.connectDevicesTag', 'PAIRED PEERS')),
                     ),
                   ),
-                  Divider(color: p.border, height: 1),
-                  for (final d in saved)
+                  for (final peer in ownPeers.where((e) => !e.isSelf))
                     ListTile(
-                      leading: StatusDot(status: d.id == activeId && activePeerId.isEmpty ? 'ok' : 'muted', size: 8),
-                      title: Text(d.alias, style: TextStyle(fontSize: 14.5, color: p.fg)),
-                      subtitle: Text(
-                        d.origin.replaceFirst(RegExp(r'^https?://'), ''),
-                        style: TextStyle(fontSize: 13, fontFamily: 'monospace', color: p.muted),
+                      leading: DeviceAvatarIcon(
+                        osKey: resolveDeviceOsKey(
+                          deviceId: peer.deviceId,
+                          alias: peer.alias,
+                          platform: peer.platform,
+                        ),
+                        active: activePeerId == peer.deviceId,
+                        size: 32,
+                        iconSize: 15,
                       ),
-                      trailing: (d.id == activeId && activePeerId.isEmpty)
+                      title: Text(peer.alias, style: TextStyle(fontSize: 14.5, color: p.fg)),
+                      subtitle: Text(
+                        peer.online
+                            ? (peer.latencyMs > 0 ? '${peer.latencyMs}ms' : c.text('rooms.contactsOnlineTag', 'Online'))
+                            : c.text('rooms.contactsOfflineTag', 'Offline'),
+                        style: LmcpTheme.monoStyle(fontSize: 13, color: p.muted),
+                      ),
+                      trailing: activePeerId == peer.deviceId
                           ? Icon(LucideIcons.check, size: 16, color: p.gold)
-                          : null,
+                          : StatusDot(status: peer.online ? 'ok' : 'muted', size: 8),
                       onTap: () {
                         Navigator.of(ctx).pop();
-                        widget.controller.activateDevice(d);
+                        widget.controller.selectPeerDevice(peer);
                       },
                     ),
-                  if (ownPeers.length > 1) ...[
-                    Divider(color: p.border, height: 1),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          'PAIRED REMOTE PEERS',
-                          style: TextStyle(fontSize: 13, fontFamily: 'monospace', color: p.muted),
-                        ),
-                      ),
-                    ),
-                    for (final peer in ownPeers.where((p) => !p.isSelf))
-                      ListTile(
-                        leading: StatusDot(status: peer.online ? 'ok' : 'muted', size: 8),
-                        title: Text(peer.alias, style: TextStyle(fontSize: 14.5, color: p.fg)),
-                        subtitle: Text(
-                          peer.deviceId,
-                          style: TextStyle(fontSize: 13, fontFamily: 'monospace', color: p.muted),
-                        ),
-                        trailing: activePeerId == peer.deviceId
-                            ? Icon(LucideIcons.check, size: 16, color: p.gold)
-                            : null,
-                        onTap: () {
-                          Navigator.of(ctx).pop();
-                          widget.controller.selectPeerDevice(peer);
-                        },
-                      ),
-                  ],
                 ],
-              ),
+                const SizedBox(height: 8),
+              ],
             ),
           ),
         );
@@ -181,7 +187,7 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
                 borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
                 side: BorderSide(color: p.borderStrong),
               ),
-              title: Text(c.connectAddComputer, style: TextStyle(fontSize: 16, color: p.fg)),
+              title: Text(c.connectAddComputer, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.fg)),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -247,11 +253,13 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
     });
   }
 
-  void _showNewSessionDialog() {
+  void showNewSessionDialog({String? initialEngine}) {
     final engines = widget.controller.contactsState.value.engines
         .where((e) => e.available)
         .toList(growable: false);
-    String selectedEngine = engines.isNotEmpty ? engines.first.engine : 'antigravity';
+    String selectedEngine = (initialEngine != null && initialEngine.isNotEmpty)
+        ? initialEngine
+        : (engines.isNotEmpty ? engines.first.engine : 'antigravity');
     final promptCtrl = TextEditingController();
     showDialog<void>(
       context: context,
@@ -262,40 +270,55 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
           builder: (ctx, setState) {
             final p = ctx.lmcp;
             final c = widget.controller.copy.value;
+            final engineIds = engines.map((e) => e.engine).toSet();
+            final pickerOptions = <String>[
+              ...engines.map((e) => e.engine),
+              if (!engineIds.contains(selectedEngine)) selectedEngine,
+            ];
             return AlertDialog(
               backgroundColor: p.surface,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
                 side: BorderSide(color: p.borderStrong),
               ),
-              title: Text(c.newSession, style: TextStyle(fontSize: 16, color: p.fg)),
+              title: Text(c.newSession, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.fg)),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (engines.isNotEmpty)
-                    DropdownButtonFormField<String>(
-                      initialValue: selectedEngine,
-                      dropdownColor: p.surface,
-                      items: [
-                        for (final e in engines)
-                          DropdownMenuItem(
-                            value: e.engine,
-                            child: Text(EngineBadge.displayName(e.engine)),
-                          ),
-                      ],
-                      onChanged: busy
-                          ? null
-                          : (v) {
-                              if (v != null) setState(() => selectedEngine = v);
-                            },
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedEngine,
+                    dropdownColor: p.surface,
+                    decoration: const InputDecoration(
+                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                     ),
+                    items: [
+                      for (final eng in pickerOptions)
+                        DropdownMenuItem(
+                          value: eng,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              EngineBrandIcon(engine: eng, size: 16),
+                              const SizedBox(width: 8),
+                              Text(EngineBadge.displayName(eng), style: TextStyle(fontSize: 14, color: p.fg)),
+                            ],
+                          ),
+                        ),
+                    ],
+                    onChanged: busy
+                        ? null
+                        : (v) {
+                            if (v != null) setState(() => selectedEngine = v);
+                          },
+                  ),
                   const SizedBox(height: 10),
                   TextField(
                     controller: promptCtrl,
                     enabled: !busy,
                     minLines: 2,
                     maxLines: 4,
+                    style: TextStyle(fontSize: 14, color: p.fg),
                     decoration: InputDecoration(hintText: c.sendPlaceholder),
                   ),
                   if (err.isNotEmpty) ...[
@@ -378,6 +401,65 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
     ).whenComplete(promptCtrl.dispose);
   }
 
+  void _showQuickAddSheet(AppCopy copy) {
+    final p = context.lmcp;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(LmcpTheme.radiusMd)),
+        side: BorderSide(color: p.borderStrong),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(LucideIcons.messageSquarePlus, size: 17, color: p.gold),
+              title: Text(
+                copy.text('rooms.quickNewDirect', copy.newSession),
+                style: TextStyle(fontSize: 14.5, color: p.fg),
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                showNewSessionDialog();
+              },
+            ),
+            if (NativeHostBridge.isSupported) ...[
+              Divider(color: p.border, height: 1),
+              ListTile(
+                leading: Icon(LucideIcons.scanQrCode, size: 17, color: p.fg),
+                title: Text(
+                  copy.text('rooms.quickScanDevice', 'Scan to Connect PC'),
+                  style: TextStyle(fontSize: 14.5, color: p.fg),
+                ),
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  final err = await widget.controller.scanQrAndConnect();
+                  if (err != null && mounted) {
+                    ScaffoldMessenger.of(context)
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(SnackBar(content: Text(err)));
+                  }
+                },
+              ),
+            ],
+            Divider(color: p.border, height: 1),
+            ListTile(
+              leading: Icon(LucideIcons.monitorSmartphone, size: 17, color: p.fg),
+              title: Text(copy.connectAddComputer, style: TextStyle(fontSize: 14.5, color: p.fg)),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _showAddComputerDialog();
+              },
+            ),
+            const SizedBox(height: 6),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.lmcp;
@@ -389,73 +471,107 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
           builder: (context, tabIndex, _) {
             return Scaffold(
               backgroundColor: p.bg,
-              appBar: AppBar(
-                titleSpacing: 12,
-                title: ValueListenableBuilder<DeviceProfile?>(
-                  valueListenable: widget.controller.activeDevice,
-                  builder: (context, dev, _) {
-                    return ValueListenableBuilder<LinkStatusSnapshot>(
-                      valueListenable: widget.controller.linkStatus,
-                      builder: (context, link, _) {
-                        final label = widget.controller.sessionsState.value.serverName.isNotEmpty
-                            ? widget.controller.sessionsState.value.serverName
-                            : (dev?.alias ?? 'LocalMCP');
-                        final dot = link.state == LiveLinkState.open
-                            ? 'ok'
-                            : (link.state == LiveLinkState.reconnecting || link.state == LiveLinkState.connecting)
-                                ? 'gold'
-                                : 'muted';
-                        return InkWell(
-                          onTap: _showDeviceSwitcher,
-                          borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                            decoration: BoxDecoration(
-                              color: p.bg,
-                              border: Border.all(color: p.borderStrong, width: 1),
-                              borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                StatusDot(status: dot, size: 7.5),
-                                const SizedBox(width: 8),
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: 190),
-                                  child: Text(
-                                    label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.fg),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Icon(LucideIcons.chevronDown, size: 14, color: p.muted),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    );
-                  },
-                ),
-                actions: [
-                  IconButton(
-                    tooltip: copy.newSession,
-                    onPressed: _showNewSessionDialog,
-                    icon: Icon(LucideIcons.plus, size: 19, color: p.gold),
+              appBar: PreferredSize(
+                preferredSize: const Size.fromHeight(48),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: p.rail,
+                    border: Border(bottom: BorderSide(color: p.border, width: 1)),
                   ),
-                ],
-                bottom: PreferredSize(
-                  preferredSize: const Size.fromHeight(1),
-                  child: Container(height: 1, color: p.border),
+                  child: SafeArea(
+                    bottom: false,
+                    child: SizedBox(
+                      height: 48,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: ValueListenableBuilder<DeviceProfile?>(
+                                valueListenable: widget.controller.activeDevice,
+                                builder: (context, dev, _) {
+                                  final alias = widget.controller.sessionsState.value.serverName.isNotEmpty
+                                      ? widget.controller.sessionsState.value.serverName
+                                      : (dev?.alias ?? 'LocalMCP');
+                                  return InkWell(
+                                    onTap: _showDeviceSwitcher,
+                                    borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const BrandLogo(size: 22, radius: LmcpTheme.radiusMd),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          'LocalMCP',
+                                          style: LmcpTheme.displayStyle(
+                                            fontSize: 15,
+                                            color: p.fg,
+                                            letterSpacing: 0.35,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: Text(
+                                            '// $alias',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: LmcpTheme.monoStyle(fontSize: 13, color: p.muted),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 2),
+                                        Icon(LucideIcons.chevronDown, size: 13, color: p.muted),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            ValueListenableBuilder<LinkStatusSnapshot>(
+                              valueListenable: widget.controller.linkStatus,
+                              builder: (context, link, _) {
+                                final dot = link.state == LiveLinkState.open
+                                    ? 'ok'
+                                    : (link.state == LiveLinkState.reconnecting ||
+                                            link.state == LiveLinkState.connecting)
+                                        ? 'gold'
+                                        : 'muted';
+                                return StatusDot(status: dot, size: 7.5);
+                              },
+                            ),
+                            const SizedBox(width: 8),
+                            InkWell(
+                              onTap: () => _showQuickAddSheet(copy),
+                              borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+                              child: Container(
+                                width: 32,
+                                height: 32,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: p.surface,
+                                  border: Border.all(color: p.border, width: 1),
+                                  borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+                                ),
+                                child: Icon(LucideIcons.plus, size: 16, color: p.gold),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
               body: IndexedStack(
                 index: tabIndex,
                 children: [
                   RepaintBoundary(child: MessagesTab(controller: widget.controller)),
-                  RepaintBoundary(child: ContactsTab(controller: widget.controller)),
+                  RepaintBoundary(
+                    child: ContactsTab(
+                      controller: widget.controller,
+                      onStartEngineChat: (eng) => showNewSessionDialog(initialEngine: eng),
+                    ),
+                  ),
                   RepaintBoundary(
                     child: ConnectTab(
                       controller: widget.controller,
@@ -469,6 +585,7 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
                 activeIndex: tabIndex,
                 copy: copy,
                 sessionsNotifier: widget.controller.sessionsState,
+                updateNotifier: widget.controller.appUpdateState,
                 onTap: (idx) => widget.controller.activeTabIndex.value = idx,
               ),
             );
@@ -484,12 +601,14 @@ class _BottomNavBar extends StatelessWidget {
     required this.activeIndex,
     required this.copy,
     required this.sessionsNotifier,
+    required this.updateNotifier,
     required this.onTap,
   });
 
   final int activeIndex;
   final AppCopy copy;
   final ValueNotifier<SessionsViewState> sessionsNotifier;
+  final ValueNotifier<AppUpdateState> updateNotifier;
   final ValueChanged<int> onTap;
 
   @override
@@ -510,68 +629,102 @@ class _BottomNavBar extends StatelessWidget {
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: 56,
+          height: 58,
           child: ValueListenableBuilder<SessionsViewState>(
             valueListenable: sessionsNotifier,
             builder: (context, st, _) {
-              final badge = st.pendingQuestionCount;
-              return Row(
-                children: [
-                  for (var i = 0; i < items.length; i++)
-                    Expanded(
-                      child: InkWell(
-                        onTap: () => onTap(i),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Stack(
-                              clipBehavior: Clip.none,
+              return ValueListenableBuilder<AppUpdateState>(
+                valueListenable: updateNotifier,
+                builder: (context, upd, _) {
+                  final badge = st.pendingQuestionCount;
+                  final hasUpdate = upd.hasUpdate;
+                  return Row(
+                    children: [
+                      for (var i = 0; i < items.length; i++)
+                        Expanded(
+                          child: InkWell(
+                            onTap: () => onTap(i),
+                            child: Stack(
+                              alignment: Alignment.center,
                               children: [
-                                Icon(
-                                  items[i].$1,
-                                  size: 18,
-                                  color: activeIndex == i ? p.gold : p.muted,
-                                ),
-                                if (i == 0 && badge > 0)
+                                if (activeIndex == i)
                                   Positioned(
-                                    right: -10,
-                                    top: -5,
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                                      decoration: BoxDecoration(
-                                        color: p.gold,
-                                        borderRadius: BorderRadius.circular(2),
+                                    top: 0,
+                                    left: 16,
+                                    right: 16,
+                                    child: Container(height: 2, color: p.gold),
+                                  ),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Stack(
+                                        clipBehavior: Clip.none,
+                                        children: [
+                                          Icon(
+                                            items[i].$1,
+                                            size: 18,
+                                            color: activeIndex == i ? p.gold : p.muted,
+                                          ),
+                                          if (i == 0 && badge > 0)
+                                            Positioned(
+                                              right: -11,
+                                              top: -5,
+                                              child: Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                                decoration: BoxDecoration(
+                                                  color: p.err,
+                                                  borderRadius: BorderRadius.circular(2),
+                                                ),
+                                                child: Text(
+                                                  badge > 99 ? '99+' : '$badge',
+                                                  style: LmcpTheme.monoStyle(
+                                                    fontSize: 10.5,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: Colors.white,
+                                                    height: 1.05,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          if (i == 3 && hasUpdate)
+                                            Positioned(
+                                              right: -5,
+                                              top: -3,
+                                              child: Container(
+                                                width: 7,
+                                                height: 7,
+                                                decoration: BoxDecoration(
+                                                  color: p.gold,
+                                                  shape: BoxShape.circle,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
                                       ),
-                                      child: Text(
-                                        badge > 99 ? '99+' : '$badge',
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        items[i].$2,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w700,
-                                          color: p.goldFg,
+                                          fontSize: 13,
+                                          fontWeight: activeIndex == i ? FontWeight.w600 : FontWeight.w500,
+                                          color: activeIndex == i ? p.gold : p.muted,
                                           height: 1.1,
                                         ),
                                       ),
-                                    ),
+                                    ],
                                   ),
+                                ),
                               ],
                             ),
-                            const SizedBox(height: 3),
-                            Text(
-                              items[i].$2,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: activeIndex == i ? FontWeight.w600 : FontWeight.w500,
-                                color: activeIndex == i ? p.gold : p.muted,
-                                height: 1.1,
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
-                      ),
-                    ),
-                ],
+                    ],
+                  );
+                },
               );
             },
           ),

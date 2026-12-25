@@ -794,6 +794,30 @@ class LocalMcpApiClient {
     }
   }
 
+  Future<ApiResult<void>> saveUiPreferences(Map<String, dynamic> patch) async {
+    try {
+      final res = await _http
+          .post(
+            _uri('/api/ui/preferences'),
+            headers: _headers(jsonBody: true),
+            body: jsonEncode(patch),
+          )
+          .timeout(const Duration(seconds: 8));
+      _captureTokenRenewal(res);
+      if (res.statusCode == 200) {
+        return ApiResult(ok: true, statusCode: res.statusCode);
+      }
+      final body = _decodeJsonMap(res.body);
+      return ApiResult(
+        ok: false,
+        statusCode: res.statusCode,
+        error: (body['error'] ?? 'HTTP ${res.statusCode}').toString(),
+      );
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+    }
+  }
+
   Future<String> issueWsTicket() async {
     try {
       final res = await _http
