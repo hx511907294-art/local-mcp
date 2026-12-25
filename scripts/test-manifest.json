@@ -36,6 +36,7 @@
   "scripts/tests/bot-followup.test.js",
   "scripts/tests/bot-import-path-field-and-boundary.test.js",
   "scripts/tests/bot-import-register-ui.test.js",
+  "scripts/tests/bot-memory-consolidation-cas-deadlock.test.js",
   "scripts/tests/bot-memory-lite.test.js",
   "scripts/tests/bot-minimal-loop.test.js",
   "scripts/tests/bot-pin-refresh.test.js",

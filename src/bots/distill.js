@@ -1,3 +1,5 @@
+import { BOT_MEMORY_LIMIT } from "./store.js";
+
 // The caller supplies the model adapter and must authorize access to the session.
 export function createBotMemoryDistiller({ store, summarize = null }) {
   const pending = new Map();
@@ -7,12 +9,13 @@ export function createBotMemoryDistiller({ store, summarize = null }) {
     const job = Promise.resolve().then(async () => {
       const bot = store.get(botId);
       if (!bot?.defaultDistillEngine || !sessionKey) return { ok: false, reason: "not_configured" };
-      const previousMemory = store.readDocument(botId, "MEMORY.md");
+      const previousMemoryRaw = String(store.readDocument(botId, "MEMORY.md", { raw: true }) || "");
+      const previousMemory = previousMemoryRaw.slice(0, BOT_MEMORY_LIMIT);
       const result = await summarize({ botId, engine: bot.defaultDistillEngine, sessionKey, previousMemory });
       if (typeof result !== "string") return { ok: false, reason: "invalid_result" };
       const current = store.get(botId);
       if (!current || current.defaultDistillEngine !== bot.defaultDistillEngine || (bot.guardrails?.autoMemoryEnabled && !current.guardrails?.autoMemoryEnabled)) return { ok: false, reason: "settings_changed" };
-      const applied = store.compareAndSetMemory(botId, previousMemory, result, { expectedEngine: bot.defaultDistillEngine, requireAutoMemory: Boolean(bot.guardrails?.autoMemoryEnabled) });
+      const applied = store.compareAndSetMemory(botId, previousMemoryRaw, result, { expectedEngine: bot.defaultDistillEngine, requireAutoMemory: Boolean(bot.guardrails?.autoMemoryEnabled) });
       return applied ? { ok: true } : { ok: false, reason: "memory_changed" };
     }).catch(() => ({ ok: false, reason: "failed" })).finally(() => pending.delete(botId));
     pending.set(botId, job);
