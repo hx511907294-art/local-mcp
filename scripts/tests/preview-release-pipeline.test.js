@@ -258,12 +258,22 @@ test("preview-release.yml & release.yml cover all 4 platforms, lock npm --tag pr
   assert.match(androidWf, /^  pull_request:/m);
   assert.match(androidWf, /dist-android-sidecars/);
 
-  assert.match(previewWf, /subosito\/flutter-action@v2/);
+  assert.doesNotMatch(previewWf, /subosito\/flutter-action@v2/);
+  assert.match(previewWf, /npm run client-core:build/);
+  assert.match(previewWf, /node mobile-rn\/scripts\/check-rn-i18n\.mjs/);
+  assert.match(previewWf, /npm --prefix mobile-rn run typecheck/);
   assert.match(previewWf, /java-version:\s*"21"/);
-  assert.match(previewWf, /mobile\/build\/app\/outputs\/flutter-apk\/app-release\.apk/);
+  assert.match(previewWf, /:app:verifyReleaseSigningConfig/);
+  assert.match(previewWf, /605034/);
+  assert.match(previewWf, /:app:assembleRelease -PreactNativeArchitectures=arm64-v8a/);
+  assert.match(previewWf, /mobile-rn\/android\/app\/build\/outputs\/apk\/release\/app-release\.apk/);
   assert.match(previewWf, /liblocalmcp-node\.so libtsfunnel\.so libcloudflared\.so libfrpc\.so/);
+  assert.match(previewWf, /assets\/index\.android\.bundle/);
+  assert.match(previewWf, /assets\/workspace\/workspace-drawer\.html/);
   assert.match(previewWf, /EDGEONE_PURGE_BASE_URL:/);
   assert.match(readFileSync(path.join(REPO_ROOT, "scripts", "sync-r2-mirror.mjs"), "utf8"), /warmEdgeOneCache\(/);
+  const flutterWf = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "flutter-mobile.yml"), "utf8");
+  assert.match(flutterWf, /subosito\/flutter-action@v2/);
 });
 
 test("buildPreviewChangelogNotes extracts categorized trilingual highlights and preview-release.yml integrates it", async () => {
@@ -773,6 +783,35 @@ test("preview release notes emit 3 structured user-facing sections, domain group
   });
   assert.equal(flutterMobileChangelog.androidChanged, true);
   assert.equal(flutterMobileChangelog.hotDeltaEligible, false);
+
+  const rnMobileChangelog = buildPreviewChangelogNotes({
+    commits: commits.slice(0, 3),
+    previewVersion: "0.3.1-beta.35",
+    shortSha: "b2c3d4e",
+    prevTag: "v0.3.1-beta.34",
+    changedFiles: ["mobile-rn/src/screens/ChatScreen.tsx"],
+  });
+  assert.equal(rnMobileChangelog.androidChanged, true);
+  assert.equal(rnMobileChangelog.hotDeltaEligible, false);
+
+  const clientCoreChangelog = buildPreviewChangelogNotes({
+    commits: commits.slice(0, 3),
+    previewVersion: "0.3.1-beta.35",
+    shortSha: "c3d4e5f",
+    prevTag: "v0.3.1-beta.34",
+    changedFiles: ["packages/client-core/src/runtime/transport.ts"],
+  });
+  assert.equal(clientCoreChangelog.androidChanged, true);
+  assert.equal(clientCoreChangelog.hotDeltaEligible, false);
+
+  const rnScopeFallback = buildPreviewChangelogNotes({
+    commits: [{ sha: "d4e5f6a", subject: "fix(mobile-rn): 保持预览通道热启分享单次注入" }],
+    previewVersion: "0.3.1-beta.35",
+    shortSha: "d4e5f6a",
+    prevTag: "v0.3.1-beta.34",
+  });
+  assert.equal(rnScopeFallback.androidChanged, true);
+  assert.equal(rnScopeFallback.hotDeltaEligible, false);
 
   const pureUiChangelog = buildPreviewChangelogNotes({
     commits: commits.slice(0, 3),

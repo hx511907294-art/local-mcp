@@ -353,13 +353,13 @@ function classifyPreviewDomain(scope = "", text = "", type = "") {
     return "platform";
   }
   if (
-    /^(?:ui|ux|style|css|layout|theme|i18n|mobile)$/.test(s) ||
+    /^(?:ui|ux|style|css|layout|theme|i18n|mobile|mobile-rn|client-core)$/.test(s) ||
     /\b(?:ui|ux|css|markdown|lightbox|indexeddb|service worker|sw\.js|pull-to-refresh|swipe|drag|toast|modal|drawer|tab|icon|font|browser-pane|right-pane|viewport)\b|界面|交互|拖拽|聚光|横滑|手势|列表|卡片|滚动|动效|灯箱|图标|字体|布局|弹窗|抽屉|置顶|浏览器标签|刷新|底色|复选框|截断|行高|跳变|右栏|缓存/.test(t)
   ) {
     return "ui";
   }
   if (
-    /\b(?:android|apk|desktop|electron|msi|dmg|appimage|deb|linux|windows|win32|macos|darwin|installer|updater|webcontentsview|everything|ipc|node 24)\b|桌面|安卓|手机端|安装包|热更新|预登录|打包|压缩/.test(t)
+    /\b(?:android|apk|mobile-rn|client-core|react\s*native|desktop|electron|msi|dmg|appimage|deb|linux|windows|win32|macos|darwin|installer|updater|webcontentsview|everything|ipc|node 24)\b|桌面|安卓|手机端|安装包|热更新|预登录|打包|压缩/.test(t)
   ) {
     return "platform";
   }
@@ -375,11 +375,20 @@ function detectUpgradeFlags({ changedFiles = [], androidChanged = null, hotDelta
     typeof androidChanged === "boolean"
       ? androidChanged
       : normFiles.length > 0
-        ? normFiles.some((f) => f.startsWith("android/") || f.startsWith("mobile/"))
+        ? normFiles.some(
+            (f) =>
+              f.startsWith("android/") ||
+              f.startsWith("mobile/") ||
+              f.startsWith("mobile-rn/") ||
+              f.startsWith("packages/client-core/")
+          )
         : (Array.isArray(commits) ? commits : []).some((c) => {
             const scope = typeof c === "string" ? "" : String(c?.scope || "");
             const subj = typeof c === "string" ? c : String(c?.subject || "");
-            return /^(?:android|apk|mobile)$/i.test(scope) || /\b(?:android|apk|flutter|MainActivity\.kt|AppUpdater\.kt)\b/i.test(subj);
+            return (
+              /^(?:android|apk|mobile|mobile-rn|client-core)$/i.test(scope) ||
+              /\b(?:android|apk|flutter|mobile-rn|react\s*native|client-core|MainActivity\.kt|AppUpdater\.kt|LmcpNativeModule\.kt|LmcpWorkspaceHost\.kt)\b/i.test(subj)
+            );
           });
   let resolvedHot = false;
   if (typeof hotDeltaEligible === "boolean") {
@@ -389,6 +398,8 @@ function detectUpgradeFlags({ changedFiles = [], androidChanged = null, hotDelta
       (f) =>
         f.startsWith("android/") ||
         f.startsWith("mobile/") ||
+        f.startsWith("mobile-rn/") ||
+        f.startsWith("packages/client-core/") ||
         f === "desktop/main.cjs" ||
         f.startsWith("desktop/build/") ||
         f === "package.json" ||

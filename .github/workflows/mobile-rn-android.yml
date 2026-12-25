@@ -1,0 +1,240 @@
+name: React Native Mobile Build (Android)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mobile-rn/**"
+      - "packages/client-core/**"
+      - "src/ui/copy.js"
+      - "android/app/src/main/java/**"
+      - "android/app/src/main/res/**"
+      - "tools/mobile-node/**"
+      - "tools/tsfunnel/**"
+      - "scripts/build-android-node-sidecars.mjs"
+      - ".github/workflows/mobile-rn-android.yml"
+  pull_request:
+    branches: [main, preview]
+    paths:
+      - "mobile-rn/**"
+      - "packages/client-core/**"
+      - "src/ui/copy.js"
+      - "android/app/src/main/java/**"
+      - "android/app/src/main/res/**"
+      - "tools/mobile-node/**"
+      - "tools/tsfunnel/**"
+      - "scripts/build-android-node-sidecars.mjs"
+      - ".github/workflows/mobile-rn-android.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: mobile-rn-android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-rn-android:
+    name: Build & Verify React Native Android APK (arm64-v8a + Go sidecars)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile-rn/package-lock.json
+
+      - name: Build client-core, verify 9-locale i18n, typecheck & contract tests
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+          npm run client-core:build
+          npm --prefix mobile-rn ci --prefer-offline --no-audit --no-fund
+          node mobile-rn/scripts/check-rn-i18n.mjs
+          npm --prefix mobile-rn run typecheck
+          node --test scripts/tests/client-core.test.js scripts/tests/mobile-rn-contract.test.js
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Setup Go 1.27 for Android standalone node sidecars
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            tools/mobile-node/go.sum
+            tools/tsfunnel/go.sum
+
+      - name: Cache Android node sidecar downloads (SHA-256 verified before reuse)
+        uses: actions/cache@v4
+        with:
+          path: dist-android-sidecars
+          key: android-sidecars-${{ runner.os }}-${{ hashFiles('scripts/build-android-node-sidecars.mjs', 'tools/mobile-node/**', 'tools/tsfunnel/**') }}
+          restore-keys: |
+            android-sidecars-${{ runner.os }}-
+
+      - name: Build & verify Android node Go sidecars (arm64-v8a)
+        run: node scripts/build-android-node-sidecars.mjs
+
+      - name: Accept Android SDK licenses & verify fail-closed release signing gate
+        run: |
+          set -euo pipefail
+          yes | "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          chmod +x mobile-rn/android/gradlew
+          cd mobile-rn/android
+          if env -u ANDROID_KEYSTORE_PATH -u ANDROID_KEYSTORE_PASSWORD -u ANDROID_KEY_ALIAS -u ANDROID_KEY_PASSWORD \
+            ./gradlew :app:verifyReleaseSigningConfig --no-daemon; then
+            echo "Fail-closed signing check failed: verifyReleaseSigningConfig succeeded without ANDROID_KEYSTORE_PATH!" >&2
+            exit 1
+          fi
+          echo "Verified fail-closed signing gate rejects unsigned release builds."
+
+      - name: Prepare APK signing keystore
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_FILE="${RUNNER_TEMP}/localmcp-rn-release.jks"
+          NEXT_BASE="$(node -p "const [a,b,c]=require('./package.json').version.split('.').map(Number); \`\${a}.\${b}.\${c+1}\`")"
+          PRERELEASE_SEQ="$(( ((GITHUB_RUN_NUMBER - 1) % 999) + 1 ))"
+          RN_PREVIEW_VER="${NEXT_BASE}-beta.${PRERELEASE_SEQ}"
+          ANDROID_VER_CODE="$(node scripts/generate-android-version.mjs --compute-code "${RN_PREVIEW_VER}")"
+          echo "ANDROID_VERSION_CODE=${ANDROID_VER_CODE}" >> "${GITHUB_ENV}"
+          echo "version_code=${ANDROID_VER_CODE}" >> "${GITHUB_OUTPUT}"
+          echo "version_name=${RN_PREVIEW_VER}" >> "${GITHUB_OUTPUT}"
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n[:space:]' | base64 --decode > "${KEYSTORE_FILE}"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS:-localmcp}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "signing_mode=ci-secret" >> "${GITHUB_OUTPUT}"
+          else
+            PREVIEW_PASS="localmcp-preview-signing-2026"
+            keytool -genkeypair -v \
+              -keystore "${KEYSTORE_FILE}" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias localmcp-preview \
+              -storepass "${PREVIEW_PASS}" \
+              -keypass "${PREVIEW_PASS}" \
+              -dname "CN=LocalMCP RN Preview, OU=Mobile, O=LocalMCP, L=Shenzhen, ST=Guangdong, C=CN"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=${PREVIEW_PASS}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=localmcp-preview" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=${PREVIEW_PASS}" >> "${GITHUB_ENV}"
+            echo "signing_mode=preview-ephemeral" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Build React Native Release APK (arm64-v8a)
+        working-directory: mobile-rn/android
+        env:
+          ANDROID_VERSION_NAME: ${{ steps.signing.outputs.version_name }}
+          ANDROID_VERSION_CODE: ${{ steps.signing.outputs.version_code }}
+          ANDROID_UPDATE_CHANNEL: preview
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon --stacktrace
+
+      - name: Verify APK size (< 100MB), 4 Go sidecars, RN bundle & workspace assets, signature & SHA-256
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-out
+          RAW_APK="mobile-rn/android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "${RAW_APK}" ]; then
+            echo "React Native APK not found at ${RAW_APK}" >&2
+            exit 1
+          fi
+          OUT_APK="release-out/LocalMCP-rn-android-arm64.apk"
+          cp "${RAW_APK}" "${OUT_APK}"
+
+          SIZE_BYTES=$(stat -c%s "${OUT_APK}")
+          MAX_BYTES=$((100 * 1024 * 1024))
+          SIZE_MB=$(awk "BEGIN { printf \"%.2f\", ${SIZE_BYTES} / 1048576 }")
+          SHA256=$(sha256sum "${OUT_APK}" | awk '{print $1}')
+
+          echo "APK size: ${SIZE_BYTES} bytes (${SIZE_MB} MB)"
+          echo "APK SHA-256: ${SHA256}"
+          if [ "${SIZE_BYTES}" -ge "${MAX_BYTES}" ]; then
+            echo "APK size gate failed: ${SIZE_BYTES} bytes >= ${MAX_BYTES} bytes (100 MB)" >&2
+            exit 1
+          fi
+
+          APK_ENTRIES=$(unzip -l "${OUT_APK}")
+          for SO in liblocalmcp-node.so libtsfunnel.so libcloudflared.so libfrpc.so; do
+            if ! printf '%s\n' "${APK_ENTRIES}" | grep -q "lib/arm64-v8a/${SO}$"; then
+              echo "Missing required arm64-v8a Go sidecar inside APK: lib/arm64-v8a/${SO}" >&2
+              exit 1
+            fi
+          done
+          for ASSET in assets/index.android.bundle assets/workspace/workspace-drawer.html; do
+            if ! printf '%s\n' "${APK_ENTRIES}" | grep -q "${ASSET}$"; then
+              echo "Missing required React Native asset inside APK: ${ASSET}" >&2
+              exit 1
+            fi
+          done
+          echo "Verified all 4 Go sidecars, index.android.bundle, and offline workspace assets are bundled."
+
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "${APKSIGNER}" ]; then
+            echo "apksigner not found under Android SDK build-tools" >&2
+            exit 1
+          fi
+          CERT_OUT=$("${APKSIGNER}" verify --print-certs "${OUT_APK}")
+          echo "${CERT_OUT}"
+          if [ "${SIGNING_MODE}" = "ci-secret" ]; then
+            EXPECTED_FP=$(node -e "import('./src/core/assetlinks.js').then(m => console.log(m.ANDROID_APP_SHA256_CERT_FINGERPRINTS[0].replace(/:/g, '').toLowerCase()))")
+            if ! printf '%s\n' "${CERT_OUT}" | grep -iFq "${EXPECTED_FP}"; then
+              echo "APK signing certificate SHA-256 mismatch! Expected ${EXPECTED_FP}" >&2
+              exit 1
+            fi
+            echo "Verified official release APK signing fingerprint matches assetlinks.json (${EXPECTED_FP})."
+          fi
+
+          (cd release-out && sha256sum LocalMCP-rn-android-arm64.apk > SHA256SUMS-rn-android.txt)
+          cat release-out/SHA256SUMS-rn-android.txt
+
+          {
+            echo "### LocalMCP React Native Android APK"
+            echo ""
+            echo "- **Version**: \`${{ steps.signing.outputs.version_name }}\` (\`versionCode=${{ steps.signing.outputs.version_code }}\`)"
+            echo "- **Size**: \`${SIZE_MB} MB\` (\`${SIZE_BYTES}\` bytes, gate \`< 100 MB\`)"
+            echo "- **Sidecars**: \`liblocalmcp-node.so\`, \`libtsfunnel.so\`, \`libcloudflared.so\`, \`libfrpc.so\`"
+            echo "- **Signing**: \`${{ steps.signing.outputs.signing_mode }}\`"
+            echo "- **SHA-256**: \`${SHA256}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Clean up temporary signing keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/localmcp-rn-release.jks"
+
+      - name: Upload React Native Android APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rn-android-apk
+          path: release-out/*
+          retention-days: 14
+          if-no-files-found: error
