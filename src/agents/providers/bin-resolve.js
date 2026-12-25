@@ -160,6 +160,24 @@ export function findBundledCodexCandidates({
   const list = [];
   if (platform === "win32") {
     const progFiles = env.ProgramFiles || "C:\\Program Files";
+    // Prefer the user-scoped Codex runtime. The WindowsApps MSIX binary can
+    // be readable but still return EPERM when spawned by the LocalMCP child.
+    const standaloneRoot = path.join(localAppData, "OpenAI", "Codex", "bin");
+    const standaloneVersioned = findNewestGlobFile(standaloneRoot, "", ["codex.exe"]);
+    if (standaloneVersioned) list.push(standaloneVersioned);
+    const standaloneRootBin = path.join(standaloneRoot, "codex.exe");
+    if (existsSync(standaloneRootBin)) list.push(standaloneRootBin);
+    const vscodeArchitectures = process.arch === "arm64"
+      ? ["windows-arm64", "windows-x86_64"]
+      : ["windows-x86_64", "windows-arm64"];
+    for (const architecture of vscodeArchitectures) {
+      const vscodeCodex = findNewestGlobFile(
+        path.join(home, ".vscode", "extensions"),
+        "openai.chatgpt-",
+        ["bin", architecture, "codex.exe"]
+      );
+      if (vscodeCodex) list.push(vscodeCodex);
+    }
     const msixCodex = findNewestGlobFile(path.join(progFiles, "WindowsApps"), "OpenAI.Codex_", ["app", "resources", "codex.exe"]);
     if (msixCodex) list.push(msixCodex);
     const storeAliases = findWindowsStoreCodexAliases({ home, env });
@@ -221,21 +239,26 @@ export function compareCliSemver(a, b) {
   return 0;
 }
 
-export function probeCodexBinVersion(binPath, { env = process.env, execFileSyncFn = execFileSync } = {}) {
+export function probeCodexBinVersion(binPath, { env = process.env, execFileSyncFn = execFileSync, onProbeError = null } = {}) {
   const clean = String(binPath || "").trim();
   if (!clean) return null;
   let sig = "";
   try {
     const st = statSync(clean);
     sig = `${st.size}:${st.mtimeMs}`;
-  } catch {
+  } catch (err) {
+    onProbeError?.(err);
     return null;
   }
   if (execFileSyncFn === execFileSync) {
     const hit = codexVersionProbeCache.get(clean);
-    if (hit && hit.sig === sig) return hit.version;
+    if (hit && hit.sig === sig) {
+      if (hit.failureCode) onProbeError?.({ code: hit.failureCode });
+      return hit.version;
+    }
   }
   let version = null;
+  let failureCode = "";
   try {
     const out = execFileSyncFn(clean, ["--version"], {
       encoding: "utf8",
@@ -245,16 +268,18 @@ export function probeCodexBinVersion(binPath, { env = process.env, execFileSyncF
       stdio: ["ignore", "pipe", "pipe"],
     });
     version = parseCliSemver(out);
-  } catch {
+  } catch (err) {
     version = null;
+    failureCode = String(err?.code || "");
   }
   if (execFileSyncFn === execFileSync) {
     if (codexVersionProbeCache.size >= 32) {
       const oldest = codexVersionProbeCache.keys().next().value;
       if (oldest !== undefined) codexVersionProbeCache.delete(oldest);
     }
-    codexVersionProbeCache.set(clean, { sig, version });
+    codexVersionProbeCache.set(clean, { sig, version, failureCode });
   }
+  if (failureCode) onProbeError?.({ code: failureCode });
   return version;
 }
 
@@ -270,24 +295,30 @@ export function pickNewestCodexBin(
     return existsSync(p);
   });
   if (alts.length === 0) return primaryResult;
-  const primaryVer = probeVersionFn(primaryPath, { env, execFileSyncFn });
-  if (!primaryVer) return primaryResult;
+  let primaryProbeError = null;
+  const primaryVer = probeVersionFn(primaryPath, {
+    env,
+    execFileSyncFn,
+    onProbeError: (err) => { primaryProbeError = err; },
+  });
+  if (!primaryVer && !["ENOENT", "EACCES", "EPERM", "ENOEXEC"].includes(primaryProbeError?.code)) {
+    return primaryResult;
+  }
   let bestPath = primaryPath;
   let bestVer = primaryVer;
-  let upgraded = false;
+  let selectedAlternative = false;
   for (const cand of alts) {
     const ver = probeVersionFn(cand, { env, execFileSyncFn });
-    if (ver && compareCliSemver(ver, bestVer) > 0) {
-      bestPath = cand;
-      bestVer = ver;
-      upgraded = true;
-    }
+    if (!ver || (bestVer && compareCliSemver(ver, bestVer) <= 0)) continue;
+    bestPath = cand;
+    bestVer = ver;
+    selectedAlternative = true;
   }
-  if (!upgraded) return primaryResult;
+  if (!selectedAlternative) return primaryResult;
   return {
     ...primaryResult,
     path: bestPath,
-    source: "host_bundled_newer",
+    source: primaryVer ? "host_bundled_newer" : "host_bundled_verified",
   };
 }
 

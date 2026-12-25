@@ -990,6 +990,7 @@ test("transport caller identification via Mcp-Session-Id/query/header, audit log
       resolveAllowedCwd: async (c) => c || dir,
       providers: fakeProviders,
     });
+    t.after(() => hub.close());
     const caller = { id: "antigravity:ag-12", clientName: "antigravity", sessionId: "ag-12", channel: "loopback", explicit: true };
 
     const disp = await hub.dispatchTask(
@@ -1006,8 +1007,21 @@ test("transport caller identification via Mcp-Session-Id/query/header, audit log
       { action: "send", to_agent: "codex:target-99", message: "ping", reply_to: "lead-agent" },
       { caller }
     );
-    assert.equal(notif.delivery, "push");
-    assert.ok(pushedMessages[1].message.includes("[from: antigravity:ag-12 | reply_to: lead-agent] ping"));
+    assert.equal(notif.delivery, "queue", "notify must not bypass the active Codex task");
+    assert.equal(notif.task.fromAgent, caller.id);
+    assert.equal(notif.task.fromSession, caller.sessionId);
+    assert.equal(notif.task.replyTo, "lead-agent");
+    assert.equal(pushedMessages.length, 1);
+
+    const idleNotif = await hub.notifyOrInbox(
+      { action: "send", to_agent: "codex:idle-target-100", message: "ping", reply_to: "lead-agent" },
+      { caller }
+    );
+    assert.equal(idleNotif.delivery, "push");
+    assert.ok(idleNotif.task.taskId, "native notify must retain a task receipt");
+    assert.ok(pushedMessages[1].message.includes("from: antigravity:ag-12"));
+    assert.ok(pushedMessages[1].message.includes("reply_to: lead-agent"));
+    assert.ok(pushedMessages[1].message.includes("ping"));
   } finally {
     await manager.dispose();
   }

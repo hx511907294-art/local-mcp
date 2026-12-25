@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const BROWSER_TEST_RE =
   /\b(?:playwright|sync_playwright|async_playwright|chromium\.launch|findBrowserExecutable|launchBrowser|spawnElectron|electronExe|verifyPackagedHotRelaunchBootLifecycle)\b/i;
@@ -477,7 +478,7 @@ async function main() {
 
 const isEntrypoint =
   process.argv[1] &&
-  path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isEntrypoint) {
   main();
 }

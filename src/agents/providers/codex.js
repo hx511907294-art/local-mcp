@@ -455,6 +455,7 @@ export function createCodexAdapter({
       if (desktop.sessions().has(sessionId)) return { status: "running", busy: true, waiting: false };
       return codexRpc.getSessionStatus(sessionId);
     },
+    writerReleased: codexRpc.writerReleased,
     async steer({ targetId = "", message, title = "", cwd, model = "", effort = "", mode = "", profile = "", taskId, store } = {}) {
       const cleanSid = String(targetId || "").trim();
       const resolvedSteerCwd = cwd ? resolveCwdPath(cwd) : "";
@@ -629,7 +630,8 @@ export function createCodexAdapter({
     getLiveStatuses() {
       const sessions = codexRpc.listActiveSessions();
       for (const [sessionId, { taskId }] of desktop.sessions()) {
-        sessions.set(sessionId, { sessionId, taskId, running: true, status: "running", waiting: false });
+        sessions.set(sessionId, { sessionId, taskId, running: true, status: "running", waiting: false,
+          transport: DESKTOP_WAKE, remoteStopSupported: false });
       }
       return sessions;
     },

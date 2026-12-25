@@ -575,6 +575,19 @@ export class AgentStore {
     return next;
   }
 
+  // Handoff finishes after the immutable task result. Record only a receipt
+  // for its exact session; do not change status, extend TTL or re-run hooks.
+  recordCodexWriterRelease(taskId, sessionId) {
+    const current = this.getTask(taskId);
+    if (!sessionId || !current || current.transport !== "codex_app_server" || current.engine !== "codex" ||
+        current.sessionId !== sessionId || !TERMINAL_TASK_STATUSES.has(current.status) ||
+        current.codexWriterReleasedFor === sessionId) return;
+    const next = { ...current, codexWriterReleasedFor: sessionId };
+    const metaPath = path.join(this._taskDir(taskId), "meta.json");
+    atomicWriteJson(metaPath, next);
+    this._setTaskMetaCache(taskId, next, this._fileSig(metaPath));
+  }
+
   repairTaskSessionId(taskId, realSessionId) {
     const cleanId = normalizeId(realSessionId);
     if (!cleanId) return null;

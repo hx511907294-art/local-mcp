@@ -518,7 +518,14 @@ export function buildAcpRawItems(acpEvents, taskCwd) {
 export function attachReplyCapabilities(items, probeMap, registered) {
   for (const item of items) {
     const p = probeMap.get(item.engine);
-    if (item.transport === "acp") {
+    if (item.engine === "codex" && item.transport === "codex_desktop_wake") {
+      // Do not replace a session's actual transport with the engine-wide RPC probe.
+      item.canReply = Boolean(p?.available && p?.supportsPush);
+      item.foregroundPush = false;
+      item.queueSupported = true;
+      item.steerSupported = false;
+      item.remoteStopSupported = false;
+    } else if (item.transport === "acp") {
       item.canReply = true;
       item.acpSupported = true;
       item.foregroundPush = false;
@@ -793,7 +800,11 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
       reason: "ACP session no longer active",
     });
   } else if (rawUiStatus === "running" || rawUiStatus === "waiting") {
-    if (hasAlivePid || isLiveAcp || isLiveSpawned) {
+    if (authTask.transport === "codex_desktop_wake" && authTask.desktopMessageId) {
+      effStatus = rawUiStatus;
+      showPendingPermission = authTask.status === "input_required" && !isResultVerificationOnlyTask(authTask);
+      scheduleTaskInspectReconcile(authTask);
+    } else if (hasAlivePid || isLiveAcp || isLiveSpawned) {
       effStatus = rawUiStatus;
       showPendingPermission = authTask.status === "input_required";
     } else {
@@ -853,7 +864,12 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
       }
     }
   } else if (rawUiStatus === "error") {
-    effStatus = nowMs - taskUpdatedMs < 300_000 ? "error" : existing?.status || "ready";
+    const staleTaskOwnsRunningOverlay = existing?.status === "running" && existing?._liveTaskId === authTask.taskId;
+    effStatus = nowMs - taskUpdatedMs < 300_000
+      ? "error"
+      : staleTaskOwnsRunningOverlay
+      ? "ready"
+      : existing?.status || "ready";
   } else {
     const isCompletedSteerOnly = Boolean(
       authTask.status === "completed" && authTask.result?.steered
@@ -873,7 +889,8 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
         authTask.transport !== "acp" &&
           existing &&
           (existing.status === "waiting" || (existing.status === "running" && !existing._logTerminalDone)) &&
-          (existing._liveAuthoritative || (existing.sourcePath && diskMtimeMs > taskUpdatedMs + 1000))
+          ((existing._liveAuthoritative && existing._liveTaskId !== authTask.taskId) ||
+            (existing.sourcePath && diskMtimeMs > taskUpdatedMs + 1000))
       );
       effStatus = newerDiskActive ? existing.status : "ready";
     }

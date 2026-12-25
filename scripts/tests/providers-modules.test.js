@@ -187,6 +187,15 @@ test("bin-resolve handles UUIDs, newest glob sorting, bundled candidates, and ex
     env: { LOCALAPPDATA: path.join(root, "Local"), ProgramFiles: root },
   });
   assert.equal(codexWin[0], newBin);
+  const standaloneCodex = path.join(root, "Local", "OpenAI", "Codex", "bin", "24.0.0", "codex.exe");
+  await mkdir(path.dirname(standaloneCodex), { recursive: true });
+  await writeFile(standaloneCodex, "standalone", "utf8");
+  const preferredCodex = findBundledCodexCandidates({
+    platform: "win32",
+    home: root,
+    env: { LOCALAPPDATA: path.join(root, "Local"), ProgramFiles: root },
+  });
+  assert.equal(preferredCodex[0], standaloneCodex);
   assert.ok(findBundledCodexCandidates({ platform: "darwin", home: root, env: {} }).some((p) => p.includes("Codex.app")));
 
   const claudeRoot = path.join(root, "Roaming", "Claude", "claude-code", "2.0.1");
@@ -3270,7 +3279,7 @@ test("Codex desktop wake closes creator, queues once, tracks receipts and refuse
   turn = { status: "inProgress", id: "turn1" };
   const cancel = await hub.getOrUpdateResult({ task_id: taskId, action: "cancel" });
   assert.equal(cancel.ok, false);
-  assert.match(cancel.warnings[0], /Stop this turn in Codex Desktop/);
+  assert.match(cancel.warnings[0], /original Codex client owns this turn/);
   assert.equal(cancel.task.status, "working");
   assert.ok(trace.includes("turn/interrupt"));
   turn = { status: "completed", text: "final reply" };
@@ -3382,6 +3391,48 @@ test("Codex desktop recovery follows the saved receipt and never interrupts on q
   assert.deepEqual(requests, []);
 });
 
+test("Codex queued follow-up reactivates the loaded VS Code Codex client before timing out", async () => {
+  const { createDesktopDispatch } = await import("../../src/agents/providers/codex-desktop.js");
+  let turn = null;
+  const wakeCalls = [];
+  const desktop = createDesktopDispatch({
+    platform: "win32",
+    homeDir: os.homedir(),
+    env: {},
+    findBin: () => "codex",
+    online: async () => false,
+    vscodeOnline: async () => true,
+    read: () => turn,
+    wakeVSCode: async (sessionId, platform) => {
+      wakeCalls.push({ sessionId, platform });
+      return true;
+    },
+  });
+  const task = {
+    taskId: "tsk-vscode-wake",
+    sessionId: "11111111-1111-1111-1111-111111111111",
+    desktopMessageId: "client-message-1",
+    desktopQueueId: "queue-1",
+    desktopQueuedAt: Date.now() - 20_000,
+    createdAt: new Date(Date.now() - 20_000).toISOString(),
+    ttlMs: 3_600_000,
+  };
+
+  const wakeResult = await desktop.inspect(task);
+  assert.equal(wakeResult.desktopVSCodeWakeStatus, "requested");
+  assert.ok(wakeResult.desktopVSCodeWakeAttemptedAt > 0);
+  assert.deepEqual(wakeCalls, [{ sessionId: task.sessionId, platform: "win32" }]);
+  assert.equal(await desktop.inspect(task), null);
+  assert.equal(wakeCalls.length, 1, "VS Code wake must be attempted only once per queued task");
+
+  turn = { id: "vscode-turn-1", status: "inProgress" };
+  assert.deepEqual(await desktop.inspect(task), {
+    desktopTurnId: "vscode-turn-1",
+    statusMessage: "Running in Codex Desktop",
+    remoteStopSupported: false,
+  });
+});
+
 test("Windows verbatim prefix stripping, SemVer Codex binary ranking, and active-writer desktop queue handoff", async (t) => {
   const { spawn } = await import("node:child_process");
   const { stripWindowsVerbatimPrefix, expandHome, createRuntimeConfig } = await import("../../src/core/config.js");
@@ -3442,6 +3493,31 @@ test("Windows verbatim prefix stripping, SemVer Codex binary ranking, and active
     { probeVersionFn: (p) => (p === newBin ? null : { major: 0, minor: 173, patch: 0, prerelease: [] }) }
   );
   assert.equal(unchanged.path, oldBin);
+  const launchableFallback = pickNewestCodexBin(
+    { path: oldBin, onPath: true, source: "path" },
+    [newBin],
+    { probeVersionFn: (p, options) => {
+      if (p === oldBin) options.onProbeError({ code: "EPERM" });
+      return p === newBin ? { major: 0, minor: 180, patch: 0, prerelease: ["alpha", "5"] } : null;
+    } }
+  );
+  assert.equal(launchableFallback.path, newBin);
+  assert.equal(launchableFallback.source, "host_bundled_verified");
+  const keepsUnversionedWrapper = pickNewestCodexBin(
+    { path: oldBin, onPath: true, source: "path" },
+    [newBin],
+    { probeVersionFn: (p) => (p === newBin ? { major: 0, minor: 180, patch: 0, prerelease: [] } : null) }
+  );
+  assert.equal(keepsUnversionedWrapper.path, oldBin);
+  const keepsTimedOutWrapper = pickNewestCodexBin(
+    { path: oldBin, onPath: true, source: "path" },
+    [newBin],
+    { probeVersionFn: (p, options) => {
+      if (p === oldBin) options.onProbeError({ code: "ETIMEDOUT" });
+      return p === newBin ? { major: 0, minor: 180, patch: 0, prerelease: [] } : null;
+    } }
+  );
+  assert.equal(keepsTimedOutWrapper.path, oldBin);
 
   // 3. codex-rpc surfaces CODEX_ACTIVE_WRITER instead of misleading "thread not found" and pushMessage queues to desktop
   const threadUuid = "01234567-89ab-cdef-0123-456789abcdef";

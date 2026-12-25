@@ -33,6 +33,7 @@ import {
   formatEngineViews,
   normalizeSessionLookupId,
   resolveSessionStopCapability,
+  resolveSessionTaskCalibration,
   resolveSourceFingerprint,
   resolveTaskSessionAlias,
   stripInternalSession,
@@ -689,14 +690,42 @@ export function createSessionController({
     if (session.engine === "codex") {
       const codexProvider = agentHub?.providers?.get?.("codex");
       const liveMap = typeof codexProvider?.getLiveStatuses === "function" ? codexProvider.getLiveStatuses() : null;
+      if (!liveMap) return session;
       const liveCodex = liveMap?.get?.(session.sessionId);
-      if (!liveCodex) return session;
+      const overlayTaskId = liveCodex?.taskId || session._liveTaskId;
+      const overlayTask = overlayTaskId ? agentHub?.store?.getTask?.(overlayTaskId) : null;
+      const overlaySettled = overlayTask?.engine === "codex" && overlayTask.sessionId === session.sessionId &&
+        ["completed", "failed", "cancelled", "canceled"].includes(overlayTask.status) && !overlayTask.result?.steered;
+      if (!liveCodex || (!liveCodex.running && !liveCodex.waiting) || overlaySettled) {
+        const next = session._liveAuthoritative || session._liveTaskId
+          ? { ...session, _liveAuthoritative: false, _liveTaskId: "" }
+          : session;
+        // A cached live overlay belongs to one task, not to the conversation.
+        // Reconcile its exact terminal receipt immediately; a newer task or a
+        // newer native disk turn still wins. Writer handoff remains provider-owned.
+        const currentTask = session.activeTaskId ? agentHub?.store?.getTask?.(session.activeTaskId) : overlayTask;
+        if (overlaySettled && (!currentTask || currentTask.taskId === overlayTaskId ||
+            ["completed", "failed", "cancelled", "canceled"].includes(currentTask.status))) {
+          const cal = resolveSessionTaskCalibration(agentHub, scheduleTaskInspectReconcile, [overlayTask], null, next);
+          return { ...next, status: cal.effStatus, canStop: cal.canStop, stopMode: cal.stopMode,
+            remoteStopSupported: cal.remoteStopSupported, pendingQuestion: cal.pendingQuestion,
+            pendingPermission: cal.pendingPermission };
+        }
+        return next;
+      }
+      const liveTransport = liveCodex.transport || session.transport;
+      const stop = resolveSessionStopCapability({
+        engine: "codex", status: liveCodex.waiting ? "waiting" : "running", transport: liveTransport,
+        activeTask: liveCodex, queuedCount: session.queuedCount || 0,
+      });
       if (liveCodex.waiting) {
         return {
           ...session,
           status: "waiting",
-          canStop: true,
+          ...stop,
+          transport: liveTransport,
           _liveAuthoritative: true,
+          _liveTaskId: liveCodex.taskId || "",
           pendingPermission: liveCodex.pendingPermission ?? (liveCodex.pendingQuestion ? null : session.pendingPermission ?? null),
           pendingQuestion: liveCodex.pendingQuestion ?? session.pendingQuestion ?? null,
         };
@@ -705,8 +734,10 @@ export function createSessionController({
         return {
           ...session,
           status: "running",
-          canStop: true,
+          ...stop,
+          transport: liveTransport,
           _liveAuthoritative: true,
+          _liveTaskId: liveCodex.taskId || "",
           pendingPermission: null,
           pendingQuestion: null,
         };
@@ -787,6 +818,9 @@ export function createSessionController({
       if (next === session) continue;
       const changed =
         next.status !== session.status ||
+        next.transport !== session.transport ||
+        Boolean(next._liveAuthoritative) !== Boolean(session._liveAuthoritative) ||
+        next._liveTaskId !== session._liveTaskId ||
         Boolean(next.canStop) !== Boolean(session.canStop) ||
         Boolean(next.pendingQuestion) !== Boolean(session.pendingQuestion) ||
         Boolean(next.pendingPermission) !== Boolean(session.pendingPermission) ||
@@ -932,6 +966,13 @@ export function createSessionController({
 
   function scheduleTaskInspectReconcile(task, { reason = "", markDone = false, markCancelled = false, markFailed = false, markUnverified = false, summary = "" } = {}) {
     if (closed || !task?.taskId) return;
+    // Native receipts outrank file-mtime heuristics, including after hot reload.
+    if (task.transport === "codex_desktop_wake" && task.desktopMessageId) {
+      markUnverified = false;
+      markDone = false;
+      markCancelled = false;
+      markFailed = false;
+    }
     if (markUnverified) {
       return markTaskResultUnverified(agentHub.store, task, reason);
     }

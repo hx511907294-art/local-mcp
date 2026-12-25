@@ -613,7 +613,7 @@ test("Codex adapter prefers native codex queue --resume and degrades to codex ex
     "--thread",
     "019c0000-1111-2222-3333-444455556666",
     "--message",
-    "continue step 2",
+    `[Task ${queued.task.taskId}]\ncontinue step 2`,
     "--resume",
   ]);
 
@@ -1352,6 +1352,8 @@ test("agent_notify(send) and agent_dispatch support event-driven wait_ms, after_
   assert.equal(Number.isInteger(n0.after_seq), true);
   assert.equal(n0.next_poll_ms, 3000);
   assert.equal(n0.replied, undefined);
+  assert.ok(n0.task?.taskId, "Codex notifications must retain a tracked task");
+  hub.store.updateTask(n0.task.taskId, { status: "completed", result: { summary: "zero wait done" } });
 
   // 2. wait_ms>0 wakes up immediately on target reply event (no polling delay).
   const startNotify = Date.now();
@@ -1375,6 +1377,9 @@ test("agent_notify(send) and agent_dispatch support event-driven wait_ms, after_
   assert.equal(nReply.reply, "pong instant");
   assert.ok(nReply.after_seq > n0.after_seq);
   assert.ok(notifyElapsed < 1000, `Expected immediate event wakeup, took ${notifyElapsed}ms`);
+  // An inbox reply wakes wait_ms; native completion independently settles the
+  // persistent Codex task before the next request is delivered.
+  hub.store.updateTask(nReply.task.taskId, { status: "completed", result: { summary: "pong instant" } });
 
   // 3. Timeout returns replied=false, after_seq, and coarse next_poll_ms; follow-up after_seq catches late reply.
   const nTimeout = await hub.notifyOrInbox({
@@ -1405,6 +1410,9 @@ test("agent_notify(send) and agent_dispatch support event-driven wait_ms, after_
   assert.equal(nCatchup.replied, true);
   assert.equal(nCatchup.reply, "pong after timeout");
   assert.ok(nCatchup.after_seq > nTimeout.after_seq);
+  for (const pending of [nTimeout, nCatchup]) {
+    hub.store.updateTask(pending.task.taskId, { status: "completed", result: { summary: "cursor check done" } });
+  }
 
   // 4. agent_dispatch with wait_ms>0 (and >20000 input capped cleanly) wakes immediately on task completion.
   let activePromptToComplete = null;
