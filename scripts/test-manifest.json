@@ -32,6 +32,7 @@
   "scripts/tests/bot-avatar.test.js",
   "scripts/tests/bot-cli-inject.test.js",
   "scripts/tests/bot-collab-identity.test.js",
+  "scripts/tests/bot-delivery-orphan-running-lockout.test.js",
   "scripts/tests/bot-delivery-reconcile.test.js",
   "scripts/tests/bot-followup.test.js",
   "scripts/tests/bot-import-register-ui.test.js",
