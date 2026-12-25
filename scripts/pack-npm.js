@@ -28,7 +28,7 @@ try {
 } catch {}
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const output = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-npm-"));
-for (const name of ["src", "bin", "README.md", "LICENSE", "NOTICE"]) {
+for (const name of ["src", "bin", "README.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]) {
   fs.cpSync(path.join(root, name), path.join(output, name), {
     recursive: true,
     filter: (srcPath) => {
@@ -54,6 +54,6 @@ const version = String(process.env.LOCALMCP_BUILD_VERSION || pkg.version || "").
 const bin = { localmcp: "bin/cli.js", "localmcp-cli": "bin/cli.js" };
 fs.writeFileSync(path.join(output, "package.json"), JSON.stringify({
   name: "localmcp-cli", version, mcpName, description, keywords, license, author, homepage, bugs, repository, engines, dependencies, type: "module", bin,
-  files: ["bin/", "src/", "README.md", "LICENSE", "NOTICE"]
+  files: ["bin/", "src/", "README.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]
 }, null, 2) + "\n");
 console.log(output);

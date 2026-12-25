@@ -22,3 +22,15 @@ Third-Party Attributions:
   HyunSeob/droidpod (MIT License, Copyright (c) 2026 HyunSeob). See
   THIRD_PARTY_NOTICES.md for the full MIT license text and android/UPSTREAM.md
   for the file mapping.
+- Android sidecar DNS/DoH fallback, Cloudflare Quick Tunnel `--edge` bypass,
+  Android 10+ W^X `jniLibs` `useLegacyPackaging` bundling convention, Android
+  14/15 `SPECIAL_USE` foreground service keep-alive patterns, and CLI stdio
+  guard design (`src/cli/stdio*.js`) are adapted from or inspired by
+  x500x/local-mcp-go (Apache License 2.0, Copyright (c) 2026 x500x and
+  contributors).
+- Mobile VisualViewport and outer-scroll guard logic in `src/ui/public/app.js`
+  is ported from deepseek-ai/deepseek-harness `viewport.ts` (MIT License).
+
+For full third-party license texts covering bundled native binaries, Go
+sidecars, runtime libraries, mobile packages, and fonts, see
+THIRD_PARTY_NOTICES.md.

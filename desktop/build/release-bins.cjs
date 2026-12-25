@@ -723,10 +723,10 @@ function buildBundledPackageManifest({ rootDir, productName = "LocalMCP", electr
 }
 
 /**
- * Copy non-secret bundle metadata files (LICENSE, NOTICE, version.json) into a packaged app directory.
+ * Copy non-secret bundle metadata files (LICENSE, NOTICE, THIRD_PARTY_NOTICES.md, version.json) into a packaged app directory.
  */
 function copyPackagedMetaFiles(rootDir, destAppDir) {
-  for (const metaFile of ["LICENSE", "NOTICE", "version.json"]) {
+  for (const metaFile of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "version.json"]) {
     const src = path.join(rootDir, metaFile);
     if (fs.existsSync(src)) {
       fs.copyFileSync(src, path.join(destAppDir, metaFile));
