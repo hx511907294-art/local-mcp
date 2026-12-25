@@ -123,6 +123,7 @@
   "scripts/tests/multidevice-ui.test.js",
   "scripts/tests/multipath-connection-engine.test.js",
   "scripts/tests/oauth-grant-revocation-pruning.test.js",
+  "scripts/tests/opencode-rpc-fetch-error-cleanup.test.js",
   "scripts/tests/opencode-usage.test.js",
   "scripts/tests/opencode-v2-discovery-and-sessions.test.js",
   "scripts/tests/orca-bots-batch1.test.js",
