@@ -32,6 +32,7 @@ export const DEFAULT_STUN_SERVERS = Object.freeze([
 
 const STUN_DNS_CACHE_TTL_MS = 5 * 60 * 1000;
 const STUN_DNS_CACHE_MAX = 64;
+const MAX_REMOTE_CANDIDATES = 64;
 const stunDnsCache = new Map();
 
 async function lookupStunIpv4Cached(host, timeoutMs = 1200) {
@@ -377,9 +378,22 @@ export function parseStunMessage(buf) {
     const valStart = offset + 4;
     const valEnd = valStart + attrLen;
     if (valEnd > end) return null;
-    if (attrType === ATTR_MESSAGE_INTEGRITY) integrityOffset = offset;
-    if (attrType === ATTR_FINGERPRINT) fingerprintOffset = offset;
-    attrs.set(attrType, buf.subarray(valStart, valEnd));
+    // RFC 5389 §15.5: FINGERPRINT must be the final attribute in the message.
+    if (fingerprintOffset >= 0) return null;
+    if (attrType === ATTR_MESSAGE_INTEGRITY) {
+      if (integrityOffset >= 0) return null;
+      integrityOffset = offset;
+      attrs.set(attrType, buf.subarray(valStart, valEnd));
+    } else if (attrType === ATTR_FINGERPRINT) {
+      fingerprintOffset = offset;
+      attrs.set(attrType, buf.subarray(valStart, valEnd));
+    } else if (integrityOffset < 0) {
+      // RFC 5389 §15.4: ignore attributes placed after MESSAGE-INTEGRITY (other than FINGERPRINT)
+      // so unauthenticated trailing attributes (e.g. forged USE-CANDIDATE / USERNAME) cannot bypass HMAC.
+      if (!attrs.has(attrType)) {
+        attrs.set(attrType, buf.subarray(valStart, valEnd));
+      }
+    }
     offset = valEnd + ((4 - (attrLen % 4)) % 4);
   }
 
@@ -861,6 +875,9 @@ export class IceAgent {
       if (cand.type && existing.type === "prflx") existing.type = cand.type;
       return;
     }
+    if (this.remoteCandidates.size >= MAX_REMOTE_CANDIDATES) {
+      return;
+    }
     const entry = {
       key,
       ip: rawIp,
@@ -1028,6 +1045,7 @@ export class IceAgent {
   _enqueueAdjacentPortProbes(ip, basePort) {
     const offsets = [1, 2, -1, 3, 4, -2, 5, 6];
     for (const delta of offsets) {
+      if (this.remoteCandidates.size >= MAX_REMOTE_CANDIDATES) break;
       const p = basePort + delta;
       if (p <= 0 || p > 65535) continue;
       const key = `4:${ip}:${p}`;
@@ -1164,6 +1182,7 @@ export class IceAgent {
 
       if (parsed.type === STUN_BINDING_RESPONSE) {
         if (this.pendingStunProbes.has(parsed.transactionKey)) {
+          if (parsed.hasFingerprint && !verifyStunFingerprint(parsed)) return;
           const probeMeta = this.pendingStunProbes.get(parsed.transactionKey);
           this.pendingStunProbes.delete(parsed.transactionKey);
           const probeLocalPort = probeMeta?.localPort || this.udp4Port;
@@ -1227,6 +1246,12 @@ export class IceAgent {
 
         const outCheck = this.outgoingChecks.get(parsed.transactionKey);
         if (outCheck) {
+          if (!this.remotePwd || !parsed.hasIntegrity || !verifyStunMessageIntegrity(parsed, this.remotePwd)) {
+            return;
+          }
+          if (parsed.hasFingerprint && !verifyStunFingerprint(parsed)) {
+            return;
+          }
           this.outgoingChecks.delete(parsed.transactionKey);
           this.onActivity?.();
           if (outCheck.keepalive) return;
@@ -1247,8 +1272,14 @@ export class IceAgent {
       }
 
       if (parsed.type === STUN_BINDING_REQUEST) {
-        if (!parsed.username || !parsed.username.startsWith(`${this.localUfrag}:`)) return;
-        if (parsed.hasIntegrity && !verifyStunMessageIntegrity(parsed, this.localPwd)) return;
+        if (!parsed.username || !this.localUfrag || !this.localPwd) return;
+        const sepIdx = parsed.username.indexOf(":");
+        if (sepIdx <= 0 || sepIdx === parsed.username.length - 1) return;
+        const targetLocalUfrag = parsed.username.slice(0, sepIdx);
+        const senderRemoteUfrag = parsed.username.slice(sepIdx + 1);
+        if (targetLocalUfrag !== this.localUfrag) return;
+        if (this.remoteUfrag && senderRemoteUfrag !== this.remoteUfrag) return;
+        if (!parsed.hasIntegrity || !verifyStunMessageIntegrity(parsed, this.localPwd)) return;
         if (parsed.hasFingerprint && !verifyStunFingerprint(parsed)) return;
 
         this.onActivity?.();
@@ -1265,7 +1296,7 @@ export class IceAgent {
 
         const key = `${family}:${cleanRemote}:${rinfo.port}`;
         let entry = this.remoteCandidates.get(key);
-        if (!entry) {
+        if (!entry && this.remoteCandidates.size < MAX_REMOTE_CANDIDATES) {
           entry = {
             key,
             ip: cleanRemote,
@@ -1285,7 +1316,7 @@ export class IceAgent {
           port: rinfo.port,
           family,
           socket,
-          remoteType: entry.type,
+          remoteType: entry?.type || "prflx",
           nominated: parsed.hasUseCandidate,
         });
       }
