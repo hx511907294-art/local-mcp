@@ -649,6 +649,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           if (!engine || !mode) throw new Error("Select an engine and its permission mode before starting.");
           const permission = await sessionCtl.getPermissionMode({ engine });
           if (!permission?.available || !permission.options?.some((option) => option.id === mode)) throw new Error("Engine permission mode is unavailable.");
+          const effectiveCwd = await normalizeBotCwd(body.cwd || bot.defaultCwd || "");
           reconcileBotDeliveries(store, id);
           const reservation = store.beginDelivery(id, { deliveryId: body.deliveryId, contentHash, binding: { intent: "create", engine, contextGeneration: runtime.contextGeneration } });
           if (!reservation.inserted) { sendJson(res, 200, deliveryResult(reservation.delivery)); return true; }
@@ -656,9 +657,15 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
             store.failUnsentDelivery(id, body.deliveryId);
             throw new Error("Bot session changed; retry with a new deliveryId.");
           }
-          const context = renderBotContext(store, id, { engine, config, getTask });
-          const botContext = buildBotDispatchContext(store, id, { engine, preamble: context, config, getTask });
-          const effectiveCwd = await normalizeBotCwd(body.cwd || bot.defaultCwd || "");
+          let context;
+          let botContext;
+          try {
+            context = renderBotContext(store, id, { engine, config, getTask });
+            botContext = buildBotDispatchContext(store, id, { engine, preamble: context, config, getTask });
+          } catch (prepError) {
+            try { store.failUnsentDelivery(id, body.deliveryId); } catch {}
+            throw prepError;
+          }
           let result;
           try {
             result = await sessionCtl.createNewSession({ engine, model: bot.defaultModel || "", effort: bot.defaultEffort || "", mode, cwd: effectiveCwd, prompt: context ? `${context}\n\n${content}` : content, newSession: true, botContext });
@@ -732,8 +739,15 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
             store.failUnsentDelivery(id, body.deliveryId);
             throw new Error("Bot session changed; retry with a new deliveryId.");
           }
-          const context = runtime.contextRevision === runtime.pointerRevision && runtime.injectedGeneration === runtime.contextGeneration ? "" : renderBotContext(store, id, { engine: runtime.engine, config, getTask });
-          const botContext = buildBotDispatchContext(store, id, { engine: runtime.engine, preamble: context || renderBotContext(store, id, { engine: runtime.engine, config, getTask }), config, getTask });
+          let context;
+          let botContext;
+          try {
+            context = runtime.contextRevision === runtime.pointerRevision && runtime.injectedGeneration === runtime.contextGeneration ? "" : renderBotContext(store, id, { engine: runtime.engine, config, getTask });
+            botContext = buildBotDispatchContext(store, id, { engine: runtime.engine, preamble: context || renderBotContext(store, id, { engine: runtime.engine, config, getTask }), config, getTask });
+          } catch (prepError) {
+            try { store.failUnsentDelivery(id, body.deliveryId); } catch {}
+            throw prepError;
+          }
           let result;
           try {
             result = await sessionCtl.sendToSession({ id: sessionKey, prompt: context ? `${context}\n\n${content}` : content, model: String(bot.defaultModel || ""), effort: String(bot.defaultEffort || ""), mode, rawSegment: true, noQueueFallback: true, clientMsgId: body.deliveryId, botContext });
@@ -798,9 +812,16 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
             store.failUnsentDelivery(id, body.deliveryId);
             throw new Error("Bot session changed; retry with a new deliveryId.");
           }
-          scheduleMemoryDistill(store, bot, `${runtime.engine}:${runtime.sessionId}`);
-          const context = renderBotContext(store, id, { engine: targetEngine, config, getTask });
-          const botContext = buildBotDispatchContext(store, id, { engine: targetEngine, preamble: context, config, getTask });
+          let context;
+          let botContext;
+          try {
+            scheduleMemoryDistill(store, bot, `${runtime.engine}:${runtime.sessionId}`);
+            context = renderBotContext(store, id, { engine: targetEngine, config, getTask });
+            botContext = buildBotDispatchContext(store, id, { engine: targetEngine, preamble: context, config, getTask });
+          } catch (prepError) {
+            try { store.failUnsentDelivery(id, body.deliveryId); } catch {}
+            throw prepError;
+          }
           let result;
           try {
             result = await sessionCtl.handoffSession({ fromSessionId: `${runtime.engine}:${runtime.sessionId}`, targetEngine, targetModel, targetEffort, mode, prompt: context ? `${context}\n\n${content}` : content, botContext });

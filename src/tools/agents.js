@@ -415,20 +415,32 @@ export function createAgentTools({ config, auth, audit = null, agentHub, getAgen
               });
               const promptText = botContext ? `${botContext}\n\n${args.prompt}` : args.prompt;
               const mode = bot.permissions?.engineModes?.[targetEngine] || "";
-              const raw = await hub.dispatchTask(
-                {
-                  ...enforcedCallerArgs,
-                  target: hasSession ? `${runtime.engine}:${runtime.sessionId}` : targetEngine,
-                  engine: targetEngine,
-                  cwd: args.cwd || bot.defaultCwd || "",
-                  model: args.model || bot.defaultModel || "",
-                  effort: args.effort || bot.defaultEffort || "",
-                  ...(mode ? { mode } : {}),
-                  new_session: !hasSession,
-                  prompt: promptText,
-                },
-                { caller: authContext?.caller }
-              );
+              let raw;
+              try {
+                raw = await hub.dispatchTask(
+                  {
+                    ...enforcedCallerArgs,
+                    target: hasSession ? `${runtime.engine}:${runtime.sessionId}` : targetEngine,
+                    engine: targetEngine,
+                    cwd: args.cwd || bot.defaultCwd || "",
+                    model: args.model || bot.defaultModel || "",
+                    effort: args.effort || bot.defaultEffort || "",
+                    ...(mode ? { mode } : {}),
+                    new_session: !hasSession,
+                    prompt: promptText,
+                  },
+                  { caller: authContext?.caller }
+                );
+              } catch (dispatchErr) {
+                const isAmbiguousOutcome =
+                  dispatchErr?.issue === "delivery_outcome_unknown" ||
+                  dispatchErr?.code === "delivery_outcome_unknown" ||
+                  dispatchErr?.uncertain === true;
+                if (reservation.inserted && !isAmbiguousOutcome) {
+                  try { store.failUnsentDelivery(bot.botId, deliveryId); } catch {}
+                }
+                throw dispatchErr;
+              }
               const task = raw?.task || {};
               if (task.taskId) {
                 try { store.attachDeliveryTask(bot.botId, deliveryId, String(task.taskId)); } catch {}
