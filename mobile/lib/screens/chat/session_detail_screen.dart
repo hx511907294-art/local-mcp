@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
@@ -5,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/app_copy.dart';
+import '../../models/bot_share_envelope.dart';
 import '../../models/device_profile.dart';
 import '../../models/session_models.dart';
 import '../../services/media_pipeline.dart';
@@ -17,6 +20,8 @@ import '../../widgets/process_group_card.dart';
 import '../../widgets/session_action_sheet.dart';
 import '../../widgets/status_dot.dart';
 import 'draft_session_screen.dart';
+import 'native_file_preview_sheet.dart';
+import 'native_video_player_sheet.dart';
 import 'workspace_webview_sheet.dart';
 
 /// 120Hz/144Hz native chat detail screen aligned 1:1 with Web `/remote/chat`:
@@ -42,6 +47,8 @@ class SessionDetailScreen extends StatefulWidget {
 class _SessionDetailScreenState extends State<SessionDetailScreen> {
   final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
+  final ValueNotifier<bool> _hasInputText = ValueNotifier<bool>(false);
+  String _lastSelectedText = '';
   bool _loadingOlder = false;
   bool _stickyBottom = true;
   bool _didInitialScroll = false;
@@ -67,6 +74,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     super.initState();
     final draft = widget.controller.draftForSession(_sid);
     if (draft.isNotEmpty) _inputCtrl.text = draft;
+    _hasInputText.value = _inputCtrl.text.trim().isNotEmpty;
     _pickedSkills = widget.controller.selectedSkillsForSession(_sid);
     _inputCtrl.addListener(_onInputChanged);
     _scrollCtrl.addListener(_onScroll);
@@ -84,7 +92,11 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
 
   void _onInputChanged() {
     widget.controller.setDraftForSession(_sid, _inputCtrl.text);
-    if (mounted) setState(() {});
+    final hasText = _inputCtrl.text.trim().isNotEmpty;
+    // Only notify the tiny Send/Stop slot when emptiness flips — ZERO timeline rebuilds while typing!
+    if (_hasInputText.value != hasText) {
+      _hasInputText.value = hasText;
+    }
   }
 
   void _onModelsChanged() {
@@ -168,6 +180,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     _inputCtrl.removeListener(_onInputChanged);
     _scrollCtrl.removeListener(_onScroll);
     widget.controller.closeSessionView();
+    _hasInputText.dispose();
     _permDenyCtrl.dispose();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
@@ -229,10 +242,45 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
 
   Future<void> _openMarkdownLink(String rawUrl) async {
     final origin = widget.controller.api.baseUrl;
+    final detail = widget.controller.activeDetail.value;
+    final fileCit = parseFileCitationUrl(rawUrl, trustedOrigin: origin);
+    if (fileCit != null && origin.isNotEmpty) {
+      Navigator.of(context).push(
+        CupertinoPageRoute<void>(
+          builder: (_) => NativeFilePreviewSheet(
+            api: widget.controller.api,
+            copy: widget.controller.copy.value,
+            filePath: fileCit.path,
+            cwd: detail?.cwd ?? widget.initialSummary.cwd,
+            startLine: fileCit.startLine,
+            endLine: fileCit.endLine,
+            perfLog: AppController.perfLogEnabled,
+            onOpenImage: _openImageViewer,
+            onOpenLink: _openMarkdownLink,
+          ),
+        ),
+      );
+      return;
+    }
     final resolved = EndpointPolicy.resolveSafeHttpUrl(rawUrl, origin);
     if (resolved == null) return;
     final parsed = Uri.parse(resolved);
     final sameOrigin = origin.isNotEmpty && EndpointPolicy.isSameOrigin(resolved, origin);
+    final isVideoPath = RegExp(r'\.(mp4|mov|webm|mkv|m4v)$', caseSensitive: false).hasMatch(parsed.path);
+    if (sameOrigin && isVideoPath) {
+      Navigator.of(context).push(
+        CupertinoPageRoute<void>(
+          builder: (_) => NativeVideoPlayerSheet(
+            url: resolved,
+            downloadUrl: resolved,
+            title: parsed.pathSegments.isNotEmpty ? parsed.pathSegments.last : 'video.mp4',
+            api: widget.controller.api,
+            copy: widget.controller.copy.value,
+          ),
+        ),
+      );
+      return;
+    }
     final isInAppPath = parsed.path == '/remote/chat' ||
         parsed.path.startsWith('/remote/chat/') ||
         parsed.path == '/api/ui/attachments/file' ||
@@ -263,6 +311,8 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     final safeHeaders = widget.controller.api.mediaHeadersForUrl(url);
     final sameOrigin = widget.controller.api.isSameOriginUrl(url);
     final isZh = widget.controller.copy.value.localeCode.startsWith('zh');
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final maxDecodeW = (MediaQuery.sizeOf(context).width * dpr * 1.5).round().clamp(720, 2160);
     await showDialog<void>(
       context: context,
       builder: (ctx) => Dialog.fullscreen(
@@ -276,6 +326,8 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                 child: Image.network(
                   url,
                   headers: safeHeaders.isNotEmpty ? safeHeaders : null,
+                  cacheWidth: maxDecodeW,
+                  gaplessPlayback: true,
                   fit: BoxFit.contain,
                   errorBuilder: (_, _, _) => Text(title, style: const TextStyle(color: Colors.white70)),
                 ),
@@ -1239,8 +1291,6 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
             final title = detail.title.trim().isNotEmpty ? detail.title.trim() : copy.untitled;
             final items = detail.timeline;
             final isRunning = detail.status == 'running';
-            final hasPayload = _inputCtrl.text.trim().isNotEmpty ||
-                widget.controller.composerAttachments.value.any((a) => a.stage == AttachmentStage.ready);
             final isFullAuto = const <String>{'turbo', 'bypassPermissions', 'never', 'yolo', 'danger-full-access', 'auto_approve', 'auto'}
                 .contains(_permMode);
             final scopedModel = widget.controller.selectedModelForSession(detail.id);
@@ -1381,22 +1431,21 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                               );
                             }
                             final totalCount = items.length + (detail.hasOlder ? 1 : 0) + (isRunning ? 1 : 0);
-                            String lastSelectedText = '';
                             return SelectionArea(
                               onSelectionChanged: (sel) {
-                                lastSelectedText = sel?.plainText.trim() ?? '';
+                                _lastSelectedText = sel?.plainText.trim() ?? '';
                               },
                               contextMenuBuilder: (ctx, selectableRegionState) {
                                 final isZh = copy.localeCode.startsWith('zh');
                                 final items = List<ContextMenuButtonItem>.from(
                                   selectableRegionState.contextMenuButtonItems,
                                 );
-                                if (lastSelectedText.isNotEmpty && detail.canReply) {
+                                if (_lastSelectedText.isNotEmpty && detail.canReply) {
                                   items.add(
                                     ContextMenuButtonItem(
                                       label: isZh ? '引用追问' : 'Quote',
                                       onPressed: () {
-                                        final quoted = lastSelectedText
+                                        final quoted = _lastSelectedText
                                             .split('\n')
                                             .map((l) => '> $l')
                                             .join('\n');
@@ -1421,6 +1470,8 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                                   SliverPadding(
                                     padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
                                     sliver: SliverList.builder(
+                                      addAutomaticKeepAlives: false,
+                                      addRepaintBoundaries: false,
                                       itemCount: totalCount,
                                       itemBuilder: (context, idx) {
                                         if (detail.hasOlder && idx == 0) {
@@ -1491,10 +1542,19 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                                                   skillsOverride: failed.retrySkills,
                                                   attachmentsOverride: failed.attachments,
                                                 );
-                                                if (!mounted || err == null) return;
-                                                messenger
-                                                  ?..hideCurrentSnackBar()
-                                                  ..showSnackBar(SnackBar(content: Text(err)));
+                                                if (!mounted || err != null) {
+                                                  if (err != null) {
+                                                    messenger
+                                                      ?..hideCurrentSnackBar()
+                                                      ..showSnackBar(SnackBar(content: Text(err)));
+                                                  }
+                                                  return;
+                                                }
+                                                // Clear composer if it still holds the retried message text.
+                                                if (_inputCtrl.text.trim() == failed.text.trim()) {
+                                                  _inputCtrl.clear();
+                                                  widget.controller.clearDraftForSession(detail.id);
+                                                }
                                               },
                                             ),
                                           ),
@@ -2045,26 +2105,33 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                                         ],
                                       );
                                     }
-                                    if (showStop && !hasPayload) {
-                                      return stopBtn!;
-                                    }
-                                    return Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        if (stopBtn != null) ...[stopBtn, const SizedBox(width: 6)],
-                                        SizedBox(
-                                          width: 36,
-                                          height: 36,
-                                          child: ElevatedButton(
-                                            style: ElevatedButton.styleFrom(
-                                              padding: EdgeInsets.zero,
-                                              minimumSize: const Size(36, 36),
+                                    return ValueListenableBuilder<bool>(
+                                      valueListenable: _hasInputText,
+                                      builder: (context, hasText, _) {
+                                        final hasReadyAtt = _sessionAttNotifier.value
+                                            .any((a) => a.stage == AttachmentStage.ready);
+                                        if (showStop && !hasText && !hasReadyAtt) {
+                                          return stopBtn!;
+                                        }
+                                        return Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (stopBtn != null) ...[stopBtn, const SizedBox(width: 6)],
+                                            SizedBox(
+                                              width: 36,
+                                              height: 36,
+                                              child: ElevatedButton(
+                                                style: ElevatedButton.styleFrom(
+                                                  padding: EdgeInsets.zero,
+                                                  minimumSize: const Size(36, 36),
+                                                ),
+                                                onPressed: detail.canReply ? _send : null,
+                                                child: Icon(LucideIcons.arrowUp, size: 16, color: p.goldFg),
+                                              ),
                                             ),
-                                            onPressed: detail.canReply ? _send : null,
-                                            child: Icon(LucideIcons.arrowUp, size: 16, color: p.goldFg),
-                                          ),
-                                        ),
-                                      ],
+                                          ],
+                                        );
+                                      },
                                     );
                                   },
                                 ),
@@ -2519,14 +2586,66 @@ class _TimelineTurnTileState extends State<_TimelineTurnTile> {
 
     if (item.kind == 'user') {
       final rel = formatCompactRelTime(item.time, isZh: copy.localeCode.startsWith('zh'));
-      final isLong = item.text.length > 260 || item.text.split('\n').length > 6;
-      return Align(
-        alignment: Alignment.centerRight,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.86),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
+      final linkedBot = widget.controller.contactsState.value.bots
+          .where((b) => b.sessionId.isNotEmpty && widget.sessionId.endsWith(b.sessionId))
+          .firstOrNull;
+      final peekDid = peekExternalBotShareDeliveryId(item.text);
+      final shouldWatchShare = peekDid.isNotEmpty && linkedBot != null;
+      if (shouldWatchShare) {
+        unawaited(
+          widget.controller.loadBotShareDeliveries(
+            linkedBot.botId,
+            expectedDeliveryId: peekDid,
+          ),
+        );
+      }
+
+      Widget buildUserBubble() {
+        final shareEnv = parseExternalBotShareEnvelope(
+          item.text,
+          linkedBot != null ? widget.controller.botShareDeliveriesByBot[linkedBot.botId] : null,
+        );
+        final displayUserText = shareEnv.matched ? shareEnv.text : item.text;
+        final isLong = displayUserText.length > 260 || displayUserText.split('\n').length > 6;
+        return Align(
+          alignment: Alignment.centerRight,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.86),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                if (shareEnv.matched && shareEnv.verified)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 5),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: p.surface,
+                        border: Border.all(color: p.gold.withValues(alpha: 0.7)),
+                        borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                      ),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 2,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Icon(LucideIcons.globe, size: 12.5, color: p.gold),
+                          Text(
+                            copy.text('botShare.botShareExternalInbound', 'External'),
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.gold),
+                          ),
+                          Text(
+                            '${shareEnv.senderLabel} -> ${linkedBot?.name ?? shareEnv.botId}',
+                            style: TextStyle(fontSize: 12, color: p.fg),
+                          ),
+                          Text(
+                            shareEnv.channel.toUpperCase(),
+                            style: LmcpTheme.monoStyle(fontSize: 11.5, color: p.muted),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
               if (item.attachments.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 5),
@@ -2555,7 +2674,19 @@ class _TimelineTurnTileState extends State<_TimelineTurnTile> {
                             final dlSameOrigin = widget.controller.api.isSameOriginUrl(dlUrl);
                             if (isVideo && attUrl.isNotEmpty) {
                               return InkWell(
-                                onTap: () => widget.onOpenLink(attUrl),
+                                onTap: () {
+                                  Navigator.of(context).push(
+                                    CupertinoPageRoute<void>(
+                                      builder: (_) => NativeVideoPlayerSheet(
+                                        url: attUrl,
+                                        downloadUrl: dlUrl.isNotEmpty ? dlUrl : attUrl,
+                                        title: attName,
+                                        api: widget.controller.api,
+                                        copy: copy,
+                                      ),
+                                    ),
+                                  );
+                                },
                                 borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -2603,6 +2734,9 @@ class _TimelineTurnTileState extends State<_TimelineTurnTile> {
                                     headers: headers.isNotEmpty ? headers : null,
                                     width: 72,
                                     height: 72,
+                                    cacheWidth: (72 * MediaQuery.devicePixelRatioOf(context)).round().clamp(120, 320),
+                                    cacheHeight: (72 * MediaQuery.devicePixelRatioOf(context)).round().clamp(120, 320),
+                                    gaplessPlayback: true,
                                     fit: BoxFit.cover,
                                     errorBuilder: (_, _, _) => Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -2678,7 +2812,7 @@ class _TimelineTurnTileState extends State<_TimelineTurnTile> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        item.text,
+                        displayUserText,
                         maxLines: (isLong && !_userExpanded) ? 6 : null,
                         overflow: (isLong && !_userExpanded) ? TextOverflow.fade : null,
                         style: TextStyle(fontSize: 15, height: 1.56, color: p.fg),
@@ -2755,10 +2889,19 @@ class _TimelineTurnTileState extends State<_TimelineTurnTile> {
                   ),
                 ],
               ),
-            ],
+              ],
+            ),
           ),
-        ),
-      );
+        );
+      }
+
+      if (shouldWatchShare) {
+        return ValueListenableBuilder<int>(
+          valueListenable: widget.controller.botShareDeliveriesVersion,
+          builder: (_, _, _) => buildUserBubble(),
+        );
+      }
+      return buildUserBubble();
     }
 
     final rel = formatCompactRelTime(item.time, isZh: copy.localeCode.startsWith('zh'));

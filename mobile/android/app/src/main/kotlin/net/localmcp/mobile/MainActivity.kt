@@ -27,6 +27,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.Inet6Address
 import java.net.NetworkInterface
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private var hostChannel: MethodChannel? = null
@@ -38,6 +39,7 @@ class MainActivity : FlutterActivity() {
     private lateinit var lanDiscovery: LanDiscoveryManager
     private lateinit var appUpdater: AppUpdater
 
+    private val shareIntakeExecutor = Executors.newSingleThreadExecutor()
     private var initialDeepLink: String = ""
     private var initialNotificationSessionId: String = ""
     private var initialShareIntakeJson: String = ""
@@ -141,7 +143,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         initialDeepLink = intent?.dataString?.trim().orEmpty()
         initialNotificationSessionId = intent?.getStringExtra(EXTRA_SESSION_ID)?.trim().orEmpty()
-        initialShareIntakeJson = extractShareIntakeJson(intent)
+        extractShareIntakeAsync(intent, deliverLive = false)
 
         hostChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, HOST_CHANNEL_NAME).also { ch ->
             ch.setMethodCallHandler { call, result ->
@@ -323,13 +325,32 @@ class MainActivity : FlutterActivity() {
                         appUpdater.dismissCurrentUpdate()
                         result.success(true)
                     }
+                    "setNotificationMode" -> {
+                        val raw = call.argument<String>("mode")?.trim()?.lowercase().orEmpty()
+                        val mode = if (raw == "all" || raw == "off") raw else "action_only"
+                        getSharedPreferences(FLUTTER_PREFS_NAME, Context.MODE_PRIVATE)
+                            .edit()
+                            .putString(KEY_NOTIFICATION_MODE, mode)
+                            .apply()
+                        result.success(true)
+                    }
                     "showTaskNotification" -> {
                         if (!isActivityForeground) {
-                            val title = call.argument<String>("title") ?: ""
-                            val body = call.argument<String>("body") ?: ""
-                            val sessionId = call.argument<String>("sessionId") ?: ""
-                            val kind = call.argument<String>("kind") ?: "info"
-                            notificationHelper.showTaskNotification(title, body, sessionId, kind)
+                            val mode = getSharedPreferences(FLUTTER_PREFS_NAME, Context.MODE_PRIVATE)
+                                .getString(KEY_NOTIFICATION_MODE, "action_only")
+                                ?: "action_only"
+                            val kind = (call.argument<String>("kind") ?: "info").trim().lowercase()
+                            val allowed = when (mode) {
+                                "off" -> false
+                                "action_only" -> kind in setOf("approval", "ask_user", "error", "permission")
+                                else -> true
+                            }
+                            if (allowed) {
+                                val title = call.argument<String>("title") ?: ""
+                                val body = call.argument<String>("body") ?: ""
+                                val sessionId = call.argument<String>("sessionId") ?: ""
+                                notificationHelper.showTaskNotification(title, body, sessionId, kind)
+                            }
                         }
                         result.success(true)
                     }
@@ -553,22 +574,27 @@ class MainActivity : FlutterActivity() {
                 initialNotificationSessionId = sessionId
             }
         }
-        val shareJson = extractShareIntakeJson(intent)
-        if (shareJson.isNotEmpty()) {
-            if (hostChannel != null) {
-                hostChannel?.invokeMethod("onSharedIntake", shareJson)
-            } else {
-                initialShareIntakeJson = shareJson
+        extractShareIntakeAsync(intent, deliverLive = true)
+    }
+
+    private fun pruneOldSharedIntakeFiles(dir: File) {
+        runCatching {
+            val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+            val files = dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }
+                ?: return@runCatching
+            files.forEachIndexed { idx, f ->
+                if (idx >= 20 || f.lastModified() < cutoff) {
+                    runCatching { f.delete() }
+                }
             }
         }
     }
 
-    private fun extractShareIntakeJson(intent: Intent?): String {
-        if (intent == null) return ""
-        val action = intent.action ?: return ""
-        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return ""
+    private fun extractShareIntakeAsync(intent: Intent?, deliverLive: Boolean) {
+        if (intent == null) return
+        val action = intent.action ?: return
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
         val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-        val paths = mutableListOf<String>()
         val uris = mutableListOf<Uri>()
         @Suppress("DEPRECATION")
         if (action == Intent.ACTION_SEND) {
@@ -584,34 +610,83 @@ class MainActivity : FlutterActivity() {
             } else {
                 intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
             }
-            if (list != null) uris.addAll(list)
+            if (list != null) uris.addAll(list.take(MAX_SHARE_FILES))
         }
-        if (uris.isNotEmpty()) {
-            val dir = File(cacheDir, "shared_intake").apply { mkdirs() }
-            for ((idx, uri) in uris.withIndex()) {
-                runCatching {
-                    val mime = contentResolver.getType(uri).orEmpty()
-                    val ext = when {
-                        mime.startsWith("image/webp") -> ".webp"
-                        mime.startsWith("image/png") -> ".png"
-                        mime.startsWith("image/") -> ".jpg"
-                        mime.startsWith("video/") -> ".mp4"
-                        mime == "application/pdf" -> ".pdf"
-                        else -> ".bin"
+        if (sharedText.isEmpty() && uris.isEmpty()) return
+
+        if (uris.isEmpty()) {
+            val json = JSONObject().apply {
+                put("text", sharedText)
+                put("paths", JSONArray())
+            }.toString()
+            if (deliverLive && hostChannel != null) {
+                hostChannel?.invokeMethod("onSharedIntake", json)
+            } else {
+                initialShareIntakeJson = json
+            }
+            return
+        }
+
+        val appCtx = applicationContext
+        runCatching {
+            shareIntakeExecutor.execute {
+                val dir = File(appCtx.cacheDir, "shared_intake").apply { mkdirs() }
+                pruneOldSharedIntakeFiles(dir)
+                val paths = mutableListOf<String>()
+                var totalBytes = 0L
+                val buf = ByteArray(32 * 1024)
+                for ((idx, uri) in uris.withIndex()) {
+                    if (totalBytes >= MAX_SHARE_TOTAL_BYTES) break
+                    runCatching {
+                        val mime = appCtx.contentResolver.getType(uri).orEmpty()
+                        val ext = when {
+                            mime.startsWith("image/webp") -> ".webp"
+                            mime.startsWith("image/png") -> ".png"
+                            mime.startsWith("image/") -> ".jpg"
+                            mime.startsWith("video/") -> ".mp4"
+                            mime == "application/pdf" -> ".pdf"
+                            else -> ".bin"
+                        }
+                        val dest = File(dir, "share_${System.currentTimeMillis()}_$idx$ext")
+                        var fileBytes = 0L
+                        var exceeded = false
+                        appCtx.contentResolver.openInputStream(uri)?.use { inp ->
+                            dest.outputStream().use { out ->
+                                while (true) {
+                                    val n = inp.read(buf)
+                                    if (n <= 0) break
+                                    fileBytes += n
+                                    totalBytes += n
+                                    if (fileBytes > MAX_SHARE_FILE_BYTES || totalBytes > MAX_SHARE_TOTAL_BYTES) {
+                                        exceeded = true
+                                        break
+                                    }
+                                    out.write(buf, 0, n)
+                                }
+                            }
+                        }
+                        if (exceeded) {
+                            runCatching { dest.delete() }
+                        } else if (dest.exists() && dest.length() > 0L) {
+                            paths.add(dest.absolutePath)
+                        }
                     }
-                    val dest = File(dir, "share_${System.currentTimeMillis()}_$idx$ext")
-                    contentResolver.openInputStream(uri)?.use { inp ->
-                        dest.outputStream().use { out -> inp.copyTo(out) }
+                }
+                if (sharedText.isEmpty() && paths.isEmpty()) return@execute
+                val json = JSONObject().apply {
+                    put("text", sharedText)
+                    put("paths", JSONArray(paths))
+                }.toString()
+                runOnUiThread {
+                    if (isDestroyed || isFinishing) return@runOnUiThread
+                    if (deliverLive && hostChannel != null) {
+                        hostChannel?.invokeMethod("onSharedIntake", json)
+                    } else {
+                        initialShareIntakeJson = json
                     }
-                    if (dest.exists() && dest.length() > 0L) paths.add(dest.absolutePath)
                 }
             }
         }
-        if (sharedText.isEmpty() && paths.isEmpty()) return ""
-        return JSONObject().apply {
-            put("text", sharedText)
-            put("paths", JSONArray(paths))
-        }.toString()
     }
 
     private fun readDisplayInfo(): Map<String, Any> = runCatching {
@@ -877,6 +952,7 @@ class MainActivity : FlutterActivity() {
         }
         mediaCompressor?.dispose()
         mediaCompressor = null
+        shareIntakeExecutor.shutdownNow()
         mediaChannel?.setMethodCallHandler(null)
         hostChannel?.setMethodCallHandler(null)
         super.onDestroy()
@@ -891,5 +967,10 @@ class MainActivity : FlutterActivity() {
         private const val REQ_CAPTURE_PHOTO = 4103
         private const val REQ_CAMERA_PERM = 4104
         private const val STATE_PENDING_CAMERA_PATH = "lmcp_pending_camera_path"
+        private const val FLUTTER_PREFS_NAME = "localmcp_flutter_prefs"
+        private const val KEY_NOTIFICATION_MODE = "notification_mode"
+        private const val MAX_SHARE_FILES = 10
+        private const val MAX_SHARE_FILE_BYTES = 50L * 1024L * 1024L
+        private const val MAX_SHARE_TOTAL_BYTES = 120L * 1024L * 1024L
     }
 }

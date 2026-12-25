@@ -7,6 +7,9 @@ import 'state/app_controller.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  PaintingBinding.instance.imageCache
+    ..maximumSize = 180
+    ..maximumSizeBytes = 96 << 20;
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 
   const perfLogRaw = String.fromEnvironment('LMCP_PERF_LOG', defaultValue: '');

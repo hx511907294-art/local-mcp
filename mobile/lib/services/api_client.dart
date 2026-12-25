@@ -1597,6 +1597,73 @@ class LocalMcpApiClient {
     }
   }
 
+  Future<ApiResult<Map<String, dynamic>>> fetchWorkspaceFile(
+    String path, {
+    String cwd = '',
+    int line = 0,
+    int startLine = 0,
+    int endLine = 0,
+    int maxLines = 320,
+    bool full = false,
+  }) async {
+    if (_baseUrl.isEmpty || path.trim().isEmpty) {
+      return const ApiResult(ok: false, statusCode: 0, error: 'Invalid path');
+    }
+    final sw = Stopwatch()..start();
+    try {
+      final q = <String, String>{
+        'path': path.trim(),
+        if (cwd.trim().isNotEmpty) 'cwd': cwd.trim(),
+        if (line > 0) 'line': '$line',
+        if (startLine > 0) 'startLine': '$startLine',
+        if (endLine > 0) 'endLine': '$endLine',
+        if (maxLines > 0) 'maxLines': '$maxLines',
+        if (full) 'full': '1',
+      };
+      final res = await _http
+          .get(_uri('/api/ui/workspace/file', q), headers: _headers())
+          .timeout(const Duration(seconds: 15));
+      sw.stop();
+      _captureTokenRenewal(res);
+      final body = _decodeJsonMap(res.body);
+      return ApiResult(
+        ok: res.statusCode == 200 && body['ok'] != false,
+        statusCode: res.statusCode,
+        data: body,
+        rawJson: res.body,
+        error: (body['error'] ?? '').toString(),
+        networkMs: sw.elapsedMilliseconds,
+        bytes: res.bodyBytes.length,
+      );
+    } catch (e) {
+      sw.stop();
+      return ApiResult(ok: false, statusCode: 0, error: e.toString(), networkMs: sw.elapsedMilliseconds);
+    }
+  }
+
+  Future<ApiResult<List<Map<String, dynamic>>>> fetchBotShareDeliveries(String botId) async {
+    if (_baseUrl.isEmpty || botId.trim().isEmpty) {
+      return const ApiResult(ok: false, statusCode: 0, error: 'Invalid bot');
+    }
+    try {
+      final res = await _http
+          .get(_uri('/api/ui/bots/${Uri.encodeComponent(botId.trim())}/session'), headers: _headers())
+          .timeout(const Duration(seconds: 10));
+      _captureTokenRenewal(res);
+      final body = _decodeJsonMap(res.body);
+      if (res.statusCode == 200) {
+        final raw = body['shareDeliveries'];
+        final list = raw is List
+            ? raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(growable: false)
+            : const <Map<String, dynamic>>[];
+        return ApiResult(ok: true, statusCode: 200, data: list);
+      }
+      return ApiResult(ok: false, statusCode: res.statusCode, error: (body['error'] ?? '').toString());
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+    }
+  }
+
   Future<ApiResult<void>> stopEngine(String engine) async {
     try {
       final res = await _http

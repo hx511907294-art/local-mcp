@@ -71,9 +71,7 @@ class _ProcessGroupCardState extends State<ProcessGroupCard> {
         ? widget.copy.processRunning
         : (it.unrecoveredError && !it.hasFinalOutput)
             ? widget.copy.processFailed
-            : (isZh
-                ? (it.thinkingCount > 0 ? '已思考并执行 $totalCount 项操作' : '已执行 $totalCount 项操作')
-                : '${widget.copy.processCompleted} · $totalCount');
+            : '${widget.copy.processCompleted} · $totalCount';
 
     final allSteps = it.steps;
     final cap = it.active ? ProcessGroupCard.maxActiveSteps : ProcessGroupCard.maxInitialSteps;
@@ -288,8 +286,8 @@ class _StageCommentaryBlockState extends State<_StageCommentaryBlock> {
                   _loading
                       ? widget.copy.text('session.loadingDetail', isZh ? '加载中...' : 'Loading...')
                       : (_expanded
-                          ? widget.copy.text('session.collapseLines', isZh ? '收起' : 'Collapse')
-                          : widget.copy.text('session.capsuleExpand', isZh ? '展开' : 'Expand')),
+                          ? widget.copy.text('session.capsuleCollapse', 'Collapse')
+                          : widget.copy.text('session.capsuleExpand', 'Expand')),
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: p.gold),
                 ),
               ),

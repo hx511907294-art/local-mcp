@@ -701,12 +701,15 @@ class _MessagesTabState extends State<MessagesTab> {
                                 ],
                               )
                             : CustomScrollView(
+                                key: PageStorageKey<String>('lmcp_msg_scroll_${st.sessionView}_${st.showArchived}'),
                                 physics: const AlwaysScrollableScrollPhysics(),
                                 scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                                 slivers: [
                                   SliverPadding(
                                     padding: const EdgeInsets.fromLTRB(0, 4, 0, 20),
                                     sliver: SliverList.builder(
+                                      addAutomaticKeepAlives: false,
+                                      addRepaintBoundaries: false,
                                       itemCount: rows.length,
                                       itemBuilder: (context, idx) {
                                         final row = rows[idx];
@@ -804,18 +807,23 @@ class _MessagesTabState extends State<MessagesTab> {
                                         }
                                         final s = row.session!;
                                         return RepaintBoundary(
-                                          child: _FlatSessionRow(
-                                            session: s,
-                                            inProjectGroup: row.inProjectGroup,
-                                            batchMode: st.batchMode,
-                                            checked: st.selectedBatchIds.contains(s.id),
-                                            untitledLabel: copy.untitled,
-                                            isZh: copy.localeCode.startsWith('zh'),
-                                            onTap: () => _openSession(s),
-                                            onMore: () => showSessionActionSheet(
-                                              context: context,
-                                              controller: widget.controller,
-                                              session: s,
+                                          key: ValueKey<String>('row_${s.id}'),
+                                          child: ValueListenableBuilder<SessionSummary>(
+                                            valueListenable: widget.controller.summaryNotifierFor(s),
+                                            builder: (context, liveS, _) => _FlatSessionRow(
+                                              session: liveS,
+                                              inProjectGroup: row.inProjectGroup,
+                                              batchMode: st.batchMode,
+                                              checked: st.selectedBatchIds.contains(liveS.id),
+                                              untitledLabel: copy.untitled,
+                                              searchQuery: st.searchQuery,
+                                              isZh: copy.localeCode.startsWith('zh'),
+                                              onTap: () => _openSession(liveS),
+                                              onMore: () => showSessionActionSheet(
+                                                context: context,
+                                                controller: widget.controller,
+                                                session: liveS,
+                                              ),
                                             ),
                                           ),
                                         );
@@ -1293,6 +1301,31 @@ class _ProjectSectionHeader extends StatelessWidget {
   }
 }
 
+/// Computes a safe UTF-16 highlight slice on the original string to avoid range drift
+/// caused by Unicode case-folding characters such as `İ` or `ß`.
+@visibleForTesting
+({String snippet, int matchStart, int matchEnd})? computeSearchHighlightWindow(
+  String text,
+  String query, {
+  bool centerSnippet = false,
+}) {
+  final q = query.trim();
+  if (text.isEmpty || q.isEmpty) return null;
+  final match = RegExp(RegExp.escape(q), caseSensitive: false).firstMatch(text);
+  if (match == null) return null;
+  if (!centerSnippet) {
+    final s = match.start.clamp(0, text.length);
+    final e = match.end.clamp(s, text.length);
+    return (snippet: text, matchStart: s, matchEnd: e);
+  }
+  final start = math.max(0, match.start - 14).clamp(0, text.length);
+  final prefix = start > 0 ? '…' : '';
+  final snippet = prefix + text.substring(start);
+  final localHit = (prefix.length + (match.start - start)).clamp(0, snippet.length);
+  final localEnd = (prefix.length + (match.end - start)).clamp(localHit, snippet.length);
+  return (snippet: snippet, matchStart: localHit, matchEnd: localEnd);
+}
+
 /// Flat 2-line `.session-item` row matching `01_messages_projects_default.png`
 /// and `07_messages_recent_view.png` 1:1 (NO heavy bordered card, NO 34px icon box!).
 class _FlatSessionRow extends StatelessWidget {
@@ -1305,6 +1338,7 @@ class _FlatSessionRow extends StatelessWidget {
     required this.isZh,
     required this.onTap,
     required this.onMore,
+    this.searchQuery = '',
   });
 
   final SessionSummary session;
@@ -1312,9 +1346,42 @@ class _FlatSessionRow extends StatelessWidget {
   final bool batchMode;
   final bool checked;
   final String untitledLabel;
+  final String searchQuery;
   final bool isZh;
   final VoidCallback onTap;
   final VoidCallback onMore;
+
+  Widget _buildHighlightedText(
+    LmcpPalette p,
+    String text,
+    TextStyle baseStyle, {
+    bool centerSnippet = false,
+  }) {
+    final win = computeSearchHighlightWindow(text, searchQuery, centerSnippet: centerSnippet);
+    if (win == null) {
+      return Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: baseStyle,
+      );
+    }
+    return Text.rich(
+      TextSpan(
+        style: baseStyle,
+        children: [
+          if (win.matchStart > 0) TextSpan(text: win.snippet.substring(0, win.matchStart)),
+          TextSpan(
+            text: win.snippet.substring(win.matchStart, win.matchEnd),
+            style: baseStyle.copyWith(color: p.gold, fontWeight: FontWeight.w600),
+          ),
+          if (win.matchEnd < win.snippet.length) TextSpan(text: win.snippet.substring(win.matchEnd)),
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1370,11 +1437,11 @@ class _FlatSessionRow extends StatelessWidget {
                   const SizedBox(width: 5),
                 ],
                 Expanded(
-                  child: Text(
+                  child: _buildHighlightedText(
+                    p,
                     title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.fg, height: 1.3),
+                    TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.fg, height: 1.3),
+                    centerSnippet: false,
                   ),
                 ),
                 if (!batchMode) ...[
@@ -1441,11 +1508,11 @@ class _FlatSessionRow extends StatelessWidget {
                     child: Text('·', style: TextStyle(fontSize: 13, color: p.muted.withValues(alpha: 0.6))),
                   ),
                   Expanded(
-                    child: Text(
+                    child: _buildHighlightedText(
+                      p,
                       preview,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 13, color: p.muted.withValues(alpha: 0.88)),
+                      TextStyle(fontSize: 13, color: p.muted.withValues(alpha: 0.88)),
+                      centerSnippet: true,
                     ),
                   ),
                 ] else

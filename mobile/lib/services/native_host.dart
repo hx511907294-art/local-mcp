@@ -543,6 +543,15 @@ class NativeHostBridge {
     } catch (_) {}
   }
 
+  static Future<void> setNotificationMode(String mode) async {
+    if (!isSupported) return;
+    try {
+      await channel.invokeMethod<bool>('setNotificationMode', <String, dynamic>{
+        'mode': mode,
+      });
+    } catch (_) {}
+  }
+
   static Future<void> showTaskNotification({
     required String title,
     required String body,

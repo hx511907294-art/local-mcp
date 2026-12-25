@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -6,8 +8,14 @@ import 'package:markdown/markdown.dart' as md;
 import '../models/device_profile.dart';
 import '../theme/lmcp_theme.dart';
 
+class _MdCacheEntry {
+  const _MdCacheEntry({required this.raw, required this.nodes});
+  final String raw;
+  final List<md.Node> nodes;
+}
+
 /// High-FPS cached Markdown renderer tailored to docs/DESIGN.md industrial prose:
-/// - Parses GFM Markdown AST once per text string into a bounded LRU cache.
+/// - Parses GFM Markdown AST once per text string into a bounded true-LRU cache.
 /// - Renders native Flutter widgets (selectable prose, sharp 3px code cards with copy,
 ///   horizontally-scrollable GFM tables, warm gold blockquotes).
 class IndustrialMarkdownView extends StatelessWidget {
@@ -18,6 +26,7 @@ class IndustrialMarkdownView extends StatelessWidget {
     this.copiedLabel = 'Copied',
     this.baseUrl = '',
     this.imageHeaders = const <String, String>{},
+    this.untrustedExternal = false,
     this.onOpenLink,
     this.onOpenImage,
   });
@@ -27,37 +36,73 @@ class IndustrialMarkdownView extends StatelessWidget {
   final String copiedLabel;
   final String baseUrl;
   final Map<String, String> imageHeaders;
+  final bool untrustedExternal;
   final void Function(String url)? onOpenLink;
   final void Function(String src, String alt)? onOpenImage;
 
-  static final Map<String, List<md.Node>> _astCache = <String, List<md.Node>>{};
-  static const int _maxAstCache = 320;
+  static final LinkedHashMap<String, _MdCacheEntry> _astCache =
+      LinkedHashMap<String, _MdCacheEntry>();
+  static const int maxAstCache = 400;
 
-  static List<md.Node> _parseCached(String text) {
-    final key = '${text.length}:${text.hashCode}';
-    final hit = _astCache[key];
-    if (hit != null) return hit;
+  @visibleForTesting
+  static int get debugCacheLength => _astCache.length;
+
+  @visibleForTesting
+  static int debugCacheHits = 0;
+
+  @visibleForTesting
+  static int debugCacheMisses = 0;
+
+  @visibleForTesting
+  static void debugResetCacheStats() {
+    _astCache.clear();
+    debugCacheHits = 0;
+    debugCacheMisses = 0;
+  }
+
+  static List<md.Node> _parseCached(
+    String text, {
+    bool isDark = false,
+    bool untrustedExternal = false,
+  }) {
+    final key = '${isDark ? 1 : 0}:${untrustedExternal ? 1 : 0}:${text.length}:${text.hashCode}';
+    final hit = _astCache.remove(key);
+    if (hit != null && hit.raw == text) {
+      // Promote to MRU tail in O(1).
+      _astCache[key] = hit;
+      debugCacheHits += 1;
+      return hit.nodes;
+    }
+    debugCacheMisses += 1;
     final doc = md.Document(
       extensionSet: md.ExtensionSet.gitHubFlavored,
-      encodeHtml: false,
+      encodeHtml: untrustedExternal,
     );
     final nodes = doc.parseLines(text.replaceAll('\r\n', '\n').split('\n'));
-    _astCache[key] = nodes;
-    if (_astCache.length > _maxAstCache) {
+    _astCache[key] = _MdCacheEntry(raw: text, nodes: nodes);
+    while (_astCache.length > maxAstCache) {
       _astCache.remove(_astCache.keys.first);
     }
     return nodes;
   }
 
+  @visibleForTesting
+  static List<md.Node> parseForTest(
+    String text, {
+    bool isDark = false,
+    bool untrustedExternal = false,
+  }) =>
+      _parseCached(text, isDark: isDark, untrustedExternal: untrustedExternal);
+
   /// Incrementally pre-parses prefetched assistant Markdown strings across microtasks
   /// so opening a heavy conversation never parses AST on the tap frame.
-  static void prewarmBatch(List<String> texts) {
+  static void prewarmBatch(List<String> texts, {bool isDark = true}) {
     var i = 0;
     void step() {
       if (i >= texts.length) return;
       final t = texts[i++];
       if (t.trim().isNotEmpty) {
-        _parseCached(t);
+        _parseCached(t, isDark: isDark);
       }
       Future<void>.delayed(Duration.zero, step);
     }
@@ -67,11 +112,16 @@ class IndustrialMarkdownView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (data.trim().isEmpty) return const SizedBox.shrink();
-    final nodes = _parseCached(data);
     final palette = context.lmcp;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final nodes = _parseCached(
+      data,
+      isDark: palette.isDark,
+      untrustedExternal: untrustedExternal,
+    );
     final blocks = <Widget>[];
     for (final node in nodes) {
-      final w = _buildBlock(context, palette, node);
+      final w = _buildBlock(context, palette, node, dpr);
       if (w != null) {
         if (blocks.isNotEmpty) blocks.add(const SizedBox(height: 8));
         blocks.add(w);
@@ -85,7 +135,7 @@ class IndustrialMarkdownView extends StatelessWidget {
     );
   }
 
-  Widget? _buildBlock(BuildContext context, LmcpPalette p, md.Node node) {
+  Widget? _buildBlock(BuildContext context, LmcpPalette p, md.Node node, [double dpr = 2.0]) {
     if (node is md.Text) {
       final txt = node.text.trim();
       if (txt.isEmpty) return null;
@@ -409,13 +459,16 @@ class IndustrialMarkdownView extends StatelessWidget {
                   baseline: TextBaseline.alphabetic,
                   child: InkWell(
                     onTap: () => onOpenLink!(href),
-                    child: Text(
-                      linkLabel,
-                      style: TextStyle(
-                        fontSize: 15,
-                        color: linkColor,
-                        decoration: TextDecoration.underline,
-                        decorationColor: linkColor,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 1.5),
+                      child: Text(
+                        linkLabel,
+                        style: TextStyle(
+                          fontSize: 15,
+                          color: linkColor,
+                          decoration: TextDecoration.underline,
+                          decorationColor: linkColor,
+                        ),
                       ),
                     ),
                   ),
@@ -483,6 +536,8 @@ class IndustrialMarkdownView extends StatelessWidget {
                           child: Image.network(
                             resolved,
                             headers: safeHeaders,
+                            cacheWidth: 720,
+                            gaplessPlayback: true,
                             fit: BoxFit.cover,
                             errorBuilder: (_, _, _) => Padding(
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),

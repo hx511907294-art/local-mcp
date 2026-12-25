@@ -19,7 +19,7 @@ class DeviceStore {
   static const String _kLocale = 'lmcp_flutter_locale_v1';
   static const String _kSessionView = 'lmcp_flutter_session_view_v1';
   static const String _kNotifMode = 'lmcp_flutter_notif_mode_v1';
-  static const int _maxDiskDetails = 5;
+  static const int _maxDiskDetails = 12;
 
   SharedPreferences? _prefs;
   Directory? _cacheDir;
@@ -257,9 +257,9 @@ class DeviceStore {
     await _prefs?.setString(_kSessionView, view);
   }
 
-  String get notificationModePref => _prefs?.getString(_kNotifMode) ?? 'all';
+  String get notificationModePref => _prefs?.getString(_kNotifMode) ?? 'action_only';
   Future<void> setNotificationModePref(String mode) async {
-    final clean = (mode == 'action_only' || mode == 'off') ? mode : 'all';
+    final clean = (mode == 'all' || mode == 'off') ? mode : 'action_only';
     await _prefs?.setString(_kNotifMode, clean);
   }
 }
