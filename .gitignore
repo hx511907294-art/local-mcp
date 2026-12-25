@@ -24,3 +24,11 @@ android/app/src/main/jniLibs/
 dist-android-sidecars/
 packages/*/dist/
 packages/*/*.tsbuildinfo
+mobile-rn/node_modules/
+mobile-rn/android/.gradle/
+mobile-rn/android/.kotlin/
+mobile-rn/android/build/
+mobile-rn/android/app/build/
+mobile-rn/android/app/.cxx/
+mobile-rn/android/local.properties
+mobile-rn/.metro-cache/

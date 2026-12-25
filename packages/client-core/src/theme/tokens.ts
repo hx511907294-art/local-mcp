@@ -13,6 +13,8 @@ export interface ThemePaletteTokens {
   readonly textSecondary: string;
   readonly border: string;
   readonly accent: string;
+  readonly accentText: string;
+  readonly accentBorder: string;
   readonly accentForeground: string;
   readonly accentSoftBg: string;
   readonly statusRunning: string;
@@ -33,6 +35,8 @@ export const ZENITH_LIGHT_TOKENS: ThemePaletteTokens = Object.freeze({
   textSecondary: "#666159",
   border: "rgba(22, 21, 19, 0.13)",
   accent: "#e0ac42",
+  accentText: "#8a5a00",
+  accentBorder: "#b0780c",
   accentForeground: "#16130d",
   accentSoftBg: "rgba(224, 172, 66, 0.14)",
   statusRunning: "#3fb984",
@@ -53,6 +57,8 @@ export const ECLIPSE_DARK_TOKENS: ThemePaletteTokens = Object.freeze({
   textSecondary: "#9e988e",
   border: "rgba(242, 239, 233, 0.10)",
   accent: "#dfb053",
+  accentText: "#dfb053",
+  accentBorder: "#dfb053",
   accentForeground: "#16130d",
   accentSoftBg: "rgba(223, 176, 83, 0.14)",
   statusRunning: "#3fb984",

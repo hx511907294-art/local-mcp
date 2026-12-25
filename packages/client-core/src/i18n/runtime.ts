@@ -198,7 +198,9 @@ const BINARY_LOCALE_TERNARY_RE =
   /\b(?:isZh|isChinese|isZhCn)\s*\?|\b(?:lang|locale|langCode|resolvedLang)\s*(?:===|!==|==|!=)\s*["']zh(?:-CN|-Hans|-TW|-Hant)?["']\s*\?|\b(?:lang|locale|langCode|resolvedLang)\.startsWith\(\s*["']zh["']\s*\)\s*\?/;
 
 const ENGLISH_FALLBACK_LITERAL_RE =
-  /(?:\bcopy|\bc|\bwb|\brc|\bUI_COPY)(?:\?\.)?(?:\.[a-zA-Z0-9_]+){1,4}\s*\|\|\s*["'][A-Za-z][^"']{2,}["']/;
+  /(?:\bcopy|\bc|\bwb|\brc|\bUI_COPY)(?:\?\.)?(?:\.[a-zA-Z0-9_]+){1,4}\s*(?:\|\||\?\?)\s*["'][A-Za-z][^"']{2,}["']/;
+const JSX_BRACE_FALLBACK_RE =
+  /\{[^}\r\n]*(?:\|\||\?\?)\s*(["'])([A-Za-z][^"'\r\n]{2,})\1\s*\}/g;
 
 const CJK_CHAR_RE = /[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/;
 const STRING_LITERAL_RE = /(["'`])((?:\\.|(?!\1)[^\\\r\n])*)\1/g;
@@ -319,6 +321,20 @@ export function scanUiSourceForI18nViolations(
         kind: "english-fallback-literal",
         excerpt: rawLine.trim().slice(0, 140),
       });
+    } else {
+      for (const match of line.matchAll(JSX_BRACE_FALLBACK_RE)) {
+        const text = (match[2] ?? "").trim();
+        if (!text || CJK_CHAR_RE.test(text)) continue;
+        if (!isAllowedBrandOrNonProseEnglish(text)) {
+          violations.push({
+            file,
+            line: lineNo,
+            kind: "english-fallback-literal",
+            excerpt: rawLine.trim().slice(0, 140),
+          });
+          break;
+        }
+      }
     }
     for (const match of line.matchAll(STRING_LITERAL_RE)) {
       const content = match[2] ?? "";
@@ -335,8 +351,12 @@ export function scanUiSourceForI18nViolations(
     for (const match of line.matchAll(JSX_TEXT_NODE_RE)) {
       const text = (match[1] ?? "").trim();
       if (!text || CJK_CHAR_RE.test(text)) continue;
+      // Avoid flagging TypeScript arrow return generics like `=> Promise<void>`
+      if (match.index !== undefined && match.index > 0 && line[match.index - 1] === "=") continue;
       // Avoid flagging JS comparisons like `a > b && c < d`
       if (/[=&|;()]/.test(text)) continue;
+      // Avoid flagging JS string-concat HTML expressions like `<div>' + expr + '</div>`
+      if (/^["']\s*\+.*\+\s*["']$/.test(text)) continue;
       if (!isAllowedBrandOrNonProseEnglish(text)) {
         violations.push({
           file,

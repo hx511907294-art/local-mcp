@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://appassets.androidplatform.net; style-src 'self' 'unsafe-inline' https://appassets.androidplatform.net; script-src 'self' https://appassets.androidplatform.net; img-src 'self' data: https://appassets.androidplatform.net; connect-src 'none';" />
+  <title>LocalMCP</title>
+  <link rel="stylesheet" href="./workspace-drawer.css" />
+</head>
+<body>
+  <div id="ws-root" class="ws-root">
+    <header class="ws-header">
+      <nav class="ws-tabs" id="ws-tabs" role="tablist">
+        <button type="button" class="ws-tab is-active" data-tab="files" id="tab-files"></button>
+        <button type="button" class="ws-tab" data-tab="git" id="tab-git"></button>
+        <button type="button" class="ws-tab" data-tab="shell" id="tab-shell"></button>
+        <button type="button" class="ws-tab" data-tab="subagents" id="tab-subagents"></button>
+      </nav>
+      <button type="button" class="ws-icon-btn" id="btn-refresh"></button>
+      <button type="button" class="ws-icon-btn" id="btn-close"></button>
+    </header>
+    <div id="ws-banner" class="ws-banner is-hidden"></div>
+    <main class="ws-body" id="ws-body">
+      <section class="ws-pane is-active" id="pane-files"></section>
+      <section class="ws-pane" id="pane-git"></section>
+      <section class="ws-pane" id="pane-shell"></section>
+      <section class="ws-pane" id="pane-subagents"></section>
+    </main>
+  </div>
+  <script src="./workspace-drawer.js"></script>
+</body>
+</html>

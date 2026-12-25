@@ -1,0 +1,23 @@
+{
+  "extends": "@react-native/typescript-config",
+  "compilerOptions": {
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": [],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "baseUrl": ".",
+    "paths": {
+      "@localmcp/client-core": ["../packages/client-core/src/index.ts"],
+      "@localmcp/client-core/i18n": ["../packages/client-core/src/i18n/runtime.ts"],
+      "@localmcp/client-core/theme": ["../packages/client-core/src/theme/tokens.ts"],
+      "@localmcp/client-core/migration": ["../packages/client-core/src/migration/device-store-migration.ts"],
+      "@localmcp/client-core/home-list": ["../packages/client-core/src/orchestration/home-list.ts"],
+      "@localmcp/client-core/chat-chrome": ["../packages/client-core/src/contracts/chat-chrome.ts"],
+      "@localmcp/client-core/transport": ["../packages/client-core/src/runtime/transport.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx", "index.js"],
+  "exclude": ["node_modules", "android", "dist"]
+}
