@@ -549,6 +549,55 @@ export class SctpAssociation {
       return;
     }
 
+    if (tsnOffset > 1 && this.receivedOutOfOrder.size >= MAX_OUT_OF_ORDER_TSNS) {
+      return;
+    }
+
+    const isBegin = (flags & 0x02) !== 0;
+    const isEnd = (flags & 0x01) !== 0;
+    const isUnordered = (flags & 0x04) !== 0;
+
+    // Enforce receive-buffer admission caps before accepting the TSN so rejected chunks are never SACKed.
+    if (isBegin && isEnd) {
+      if (!isUnordered) {
+        const expected = this.recvSeqByStream.get(streamId) ?? 0;
+        const seq = streamSeq & 0xffff;
+        const diff = (seq - expected) & 0xffff;
+        if (seq !== expected && diff > 0 && diff < 0x8000) {
+          const pending = this.orderedPendingByStream.get(streamId);
+          if (!pending) {
+            if (
+              this.orderedPendingByStream.size >= MAX_ORDERED_PENDING_STREAMS ||
+              this.totalOrderedPendingBytes + userData.length > MAX_TOTAL_ORDERED_PENDING_BYTES
+            ) {
+              return;
+            }
+          } else if (
+            !pending.has(seq) &&
+            (pending.size >= MAX_ORDERED_PENDING_PER_STREAM ||
+              this.totalOrderedPendingBytes + userData.length > MAX_TOTAL_ORDERED_PENDING_BYTES)
+          ) {
+            return;
+          }
+        }
+      }
+    } else {
+      const existingBucket = this.reassemblyByStream.get(streamId);
+      if (!existingBucket) {
+        if (
+          this.reassemblyByStream.size >= MAX_REASSEMBLY_STREAMS ||
+          this.totalReassemblyBytes + userData.length > MAX_TOTAL_REASSEMBLY_BYTES
+        ) {
+          return;
+        }
+      } else if (
+        existingBucket.totalBytes + userData.length <= MAX_REASSEMBLY_BYTES &&
+        this.totalReassemblyBytes + userData.length > MAX_TOTAL_REASSEMBLY_BYTES
+      ) {
+        return;
+      }
+    }
+
     if (tsnOffset === 1) {
       this.peerCumulativeTsn = tsn;
       while (this.receivedOutOfOrder.has((this.peerCumulativeTsn + 1) >>> 0)) {
@@ -556,15 +605,8 @@ export class SctpAssociation {
         this.receivedOutOfOrder.delete(this.peerCumulativeTsn);
       }
     } else {
-      if (this.receivedOutOfOrder.size >= MAX_OUT_OF_ORDER_TSNS) {
-        return;
-      }
       this.receivedOutOfOrder.add(tsn);
     }
-
-    const isBegin = (flags & 0x02) !== 0;
-    const isEnd = (flags & 0x01) !== 0;
-    const isUnordered = (flags & 0x04) !== 0;
 
     if (isBegin && isEnd) {
       this._deliverStreamMessage(streamId, streamSeq, isUnordered, ppid, userData);

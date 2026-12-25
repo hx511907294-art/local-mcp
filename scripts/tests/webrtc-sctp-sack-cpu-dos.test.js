@@ -110,6 +110,17 @@ test("SCTP association enforces global caps on receivedOutOfOrder, reassemblyByS
     assoc2.totalReassemblyBytes <= 4 * 1024 * 1024,
     `totalReassemblyBytes exceeded global byte cap: ${assoc2.totalReassemblyBytes}`
   );
+  // TSNs beyond the 64th stream bucket must NOT be acknowledged into peerCumulativeTsn or receivedOutOfOrder
+  assert.equal(
+    assoc2.peerCumulativeTsn,
+    10 + 63,
+    "Fragments rejected by reassembly cap must not advance peerCumulativeTsn"
+  );
+  assert.equal(
+    assoc2.receivedOutOfOrder.size,
+    0,
+    "Fragments rejected by reassembly cap must not be recorded in receivedOutOfOrder"
+  );
 
   // 4. Flood ordered out-of-sequence messages across 200 streams -> bounded by MAX_ORDERED_PENDING_STREAMS (64)
   const assoc3 = new SctpAssociation({ sendPacket: () => {} });
@@ -125,6 +136,16 @@ test("SCTP association enforces global caps on receivedOutOfOrder, reassemblyByS
   assert.ok(
     assoc3.totalOrderedPendingBytes <= 4 * 1024 * 1024,
     `totalOrderedPendingBytes exceeded global byte cap: ${assoc3.totalOrderedPendingBytes}`
+  );
+  assert.equal(
+    assoc3.peerCumulativeTsn,
+    100 + 63,
+    "Ordered messages rejected by pending-stream cap must not advance peerCumulativeTsn"
+  );
+  assert.equal(
+    assoc3.receivedOutOfOrder.size,
+    0,
+    "Ordered messages rejected by pending-stream cap must not be recorded in receivedOutOfOrder"
   );
 
   assoc.close();
