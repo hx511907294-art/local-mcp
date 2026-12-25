@@ -37,8 +37,11 @@ class _BotChatScreenState extends State<BotChatScreen> {
   static final Random _rng = Random();
 
   final TextEditingController _inputCtrl = TextEditingController();
+  final ScrollController _scrollCtrl = ScrollController();
   bool _loading = false;
   bool _sending = false;
+  bool _didInitialScroll = false;
+  bool _stickyBottom = true;
   String _error = '';
   List<Map<String, dynamic>> _messages = const <Map<String, dynamic>>[];
   Timer? _pollTimer;
@@ -47,6 +50,7 @@ class _BotChatScreenState extends State<BotChatScreen> {
   @override
   void initState() {
     super.initState();
+    _scrollCtrl.addListener(_onScroll);
     if (widget.bot.isExternal) {
       _loading = true;
       unawaited(_loadExternalMessages(schedulePoll: true));
@@ -56,8 +60,32 @@ class _BotChatScreenState extends State<BotChatScreen> {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _scrollCtrl.removeListener(_onScroll);
+    _scrollCtrl.dispose();
     _inputCtrl.dispose();
     super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scrollCtrl.hasClients) return;
+    final pos = _scrollCtrl.position;
+    _stickyBottom = (pos.maxScrollExtent - pos.pixels) <= 90;
+  }
+
+  void _jumpToBottom({bool animated = true}) {
+    if (!_scrollCtrl.hasClients) return;
+    final target = _scrollCtrl.position.maxScrollExtent;
+    if (target <= 0) return;
+    if (animated) {
+      _scrollCtrl.animateTo(
+        target,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      _scrollCtrl.jumpTo(target);
+    }
+    _stickyBottom = true;
   }
 
   String _makeDeliveryId() {
@@ -78,11 +106,15 @@ class _BotChatScreenState extends State<BotChatScreen> {
     });
   }
 
-  Future<void> _loadExternalMessages({bool schedulePoll = false}) async {
+  Future<void> _loadExternalMessages({
+    bool schedulePoll = false,
+    bool forceScrollToBottom = false,
+  }) async {
     final res = await widget.controller.api.fetchExternalBotMessages(widget.bot.botId);
     if (!mounted) return;
     if (res.ok) {
       final list = res.data ?? const <Map<String, dynamic>>[];
+      final prevLen = _messages.length;
       final hasPending = list.any(
         (m) => _pendingStatuses.contains((m['status'] ?? m['deliveryStatus'] ?? '').toString().toLowerCase()),
       );
@@ -91,6 +123,14 @@ class _BotChatScreenState extends State<BotChatScreen> {
         _error = '';
         _messages = list;
       });
+      if (list.isNotEmpty && !_didInitialScroll) {
+        _didInitialScroll = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToBottom(animated: false));
+      } else if (forceScrollToBottom && list.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToBottom(animated: true));
+      } else if (_stickyBottom && prevLen > 0 && list.length > prevLen) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToBottom(animated: true));
+      }
       if (hasPending) {
         if (schedulePoll) _schedulePoll();
       } else {
@@ -127,7 +167,7 @@ class _BotChatScreenState extends State<BotChatScreen> {
       case 'timed_out':
         return copy.text('rooms.externalBotTimedOutBadge', 'Timed out');
       case 'cancelled':
-        return copy.text('rooms.cancelBtn', 'Cancelled');
+        return copy.text('rooms.externalBotCancelledBadge', 'Cancelled');
       case 'failed':
         return copy.text('rooms.externalBotFailedBadge', 'Failed');
       default:
@@ -154,7 +194,10 @@ class _BotChatScreenState extends State<BotChatScreen> {
       );
       if (!mounted) return;
       if (!res.ok) {
-        _inputCtrl.text = text;
+        if (_inputCtrl.text.trim().isEmpty) {
+          _inputCtrl.text = text;
+          _inputCtrl.selection = TextSelection.collapsed(offset: text.length);
+        }
         setState(() {
           _sending = false;
           _error = res.error.isNotEmpty
@@ -164,7 +207,7 @@ class _BotChatScreenState extends State<BotChatScreen> {
         return;
       }
       _pollAttempts = 0;
-      await _loadExternalMessages(schedulePoll: true);
+      await _loadExternalMessages(schedulePoll: true, forceScrollToBottom: true);
       if (res.data?['wakeOk'] == false && mounted) {
         final copy = widget.controller.copy.value;
         ScaffoldMessenger.maybeOf(context)
@@ -194,7 +237,10 @@ class _BotChatScreenState extends State<BotChatScreen> {
     );
     if (!mounted) return;
     if (!res.ok) {
-      _inputCtrl.text = text;
+      if (_inputCtrl.text.trim().isEmpty) {
+        _inputCtrl.text = text;
+        _inputCtrl.selection = TextSelection.collapsed(offset: text.length);
+      }
       setState(() {
         _sending = false;
         _error = res.error.isNotEmpty
@@ -245,7 +291,10 @@ class _BotChatScreenState extends State<BotChatScreen> {
     }
     setState(() {
       _sending = false;
-      _error = widget.controller.copy.value.text('rooms.botChatPending', 'Session starting; refresh shortly');
+      _error = widget.controller.copy.value.text(
+        'rooms.botChatUncertain',
+        'Result unconfirmed; refresh the status first',
+      );
     });
   }
 
@@ -415,15 +464,15 @@ class _BotChatScreenState extends State<BotChatScreen> {
                             backgroundColor: p.surface,
                             onRefresh: () => _loadExternalMessages(schedulePoll: true),
                             child: CustomScrollView(
-                              reverse: true,
+                              controller: _scrollCtrl,
                               physics: const AlwaysScrollableScrollPhysics(),
                               slivers: [
                                 SliverPadding(
                                   padding: const EdgeInsets.all(14),
                                   sliver: SliverList.builder(
                                     itemCount: bubbles.length,
-                                    itemBuilder: (context, revIdx) {
-                                      final b = bubbles[bubbles.length - 1 - revIdx];
+                                    itemBuilder: (context, idx) {
+                                      final b = bubbles[idx];
                                       return RepaintBoundary(
                                         child: Padding(
                                           padding: const EdgeInsets.only(bottom: 12),
@@ -456,6 +505,7 @@ class _BotChatScreenState extends State<BotChatScreen> {
                                                   data: b.text,
                                                   copyCodeLabel: copy.copyCode,
                                                   copiedLabel: copy.copied,
+                                                  untrustedExternal: widget.bot.isExternal,
                                                 ),
                                               ),
                                               if (b.statusLabel.isNotEmpty) ...[

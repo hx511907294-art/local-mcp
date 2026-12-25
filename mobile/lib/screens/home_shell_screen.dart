@@ -193,7 +193,7 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
   }
 
   void _openBotChat(BotInfo bot) {
-    if (!bot.enabled) return;
+    if (!bot.enabled && !bot.isExternal) return;
     if (bot.hasBoundSession) {
       final fullId = '${bot.engine}:${bot.sessionId}';
       final matched = widget.controller.sessionsState.value.sessions.where((s) => s.id == fullId).firstOrNull;

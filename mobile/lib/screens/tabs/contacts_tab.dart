@@ -786,7 +786,7 @@ class _ContactsTabState extends State<ContactsTab> {
                       _BotCard(
                         bot: b,
                         copy: copy,
-                        onChat: b.enabled ? () => widget.onOpenBotChat?.call(b) : null,
+                        onChat: (b.enabled || b.isExternal) ? () => widget.onOpenBotChat?.call(b) : null,
                         onShare: () => _openBotShareSheet(b, copy),
                       ),
                       const SizedBox(height: 8),
@@ -1165,6 +1165,7 @@ class _BotCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.lmcp;
     final isZh = copy.localeCode.startsWith('zh');
+    final isReadOnlyExternal = !bot.enabled && bot.isExternal;
     final subtitle = bot.description.isNotEmpty
         ? bot.description
         : (bot.isExternal
@@ -1179,54 +1180,60 @@ class _BotCard extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           child: Row(
             children: [
-              Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  if (bot.isExternal)
-                    Container(
-                      width: 34,
-                      height: 34,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: p.elevated,
-                        border: Border.all(color: p.borderStrong),
-                        borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+              Opacity(
+                opacity: bot.enabled ? 1.0 : (isReadOnlyExternal ? 0.85 : 0.65),
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    if (bot.isExternal)
+                      Container(
+                        width: 34,
+                        height: 34,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: p.elevated,
+                          border: Border.all(color: p.borderStrong),
+                          borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+                        ),
+                        child: Icon(LucideIcons.globe, size: 17, color: p.gold),
+                      )
+                    else
+                      EngineBrandIcon(
+                        engine: bot.effectiveEngine,
+                        size: 18,
+                        framed: true,
+                        frameSize: 34,
                       ),
-                      child: Icon(LucideIcons.globe, size: 17, color: p.gold),
-                    )
-                  else
-                    EngineBrandIcon(
-                      engine: bot.effectiveEngine,
-                      size: 18,
-                      framed: true,
-                      frameSize: 34,
+                    Positioned(
+                      right: -2,
+                      bottom: -2,
+                      child: StatusDot(status: bot.dotStatus, size: 8.5),
                     ),
-                  Positioned(
-                    right: -2,
-                    bottom: -2,
-                    child: StatusDot(status: bot.dotStatus, size: 8.5),
-                  ),
-                ],
+                  ],
+                ),
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      bot.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.fg),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 13, color: p.muted),
-                    ),
-                  ],
+                child: Opacity(
+                  opacity: bot.enabled ? 1.0 : (isReadOnlyExternal ? 0.85 : 0.65),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        bot.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.fg),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13, color: p.muted),
+                      ),
+                    ],
+                  ),
                 ),
               ),
               if (onShare != null) ...[
@@ -1240,14 +1247,24 @@ class _BotCard extends StatelessWidget {
                 ),
               ],
               const SizedBox(width: 6),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  minimumSize: const Size(64, 32),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
+              if (isReadOnlyExternal)
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(64, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: onChat,
+                  child: Text(isZh ? '查看记录' : 'History'),
+                )
+              else
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    minimumSize: const Size(64, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: onChat,
+                  child: Text(copy.text('rooms.botChat', 'Chat')),
                 ),
-                onPressed: onChat,
-                child: Text(copy.text('rooms.botChat', 'Chat')),
-              ),
             ],
           ),
         ),

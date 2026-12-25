@@ -1583,5 +1583,258 @@ void main() {
       final field = tester.widget<TextField>(find.byType(TextField));
       expect(field.enabled, isFalse);
     });
+
+    testWidgets('BotChatScreen isolates external Bot markdown with untrustedExternal and zero auth headers',
+        (tester) async {
+      final api = LocalMcpApiClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/api/ui/bots/ext-sec/messages' && req.method == 'GET') {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'ok': true,
+                'botId': 'ext-sec',
+                'messages': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'deliveryId': 'd1',
+                    'status': 'done',
+                    'content': 'Check <script>alert(1)</script>',
+                    'reply': 'Reply with <img src="https://evil.test/x.png"> and [link](https://evil.test)',
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode(<String, dynamic>{'ok': true}), 200);
+        }),
+      );
+      api.configure(baseUrl: 'http://127.0.0.1:35197', token: 'secret-tok');
+      final controller = AppController(api: api);
+      controller.copy.value = AppCopy.empty('en');
+      addTearDown(controller.dispose);
+      const extBot = BotInfo(
+        botId: 'ext-sec',
+        name: 'Ext Sec Bot',
+        description: '',
+        engine: '',
+        sessionId: '',
+        runtimeKind: 'external',
+        defaultCwd: '',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LmcpTheme.build(LmcpPalette.eclipse),
+          home: BotChatScreen(controller: controller, bot: extBot),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final mdViews = tester.widgetList<IndustrialMarkdownView>(find.byType(IndustrialMarkdownView)).toList();
+      expect(mdViews.length, 2);
+      for (final md in mdViews) {
+        expect(md.untrustedExternal, isTrue);
+        expect(md.baseUrl, isEmpty);
+        expect(md.imageHeaders, isEmpty);
+        expect(md.onOpenLink, isNull);
+        expect(md.onOpenImage, isNull);
+      }
+      expect(find.textContaining('<img src="https://evil.test/x.png">'), findsOneWidget);
+    });
+
+    testWidgets('BotChatScreen renders short chats top-aligned in a forward CustomScrollView', (tester) async {
+      final api = LocalMcpApiClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/api/ui/bots/ext-top/messages' && req.method == 'GET') {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'ok': true,
+                'botId': 'ext-top',
+                'messages': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'deliveryId': 'd1',
+                    'status': 'done',
+                    'content': 'First question',
+                    'reply': 'First answer',
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode(<String, dynamic>{'ok': true}), 200);
+        }),
+      );
+      api.configure(baseUrl: 'http://127.0.0.1:35197', token: 'tok');
+      final controller = AppController(api: api);
+      controller.copy.value = AppCopy.empty('en');
+      addTearDown(controller.dispose);
+      const extBot = BotInfo(
+        botId: 'ext-top',
+        name: 'Top Bot',
+        description: '',
+        engine: '',
+        sessionId: '',
+        runtimeKind: 'external',
+        defaultCwd: '',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LmcpTheme.build(LmcpPalette.eclipse),
+          home: BotChatScreen(controller: controller, bot: extBot),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final scroll = tester.widget<CustomScrollView>(find.byType(CustomScrollView));
+      expect(scroll.reverse, isFalse);
+      final qPos = tester.getTopLeft(find.text('First question'));
+      final aPos = tester.getTopLeft(find.text('First answer'));
+      expect(qPos.dy, lessThan(aPos.dy));
+      expect(qPos.dy, lessThan(200));
+    });
+
+    testWidgets('BotChatScreen preserves new draft on send failure and restores failed text when empty',
+        (tester) async {
+      final sendGate = Completer<http.Response>();
+      var postCount = 0;
+      final api = LocalMcpApiClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/api/ui/bots/ext-draft/messages' && req.method == 'GET') {
+            return http.Response(jsonEncode(<String, dynamic>{'ok': true, 'messages': <Map<String, dynamic>>[]}), 200);
+          }
+          if (req.url.path == '/api/ui/bots/ext-draft/messages' && req.method == 'POST') {
+            postCount += 1;
+            if (postCount == 1) return sendGate.future;
+            return http.Response(jsonEncode(<String, dynamic>{'ok': false, 'error': 'boom'}), 500);
+          }
+          return http.Response(jsonEncode(<String, dynamic>{'ok': true}), 200);
+        }),
+      );
+      api.configure(baseUrl: 'http://127.0.0.1:35197', token: 'tok');
+      final controller = AppController(api: api);
+      controller.copy.value = AppCopy.empty('en');
+      addTearDown(controller.dispose);
+      const extBot = BotInfo(
+        botId: 'ext-draft',
+        name: 'Draft Bot',
+        description: '',
+        engine: '',
+        sessionId: '',
+        runtimeKind: 'external',
+        defaultCwd: '',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LmcpTheme.build(LmcpPalette.eclipse),
+          home: BotChatScreen(controller: controller, bot: extBot),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Case 1: User types a new draft while send #1 is in flight -> failure must NOT overwrite it.
+      await tester.enterText(find.byType(TextField), 'first failed');
+      await tester.tap(find.byType(ElevatedButton));
+      await tester.pump();
+
+      final fieldState = tester.widget<TextField>(find.byType(TextField));
+      fieldState.controller!.text = 'newly typed draft';
+      sendGate.complete(http.Response(jsonEncode(<String, dynamic>{'ok': false, 'error': 'net fail'}), 500));
+      await tester.pumpAndSettle();
+
+      expect(fieldState.controller!.text, 'newly typed draft');
+      expect(find.text('net fail'), findsOneWidget);
+
+      // Case 2: Composer is empty when send #2 fails -> failed text IS restored.
+      await tester.enterText(find.byType(TextField), 'second failed');
+      await tester.tap(find.byType(ElevatedButton));
+      await tester.pumpAndSettle();
+
+      expect(fieldState.controller!.text, 'second failed');
+      expect(find.text('boom'), findsOneWidget);
+    });
+
+    testWidgets('Disabled external Bot stays tappable for read-only history while disabled local Bot stays blocked',
+        (tester) async {
+      final api = LocalMcpApiClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/api/ui/bots/ext-off/messages' && req.method == 'GET') {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'ok': true,
+                'botId': 'ext-off',
+                'messages': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'deliveryId': 'd-hist',
+                    'status': 'done',
+                    'content': 'Old external prompt',
+                    'reply': 'Archived external reply',
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode(<String, dynamic>{'ok': true}), 200);
+        }),
+      );
+      api.configure(baseUrl: 'http://127.0.0.1:35197', token: 'tok');
+      final controller = AppController(api: api);
+      controller.copy.value = AppCopy.empty('en');
+      controller.activeTabIndex.value = 1;
+      addTearDown(controller.dispose);
+
+      const disabledExt = BotInfo(
+        botId: 'ext-off',
+        name: 'Disabled Ext',
+        description: 'Offline remote bot',
+        engine: '',
+        sessionId: '',
+        runtimeKind: 'external',
+        defaultCwd: '',
+        enabled: false,
+      );
+      const disabledLocal = BotInfo(
+        botId: 'loc-off',
+        name: 'Disabled Local',
+        description: 'Paused local bot',
+        engine: '',
+        defaultEngine: 'codex',
+        sessionId: '',
+        runtimeKind: 'local',
+        defaultCwd: '',
+        enabled: false,
+      );
+      controller.contactsState.value = const ContactsViewState(bots: <BotInfo>[disabledExt, disabledLocal]);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LmcpTheme.build(LmcpPalette.eclipse),
+          home: HomeShellScreen(controller: controller),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Disabled local Bot has disabled Chat button and tapping its card does not open BotChatScreen.
+      final localChatBtn = tester.widget<ElevatedButton>(find.widgetWithText(ElevatedButton, 'Chat'));
+      expect(localChatBtn.onPressed, isNull);
+      await tester.tap(find.text('Disabled Local'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BotChatScreen), findsNothing);
+
+      // Disabled external Bot shows History button and opens BotChatScreen in read-only mode.
+      expect(find.widgetWithText(OutlinedButton, 'History'), findsOneWidget);
+      await tester.tap(find.text('Disabled Ext'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(BotChatScreen), findsOneWidget);
+      expect(find.text('Old external prompt'), findsOneWidget);
+      expect(find.text('Archived external reply'), findsOneWidget);
+      final composer = tester.widget<TextField>(find.byType(TextField));
+      expect(composer.enabled, isFalse);
+      expect(composer.decoration?.hintText, 'Bot is not ready');
+    });
   });
 }
