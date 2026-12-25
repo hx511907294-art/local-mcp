@@ -212,10 +212,142 @@ function extractCommandInfo(toolCall = {}) {
   return { cmdLine, executable, hasShellMeta: SHELL_META_RE.test(cmdLine) };
 }
 
-function isSafeExecutableAllowed(executable, safeExecutables) {
-  if (!executable || !(safeExecutables instanceof Set)) return false;
-  if (safeExecutables.has(executable)) return true;
-  const base = String(executable).split(/[\\/]/).pop() || "";
+const DANGEROUS_TERMINAL_ENV_NAMES = new Set([
+  "PATH",
+  "PATHEXT",
+  "COMSPEC",
+  "IFS",
+  "SHELL",
+  "BASH_ENV",
+  "ENV",
+  "ZDOTDIR",
+  "CDPATH",
+  "FPATH",
+  "PSMODULEPATH",
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "ELECTRON_RUN_AS_NODE",
+  "PYTHONSTARTUP",
+  "PYTHONPATH",
+  "PYTHONHOME",
+  "PERL5OPT",
+  "PERL5LIB",
+  "RUBYOPT",
+  "RUBYLIB",
+  "JAVA_TOOL_OPTIONS",
+  "_JAVA_OPTIONS",
+  "JDK_JAVA_OPTIONS",
+  "DOTNET_STARTUP_HOOKS",
+  "COR_PROFILER",
+  "CORECLR_PROFILER",
+  "DOTNET_ADDITIONAL_DEPS",
+  "GCONV_PATH",
+  "HOSTALIASES",
+  "LOCPATH",
+  "NLSPATH",
+  "GIT_SSH",
+  "GIT_SSH_COMMAND",
+  "GIT_EXEC_PATH",
+  "GIT_TEMPLATE_DIR",
+  "GIT_EXTERNAL_DIFF",
+  "GIT_ASKPASS",
+  "SSH_ASKPASS",
+  "GIT_EDITOR",
+  "GIT_SEQUENCE_EDITOR",
+  "GIT_PAGER",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+  "CORE_EDITOR",
+]);
+
+function isDangerousTerminalEnvName(name) {
+  const raw = String(name || "");
+  if (!raw || /[\0=]/.test(raw)) return true;
+  const upper = raw.trim().toUpperCase();
+  if (!upper) return true;
+  if (DANGEROUS_TERMINAL_ENV_NAMES.has(upper)) return true;
+  if (upper.startsWith("LD_") || upper.startsWith("DYLD_")) return true;
+  if (upper.startsWith("GIT_CONFIG_KEY_") || upper.startsWith("GIT_CONFIG_VALUE_")) return true;
+  return false;
+}
+
+function isAbsoluteExecPath(executable) {
+  const raw = String(executable || "");
+  if (!raw) return false;
+  if (raw.startsWith("\\\\") || raw.startsWith("//")) return false;
+  return raw.startsWith("/") || /^[A-Za-z]:[\\/]/.test(raw);
+}
+
+function isUntrustedExecLocation(executable, { allowedRoots = [], sessionCwd = "" } = {}) {
+  const raw = String(executable || "");
+  const isWinFlavor = /^[A-Za-z]:[\\/]/.test(raw);
+  const isPosixFlavor = raw.startsWith("/");
+  const normalizedPosix = raw.replaceAll("\\", "/").toLowerCase();
+  if (isPosixFlavor && (normalizedPosix.startsWith("/tmp/") || normalizedPosix.startsWith("/var/tmp/"))) {
+    return true;
+  }
+  const untrustedRoots = [...(Array.isArray(allowedRoots) ? allowedRoots : [])];
+  if (sessionCwd) untrustedRoots.push(sessionCwd);
+  try {
+    const sysTmp = os.tmpdir();
+    if (sysTmp) untrustedRoots.push(sysTmp);
+  } catch {}
+  if (isWinFlavor) {
+    const winTarget = path.win32.resolve(raw).toLowerCase();
+    for (const root of untrustedRoots) {
+      const rStr = String(root || "").trim();
+      if (!/^[A-Za-z]:[\\/]/.test(rStr)) continue;
+      const winRoot = path.win32.resolve(rStr).toLowerCase();
+      const rel = path.win32.relative(winRoot, winTarget);
+      if (rel === "" || (rel !== ".." && !rel.startsWith("..\\") && !path.win32.isAbsolute(rel))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (isPosixFlavor) {
+    const posixTarget = path.posix.resolve(raw);
+    for (const root of untrustedRoots) {
+      const rStr = String(root || "").trim();
+      if (!rStr.startsWith("/")) continue;
+      const posixRoot = path.posix.resolve(rStr);
+      const rel = path.posix.relative(posixRoot, posixTarget);
+      if (rel === "" || (rel !== ".." && !rel.startsWith("../") && !path.posix.isAbsolute(rel))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
+function isSafeExecutableAllowed(
+  executable,
+  safeExecutables,
+  { allowAbsolutePath = false, allowedRoots = [], sessionCwd = "" } = {}
+) {
+  if (typeof executable !== "string") return false;
+  const raw = executable.trim();
+  if (!raw || /[\x00-\x1f]/.test(raw)) return false;
+  if (!(safeExecutables instanceof Set)) return false;
+  if (safeExecutables.has(raw)) return true;
+
+  const hasPathSep = /[\\/]/.test(raw);
+  if (!hasPathSep) {
+    if (raw.startsWith(".") || raw.includes("..")) return false;
+    const noExt = raw.replace(/\.(?:exe|cmd|bat)$/i, "");
+    return safeExecutables.has(raw) || safeExecutables.has(noExt);
+  }
+
+  if (!allowAbsolutePath) return false;
+  if (!isAbsoluteExecPath(raw)) return false;
+  const segments = raw.split(/[\\/]+/);
+  if (segments.includes("..")) return false;
+  if (isUntrustedExecLocation(raw, { allowedRoots, sessionCwd })) return false;
+  const base = segments[segments.length - 1] || "";
+  if (!base || base.startsWith(".")) return false;
   const noExt = base.replace(/\.(?:exe|cmd|bat)$/i, "");
   return safeExecutables.has(base) || safeExecutables.has(noExt);
 }
@@ -284,9 +416,9 @@ export function evaluateAcpPermissionPolicy({
     }
     if (kind === "delete" && policyMode !== "auto_approve") {
       return {
-        decision: "ask",
+        decision: policyMode === "strict_deny" ? "deny" : "ask",
         reason: "destructive_delete_requires_confirmation",
-        option: null,
+        option: policyMode === "strict_deny" ? pickPermissionOption(options, "deny") : null,
       };
     }
     if (!pathsInsideRoots) {
@@ -329,12 +461,16 @@ export function evaluateAcpPermissionPolicy({
     const safeCmd =
       Boolean(cmdInfo.executable) &&
       !cmdInfo.hasShellMeta &&
-      isSafeExecutableAllowed(cmdInfo.executable, safeExecutables);
+      isSafeExecutableAllowed(cmdInfo.executable, safeExecutables, {
+        allowAbsolutePath: true,
+        allowedRoots,
+        sessionCwd,
+      });
     if (!allowUnsafeShell && !safeCmd && policyMode !== "auto_approve") {
       return {
-        decision: "ask",
+        decision: policyMode === "strict_deny" ? "deny" : "ask",
         reason: "shell_execution_requires_confirmation",
-        option: null,
+        option: policyMode === "strict_deny" ? pickPermissionOption(options, "deny") : null,
       };
     }
     if (policyMode === "prompt_all") {
@@ -1081,7 +1217,7 @@ export class AcpClient extends EventEmitter {
     }
     if (this.config && !this.config.state?.allowUnsafeShell) {
       const safeSet = this.config.state?.safeExecutables;
-      if (!isSafeExecutableAllowed(command, safeSet)) {
+      if (!isSafeExecutableAllowed(command, safeSet, { allowAbsolutePath: false })) {
         throw new AcpClientError(`Executable '${command}' is not in SAFE_EXECUTABLES.`, {
           code: ACP_ERROR_CODES.INVALID_PARAMS,
         });
@@ -1091,10 +1227,31 @@ export class AcpClient extends EventEmitter {
     const workDir = await this._resolveSessionFsPath(sessionId, rawCwd, { mustExist: true, accessMode: "read" });
     const termArgs = Array.isArray(params?.args) ? params.args.map(String) : [];
     const mergedEnv = { ...this.env };
+    const enforceSafeEnv = !this.config || !this.config.state?.allowUnsafeShell;
     if (Array.isArray(params?.env)) {
       for (const item of params.env) {
         if (item && typeof item.name === "string") {
-          mergedEnv[item.name] = String(item.value ?? "");
+          const envName = item.name.trim();
+          if (enforceSafeEnv && isDangerousTerminalEnvName(envName)) {
+            throw new AcpClientError(
+              `Environment variable '${envName}' is blocked when ALLOW_UNSAFE_SHELL=0.`,
+              { code: ACP_ERROR_CODES.INVALID_PARAMS }
+            );
+          }
+          if (!envName || /[\0=]/.test(envName)) {
+            throw new AcpClientError("Invalid terminal environment variable name.", {
+              code: ACP_ERROR_CODES.INVALID_PARAMS,
+            });
+          }
+          if (os.platform() === "win32") {
+            const upperName = envName.toUpperCase();
+            for (const existingKey of Object.keys(mergedEnv)) {
+              if (existingKey.toUpperCase() === upperName && existingKey !== envName) {
+                delete mergedEnv[existingKey];
+              }
+            }
+          }
+          mergedEnv[envName] = String(item.value ?? "");
         }
       }
     }

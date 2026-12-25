@@ -9,6 +9,7 @@
   "scripts/sessions-perf.test.js",
   "scripts/tests/a2ui-renderer.test.js",
   "scripts/tests/about-feedback.test.js",
+  "scripts/tests/acp-terminal-sandbox-bypass.test.js",
   "scripts/tests/agent-ecosystem-compat.test.js",
   "scripts/tests/agent-session-read.test.js",
   "scripts/tests/agents-orchestration-part2.test.js",
