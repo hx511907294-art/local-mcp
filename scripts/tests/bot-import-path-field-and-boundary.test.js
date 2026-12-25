@@ -141,6 +141,11 @@ test("Bot import endpoints block process.cwd() / '.' allowedRoots bypass and acc
   assert.equal(discoveredApply.payload?.ok, true);
   assert.equal(discoveredApply.payload?.bot?.name, "Scout");
 
+  // Re-listing sources must recognize the imported bot via importedFrom.path === absolutePath
+  const sourcesAfter = await callJson("GET", "/api/ui/bots/import/sources");
+  const openClawAfter = sourcesAfter.payload.sources.find((s) => s.app === "openclaw");
+  assert.equal(openClawAfter?.bots?.[0]?.importedAs?.botId, discoveredApply.payload?.bot?.botId);
+
   // 4. Manual export folder inside allowedRoots continues to work normally
   const manualPlan = await callJson("POST", "/api/ui/bots/import/plan", {
     app: "export",

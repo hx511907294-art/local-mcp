@@ -238,10 +238,11 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           for (const b of src.bots || []) {
             const rawCandidate = String(b?.absolutePath || b?.folderPath || "").trim();
             if (!rawCandidate) continue;
-            const cand = normalizeDirMatchKey(expandLeadingTilde(rawCandidate));
+            const resolvedCandidate = path.resolve(expandLeadingTilde(rawCandidate));
+            const cand = normalizeDirMatchKey(resolvedCandidate);
             if (cand.key === target.key) {
               try {
-                if (statSync(cand.canonical).isDirectory()) return cand.canonical;
+                if (statSync(cand.canonical).isDirectory()) return resolvedCandidate;
               } catch {}
             }
           }
