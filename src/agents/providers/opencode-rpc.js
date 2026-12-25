@@ -1147,11 +1147,12 @@ export function createOpenCodeRpcRuntime({
     activeRunsByTaskId.set(run.taskId, run);
     activeRunsBySessionId.set(sid, run);
 
-    const abortFailedDispatch = async (err, errText = "") => {
-      if (createdNewSession) {
+    const abortFailedDispatch = async (err, { errText = "", confirmedRejected = false } = {}) => {
+      if (run.settled) return;
+      const hadActivity = Boolean(run.outputText || run.sawTerminalMessage || run.partLengths.size > 0);
+      if (createdNewSession && (confirmedRejected || !hadActivity)) {
         await cleanupCreatedSession(cleanUrl, sid, dirQuery, headers).catch(() => {});
       }
-      if (run.settled) return;
       if (deferFailure) {
         run.settled = true;
         clearRunGraceTimer(run);
@@ -1212,7 +1213,7 @@ export function createOpenCodeRpcRuntime({
         });
       }
     } catch (fetchErr) {
-      await abortFailedDispatch(fetchErr);
+      await abortFailedDispatch(fetchErr, { confirmedRejected: false });
       throw fetchErr;
     }
     if (!msgRes.ok || isHtmlResponse(msgRes)) {
@@ -1224,7 +1225,10 @@ export function createOpenCodeRpcRuntime({
         status: msgRes.status,
         html: htmlResp,
       });
-      await abortFailedDispatch(err, errText || `${label} prompt failed (HTTP ${msgRes.status})`);
+      await abortFailedDispatch(err, {
+        errText: errText || `${label} prompt failed (HTTP ${msgRes.status})`,
+        confirmedRejected: true,
+      });
       throw err;
     }
 
