@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -383,14 +383,36 @@ export async function createHandoffSnapshotAsync({
   };
 }
 
+const SAFE_HANDOFF_TOKEN_RE = /^[a-zA-Z0-9_-]{1,80}$/;
+
+function isPathInsideDir(baseDir, candidatePath) {
+  try {
+    const resolvedBase = path.resolve(baseDir);
+    const resolvedCand = path.resolve(candidatePath);
+    const rel = path.relative(resolvedBase, resolvedCand);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return false;
+    if (existsSync(resolvedBase) && existsSync(resolvedCand)) {
+      const realBase = realpathSync(resolvedBase);
+      const realCand = realpathSync(resolvedCand);
+      const realRel = path.relative(realBase, realCand);
+      if (!realRel || realRel.startsWith("..") || path.isAbsolute(realRel)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function readHandoffSnapshot(ref, { handoffDir = resolveDefaultHandoffDir() } = {}) {
   const token = normalizeHandoffRef(ref);
-  if (!token || !existsSync(handoffDir)) return null;
+  if (!token || !SAFE_HANDOFF_TOKEN_RE.test(token) || !existsSync(handoffDir)) return null;
+  const resolvedHandoffDir = path.resolve(handoffDir);
   const directCandidates = [
-    path.join(handoffDir, `${token}.json`),
-    path.join(handoffDir, `hof_${token}.json`),
+    path.join(resolvedHandoffDir, `${token}.json`),
+    path.join(resolvedHandoffDir, `hof_${token}.json`),
   ];
   for (const file of directCandidates) {
+    if (!isPathInsideDir(resolvedHandoffDir, file)) continue;
     if (existsSync(file)) {
       try {
         const parsed = JSON.parse(readFileSync(file, "utf8"));
@@ -401,13 +423,14 @@ export function readHandoffSnapshot(ref, { handoffDir = resolveDefaultHandoffDir
     }
   }
   try {
-    const entries = readdirSync(handoffDir);
+    const entries = readdirSync(resolvedHandoffDir);
     const low = token.toLowerCase();
     for (const name of entries) {
       if (!name.endsWith(".json")) continue;
       const stem = name.slice(0, -5).toLowerCase();
       if (stem === low || stem === `hof_${low}` || stem.startsWith(`hof_${low}`)) {
-        const file = path.join(handoffDir, name);
+        const file = path.join(resolvedHandoffDir, name);
+        if (!isPathInsideDir(resolvedHandoffDir, file)) continue;
         const parsed = JSON.parse(readFileSync(file, "utf8"));
         return { ...parsed, jsonPath: file, mdPath: file.replace(/\.json$/i, ".md") };
       }
