@@ -1301,6 +1301,31 @@ class _ProjectSectionHeader extends StatelessWidget {
   }
 }
 
+/// Computes a safe UTF-16 highlight slice on the original string to avoid range drift
+/// caused by Unicode case-folding characters such as `İ` or `ß`.
+@visibleForTesting
+({String snippet, int matchStart, int matchEnd})? computeSearchHighlightWindow(
+  String text,
+  String query, {
+  bool centerSnippet = false,
+}) {
+  final q = query.trim();
+  if (text.isEmpty || q.isEmpty) return null;
+  final match = RegExp(RegExp.escape(q), caseSensitive: false).firstMatch(text);
+  if (match == null) return null;
+  if (!centerSnippet) {
+    final s = match.start.clamp(0, text.length);
+    final e = match.end.clamp(s, text.length);
+    return (snippet: text, matchStart: s, matchEnd: e);
+  }
+  final start = math.max(0, match.start - 14).clamp(0, text.length);
+  final prefix = start > 0 ? '…' : '';
+  final snippet = prefix + text.substring(start);
+  final localHit = (prefix.length + (match.start - start)).clamp(0, snippet.length);
+  final localEnd = (prefix.length + (match.end - start)).clamp(localHit, snippet.length);
+  return (snippet: snippet, matchStart: localHit, matchEnd: localEnd);
+}
+
 /// Flat 2-line `.session-item` row matching `01_messages_projects_default.png`
 /// and `07_messages_recent_view.png` 1:1 (NO heavy bordered card, NO 34px icon box!).
 class _FlatSessionRow extends StatelessWidget {
@@ -1326,45 +1351,35 @@ class _FlatSessionRow extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onMore;
 
-  Widget _buildPreviewText(LmcpPalette p, String preview) {
-    final q = searchQuery.trim();
-    if (q.isEmpty) {
+  Widget _buildHighlightedText(
+    LmcpPalette p,
+    String text,
+    TextStyle baseStyle, {
+    bool centerSnippet = false,
+  }) {
+    final win = computeSearchHighlightWindow(text, searchQuery, centerSnippet: centerSnippet);
+    if (win == null) {
       return Text(
-        preview,
+        text,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: 13, color: p.muted.withValues(alpha: 0.88)),
+        style: baseStyle,
       );
     }
-    final low = preview.toLowerCase();
-    final qLow = q.toLowerCase();
-    final hitIdx = low.indexOf(qLow);
-    if (hitIdx < 0) {
-      return Text(
-        preview,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: 13, color: p.muted.withValues(alpha: 0.88)),
-      );
-    }
-    final start = math.max(0, hitIdx - 14);
-    final snippet = (start > 0 ? '…' : '') + preview.substring(start);
-    final localHit = (start > 0 ? 1 : 0) + (hitIdx - start);
-    return RichText(
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      text: TextSpan(
-        style: TextStyle(fontSize: 13, color: p.muted.withValues(alpha: 0.88)),
+    return Text.rich(
+      TextSpan(
+        style: baseStyle,
         children: [
-          if (localHit > 0) TextSpan(text: snippet.substring(0, localHit)),
+          if (win.matchStart > 0) TextSpan(text: win.snippet.substring(0, win.matchStart)),
           TextSpan(
-            text: snippet.substring(localHit, math.min(snippet.length, localHit + q.length)),
-            style: TextStyle(color: p.gold, fontWeight: FontWeight.w600),
+            text: win.snippet.substring(win.matchStart, win.matchEnd),
+            style: baseStyle.copyWith(color: p.gold, fontWeight: FontWeight.w600),
           ),
-          if (localHit + q.length < snippet.length)
-            TextSpan(text: snippet.substring(localHit + q.length)),
+          if (win.matchEnd < win.snippet.length) TextSpan(text: win.snippet.substring(win.matchEnd)),
         ],
       ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
     );
   }
 
@@ -1422,11 +1437,11 @@ class _FlatSessionRow extends StatelessWidget {
                   const SizedBox(width: 5),
                 ],
                 Expanded(
-                  child: Text(
+                  child: _buildHighlightedText(
+                    p,
                     title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.fg, height: 1.3),
+                    TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.fg, height: 1.3),
+                    centerSnippet: false,
                   ),
                 ),
                 if (!batchMode) ...[
@@ -1493,7 +1508,12 @@ class _FlatSessionRow extends StatelessWidget {
                     child: Text('·', style: TextStyle(fontSize: 13, color: p.muted.withValues(alpha: 0.6))),
                   ),
                   Expanded(
-                    child: _buildPreviewText(p, preview),
+                    child: _buildHighlightedText(
+                      p,
+                      preview,
+                      TextStyle(fontSize: 13, color: p.muted.withValues(alpha: 0.88)),
+                      centerSnippet: true,
+                    ),
                   ),
                 ] else
                   const Spacer(),

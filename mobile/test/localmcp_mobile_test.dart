@@ -8,6 +8,8 @@ import 'package:localmcp_mobile/models/session_models.dart';
 import 'package:localmcp_mobile/screens/chat/native_file_preview_sheet.dart';
 import 'package:localmcp_mobile/screens/chat/session_detail_screen.dart';
 import 'package:localmcp_mobile/screens/home_shell_screen.dart';
+import 'package:localmcp_mobile/screens/tabs/contacts_tab.dart';
+import 'package:localmcp_mobile/screens/tabs/messages_tab.dart';
 import 'package:localmcp_mobile/services/api_client.dart';
 import 'package:localmcp_mobile/services/device_store.dart';
 import 'package:localmcp_mobile/services/live_transport.dart';
@@ -1108,6 +1110,369 @@ void main() {
       expect(find.text('demo.dart'), findsOneWidget);
       expect(find.text('final x = 42;'), findsOneWidget);
       expect(find.text('2'), findsOneWidget);
+    });
+
+    test('P1-2 delta updates backing list, guards const list against revert, and clears on switch/disconnect', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final api = LocalMcpApiClient(
+        httpClient: MockClient((_) async => http.Response(jsonEncode(<String, dynamic>{'ok': true}), 200)),
+      );
+      final controller = AppController(api: api);
+      addTearDown(controller.dispose);
+      await controller.init();
+
+      const summary = SessionSummary(
+        id: 'codex:s_p12',
+        engine: 'codex',
+        sessionId: 's_p12',
+        title: 'Delta Row',
+        status: 'ready',
+        cwd: '/repo',
+        projectKey: 'p',
+        projectName: 'p',
+        updatedAt: '2026-12-25T00:00:00Z',
+        preview: 'init',
+        queuedCount: 0,
+        canReply: true,
+        canStop: false,
+        pinned: false,
+        archived: false,
+        runningSubagentCount: 0,
+      );
+
+      // Mutable backing list: delta updates both notifier and backing list, survives UI-only edits.
+      controller.sessionsState.value = SessionsViewState(sessions: List<SessionSummary>.from(<SessionSummary>[summary]));
+      final rowNotifier = controller.summaryNotifierFor(summary);
+      controller.handleLiveMessage(<String, dynamic>{
+        'type': 'session_delta',
+        'sessionId': 'codex:s_p12',
+        'status': 'running',
+        'canStop': true,
+      });
+      controller.flushPendingDeltas();
+      expect(rowNotifier.value.status, 'running');
+      expect(controller.sessionsState.value.sessions.first.status, 'running');
+      controller.setBatchMode(true);
+      expect(rowNotifier.value.status, 'running');
+
+      // Unmodifiable const list: override guard prevents _syncSummaryNotifiers from reverting row.
+      controller.sessionsState.value = const SessionsViewState(sessions: <SessionSummary>[summary]);
+      final constRowNotifier = controller.summaryNotifierFor(summary);
+      controller.handleLiveMessage(<String, dynamic>{
+        'type': 'session_delta',
+        'sessionId': 'codex:s_p12',
+        'status': 'running',
+        'canStop': true,
+      });
+      controller.flushPendingDeltas();
+      expect(constRowNotifier.value.status, 'running');
+      controller.setBatchMode(false);
+      expect(constRowNotifier.value.status, 'running');
+
+      // Pending delta + botShare cache + summary notifiers clear completely on disconnectCurrent().
+      controller.handleLiveMessage(<String, dynamic>{
+        'type': 'session_delta',
+        'sessionId': 'codex:s_p12',
+        'status': 'waiting',
+      });
+      controller.botShareDeliveriesByBot['bot_1'] = <String, Map<String, dynamic>>{
+        'dl_1': <String, dynamic>{'deliveryId': 'dl_1'},
+      };
+      expect(controller.debugSummaryNotifierCount, greaterThan(0));
+      expect(controller.debugPendingDeltaCount, greaterThan(0));
+      await controller.disconnectCurrent();
+      expect(controller.debugSummaryNotifierCount, 0);
+      expect(controller.debugPendingDeltaCount, 0);
+      expect(controller.botShareDeliveriesByBot, isEmpty);
+
+      // Re-populate notifier and verify activateDevice() also clears it.
+      controller.summaryNotifierFor(summary);
+      expect(controller.debugSummaryNotifierCount, 1);
+      await controller.activateDevice(
+        const DeviceProfile(
+          id: 'dev_2',
+          alias: 'Dev 2',
+          origin: 'http://127.0.0.1:35999',
+          token: 'tok2',
+          deviceId: 'd2',
+        ),
+      );
+      expect(controller.debugSummaryNotifierCount, 0);
+    });
+
+    test('P1-3 unknown deliveryId triggers at most one /api/ui/bots/:id/session request', () async {
+      var hits = 0;
+      final api = LocalMcpApiClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/api/ui/bots/bot_1/session') {
+            hits += 1;
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'ok': true,
+                'shareDeliveries': <Map<String, dynamic>>[
+                  <String, dynamic>{'deliveryId': 'dl_other', 'shareId': 'sh_other'},
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode(<String, dynamic>{'ok': true}), 200);
+        }),
+      );
+      api.configure(baseUrl: 'http://127.0.0.1:35197', token: 'tok');
+      final controller = AppController(api: api);
+      controller.copy.value = AppCopy.empty('en');
+      addTearDown(controller.dispose);
+
+      for (var i = 0; i < 5; i++) {
+        await controller.loadBotShareDeliveries('bot_1', expectedDeliveryId: 'dl_unknown');
+      }
+      expect(hits, 1);
+    });
+
+    testWidgets('P1-3 botShareDeliveriesVersion auto-repaints verified route bar once fetched', (tester) async {
+      var deliveryHits = 0;
+      final gate = Completer<http.Response>();
+      final api = LocalMcpApiClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/api/ui/bots/bot_1/session') {
+            deliveryHits += 1;
+            return gate.future;
+          }
+          if (req.url.path == '/api/ui/sessions/detail') {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'ok': true,
+                'session': <String, dynamic>{
+                  'id': 'codex:s_bot1',
+                  'engine': 'codex',
+                  'sessionId': 's_bot1',
+                  'title': 'Bot One Chat',
+                  'status': 'ready',
+                  'timeline': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'kind': 'user',
+                      'seq': 1,
+                      'text': '[EXTERNAL_BOT_SHARE shareId="sh_1" deliveryId="dl_ok"]\nHi partner\n[/EXTERNAL_BOT_SHARE]',
+                    },
+                  ],
+                },
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode(<String, dynamic>{'ok': true}), 200);
+        }),
+      );
+      api.configure(baseUrl: 'http://127.0.0.1:35197', token: 'tok');
+      final controller = AppController(api: api);
+      controller.copy.value = AppCopy.empty('en');
+      addTearDown(controller.dispose);
+
+      const summary = SessionSummary(
+        id: 'codex:s_bot1',
+        engine: 'codex',
+        sessionId: 's_bot1',
+        title: 'Bot One Chat',
+        status: 'ready',
+        cwd: '/repo',
+        projectKey: 'p',
+        projectName: 'p',
+        updatedAt: '2026-12-25T00:00:00Z',
+        preview: 'Hi partner',
+        queuedCount: 0,
+        canReply: true,
+        canStop: false,
+        pinned: false,
+        archived: false,
+        runningSubagentCount: 0,
+      );
+      controller.contactsState.value = const ContactsViewState(
+        bots: <BotInfo>[
+          BotInfo(
+            botId: 'bot_1',
+            name: 'Bot One',
+            description: 'demo',
+            engine: 'codex',
+            sessionId: 's_bot1',
+            runtimeKind: 'managed',
+            defaultCwd: '/repo',
+          ),
+        ],
+      );
+      controller.activeDetail.value = SessionDetail.fromSummary(summary).copyWith(
+        timeline: <TimelineItem>[
+          TimelineItem.fromJson(const <String, dynamic>{
+            'kind': 'user',
+            'seq': 1,
+            'text': '[EXTERNAL_BOT_SHARE shareId="sh_1" deliveryId="dl_ok"]\nHi partner\n[/EXTERNAL_BOT_SHARE]',
+          }),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LmcpTheme.build(LmcpPalette.eclipse),
+          home: SessionDetailScreen(controller: controller, initialSummary: summary),
+        ),
+      );
+      await tester.pump();
+      expect(deliveryHits, 1);
+      expect(find.text('Partner Bot -> Bot One'), findsNothing);
+
+      gate.complete(
+        http.Response(
+          jsonEncode(<String, dynamic>{
+            'ok': true,
+            'shareDeliveries': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'deliveryId': 'dl_ok',
+                'shareId': 'sh_1',
+                'botId': 'bot_1',
+                'senderLabel': 'Partner Bot',
+                'channel': 'mcp',
+              },
+            ],
+          }),
+          200,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(deliveryHits, 1);
+      expect(find.text('Partner Bot -> Bot One'), findsOneWidget);
+      expect(find.text('Hi partner'), findsOneWidget);
+    });
+
+    test('P2-1 stripDownloadQueryParam strips download regardless of position', () {
+      expect(
+        stripDownloadQueryParam('http://127.0.0.1:35197/api/ui/workspace/file-raw?download=1&path=a.png'),
+        'http://127.0.0.1:35197/api/ui/workspace/file-raw?path=a.png',
+      );
+      expect(
+        stripDownloadQueryParam('http://127.0.0.1:35197/api/ui/workspace/file-raw?path=a.png&download=1'),
+        'http://127.0.0.1:35197/api/ui/workspace/file-raw?path=a.png',
+      );
+      expect(
+        stripDownloadQueryParam('http://127.0.0.1:35197/api/ui/workspace/file-raw?download=1'),
+        'http://127.0.0.1:35197/api/ui/workspace/file-raw',
+      );
+      expect(
+        stripDownloadQueryParam('/api/ui/workspace/file-raw?download=1'),
+        '/api/ui/workspace/file-raw',
+      );
+    });
+
+    testWidgets('P2-2 search highlight guards Unicode case-folding and highlights title and preview', (tester) async {
+      const sample = 'İstanbul Flutter ß test';
+      final winFlutter = computeSearchHighlightWindow(sample, 'flutter', centerSnippet: true);
+      expect(winFlutter, isNotNull);
+      expect(winFlutter!.snippet.substring(winFlutter.matchStart, winFlutter.matchEnd), 'Flutter');
+      final winTest = computeSearchHighlightWindow(sample, 'test', centerSnippet: false);
+      expect(winTest, isNotNull);
+      expect(winTest!.snippet.substring(winTest.matchStart, winTest.matchEnd), 'test');
+
+      final controller = AppController(api: LocalMcpApiClient());
+      addTearDown(controller.dispose);
+      controller.sessionsState.value = const SessionsViewState(
+        sessionView: 'recent',
+        searchQuery: 'Flutter',
+        sessions: <SessionSummary>[
+          SessionSummary(
+            id: 'codex:s_hi',
+            engine: 'codex',
+            sessionId: 's_hi',
+            title: 'İstanbul Flutter Title',
+            status: 'ready',
+            cwd: '/repo',
+            projectKey: 'p',
+            projectName: 'p',
+            updatedAt: '2026-12-25T00:00:00Z',
+            preview: 'Details about flutter ß rendering',
+            queuedCount: 0,
+            canReply: true,
+            canStop: false,
+            pinned: false,
+            archived: false,
+            runningSubagentCount: 0,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LmcpTheme.build(LmcpPalette.eclipse),
+          home: Scaffold(body: MessagesTab(controller: controller)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final goldSpans = <String>[];
+      for (final w in tester.widgetList<Text>(find.byType(Text))) {
+        final span = w.textSpan;
+        if (span is TextSpan && span.children != null) {
+          for (final child in span.children!) {
+            if (child is TextSpan && child.style?.color == LmcpPalette.eclipse.gold) {
+              goldSpans.add(child.text ?? '');
+            }
+          }
+        }
+      }
+      expect(goldSpans, containsAll(<String>['Flutter', 'flutter']));
+      expect(goldSpans.length, 2);
+    });
+
+    testWidgets('ContactsTab shared Bot preview card displays metadata with zero token leak', (tester) async {
+      const secretToken = 'lmcp_bs_secret_never_leak_999';
+      var previewCalls = 0;
+      final api = LocalMcpApiClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/api/ui/shared-bot-contacts/preview') {
+            previewCalls += 1;
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'ok': true,
+                'preview': <String, dynamic>{
+                  'name': 'Design Helper',
+                  'description': 'UI review assistant',
+                  'status': 'active',
+                  'expiresAt': '2027-01-15T08:00:00Z',
+                  'engine': 'codex',
+                  'token': secretToken,
+                },
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode(<String, dynamic>{'ok': true}), 200);
+        }),
+      );
+      api.configure(baseUrl: 'http://127.0.0.1:35197', token: 'tok');
+      final controller = AppController(api: api);
+      controller.copy.value = AppCopy.empty('en');
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LmcpTheme.build(LmcpPalette.eclipse),
+          home: Scaffold(body: ContactsTab(controller: controller)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Add'));
+      await tester.tap(find.text('Add'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField).first, 'https://share.localmcp.test/s/demo');
+      await tester.tap(find.text('Preview Card'));
+      await tester.pumpAndSettle();
+
+      expect(previewCalls, 1);
+      expect(find.text('Design Helper'), findsOneWidget);
+      expect(find.text('UI review assistant'), findsOneWidget);
+      expect(find.text('active'), findsOneWidget);
+      expect(find.textContaining('2027-01-15'), findsOneWidget);
+      expect(find.textContaining(secretToken), findsNothing);
     });
   });
 }

@@ -15,6 +15,11 @@ import '../services/media_pipeline.dart';
 import '../services/native_host.dart';
 import '../widgets/industrial_markdown.dart';
 
+class _SessionSummaryNotifier extends ValueNotifier<SessionSummary> {
+  _SessionSummaryNotifier(super.value);
+  bool get isObserved => hasListeners;
+}
+
 class SessionsViewState {
   const SessionsViewState({
     this.loading = false,
@@ -304,16 +309,21 @@ class AppController {
   // Bounded LRU in-memory detail cache for instant 1-frame cached session open.
   final Map<String, SessionDetail> _detailCache = <String, SessionDetail>{};
   final Map<String, UploadCancelToken> _uploadTokens = <String, UploadCancelToken>{};
-  final Map<String, ValueNotifier<SessionSummary>> _summaryNotifiers =
-      <String, ValueNotifier<SessionSummary>>{};
+  final Map<String, _SessionSummaryNotifier> _summaryNotifiers =
+      <String, _SessionSummaryNotifier>{};
+  final Map<String, SessionSummary> _deltaSummaryOverrides = <String, SessionSummary>{};
+  List<SessionSummary>? _lastSyncedSessionsList;
   final Map<String, Map<String, dynamic>> _pendingDeltas = <String, Map<String, dynamic>>{};
   Timer? _deltaFlushTimer;
   static const Duration deltaCoalesceWindow = Duration(milliseconds: 24);
+  static const Duration _botShareDeliveryCooldown = Duration(seconds: 15);
   static const int _maxDetailCacheEntries = 36;
   static const String draftSessionKey = '__draft__';
   final Map<String, Map<String, Map<String, dynamic>>> botShareDeliveriesByBot =
       <String, Map<String, Map<String, dynamic>>>{};
   final Set<String> _botShareDeliveryLoading = <String>{};
+  final Map<String, int> _botShareDeliveryFetchedAtMs = <String, int>{};
+  final Set<String> _botShareProbedKeys = <String>{};
   final ValueNotifier<int> botShareDeliveriesVersion = ValueNotifier<int>(0);
   int _timelineRebuildCount = 0;
   int _listRebuildCount = 0;
@@ -336,7 +346,7 @@ class AppController {
     if (existing != null) {
       return existing;
     }
-    final n = ValueNotifier<SessionSummary>(initial);
+    final n = _SessionSummaryNotifier(initial);
     _summaryNotifiers[initial.id] = n;
     return n;
   }
@@ -346,7 +356,13 @@ class AppController {
   }
 
   void _syncSummaryNotifiers(List<SessionSummary> list) {
-    for (final s in list) {
+    final sameListRef = identical(list, _lastSyncedSessionsList);
+    _lastSyncedSessionsList = list;
+    if (!sameListRef) {
+      _deltaSummaryOverrides.clear();
+    }
+    for (final raw in list) {
+      final s = sameListRef ? (_deltaSummaryOverrides[raw.id] ?? raw) : raw;
       final n = _summaryNotifiers[s.id];
       if (n != null &&
           (n.value.status != s.status ||
@@ -362,6 +378,27 @@ class AppController {
     }
   }
 
+  void _clearSummaryNotifiers() {
+    _deltaSummaryOverrides.clear();
+    _lastSyncedSessionsList = null;
+    if (_summaryNotifiers.isEmpty) return;
+    final old = List<_SessionSummaryNotifier>.from(_summaryNotifiers.values);
+    _summaryNotifiers.clear();
+    for (final n in old) {
+      if (!n.isObserved) {
+        n.dispose();
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!n.isObserved) {
+            try {
+              n.dispose();
+            } catch (_) {}
+          }
+        });
+      }
+    }
+  }
+
   @visibleForTesting
   int get debugTimelineRebuildCount => _timelineRebuildCount;
 
@@ -369,24 +406,54 @@ class AppController {
   int get debugListRebuildCount => _listRebuildCount;
 
   @visibleForTesting
+  int get debugSummaryNotifierCount => _summaryNotifiers.length;
+
+  @visibleForTesting
+  int get debugPendingDeltaCount => _pendingDeltas.length;
+
+  @visibleForTesting
   void flushPendingDeltas() => _flushPendingDeltas();
 
-  Future<void> loadBotShareDeliveries(String botId) async {
+  Future<void> loadBotShareDeliveries(
+    String botId, {
+    String expectedDeliveryId = '',
+    bool force = false,
+  }) async {
     final id = botId.trim();
     if (id.isEmpty || _botShareDeliveryLoading.contains(id)) return;
+    final did = expectedDeliveryId.trim();
+    final probeKey = did.isNotEmpty ? '$id::$did' : '';
+    if (!force) {
+      final existing = botShareDeliveriesByBot[id];
+      if (did.isNotEmpty && existing != null && existing.containsKey(did)) {
+        return;
+      }
+      if (probeKey.isNotEmpty && _botShareProbedKeys.contains(probeKey)) {
+        return;
+      }
+      final lastMs = _botShareDeliveryFetchedAtMs[id] ?? 0;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (lastMs > 0 && nowMs - lastMs < _botShareDeliveryCooldown.inMilliseconds) {
+        return;
+      }
+    }
+    if (probeKey.isNotEmpty) {
+      _botShareProbedKeys.add(probeKey);
+    }
     _botShareDeliveryLoading.add(id);
     try {
       final res = await api.fetchBotShareDeliveries(id);
       if (_disposed) return;
-      final map = <String, Map<String, dynamic>>{};
+      _botShareDeliveryFetchedAtMs[id] = DateTime.now().millisecondsSinceEpoch;
       if (res.ok && res.data != null) {
+        final map = <String, Map<String, dynamic>>{};
         for (final rec in res.data!) {
-          final did = (rec['deliveryId'] ?? '').toString().trim();
-          if (did.isNotEmpty) map[did] = rec;
+          final recDid = (rec['deliveryId'] ?? '').toString().trim();
+          if (recDid.isNotEmpty) map[recDid] = rec;
         }
+        botShareDeliveriesByBot[id] = map;
+        botShareDeliveriesVersion.value += 1;
       }
-      botShareDeliveriesByBot[id] = map;
-      botShareDeliveriesVersion.value += 1;
     } finally {
       _botShareDeliveryLoading.remove(id);
     }
@@ -920,6 +987,9 @@ class AppController {
     stepDetailCache.clear();
     botShareDeliveriesByBot.clear();
     _botShareDeliveryLoading.clear();
+    _botShareDeliveryFetchedAtMs.clear();
+    _botShareProbedKeys.clear();
+    botShareDeliveriesVersion.value += 1;
     _pendingDeltas.clear();
     _deltaFlushTimer?.cancel();
     _deltaFlushTimer = null;
@@ -936,6 +1006,9 @@ class AppController {
     _subscribedSessionId = '';
     activeRemotePeerId.value = remotePeerDeviceId.trim();
     sessionsState.value = sessionsState.value.copyWith(
+      sessions: const <SessionSummary>[],
+      projectGroups: const <ProjectGroup>[],
+      rooms: const <RoomSummary>[],
       showArchived: false,
       batchMode: false,
       selectedBatchIds: const <String>{},
@@ -947,6 +1020,7 @@ class AppController {
       searchQuery: '',
       loadingMore: false,
     );
+    _clearSummaryNotifiers();
 
     await store.selectDevice(device.id);
     activeDevice.value = device;
@@ -1030,6 +1104,20 @@ class AppController {
 
   Future<void> disconnectCurrent({bool removeSaved = false}) async {
     live.stop();
+    _searchDebounce?.cancel();
+    _deltaFlushTimer?.cancel();
+    _deltaFlushTimer = null;
+    _pendingDeltas.clear();
+    botShareDeliveriesByBot.clear();
+    _botShareDeliveryLoading.clear();
+    _botShareDeliveryFetchedAtMs.clear();
+    _botShareProbedKeys.clear();
+    botShareDeliveriesVersion.value += 1;
+    _detailCache.clear();
+    stepDetailCache.clear();
+    _attachmentsBySession.clear();
+    composerAttachments.value = const <PendingAttachment>[];
+    _subscribedSessionId = '';
     final cur = activeDevice.value;
     if (removeSaved && cur != null) {
       await store.removeDevice(cur.id);
@@ -1040,6 +1128,7 @@ class AppController {
     authenticated.value = false;
     activeDetail.value = null;
     sessionsState.value = const SessionsViewState();
+    _clearSummaryNotifiers();
     sharedBotContacts.value = const <Map<String, dynamic>>[];
     contactsState.value = const ContactsViewState();
   }
@@ -2487,11 +2576,17 @@ class AppController {
           canStop: nextCanStop,
           updatedAt: nextUpdatedAt,
         );
-        // Update row notifier in-place without replacing sessionsState.value so streaming
-        // updates repaint only this single row instead of rebuilding the entire list.
+        // Update row notifier and backing list in-place without replacing sessionsState.value
+        // so streaming updates repaint only this single row and never revert on UI-only state edits.
         final rowNotifier = _summaryNotifiers[sid];
         if (rowNotifier != null) {
           rowNotifier.value = updatedRow;
+          _deltaSummaryOverrides[sid] = updatedRow;
+          try {
+            st.sessions[idx] = updatedRow;
+          } on UnsupportedError {
+            // Unmodifiable const list in tests: _deltaSummaryOverrides guards _syncSummaryNotifiers.
+          }
         } else {
           final nextList = List<SessionSummary>.from(st.sessions);
           nextList[idx] = updatedRow;

@@ -628,62 +628,62 @@ class MainActivity : FlutterActivity() {
         }
 
         val appCtx = applicationContext
-        shareIntakeExecutor.execute {
-            val dir = File(appCtx.cacheDir, "shared_intake").apply { mkdirs() }
-            pruneOldSharedIntakeFiles(dir)
-            val paths = mutableListOf<String>()
-            var totalBytes = 0L
-            val buf = ByteArray(32 * 1024)
-            for ((idx, uri) in uris.withIndex()) {
-                if (totalBytes >= MAX_SHARE_TOTAL_BYTES) break
-                runCatching {
-                    val mime = appCtx.contentResolver.getType(uri).orEmpty()
-                    val ext = when {
-                        mime.startsWith("image/webp") -> ".webp"
-                        mime.startsWith("image/png") -> ".png"
-                        mime.startsWith("image/") -> ".jpg"
-                        mime.startsWith("video/") -> ".mp4"
-                        mime == "application/pdf" -> ".pdf"
-                        else -> ".bin"
-                    }
-                    val dest = File(dir, "share_${System.currentTimeMillis()}_$idx$ext")
-                    var fileBytes = 0L
-                    var exceeded = false
-                    appCtx.contentResolver.openInputStream(uri)?.use { inp ->
-                        dest.outputStream().use { out ->
-                            while (true) {
-                                val n = inp.read(buf)
-                                if (n <= 0) break
-                                fileBytes += n
-                                totalBytes += n
-                                if (fileBytes > MAX_SHARE_FILE_BYTES || totalBytes > MAX_SHARE_TOTAL_BYTES) {
-                                    exceeded = true
-                                    break
+        runCatching {
+            shareIntakeExecutor.execute {
+                val dir = File(appCtx.cacheDir, "shared_intake").apply { mkdirs() }
+                pruneOldSharedIntakeFiles(dir)
+                val paths = mutableListOf<String>()
+                var totalBytes = 0L
+                val buf = ByteArray(32 * 1024)
+                for ((idx, uri) in uris.withIndex()) {
+                    if (totalBytes >= MAX_SHARE_TOTAL_BYTES) break
+                    runCatching {
+                        val mime = appCtx.contentResolver.getType(uri).orEmpty()
+                        val ext = when {
+                            mime.startsWith("image/webp") -> ".webp"
+                            mime.startsWith("image/png") -> ".png"
+                            mime.startsWith("image/") -> ".jpg"
+                            mime.startsWith("video/") -> ".mp4"
+                            mime == "application/pdf" -> ".pdf"
+                            else -> ".bin"
+                        }
+                        val dest = File(dir, "share_${System.currentTimeMillis()}_$idx$ext")
+                        var fileBytes = 0L
+                        var exceeded = false
+                        appCtx.contentResolver.openInputStream(uri)?.use { inp ->
+                            dest.outputStream().use { out ->
+                                while (true) {
+                                    val n = inp.read(buf)
+                                    if (n <= 0) break
+                                    fileBytes += n
+                                    totalBytes += n
+                                    if (fileBytes > MAX_SHARE_FILE_BYTES || totalBytes > MAX_SHARE_TOTAL_BYTES) {
+                                        exceeded = true
+                                        break
+                                    }
+                                    out.write(buf, 0, n)
                                 }
-                                out.write(buf, 0, n)
                             }
                         }
-                    }
-                    if (exceeded) {
-                        runCatching { dest.delete() }
-                    } else if (dest.exists() && dest.length() > 0L) {
-                        paths.add(dest.absolutePath)
+                        if (exceeded) {
+                            runCatching { dest.delete() }
+                        } else if (dest.exists() && dest.length() > 0L) {
+                            paths.add(dest.absolutePath)
+                        }
                     }
                 }
-            }
-            if (sharedText.isEmpty() && paths.isEmpty()) return@execute
-            val json = JSONObject().apply {
-                put("text", sharedText)
-                put("paths", JSONArray(paths))
-            }.toString()
-            runOnUiThread {
-                if (isDestroyed || isFinishing) return@runOnUiThread
-                if (deliverLive && hostChannel != null) {
-                    hostChannel?.invokeMethod("onSharedIntake", json)
-                } else if (hostChannel != null) {
-                    hostChannel?.invokeMethod("onSharedIntake", json)
-                } else {
-                    initialShareIntakeJson = json
+                if (sharedText.isEmpty() && paths.isEmpty()) return@execute
+                val json = JSONObject().apply {
+                    put("text", sharedText)
+                    put("paths", JSONArray(paths))
+                }.toString()
+                runOnUiThread {
+                    if (isDestroyed || isFinishing) return@runOnUiThread
+                    if (deliverLive && hostChannel != null) {
+                        hostChannel?.invokeMethod("onSharedIntake", json)
+                    } else {
+                        initialShareIntakeJson = json
+                    }
                 }
             }
         }

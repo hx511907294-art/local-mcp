@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
@@ -254,6 +256,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
             endLine: fileCit.endLine,
             perfLog: AppController.perfLogEnabled,
             onOpenImage: _openImageViewer,
+            onOpenLink: _openMarkdownLink,
           ),
         ),
       );
@@ -2587,57 +2590,62 @@ class _TimelineTurnTileState extends State<_TimelineTurnTile> {
           .where((b) => b.sessionId.isNotEmpty && widget.sessionId.endsWith(b.sessionId))
           .firstOrNull;
       final peekDid = peekExternalBotShareDeliveryId(item.text);
-      if (peekDid.isNotEmpty && linkedBot != null) {
-        final cachedMap = widget.controller.botShareDeliveriesByBot[linkedBot.botId];
-        if (cachedMap == null || !cachedMap.containsKey(peekDid)) {
-          widget.controller.loadBotShareDeliveries(linkedBot.botId);
-        }
+      final shouldWatchShare = peekDid.isNotEmpty && linkedBot != null;
+      if (shouldWatchShare) {
+        unawaited(
+          widget.controller.loadBotShareDeliveries(
+            linkedBot.botId,
+            expectedDeliveryId: peekDid,
+          ),
+        );
       }
-      final shareEnv = parseExternalBotShareEnvelope(
-        item.text,
-        linkedBot != null ? widget.controller.botShareDeliveriesByBot[linkedBot.botId] : null,
-      );
-      final displayUserText = shareEnv.matched ? shareEnv.text : item.text;
-      final isLong = displayUserText.length > 260 || displayUserText.split('\n').length > 6;
-      return Align(
-        alignment: Alignment.centerRight,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.86),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              if (shareEnv.matched && shareEnv.verified)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 5),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: p.surface,
-                      border: Border.all(color: p.gold.withValues(alpha: 0.7)),
-                      borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
-                    ),
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 2,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Icon(LucideIcons.globe, size: 12.5, color: p.gold),
-                        Text(
-                          copy.text('botShare.botShareExternalInbound', 'External'),
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.gold),
-                        ),
-                        Text(
-                          '${shareEnv.senderLabel} -> ${linkedBot?.name ?? shareEnv.botId}',
-                          style: TextStyle(fontSize: 12, color: p.fg),
-                        ),
-                        Text(
-                          shareEnv.channel.toUpperCase(),
-                          style: LmcpTheme.monoStyle(fontSize: 11.5, color: p.muted),
-                        ),
-                      ],
+
+      Widget buildUserBubble() {
+        final shareEnv = parseExternalBotShareEnvelope(
+          item.text,
+          linkedBot != null ? widget.controller.botShareDeliveriesByBot[linkedBot.botId] : null,
+        );
+        final displayUserText = shareEnv.matched ? shareEnv.text : item.text;
+        final isLong = displayUserText.length > 260 || displayUserText.split('\n').length > 6;
+        return Align(
+          alignment: Alignment.centerRight,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.86),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                if (shareEnv.matched && shareEnv.verified)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 5),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: p.surface,
+                        border: Border.all(color: p.gold.withValues(alpha: 0.7)),
+                        borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                      ),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 2,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Icon(LucideIcons.globe, size: 12.5, color: p.gold),
+                          Text(
+                            copy.text('botShare.botShareExternalInbound', 'External'),
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.gold),
+                          ),
+                          Text(
+                            '${shareEnv.senderLabel} -> ${linkedBot?.name ?? shareEnv.botId}',
+                            style: TextStyle(fontSize: 12, color: p.fg),
+                          ),
+                          Text(
+                            shareEnv.channel.toUpperCase(),
+                            style: LmcpTheme.monoStyle(fontSize: 11.5, color: p.muted),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
               if (item.attachments.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 5),
@@ -2881,10 +2889,19 @@ class _TimelineTurnTileState extends State<_TimelineTurnTile> {
                   ),
                 ],
               ),
-            ],
+              ],
+            ),
           ),
-        ),
-      );
+        );
+      }
+
+      if (shouldWatchShare) {
+        return ValueListenableBuilder<int>(
+          valueListenable: widget.controller.botShareDeliveriesVersion,
+          builder: (_, _, _) => buildUserBubble(),
+        );
+      }
+      return buildUserBubble();
     }
 
     final rel = formatCompactRelTime(item.time, isZh: copy.localeCode.startsWith('zh'));

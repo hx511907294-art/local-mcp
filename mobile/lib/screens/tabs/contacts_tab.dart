@@ -393,6 +393,57 @@ class _ContactsTabState extends State<ContactsTab> {
                             style: TextStyle(fontSize: 13, color: p.muted),
                           ),
                         ],
+                        Builder(
+                          builder: (_) {
+                            final cardStatus = (previewCard!['status'] ?? previewCard!['shareStatus'] ?? '')
+                                .toString()
+                                .trim();
+                            final cardExpiry = (previewCard!['expiresAt'] ?? previewCard!['expiry'] ?? '')
+                                .toString()
+                                .trim();
+                            if (cardStatus.isEmpty && cardExpiry.isEmpty) {
+                              return const SizedBox.shrink();
+                            }
+                            final statusLower = cardStatus.toLowerCase();
+                            final statusBlocked = statusLower == 'revoked' ||
+                                statusLower == 'expired' ||
+                                statusLower == 'blocked';
+                            final expiryLabel = cardExpiry.length > 16
+                                ? cardExpiry.substring(0, 16).replaceFirst('T', ' ')
+                                : cardExpiry;
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  if (cardStatus.isNotEmpty)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: p.surface,
+                                        border: Border.all(color: statusBlocked ? p.err : p.ok),
+                                        borderRadius: BorderRadius.circular(LmcpTheme.radiusSm),
+                                      ),
+                                      child: Text(
+                                        cardStatus,
+                                        style: LmcpTheme.monoStyle(
+                                          fontSize: 12,
+                                          color: statusBlocked ? p.err : p.ok,
+                                        ),
+                                      ),
+                                    ),
+                                  if (expiryLabel.isNotEmpty)
+                                    Text(
+                                      isZh ? '有效期: $expiryLabel' : 'Expires: $expiryLabel',
+                                      style: LmcpTheme.monoStyle(fontSize: 12, color: p.muted),
+                                    ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
                         const SizedBox(height: 6),
                         Text(
                           isZh

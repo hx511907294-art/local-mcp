@@ -119,6 +119,33 @@ ParsedFileCitation? parseFileCitationUrl(String rawUrl, {String trustedOrigin = 
   return (start, end >= start ? end : start);
 }
 
+/// Removes the `download` query parameter cleanly via `Uri` without leaving a dangling `?` or `&`.
+@visibleForTesting
+String stripDownloadQueryParam(String rawUrl) {
+  final trimmed = rawUrl.trim();
+  if (trimmed.isEmpty) return '';
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null || !uri.hasQuery || !uri.queryParametersAll.containsKey('download')) {
+    return trimmed;
+  }
+  final nextParams = Map<String, List<String>>.from(uri.queryParametersAll)..remove('download');
+  if (nextParams.isEmpty) {
+    return Uri(
+      scheme: uri.hasScheme ? uri.scheme : null,
+      userInfo: uri.userInfo.isNotEmpty ? uri.userInfo : null,
+      host: uri.hasAuthority ? uri.host : null,
+      port: uri.hasPort ? uri.port : null,
+      path: uri.path,
+      fragment: uri.hasFragment ? uri.fragment : null,
+    ).toString();
+  }
+  final flatParams = <String, dynamic>{
+    for (final entry in nextParams.entries)
+      entry.key: entry.value.length == 1 ? entry.value.first : entry.value,
+  };
+  return uri.replace(queryParameters: flatParams).toString();
+}
+
 /// Lightweight, instant Flutter native file viewer replacing slow WebView cold opens
 /// for code/text/Markdown citations. Keeps a "Full Workspace" escape hatch for Git diff/edit.
 class NativeFilePreviewSheet extends StatefulWidget {
@@ -132,6 +159,7 @@ class NativeFilePreviewSheet extends StatefulWidget {
     this.endLine = 0,
     this.perfLog = false,
     this.onOpenImage,
+    this.onOpenLink,
   });
 
   final LocalMcpApiClient api;
@@ -142,6 +170,7 @@ class NativeFilePreviewSheet extends StatefulWidget {
   final int endLine;
   final bool perfLog;
   final void Function(String url, String title)? onOpenImage;
+  final void Function(String url)? onOpenLink;
 
   @override
   State<NativeFilePreviewSheet> createState() => _NativeFilePreviewSheetState();
@@ -299,7 +328,7 @@ class _NativeFilePreviewSheetState extends State<NativeFilePreviewSheet> {
 
   void _openVideo() {
     final rawUrl = _downloadUrl.isNotEmpty
-        ? _downloadUrl.replaceFirst('&download=1', '')
+        ? stripDownloadQueryParam(_downloadUrl)
         : widget.api.buildWorkspaceRawUrl(_realPath.isNotEmpty ? _realPath : widget.filePath);
     if (rawUrl.isEmpty) return;
     Navigator.of(context).push(
@@ -427,7 +456,7 @@ class _NativeFilePreviewSheetState extends State<NativeFilePreviewSheet> {
 
     if (_kind == 'image') {
       final rawUrl = _downloadUrl.isNotEmpty
-          ? _downloadUrl.replaceFirst('&download=1', '')
+          ? stripDownloadQueryParam(_downloadUrl)
           : widget.api.buildWorkspaceRawUrl(_realPath.isNotEmpty ? _realPath : widget.filePath);
       final headers = widget.api.mediaHeadersForUrl(rawUrl);
       return Center(
@@ -496,6 +525,7 @@ class _NativeFilePreviewSheetState extends State<NativeFilePreviewSheet> {
             baseUrl: widget.api.baseUrl,
             imageHeaders: widget.api.mediaHeaders(),
             onOpenImage: widget.onOpenImage,
+            onOpenLink: widget.onOpenLink,
           ),
         ),
       );
