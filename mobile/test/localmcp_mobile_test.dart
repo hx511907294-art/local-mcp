@@ -5,6 +5,7 @@ import 'package:localmcp_mobile/l10n/app_copy.dart';
 import 'package:localmcp_mobile/models/bot_share_envelope.dart';
 import 'package:localmcp_mobile/models/device_profile.dart';
 import 'package:localmcp_mobile/models/session_models.dart';
+import 'package:localmcp_mobile/screens/chat/bot_chat_screen.dart';
 import 'package:localmcp_mobile/screens/chat/native_file_preview_sheet.dart';
 import 'package:localmcp_mobile/screens/chat/session_detail_screen.dart';
 import 'package:localmcp_mobile/screens/home_shell_screen.dart';
@@ -1473,6 +1474,114 @@ void main() {
       expect(find.text('active'), findsOneWidget);
       expect(find.textContaining('2027-01-15'), findsOneWidget);
       expect(find.textContaining(secretToken), findsNothing);
+    });
+  });
+
+  group('Bot chat entry & external Bot model', () {
+    test('BotInfo.fromJson parses external and bound/unbound local bots', () {
+      final ext = BotInfo.fromJson(<String, dynamic>{
+        'botId': 'ext-1',
+        'name': 'Remote Helper',
+        'runtimeKind': 'external',
+        'source': 'Webhook Bot',
+        'avatarState': 'waiting',
+        'enabled': true,
+      });
+      expect(ext.isExternal, isTrue);
+      expect(ext.hasBoundSession, isFalse);
+      expect(ext.source, 'Webhook Bot');
+      expect(ext.dotStatus, 'waiting');
+
+      final localBound = BotInfo.fromJson(<String, dynamic>{
+        'botId': 'loc-1',
+        'name': 'Coder Bot',
+        'defaultEngine': 'codex',
+        'avatarState': 'idle',
+        'runtime': <String, dynamic>{'engine': 'codex', 'sessionId': 'sess-9'},
+      });
+      expect(localBound.isExternal, isFalse);
+      expect(localBound.hasBoundSession, isTrue);
+      expect(localBound.effectiveEngine, 'codex');
+      expect(localBound.dotStatus, 'online');
+
+      final disabled = BotInfo.fromJson(<String, dynamic>{
+        'botId': 'loc-2',
+        'name': 'Off Bot',
+        'defaultEngine': 'claude',
+        'enabled': false,
+      });
+      expect(disabled.dotStatus, 'offline');
+    });
+
+    testWidgets('ContactsTab Bot card and Chat button invoke onOpenBotChat', (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final controller = AppController();
+      addTearDown(controller.dispose);
+      final opened = <BotInfo>[];
+      const extBot = BotInfo(
+        botId: 'ext-1',
+        name: 'External Demo',
+        description: '',
+        engine: '',
+        sessionId: '',
+        runtimeKind: 'external',
+        defaultCwd: '',
+        source: 'Demo Cloud',
+        avatarState: 'waiting',
+      );
+      controller.contactsState.value = const ContactsViewState(bots: <BotInfo>[extBot]);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LmcpTheme.build(LmcpPalette.zenith),
+          home: Scaffold(
+            body: ContactsTab(
+              controller: controller,
+              onOpenBotChat: opened.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('External Demo'));
+      await tester.pump();
+      expect(opened.length, 1);
+      expect(opened.first.botId, 'ext-1');
+
+      await tester.tap(find.text('Chat'));
+      await tester.pump();
+      expect(opened.length, 2);
+    });
+
+    testWidgets('BotChatScreen renders unbound local Bot and disables input when bot disabled', (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final controller = AppController();
+      addTearDown(controller.dispose);
+      const localBot = BotInfo(
+        botId: 'loc-disabled',
+        name: 'Paused Bot',
+        description: 'Ready when enabled',
+        engine: '',
+        defaultEngine: 'codex',
+        sessionId: '',
+        runtimeKind: 'local',
+        defaultCwd: '',
+        enabled: false,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LmcpTheme.build(LmcpPalette.zenith),
+          home: BotChatScreen(controller: controller, bot: localBot),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Paused Bot'), findsWidgets);
+      expect(find.text('Ready when enabled'), findsOneWidget);
+      final field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.enabled, isFalse);
     });
   });
 }

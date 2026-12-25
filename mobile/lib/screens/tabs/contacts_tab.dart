@@ -22,10 +22,12 @@ class ContactsTab extends StatefulWidget {
     super.key,
     required this.controller,
     this.onStartEngineChat,
+    this.onOpenBotChat,
   });
 
   final AppController controller;
   final ValueChanged<String>? onStartEngineChat;
+  final ValueChanged<BotInfo>? onOpenBotChat;
 
   @override
   State<ContactsTab> createState() => _ContactsTabState();
@@ -784,7 +786,7 @@ class _ContactsTabState extends State<ContactsTab> {
                       _BotCard(
                         bot: b,
                         copy: copy,
-                        onChat: () => widget.onStartEngineChat?.call(b.engine.isNotEmpty ? b.engine : 'antigravity'),
+                        onChat: b.enabled ? () => widget.onOpenBotChat?.call(b) : null,
                         onShare: () => _openBotShareSheet(b, copy),
                       ),
                       const SizedBox(height: 8),
@@ -1163,59 +1165,92 @@ class _BotCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.lmcp;
     final isZh = copy.localeCode.startsWith('zh');
+    final subtitle = bot.description.isNotEmpty
+        ? bot.description
+        : (bot.isExternal
+            ? (bot.source.isNotEmpty
+                ? bot.source
+                : copy.text('rooms.externalBotExternal', 'External Bot'))
+            : EngineBadge.displayName(bot.effectiveEngine));
     return LmcpCard(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-      child: Row(
-        children: [
-          Stack(
-            clipBehavior: Clip.none,
+      child: InkWell(
+        onTap: onChat,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          child: Row(
             children: [
-              EngineBrandIcon(
-                engine: bot.engine,
-                size: 18,
-                framed: true,
-                frameSize: 34,
-              ),
-              const Positioned(
-                right: -2,
-                bottom: -2,
-                child: StatusDot(status: 'online', size: 8.5),
-              ),
-            ],
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: InkWell(
-              onTap: onChat,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              Stack(
+                clipBehavior: Clip.none,
                 children: [
-                  Text(
-                    bot.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.fg),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    bot.description.isNotEmpty
-                        ? bot.description
-                        : EngineBadge.displayName(bot.engine),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 13, color: p.muted),
+                  if (bot.isExternal)
+                    Container(
+                      width: 34,
+                      height: 34,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: p.elevated,
+                        border: Border.all(color: p.borderStrong),
+                        borderRadius: BorderRadius.circular(LmcpTheme.radiusMd),
+                      ),
+                      child: Icon(LucideIcons.globe, size: 17, color: p.gold),
+                    )
+                  else
+                    EngineBrandIcon(
+                      engine: bot.effectiveEngine,
+                      size: 18,
+                      framed: true,
+                      frameSize: 34,
+                    ),
+                  Positioned(
+                    right: -2,
+                    bottom: -2,
+                    child: StatusDot(status: bot.dotStatus, size: 8.5),
                   ),
                 ],
               ),
-            ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      bot.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.fg),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13, color: p.muted),
+                    ),
+                  ],
+                ),
+              ),
+              if (onShare != null) ...[
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: isZh ? '分享 Bot' : 'Share Bot',
+                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                  padding: const EdgeInsets.all(6),
+                  icon: Icon(LucideIcons.share2, size: 16, color: p.gold),
+                  onPressed: onShare,
+                ),
+              ],
+              const SizedBox(width: 6),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(64, 32),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+                onPressed: onChat,
+                child: Text(copy.text('rooms.botChat', 'Chat')),
+              ),
+            ],
           ),
-          if (onShare != null)
-            IconButton(
-              tooltip: isZh ? '分享 Bot' : 'Share Bot',
-              icon: Icon(LucideIcons.share2, size: 16, color: p.gold),
-              onPressed: onShare,
-            ),
-        ],
+        ),
       ),
     );
   }

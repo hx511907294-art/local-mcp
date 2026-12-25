@@ -1478,6 +1478,115 @@ class LocalMcpApiClient {
     }
   }
 
+  Future<ApiResult<List<Map<String, dynamic>>>> fetchExternalBotMessages(String botId) async {
+    final cleanId = botId.trim();
+    if (_baseUrl.isEmpty || cleanId.isEmpty) {
+      return const ApiResult(ok: false, statusCode: 0, error: 'Invalid bot');
+    }
+    try {
+      final res = await _http
+          .get(
+            _uri('/api/ui/bots/${Uri.encodeComponent(cleanId)}/messages'),
+            headers: _headers(),
+          )
+          .timeout(const Duration(seconds: 12));
+      _captureTokenRenewal(res);
+      final body = _decodeJsonMap(res.body);
+      if (res.statusCode == 200 && body['ok'] != false) {
+        final raw = body['messages'];
+        final list = raw is List
+            ? raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(growable: false)
+            : const <Map<String, dynamic>>[];
+        return ApiResult(ok: true, statusCode: 200, data: list);
+      }
+      return ApiResult(
+        ok: false,
+        statusCode: res.statusCode,
+        error: (body['error'] ?? 'HTTP ${res.statusCode}').toString(),
+      );
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+    }
+  }
+
+  Future<ApiResult<Map<String, dynamic>>> sendExternalBotMessage({
+    required String botId,
+    required String content,
+    required String deliveryId,
+    String cwd = '',
+  }) async {
+    final cleanId = botId.trim();
+    if (_baseUrl.isEmpty || cleanId.isEmpty) {
+      return const ApiResult(ok: false, statusCode: 0, error: 'Invalid bot');
+    }
+    try {
+      final res = await _http
+          .post(
+            _uri('/api/ui/bots/${Uri.encodeComponent(cleanId)}/messages'),
+            headers: _headers(jsonBody: true),
+            body: jsonEncode(<String, dynamic>{
+              'content': content,
+              'deliveryId': deliveryId,
+              if (cwd.trim().isNotEmpty) 'cwd': cwd.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
+      _captureTokenRenewal(res);
+      final body = _decodeJsonMap(res.body);
+      final inboxStatus = (body['inboxStatus'] ?? '').toString().toLowerCase();
+      final persisted = res.statusCode == 200 &&
+          (body['ok'] != false ||
+              body['persisted'] == true ||
+              ((body['deliveryId'] ?? '').toString().isNotEmpty &&
+                  body['engine'] == 'external' &&
+                  body['wakeOk'] == false &&
+                  const <String>{'queued', 'waking', 'claimed', 'running', 'done'}.contains(inboxStatus)));
+      return ApiResult(
+        ok: persisted,
+        statusCode: res.statusCode,
+        data: body,
+        error: persisted ? '' : (body['error'] ?? 'HTTP ${res.statusCode}').toString(),
+      );
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+    }
+  }
+
+  Future<ApiResult<Map<String, dynamic>>> createBotSession({
+    required String botId,
+    required String content,
+    required String deliveryId,
+    String cwd = '',
+  }) async {
+    final cleanId = botId.trim();
+    if (_baseUrl.isEmpty || cleanId.isEmpty) {
+      return const ApiResult(ok: false, statusCode: 0, error: 'Invalid bot');
+    }
+    try {
+      final res = await _http
+          .post(
+            _uri('/api/ui/bots/${Uri.encodeComponent(cleanId)}/session'),
+            headers: _headers(jsonBody: true),
+            body: jsonEncode(<String, dynamic>{
+              'content': content,
+              'deliveryId': deliveryId,
+              if (cwd.trim().isNotEmpty) 'cwd': cwd.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
+      _captureTokenRenewal(res);
+      final body = _decodeJsonMap(res.body);
+      return ApiResult(
+        ok: (res.statusCode == 200 || res.statusCode == 202) && body['ok'] != false,
+        statusCode: res.statusCode,
+        data: body,
+        error: (body['error'] ?? 'HTTP ${res.statusCode}').toString(),
+      );
+    } catch (e) {
+      return ApiResult(ok: false, statusCode: 0, error: e.toString());
+    }
+  }
+
   Future<ApiResult<Map<String, dynamic>>> fetchRoomDetail(String roomId) async {
     try {
       final res = await _http
