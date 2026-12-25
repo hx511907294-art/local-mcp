@@ -1531,14 +1531,8 @@ export function createFilesystemTools({ config, auth }) {
             let symlinkMeta = null;
 
             if (isSymlink) {
-              let safeTarget;
               try {
-                safeTarget = await config.resolveAllowedPath(fullPath, { mustExist: true, accessMode: "read" });
-              } catch {
-                continue;
-              }
-              try {
-                symlinkMeta = extractStatMetadata(await stat(safeTarget));
+                symlinkMeta = extractStatMetadata(await stat(fullPath));
                 isDir = symlinkMeta.isDirectory;
                 isFile = !isDir;
               } catch (err) {
@@ -1548,6 +1542,13 @@ export function createFilesystemTools({ config, auth }) {
               if (isDir && isSkippedRelativePath(relPath, true, activeSkipDirs)) {
                 skippedDirs += 1;
                 continue;
+              }
+              if (!isDir) {
+                try {
+                  await config.resolveAllowedPath(fullPath, { mustExist: true, accessMode: "read" });
+                } catch {
+                  continue;
+                }
               }
             }
 
@@ -1707,7 +1708,7 @@ export function createFilesystemTools({ config, auth }) {
           if (sidecarRes && Array.isArray(sidecarRes.matches) && sidecarRes.matches.length > 0) {
             for (const item of sidecarRes.matches) {
               const targetPath = item.fullPath || path.join(rootDir, item.path);
-              if (!(await isAllowedSearchResultPath(targetPath))) continue;
+              if (!item.isDirectory && !(await isAllowedSearchResultPath(targetPath))) continue;
               sidecarFileMatches.push({
                 path: item.path,
                 fullPath: item.fullPath,
@@ -1722,7 +1723,7 @@ export function createFilesystemTools({ config, auth }) {
           if (!hasQuery) {
             for (const item of fastRes.matches) {
               const targetPath = item.fullPath || path.join(rootDir, item.path);
-              if (!(await isAllowedSearchResultPath(targetPath))) continue;
+              if (!item.isDirectory && !(await isAllowedSearchResultPath(targetPath))) continue;
               matches.push({
                 path: item.path,
                 fullPath: item.fullPath,

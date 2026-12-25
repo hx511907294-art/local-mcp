@@ -81,7 +81,10 @@ test("search_files blocks symlink escapes outside allowedRoots and sensitive tar
   writeFileSync(path.join(outside, "secret-outside.txt"), "LEAKED_OUTSIDE_ROOT_TOKEN_333\n", "utf8");
   writeFileSync(path.join(outsideSsh, "id_rsa"), "LEAKED_SSH_KEY_TOKEN_444\n", "utf8");
 
-  // Directory junction / symlink escaping outside allowedRoots
+  // Directory junction / symlink targeting sensitive .ssh directory outside allowedRoots
+  const sensitiveDirLink = path.join(workspace, "docs-ssh-link");
+  symlinkSync(outsideSsh, sensitiveDirLink, process.platform === "win32" ? "junction" : "dir");
+  // Directory junction / symlink escaping outside allowedRoots (must never be traversed for content/files)
   const outsideDirLink = path.join(workspace, "outside-dir-link");
   symlinkSync(outside, outsideDirLink, process.platform === "win32" ? "junction" : "dir");
 
@@ -116,7 +119,8 @@ test("search_files blocks symlink escapes outside allowedRoots and sensitive tar
   const listTool = tools.find((tool) => tool.name === "list_directory");
   const authContext = { kind: "local", scope: "local.control" };
 
-  // 1. Filename search (walk path via sortBy: "mtime") must not expose escaping directory/file symlinks
+  // 1. Filename search (walk path via sortBy: "mtime") must not expose sensitive directory junctions,
+  //    files inside escaping directory junctions, or escaping/sensitive file symlinks
   const nameRes = await searchTool.handler(
     { path: workspace, pattern: "*", sortBy: "mtime" },
     { authContext }
@@ -124,9 +128,14 @@ test("search_files blocks symlink escapes outside allowedRoots and sensitive tar
   const matchedPaths = (nameRes.structuredContent?.matches || []).map((m) => m.path);
   assert.ok(matchedPaths.includes("normal.txt"), "normal file inside root must be returned");
   assert.equal(
-    matchedPaths.includes("outside-dir-link"),
+    matchedPaths.includes("docs-ssh-link"),
     false,
-    "directory symlink/junction escaping allowedRoots must not appear in search_files"
+    "directory symlink/junction targeting sensitive .ssh must not appear in search_files"
+  );
+  assert.equal(
+    matchedPaths.some((p) => p.includes("secret-outside.txt") || p.includes("id_rsa")),
+    false,
+    "search_files must never traverse into escaping directory symlinks"
   );
   if (fileSymlinksCreated) {
     assert.equal(
