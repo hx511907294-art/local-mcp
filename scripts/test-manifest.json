@@ -190,6 +190,7 @@
   "scripts/tests/webrtc-dtls-reassembler-oom.test.js",
   "scripts/tests/webrtc-ice-stun-integrity.test.js",
   "scripts/tests/webrtc-sctp-sack-cpu-dos.test.js",
+  "scripts/tests/win-cmd-batch-arg-injection.test.js",
   "scripts/tests/windows-prelogin-service.test.js",
   "scripts/tests/workbuddy-usage.test.js",
   "scripts/tests/ws-multiplex-calm-net.test.js",
