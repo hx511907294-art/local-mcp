@@ -9,6 +9,16 @@ const TERMINAL_DELIVERY_STATUSES = new Set([
   "expired",
   "unverified",
 ]);
+const ALLOWED_REMOTE_DELIVERY_STATUSES = new Set([
+  "queued",
+  "running",
+  ...TERMINAL_DELIVERY_STATUSES,
+]);
+
+function normalizeRemoteDeliveryStatus(raw, fallback = "queued") {
+  const clean = String(raw || "").trim().toLowerCase();
+  return ALLOWED_REMOTE_DELIVERY_STATUSES.has(clean) ? clean : fallback;
+}
 
 function makeServiceError(message, code = "BOT_SHARE_UNAVAILABLE", status = 400) {
   const err = new Error(message);
@@ -200,19 +210,30 @@ export function createSharedBotContactsService({
     if (!current) {
       throw makeServiceError("Shared Bot contact not found.", "SHARED_BOT_NOT_FOUND", 404);
     }
+    const stamp = store.getContactCredentialStamp?.(current.contactId) || null;
+    const isStampCurrent = () => {
+      if (!stamp) return Boolean(store.getContact(current.contactId));
+      const liveStamp = store.getContactCredentialStamp?.(current.contactId);
+      return Boolean(liveStamp && liveStamp.shareId === stamp.shareId && liveStamp.tokenSha256 === stamp.tokenSha256);
+    };
+    const stampGuard = stamp ? { expectedShareId: stamp.shareId, expectedTokenSha256: stamp.tokenSha256 } : {};
     try {
       const res = await client.fetchPreview({
         endpointOrigin: current.endpointOrigin,
         shareId: current.shareId,
         timeoutMs: 10_000,
       });
-      // Re-check existence after await to avoid resurrecting a deleted contact.
+      // Re-check existence and credential stamp after await to avoid resurrecting a deleted contact or clobbering a renewed link.
       if (!store.getContact(current.contactId)) {
         throw makeServiceError("Shared Bot contact not found.", "SHARED_BOT_NOT_FOUND", 404);
+      }
+      if (!isStampCurrent()) {
+        return { ok: true, contact: store.getContact(current.contactId) };
       }
       if (!res.ok || !res.data?.ok) {
         const mapped = classifyRemoteFailureStatus(res, { contact: current, nowMs: now() });
         const updated = store.updateContactStatus(current.contactId, {
+          ...stampGuard,
           status: mapped.contactStatus || current.status,
           lastError: mapped.errorMessage,
           lastCheckedAt: now(),
@@ -225,6 +246,7 @@ export function createSharedBotContactsService({
         shareId: current.shareId,
       });
       const updated = store.updateContactStatus(current.contactId, {
+        ...stampGuard,
         status: preview.expiresAt > 0 && now() >= preview.expiresAt && preview.status === "active"
           ? "expired"
           : preview.status,
@@ -243,7 +265,11 @@ export function createSharedBotContactsService({
       if (!store.getContact(current.contactId)) {
         throw makeServiceError("Shared Bot contact not found.", "SHARED_BOT_NOT_FOUND", 404);
       }
+      if (!isStampCurrent()) {
+        return { ok: true, contact: store.getContact(current.contactId) };
+      }
       const updated = store.updateContactStatus(current.contactId, {
+        ...stampGuard,
         status: "unreachable",
         lastError: String(err?.message || "Unable to reach shared Bot host."),
         lastCheckedAt: now(),
@@ -291,6 +317,9 @@ export function createSharedBotContactsService({
     if (contact.status === "revoked") {
       throw makeServiceError("This shared Bot link has been revoked.", "BOT_SHARE_REVOKED", 403);
     }
+    if (contact.status === "blocked") {
+      throw makeServiceError("Remote Bot sharing is temporarily blocked.", "PUBLIC_SHARING_BLOCKED", 409);
+    }
     if (contact.status === "expired" || (contact.expiresAt > 0 && now() >= contact.expiresAt)) {
       store.updateContactStatus(contact.contactId, {
         status: "expired",
@@ -300,9 +329,17 @@ export function createSharedBotContactsService({
       emitUpdate();
       throw makeServiceError("This shared Bot link has expired.", "BOT_SHARE_EXPIRED", 403);
     }
+    const stamp = store.getContactCredentialStamp?.(contact.contactId) || null;
+    const isStampCurrent = () => {
+      if (!stamp) return Boolean(store.getContact(contact.contactId));
+      const liveStamp = store.getContactCredentialStamp?.(contact.contactId);
+      return Boolean(liveStamp && liveStamp.shareId === stamp.shareId && liveStamp.tokenSha256 === stamp.tokenSha256);
+    };
+    const stampGuard = stamp ? { expectedShareId: stamp.shareId, expectedTokenSha256: stamp.tokenSha256 } : {};
     const secret = store.getContactSecret(contact.contactId);
     if (!secret) {
       store.updateContactStatus(contact.contactId, {
+        ...stampGuard,
         status: "revoked",
         lastError: "Stored share credential could not be decrypted.",
         lastCheckedAt: now(),
@@ -347,12 +384,15 @@ export function createSharedBotContactsService({
         const nextStatus = errCode === "SHARED_BOT_SSRF_BLOCKED" || errCode === "SHARED_BOT_REDIRECT_BLOCKED"
           ? "blocked"
           : "unreachable";
-        store.updateContactStatus(contact.contactId, {
-          status: nextStatus,
-          lastError: errMsg,
-          lastCheckedAt: now(),
-        });
-        emitUpdate();
+        if (isStampCurrent()) {
+          store.updateContactStatus(contact.contactId, {
+            ...stampGuard,
+            status: nextStatus,
+            lastError: errMsg,
+            lastCheckedAt: now(),
+          });
+          emitUpdate();
+        }
       }
       recordAudit({
         tool: "shared_bot_contact_send",
@@ -380,8 +420,9 @@ export function createSharedBotContactsService({
         errorCode: mapped.errorCode,
         errorMessage: mapped.errorMessage,
       });
-      const updatedContact = mapped.contactStatus
+      const updatedContact = mapped.contactStatus && isStampCurrent()
         ? store.updateContactStatus(contact.contactId, {
+            ...stampGuard,
             status: mapped.contactStatus,
             lastError: mapped.errorMessage,
             lastCheckedAt: now(),
@@ -411,7 +452,7 @@ export function createSharedBotContactsService({
     }
 
     const payload = res.data || {};
-    const remoteStatus = String(payload.status || "queued").trim().toLowerCase();
+    const remoteStatus = normalizeRemoteDeliveryStatus(payload.status, "queued");
     const replyText = String(payload.replyText ?? payload.reply ?? "").trim();
     const remoteErr = String(payload.error || "").trim();
     const isTerminal = TERMINAL_DELIVERY_STATUSES.has(remoteStatus);
@@ -422,12 +463,15 @@ export function createSharedBotContactsService({
       errorCode: remoteStatus !== "completed" && isTerminal ? "BOT_SHARE_UNAVAILABLE" : "",
       errorMessage: remoteStatus !== "completed" && isTerminal ? remoteErr : "",
     });
-    const updatedContact = store.updateContactStatus(contact.contactId, {
-      status: "active",
-      lastError: "",
-      lastCheckedAt: now(),
-      ...(!roomId ? { lastMessageAt: now() } : {}),
-    });
+    const updatedContact = isStampCurrent()
+      ? store.updateContactStatus(contact.contactId, {
+          ...stampGuard,
+          status: "active",
+          lastError: "",
+          lastCheckedAt: now(),
+          ...(!roomId ? { lastMessageAt: now() } : {}),
+        })
+      : store.getContact(contact.contactId);
     emitUpdate();
     recordAudit({
       tool: "shared_bot_contact_send",
@@ -462,19 +506,34 @@ export function createSharedBotContactsService({
     if (!existingMsg.remoteDeliveryId) {
       return { ok: true, pending: false, contact, message: existingMsg };
     }
+    const stamp = store.getContactCredentialStamp?.(contact.contactId) || null;
+    const isStampCurrent = () => {
+      if (!stamp) return Boolean(store.getContact(contact.contactId));
+      const liveStamp = store.getContactCredentialStamp?.(contact.contactId);
+      return Boolean(liveStamp && liveStamp.shareId === stamp.shareId && liveStamp.tokenSha256 === stamp.tokenSha256);
+    };
+    const stampGuard = stamp ? { expectedShareId: stamp.shareId, expectedTokenSha256: stamp.tokenSha256 } : {};
     const secret = store.getContactSecret(contact.contactId);
     if (!secret) {
       throw makeServiceError("Stored share credential is unavailable.", "BOT_SHARE_REVOKED", 403);
     }
-    const res = await client.fetchDelivery({
-      endpointOrigin: contact.endpointOrigin,
-      shareId: contact.shareId,
-      shareToken: secret,
-      deliveryId: existingMsg.remoteDeliveryId,
-      timeoutMs: 10_000,
-    });
+    let res;
+    try {
+      res = await client.fetchDelivery({
+        endpointOrigin: contact.endpointOrigin,
+        shareId: contact.shareId,
+        shareToken: secret,
+        deliveryId: existingMsg.remoteDeliveryId,
+        timeoutMs: 10_000,
+      });
+    } catch {
+      return { ok: true, pending: true, contact: store.getContact(contact.contactId) || contact, message: existingMsg };
+    }
     if (!store.getContact(contact.contactId)) {
       throw makeServiceError("Shared Bot contact not found.", "SHARED_BOT_NOT_FOUND", 404);
+    }
+    if (!isStampCurrent()) {
+      return { ok: true, pending: false, contact: store.getContact(contact.contactId), message: existingMsg };
     }
     if (!res.ok) {
       const mapped = classifyRemoteFailureStatus(res, { contact, nowMs: now() });
@@ -485,6 +544,7 @@ export function createSharedBotContactsService({
           errorMessage: mapped.errorMessage,
         });
         const updatedContact = store.updateContactStatus(contact.contactId, {
+          ...stampGuard,
           status: mapped.contactStatus,
           lastError: mapped.errorMessage,
           lastCheckedAt: now(),
@@ -495,7 +555,7 @@ export function createSharedBotContactsService({
       return { ok: true, pending: true, contact, message: existingMsg };
     }
     const payload = res.data || {};
-    const remoteStatus = String(payload.status || existingMsg.status || "queued").trim().toLowerCase();
+    const remoteStatus = normalizeRemoteDeliveryStatus(payload.status, existingMsg.status || "queued");
     const isTerminal = TERMINAL_DELIVERY_STATUSES.has(remoteStatus);
     const updatedMsg = store.updateMessage(contact.contactId, existingMsg.messageId, {
       status: remoteStatus,

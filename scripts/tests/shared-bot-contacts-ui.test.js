@@ -295,6 +295,34 @@ test("Playwright E2E: add shared bot via preview modal, chat across Host A & Rec
   });
   assert.deepEqual(pickerCheck, { hasKind: true, hasName: true, hasBadge: true });
 
+  // Verify untrustedExternal markdown sanitization and local avatar path denial via browser ESM imports.
+  const isolationCheck = await page.evaluate(async () => {
+    const mdMod = await import("/assets/markdown.js");
+    const avMod = await import("/assets/bot-avatar.js");
+    const rawMd = [
+      "[open](/tmp/secret.txt)",
+      "![tracker](https://evil.example/pixel.png)",
+      "```a2ui",
+      '{"type":"card","title":"spoof"}',
+      "```",
+    ].join("\n\n");
+    const safeHtml = mdMod.renderMarkdown(rawMd, { untrustedExternal: true });
+    return {
+      hasOpenFileLink: safeHtml.includes('data-action="open-file-link"'),
+      hasImgTag: safeHtml.includes("<img "),
+      hasA2uiSurface: safeHtml.includes("a2ui-surface"),
+      localAvatarBlocked: avMod.safeAvatarImageUrl("/api/ui/bots/avatars/local-secret.png", { allowLocalPath: false }),
+      httpsAvatarAllowed: avMod.safeAvatarImageUrl("https://cdn.example/bot.png", { allowLocalPath: false }),
+    };
+  });
+  assert.deepEqual(isolationCheck, {
+    hasOpenFileLink: false,
+    hasImgTag: false,
+    hasA2uiSurface: false,
+    localAvatarBlocked: "",
+    httpsAvatarAllowed: "https://cdn.example/bot.png",
+  });
+
   // Check font sizes >= 13px and border-radius <= 3px inside workbench
   const styleAudit = await page.evaluate(() => {
     const els = Array.from(document.querySelectorAll(".shared-bot-badge, .shared-bot-status-pill, .shared-bot-banner, .shared-bot-composer-input"));

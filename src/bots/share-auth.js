@@ -175,6 +175,25 @@ function makeShareInputError(message, code = "INVALID_BOT_SHARE_INPUT") {
   return err;
 }
 
+function assertCleanHttpShareUrl(parsedUrl, errorMsg = "Share endpoint URL must not include credentials or fragments.") {
+  if (!parsedUrl || (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") || !parsedUrl.host) {
+    throw makeShareInputError("Share endpoint origin must be a valid HTTP(S) origin without credentials.");
+  }
+  if (parsedUrl.username || parsedUrl.password || parsedUrl.hash) {
+    throw makeShareInputError(errorMsg);
+  }
+}
+
+function extractExpectedShareIdFromSharePath(pathname) {
+  const match = String(pathname || "").match(/^\/api\/bot-shares\/([^/]+)(?:\/|$)/i);
+  if (!match) return "";
+  try {
+    return decodeURIComponent(match[1]).toLowerCase();
+  } catch {
+    throw makeShareInputError("Invalid shareId in bot share URL.");
+  }
+}
+
 export function normalizeShareEndpointOrigin(rawOrigin) {
   const trimmed = String(rawOrigin ?? "").trim();
   if (!trimmed) throw makeShareInputError("Share endpoint origin is required.");
@@ -184,9 +203,7 @@ export function normalizeShareEndpointOrigin(rawOrigin) {
   } catch {
     throw makeShareInputError("Share endpoint origin is invalid.");
   }
-  if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password || !parsed.host) {
-    throw makeShareInputError("Share endpoint origin must be a valid HTTP(S) origin without credentials.");
-  }
+  assertCleanHttpShareUrl(parsed, "Share endpoint origin must be a valid HTTP(S) origin without credentials.");
   return parsed.origin.toLowerCase();
 }
 
@@ -205,6 +222,26 @@ export function parseBotShareInput(rawInput, { endpointOrigin = "", shareToken =
   let candidateToken = String(shareToken ?? "").trim();
   let expectedShareId = "";
 
+  const inspectOriginCandidate = (rawUrl) => {
+    const trimmed = String(rawUrl ?? "").trim();
+    if (!trimmed) return "";
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(trimmed);
+    } catch {
+      throw makeShareInputError("Share endpoint origin is invalid.");
+    }
+    assertCleanHttpShareUrl(parsedUrl);
+    const pathShareId = extractExpectedShareIdFromSharePath(parsedUrl.pathname);
+    if (pathShareId) {
+      if (expectedShareId && expectedShareId !== pathShareId) {
+        throw makeShareInputError("Share URL does not match the provided share token.", "SHARE_SCOPE_MISMATCH");
+      }
+      expectedShareId = pathShareId;
+    }
+    return parsedUrl.origin.toLowerCase();
+  };
+
   if (text) {
     if (/^localmcp:\/\//i.test(text)) {
       let parsedUri;
@@ -217,11 +254,14 @@ export function parseBotShareInput(rawInput, { endpointOrigin = "", shareToken =
       if (routeHost !== "bot-share") {
         throw makeShareInputError("Unsupported LocalMCP link type; expected localmcp://bot-share.");
       }
-      candidateOrigin =
+      const embeddedOrigin =
         parsedUri.searchParams.get("origin") ||
         parsedUri.searchParams.get("endpoint") ||
         parsedUri.searchParams.get("url") ||
-        candidateOrigin;
+        "";
+      if (embeddedOrigin) {
+        candidateOrigin = inspectOriginCandidate(embeddedOrigin);
+      }
       candidateToken =
         parsedUri.searchParams.get("token") ||
         parsedUri.searchParams.get("secret-key") ||
@@ -234,20 +274,14 @@ export function parseBotShareInput(rawInput, { endpointOrigin = "", shareToken =
       } catch {
         throw makeShareInputError("Invalid bot share URL.");
       }
-      candidateOrigin = parsedUrl.origin;
+      assertCleanHttpShareUrl(parsedUrl, "Bot share URL must not include credentials or fragments.");
+      candidateOrigin = parsedUrl.origin.toLowerCase();
       const queryToken =
         parsedUrl.searchParams.get("secret-key") ||
         parsedUrl.searchParams.get("token") ||
         "";
       if (queryToken) candidateToken = queryToken;
-      const sharePathMatch = parsedUrl.pathname.match(/^\/api\/bot-shares\/([^/]+)(?:\/(?:preview|messages))?$/i);
-      if (sharePathMatch) {
-        try {
-          expectedShareId = decodeURIComponent(sharePathMatch[1]).toLowerCase();
-        } catch {
-          throw makeShareInputError("Invalid shareId in bot share URL.");
-        }
-      }
+      expectedShareId = extractExpectedShareIdFromSharePath(parsedUrl.pathname);
     } else if (isBotShareTokenCandidate(text)) {
       candidateToken = text;
     } else if (!candidateToken) {
@@ -259,7 +293,10 @@ export function parseBotShareInput(rawInput, { endpointOrigin = "", shareToken =
   if (!parsedToken) {
     throw makeShareInputError("A valid lmcp_bs_ bot share token is required.");
   }
-  const normalizedOrigin = normalizeShareEndpointOrigin(candidateOrigin);
+  const normalizedOrigin = inspectOriginCandidate(candidateOrigin);
+  if (!normalizedOrigin) {
+    throw makeShareInputError("Share endpoint origin is required.");
+  }
   if (expectedShareId && expectedShareId !== parsedToken.shareId) {
     throw makeShareInputError("Share URL does not match the provided share token.", "SHARE_SCOPE_MISMATCH");
   }

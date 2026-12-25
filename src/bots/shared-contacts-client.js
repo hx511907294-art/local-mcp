@@ -126,6 +126,9 @@ export function createSharedBotClient({
     const isHttps = parsedOrigin.protocol === "https:";
     const port = parsedOrigin.port ? Number(parsedOrigin.port) : isHttps ? 443 : 80;
     const payload = body !== null ? JSON.stringify(body) : "";
+    if (shareToken && !/^[\x21-\x7e]{1,512}$/.test(String(shareToken))) {
+      throw makeClientError("Invalid share authorization token format.", "INVALID_BOT_SHARE_INPUT", 400);
+    }
     const headers = {
       Accept: "application/json",
       Host: parsedOrigin.host,
@@ -157,7 +160,8 @@ export function createSharedBotClient({
           path: pathname,
           method,
           headers,
-          ...(isHttps ? { servername: hostname } : {}),
+          agent: false,
+          ...(isHttps ? { servername: hostname, rejectUnauthorized: true } : {}),
         },
         (res) => {
           const status = Number(res.statusCode || 0);
@@ -169,9 +173,13 @@ export function createSharedBotClient({
           const chunks = [];
           let totalBytes = 0;
           res.on("data", (chunk) => {
+            if (settled) return;
             totalBytes += chunk.length;
             if (totalBytes > MAX_RESPONSE_BYTES) {
-              req.destroy(makeClientError("Shared Bot response exceeded size limit.", "SHARED_BOT_UNREACHABLE", 502));
+              const limitErr = makeClientError("Shared Bot response exceeded size limit.", "SHARED_BOT_UNREACHABLE", 502);
+              finish(limitErr);
+              res.destroy();
+              req.destroy(limitErr);
               return;
             }
             chunks.push(chunk);

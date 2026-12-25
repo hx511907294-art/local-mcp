@@ -1796,6 +1796,7 @@ export function renderDesktopContactDetailMarkup({
       size: 54,
       followPointer: true,
       showStateDot: true,
+      allowLocalPath: false,
       copy: c,
     })}</div>`;
     titleText = sb.name || sb.remoteBotId || "Shared Bot";
@@ -2173,6 +2174,7 @@ export function renderMobileContactsTabMarkup({
         state: stMeta.status === "active" ? "idle" : "blocked",
         size: 34,
         showStateDot: true,
+        allowLocalPath: false,
         copy: c,
       })}</span>`;
       const metaText = [sb.sourceHost || sb.endpointOrigin || "", stMeta.label].filter(Boolean).join(" · ");

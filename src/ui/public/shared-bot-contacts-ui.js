@@ -85,6 +85,7 @@ export function renderAddSharedBotModalMarkup({
             seedName: preview.name || preview.remoteBotId || "Shared Bot",
             state: previewStatus.status === "active" ? "idle" : "blocked",
             size: 42,
+            allowLocalPath: false,
             copy: c,
           })}</span>
           <div class="shared-bot-preview-body">
@@ -178,6 +179,7 @@ export function renderSharedBotChatWorkbenchMarkup({
     state: meta.status === "active" ? "idle" : "blocked",
     size: 32,
     showStateDot: true,
+    allowLocalPath: false,
     copy: c,
   });
 

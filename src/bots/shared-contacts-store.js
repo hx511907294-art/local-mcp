@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -30,6 +30,16 @@ function tryChmod600(filePath) {
   } catch {}
 }
 
+function parseMasterKeyBuffer(rawBuf) {
+  if (!Buffer.isBuffer(rawBuf) || rawBuf.length === 0) return null;
+  if (rawBuf.length === 32) return Buffer.from(rawBuf);
+  const text = rawBuf.toString("utf8").trim();
+  if (!/^[A-Za-z0-9_-]{43}$/.test(text)) return null;
+  const decoded = Buffer.from(text, "base64url");
+  if (decoded.length !== 32 || decoded.toString("base64url") !== text) return null;
+  return decoded;
+}
+
 function loadOrCreateMasterKey(dataDir, explicitKey = null) {
   if (Buffer.isBuffer(explicitKey) && explicitKey.length === 32) {
     return explicitKey;
@@ -40,39 +50,58 @@ function loadOrCreateMasterKey(dataDir, explicitKey = null) {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const keyPath = path.join(dataDir, DEFAULT_KEY_FILE);
   if (existsSync(keyPath)) {
-    const raw = readFileSync(keyPath);
-    if (raw.length === 32) {
-      tryChmod600(keyPath);
-      return raw;
+    const parsed = parseMasterKeyBuffer(readFileSync(keyPath));
+    if (!parsed) {
+      throw new Error("Shared bot contacts master key file is corrupted or invalid.");
     }
-    const decoded = Buffer.from(raw.toString("utf8").trim(), "base64url");
-    if (decoded.length === 32) {
-      tryChmod600(keyPath);
-      return decoded;
-    }
+    tryChmod600(keyPath);
+    return parsed;
   }
   const key = randomBytes(32);
-  writeFileSync(keyPath, key.toString("base64url"), { encoding: "utf8", mode: 0o600 });
-  tryChmod600(keyPath);
-  return key;
+  const encoded = Buffer.from(key.toString("base64url"), "utf8");
+  const flags = fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW || 0);
+  let fd = -1;
+  try {
+    fd = openSync(keyPath, flags, 0o600);
+    writeSync(fd, encoded);
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = -1;
+    tryChmod600(keyPath);
+    return key;
+  } catch (err) {
+    if (fd >= 0) {
+      try { closeSync(fd); } catch {}
+    }
+    if (err?.code === "EEXIST") {
+      const parsed = parseMasterKeyBuffer(readFileSync(keyPath));
+      if (!parsed) {
+        throw new Error("Shared bot contacts master key file is corrupted or invalid.");
+      }
+      tryChmod600(keyPath);
+      return parsed;
+    }
+    throw err;
+  }
 }
 
-function encryptToken(plainToken, masterKey) {
+export function encryptShareToken(plainToken, masterKey) {
   const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", masterKey, iv);
+  const cipher = createCipheriv("aes-256-gcm", masterKey, iv, { authTagLength: 16 });
   const enc = Buffer.concat([cipher.update(String(plainToken), "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `${iv.toString("base64url")}:${tag.toString("base64url")}:${enc.toString("base64url")}`;
 }
 
-function decryptToken(payload, masterKey) {
+export function decryptShareToken(payload, masterKey) {
   const parts = String(payload || "").split(":");
   if (parts.length !== 3) return "";
   try {
     const iv = Buffer.from(parts[0], "base64url");
     const tag = Buffer.from(parts[1], "base64url");
     const enc = Buffer.from(parts[2], "base64url");
-    const decipher = createDecipheriv("aes-256-gcm", masterKey, iv);
+    if (iv.length !== 12 || tag.length !== 16 || enc.length === 0) return "";
+    const decipher = createDecipheriv("aes-256-gcm", masterKey, iv, { authTagLength: 16 });
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
   } catch {
@@ -256,7 +285,15 @@ export function createSharedBotContactsStore({
     if (!id) return "";
     const row = stmtGetById.get(id);
     if (!row) return "";
-    return decryptToken(row.token_enc, key);
+    return decryptShareToken(row.token_enc, key);
+  }
+
+  function getContactCredentialStamp(contactId) {
+    const id = String(contactId || "").trim();
+    if (!id) return null;
+    const row = stmtGetById.get(id);
+    if (!row) return null;
+    return { shareId: String(row.share_id || ""), tokenSha256: String(row.token_sha256 || "") };
   }
 
   function upsertContact({
@@ -282,7 +319,7 @@ export function createSharedBotContactsStore({
     if (!origin || !sid || !tokenStr) {
       throw new Error("endpointOrigin, shareId, and shareToken are required.");
     }
-    const tokenEnc = encryptToken(tokenStr, key);
+    const tokenEnc = encryptShareToken(tokenStr, key);
     const tokenHash = hashTokenSha256(tokenStr);
     const safeName = sanitizeText(name, 120) || rbid || "Shared Bot";
     const safeAvatar = sanitizeText(avatar, 4096);
@@ -401,6 +438,12 @@ export function createSharedBotContactsStore({
   function updateContactStatus(contactId, patch = {}) {
     const existing = stmtGetById.get(String(contactId || "").trim());
     if (!existing) return null;
+    if (patch.expectedShareId && String(existing.share_id || "").toLowerCase() !== String(patch.expectedShareId).toLowerCase()) {
+      return getContact(existing.contact_id);
+    }
+    if (patch.expectedTokenSha256 && String(existing.token_sha256 || "") !== String(patch.expectedTokenSha256)) {
+      return getContact(existing.contact_id);
+    }
     const nowMs = now();
     const nextStatus = patch.status !== undefined ? normalizeStatus(patch.status, existing.status) : existing.status;
     const nextErr = patch.lastError !== undefined ? sanitizeText(patch.lastError, 240) : existing.last_error || "";
@@ -551,6 +594,7 @@ export function createSharedBotContactsStore({
     findByEndpointAndShare,
     findByEndpointAndRemoteBot,
     getContactSecret,
+    getContactCredentialStamp,
     upsertContact,
     updateContactMeta,
     updateContactStatus,

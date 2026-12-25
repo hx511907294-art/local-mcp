@@ -22869,6 +22869,7 @@ function renderSessionListMarkup() {
                 state: stMeta.status === "active" ? "idle" : "blocked",
                 size: 28,
                 showStateDot: true,
+                allowLocalPath: false,
                 copy: c,
               });
               return `<button type="button" class="shared-bot-sidebar-row${isAct ? " is-active" : ""}" data-action="chat-shared-bot" data-contact-id="${esc(sb.contactId)}">
@@ -26067,7 +26068,7 @@ function renderDetailPaneMarkup() {
         navCopy: UI_COPY.nav || {},
         icons: ICONS,
         esc,
-        renderMarkdown: (text) => renderMarkdown(text, { copyCodeLabel: UI_COPY.session?.copyCode || "" }),
+        renderMarkdown: (text) => renderMarkdown(text, { copyCodeLabel: UI_COPY.session?.copyCode || "", untrustedExternal: true }),
       });
     }
   }
@@ -33105,17 +33106,36 @@ function stopSharedBotMessagePoll() {
   }
 }
 
-function scheduleSharedBotMessagePoll(contactId, messageId, delayMs = 1200) {
+const SHARED_BOT_POLL_MAX_ATTEMPTS = 40;
+const SHARED_BOT_POLL_MAX_MS = 120_000;
+function scheduleSharedBotMessagePoll(
+  contactId,
+  messageId,
+  { attempt = 0, startedAt = Date.now(), delayMs = 1200 } = {}
+) {
   stopSharedBotMessagePoll();
   const cid = String(contactId || "").trim();
   const mid = String(messageId || "").trim();
   if (!cid || !mid || state.activeSharedContactId !== cid) return;
+  if (attempt >= SHARED_BOT_POLL_MAX_ATTEMPTS || Date.now() - startedAt >= SHARED_BOT_POLL_MAX_MS) {
+    return;
+  }
   sharedBotPollTimer = setTimeout(async () => {
     sharedBotPollTimer = null;
     if (state.activeSharedContactId !== cid) return;
+    if (Date.now() - startedAt >= SHARED_BOT_POLL_MAX_MS) return;
     try {
       const res = await apiFetch(`/api/ui/shared-bot-contacts/${encodeURIComponent(cid)}/messages/${encodeURIComponent(mid)}`);
       if (state.activeSharedContactId !== cid) return;
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        if (res.data?.contact) {
+          state.sharedBotContacts = (state.sharedBotContacts || []).map((item) =>
+            item.contactId === cid ? res.data.contact : item
+          );
+          patchDetailPaneOnly({ skipHistorySync: true });
+        }
+        return;
+      }
       if (res.data?.contact) {
         state.sharedBotContacts = (state.sharedBotContacts || []).map((item) =>
           item.contactId === cid ? res.data.contact : item
@@ -33129,11 +33149,18 @@ function scheduleSharedBotMessagePoll(contactId, messageId, delayMs = 1200) {
         state.sharedContactMessagesById.set(cid, next);
       }
       patchDetailPaneOnly({ skipHistorySync: true });
-      if (res.data?.pending) {
-        scheduleSharedBotMessagePoll(cid, mid, Math.min(2500, delayMs + 300));
+      if (res.data?.pending || res.status >= 500 || res.status === 429) {
+        const nextDelay = res.status >= 500 || res.status === 429
+          ? Math.min(6000, Math.max(1500, delayMs * 2))
+          : Math.min(3000, delayMs + 300);
+        scheduleSharedBotMessagePoll(cid, mid, { attempt: attempt + 1, startedAt, delayMs: nextDelay });
       }
     } catch {
-      scheduleSharedBotMessagePoll(cid, mid, 2500);
+      scheduleSharedBotMessagePoll(cid, mid, {
+        attempt: attempt + 1,
+        startedAt,
+        delayMs: Math.min(6000, Math.max(1500, delayMs * 2)),
+      });
     }
   }, delayMs);
 }
@@ -41690,6 +41717,14 @@ document.addEventListener("click", async (e) => {
     try { navigator.serviceWorker?.controller?.postMessage?.({ type: "lmcp-clear-media-cache" }); } catch {}
     await apiFetch("/api/ui/logout", { method: "POST" });
     stopLiveTransport();
+    stopSharedBotMessagePoll();
+    state.sharedBotContacts = [];
+    state.activeSharedContactId = "";
+    state.sharedContactMessagesById.clear();
+    state.sharedContactDraftById.clear();
+    state.sharedContactSending = false;
+    state.sharedContactRefreshing = false;
+    state.sharedBotAddModal = null;
     abortOlderLoad();
     detailCache.clear();
     roomDetailCache.clear();
@@ -45156,10 +45191,16 @@ document.addEventListener("submit", async (e) => {
           scheduleSharedBotMessagePoll(cid, res.data.message.messageId);
         }
       }
-      if (!res.ok && res.data?.error) {
-        pushToast(res.data.error, true);
+      if (!res.ok) {
+        if (!state.sharedContactDraftById.get(cid)) {
+          state.sharedContactDraftById.set(cid, content);
+        }
+        if (res.data?.error) pushToast(res.data.error, true);
       }
     } catch (err) {
+      if (!state.sharedContactDraftById.get(cid)) {
+        state.sharedContactDraftById.set(cid, content);
+      }
       pushToast(err?.message || "Failed to send message", true);
     } finally {
       state.sharedContactSending = false;
@@ -45878,6 +45919,7 @@ document.addEventListener("submit", async (e) => {
       });
       if (res.ok) addedCount += 1;
     }
+    const sharedAddErrors = [];
     for (const cb of checkedSharedBots) {
       const sharedContactId = String(cb.dataset.sharedContactId || "").trim();
       if (!sharedContactId) continue;
@@ -45891,6 +45933,10 @@ document.addEventListener("submit", async (e) => {
         }),
       });
       if (res.ok) addedCount += 1;
+      else sharedAddErrors.push(res.data?.error || String(cb.dataset.sharedName || sharedContactId));
+    }
+    if (sharedAddErrors.length > 0 && addedCount > 0) {
+      pushToast(sharedAddErrors[0], true);
     }
     state.roomModal = "";
     state.roomPickerActiveDeviceId = "";
@@ -47433,8 +47479,24 @@ document.addEventListener("input", (e) => {
     if (state.activeSharedContactId) state.sharedContactDraftById.set(state.activeSharedContactId, el.value);
   } else if (el instanceof HTMLTextAreaElement && el.id === "shared-bot-input" && state.sharedBotAddModal) {
     state.sharedBotAddModal.inputDraft = el.value;
+    if (state.sharedBotAddModal.preview || state.sharedBotAddModal.error) {
+      state.sharedBotAddModal.preview = null;
+      state.sharedBotAddModal.alreadyAdded = false;
+      state.sharedBotAddModal.error = "";
+      document.querySelector("#shared-bot-add-modal .shared-bot-preview-card")?.remove();
+      const submitBtn = document.querySelector('#shared-bot-add-form button[type="submit"]');
+      if (submitBtn) submitBtn.disabled = true;
+    }
   } else if (el instanceof HTMLInputElement && el.id === "shared-bot-origin" && state.sharedBotAddModal) {
     state.sharedBotAddModal.originDraft = el.value;
+    if (state.sharedBotAddModal.preview || state.sharedBotAddModal.error) {
+      state.sharedBotAddModal.preview = null;
+      state.sharedBotAddModal.alreadyAdded = false;
+      state.sharedBotAddModal.error = "";
+      document.querySelector("#shared-bot-add-modal .shared-bot-preview-card")?.remove();
+      const submitBtn = document.querySelector('#shared-bot-add-form button[type="submit"]');
+      if (submitBtn) submitBtn.disabled = true;
+    }
   } else if (el instanceof HTMLInputElement && el.id === "shared-bot-note" && state.sharedBotAddModal) {
     state.sharedBotAddModal.noteDraft = el.value;
   } else if (el instanceof HTMLInputElement && el.id === "web-peer-join-input") {

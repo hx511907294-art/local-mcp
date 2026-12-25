@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { randomInt, randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { createRuntimeConfig } from "../../src/core/config.js";
 import { createAuthService } from "../../src/core/auth.js";
 import { createAuditLogger } from "../../src/core/audit.js";
@@ -13,12 +13,17 @@ import { createBotsHttpHandler, renderBotContext, buildBotDispatchContext } from
 import { createBotShareHttpHandler } from "../../src/bots/share-router.js";
 import { createBotShareService } from "../../src/bots/share-service.js";
 import { resolveBotShareClientIp, buildBotShareInviteUri, parseBotShareInput } from "../../src/bots/share-auth.js";
-import { createSharedBotContactsStore } from "../../src/bots/shared-contacts-store.js";
+import {
+  createSharedBotContactsStore,
+  decryptShareToken,
+  encryptShareToken,
+} from "../../src/bots/shared-contacts-store.js";
 import { createSharedBotClient } from "../../src/bots/shared-contacts-client.js";
 import { createSharedBotContactsService } from "../../src/bots/shared-contacts-service.js";
 import { createSharedBotContactsHttpHandler } from "../../src/bots/shared-contacts-router.js";
 import { createPeerStore } from "../../src/peers/store.js";
 import { createRoomService } from "../../src/rooms/service.js";
+import { selectBypassArbiter } from "../../src/rooms/arbitration.js";
 
 async function listenIsolated(server) {
   for (let tries = 0; tries < 40; tries += 1) {
@@ -180,6 +185,207 @@ test("parseBotShareInput supports invite URI, MCP URL, preview URL + token, and 
     () => parseBotShareInput("not-a-link"),
     (err) => err?.code === "INVALID_BOT_SHARE_INPUT"
   );
+  // Reject userinfo/fragment confusion and embedded URL path shareId mismatch
+  assert.throws(
+    () => parseBotShareInput(`https://evil.example@bot-host.example:8443/mcp?secret-key=${encodeURIComponent(token)}`),
+    (err) => err?.code === "INVALID_BOT_SHARE_INPUT"
+  );
+  assert.throws(
+    () => parseBotShareInput(`${origin}/mcp?secret-key=${encodeURIComponent(token)}#frag`),
+    (err) => err?.code === "INVALID_BOT_SHARE_INPUT"
+  );
+  assert.throws(
+    () =>
+      parseBotShareInput(
+        `localmcp://bot-share?origin=${encodeURIComponent(`${origin}/api/bot-shares/99999999-2222-4333-8444-555555555555/preview`)}&token=${encodeURIComponent(token)}`
+      ),
+    (err) => err?.code === "SHARE_SCOPE_MISMATCH"
+  );
+  assert.throws(
+    () => parseBotShareInput(`${origin}/api/bot-shares/99999999-2222-4333-8444-555555555555/`, { shareToken: token }),
+    (err) => err?.code === "SHARE_SCOPE_MISMATCH"
+  );
+  assert.throws(
+    () => parseBotShareInput(`${origin}/api/bot-shares/99999999-2222-4333-8444-555555555555/messages/sbd_1`, { shareToken: token }),
+    (err) => err?.code === "SHARE_SCOPE_MISMATCH"
+  );
+});
+
+test("AES-256-GCM rejects truncated auth tags and corrupted master key fails closed without overwrite", () => {
+  const key = randomBytes(32);
+  const enc = encryptShareToken("lmcp_bs_secret_payload", key);
+  assert.equal(decryptShareToken(enc, key), "lmcp_bs_secret_payload");
+
+  const [ivB64, tagB64, ctB64] = enc.split(":");
+  const shortTag = Buffer.from(tagB64, "base64url").subarray(0, 4).toString("base64url");
+  assert.equal(decryptShareToken(`${ivB64}:${shortTag}:${ctB64}`, key), "", "4-byte truncated tag must be rejected");
+  const badIv = Buffer.from(ivB64, "base64url").subarray(0, 8).toString("base64url");
+  assert.equal(decryptShareToken(`${badIv}:${tagB64}:${ctB64}`, key), "", "non-12-byte iv must be rejected");
+
+  const dir = mkdtempSync(path.join(os.tmpdir(), "lmcp-sbc-key-"));
+  try {
+    const keyFile = path.join(dir, "shared-bot-contacts.key");
+    writeFileSync(keyFile, "corrupted-key-content", "utf8");
+    assert.throws(() => createSharedBotContactsStore({ dataDir: dir }), /corrupted or invalid/i);
+    assert.equal(readFileSync(keyFile, "utf8"), "corrupted-key-content", "corrupted key file must not be overwritten");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("in-flight error from stale share does not clobber renewed contact credential, blocked fails closed, and poll survives transient error", async () => {
+  const shareA = "11111111-1111-4111-8111-111111111111";
+  const shareB = "22222222-2222-4222-8222-222222222222";
+  const tokenA = `lmcp_bs_${shareA}_${"A".repeat(43)}`;
+  const tokenB = `lmcp_bs_${shareB}_${"B".repeat(43)}`;
+  const store = createSharedBotContactsStore({ dataDir: ":memory:" });
+  let releaseStale;
+  let fetchCount = 0;
+  const fakeClient = {
+    async fetchPreview({ shareId }) {
+      fetchCount += 1;
+      if (shareId === shareA && fetchCount === 1) {
+        await new Promise((resolve) => { releaseStale = resolve; });
+        return { ok: false, status: 401, data: { error: "revoked" } };
+      }
+      return { ok: true, status: 200, data: { ok: true, preview: { shareId, botId: "bot_r", name: "Renewed Bot", status: "active", scope: "message", expiresAt: Date.now() + 3600_000 } } };
+    },
+    async postMessage() {
+      return { ok: true, status: 202, data: { status: "queued", deliveryId: "sbd_q1" } };
+    },
+    async fetchDelivery() {
+      throw new Error("transient network drop");
+    },
+  };
+  const svc = createSharedBotContactsService({ store, client: fakeClient });
+  try {
+    const initial = store.upsertContact({
+      endpointOrigin: "https://host.example",
+      shareId: shareA,
+      remoteBotId: "bot_r",
+      name: "Renewed Bot",
+      shareToken: tokenA,
+      status: "active",
+      expiresAt: Date.now() + 3600_000,
+    }).contact;
+
+    // Kick off slow refresh on shareA
+    const stalePromise = svc.refreshContact(initial.contactId);
+    await new Promise((r) => setTimeout(r, 15));
+    // User renews in place to shareB before shareA's 401 returns
+    store.upsertContact({
+      endpointOrigin: "https://host.example",
+      shareId: shareB,
+      remoteBotId: "bot_r",
+      name: "Renewed Bot",
+      shareToken: tokenB,
+      status: "active",
+      expiresAt: Date.now() + 3600_000,
+    });
+    releaseStale();
+    await stalePromise;
+
+    const after = svc.getContact(initial.contactId);
+    assert.equal(after.shareId, shareB);
+    assert.equal(after.status, "active", "stale 401 must not revoke renewed contact");
+
+    // Transient fetchDelivery failure must keep message pending instead of throwing
+    const sent = await svc.sendMessage(initial.contactId, { content: "hi", waitMs: 0 });
+    assert.equal(sent.pending, true);
+    const polled = await svc.pollMessage(initial.contactId, sent.message.messageId);
+    assert.equal(polled.ok, true);
+    assert.equal(polled.pending, true);
+
+    // Blocked status must fail closed on sendMessage
+    store.updateContactStatus(initial.contactId, { status: "blocked" });
+    await assert.rejects(
+      () => svc.sendMessage(initial.contactId, { content: "blocked check" }),
+      (err) => err?.code === "PUBLIC_SHARING_BLOCKED"
+    );
+  } finally {
+    svc.close();
+  }
+});
+
+test("room privilege escalation guards protect shared_bot_contact from master/arbiter/updateMember/removeMember", async () => {
+  const store = createSharedBotContactsStore({ dataDir: ":memory:" });
+  const svc = createSharedBotContactsService({ store, client: {} });
+  const roomSvc = createRoomService({ getSharedBotContactsService: async () => svc, enableScheduleTimer: false });
+  try {
+    const c = store.upsertContact({
+      endpointOrigin: "https://host.example",
+      shareId: "33333333-3333-4333-8333-333333333333",
+      remoteBotId: "bot_x",
+      name: "External Worker",
+      shareToken: `lmcp_bs_33333333-3333-4333-8333-333333333333_${"C".repeat(43)}`,
+      status: "active",
+      expiresAt: Date.now() + 3600_000,
+    }).contact;
+
+    const room = roomSvc.createRoom({ title: "Security Room" }).room;
+    const localMaster = roomSvc.bindExistingSessionMember(room.id, {
+      engine: "codex",
+      sessionId: "s1",
+      alias: "localmaster",
+      role: "master",
+      setAsMaster: true,
+    });
+    const extMember = await roomSvc.bindSharedBotContactMember(room.id, { sharedContactId: c.contactId, alias: "extbot" });
+
+    // Reject escalation payloads via updateMember without mutating DB
+    for (const badPatch of [
+      { memberOrigin: "local", role: "master", setAsMaster: true, restrictedSandbox: false },
+      { role: "arbiter" },
+      { cwd: "/tmp/host" },
+      { policyAcked: true },
+      { engine: "codex" },
+    ]) {
+      assert.throws(() => roomSvc.updateMember(room.id, extMember.id, badPatch), /restricted/i);
+    }
+    const persistedExt = roomSvc.repo.getMember(extMember.id);
+    assert.equal(persistedExt.role, "worker");
+    assert.equal(persistedExt.memberOrigin, "external_contact");
+    assert.equal(persistedExt.restrictedSandbox, true);
+    assert.equal(persistedExt.cwd, "");
+    assert.equal(persistedExt.policyAcked, false);
+
+    // Allowed display-only update still works
+    const renamed = roomSvc.updateMember(room.id, extMember.id, { alias: "ext-helper", displayName: "Ext Helper" });
+    assert.equal(renamed.alias, "ext-helper");
+
+    // Direct repo.updateMember defense-in-depth ignores forbidden fields
+    const dbAttempt = roomSvc.repo.updateMember(extMember.id, {
+      role: "master",
+      memberOrigin: "local",
+      restrictedSandbox: false,
+      cwd: "/secret",
+      policyAcked: true,
+    });
+    assert.equal(dbAttempt.role, "worker");
+    assert.equal(dbAttempt.memberOrigin, "external_contact");
+    assert.equal(dbAttempt.restrictedSandbox, true);
+    assert.equal(dbAttempt.cwd, "");
+    assert.equal(dbAttempt.policyAcked, false);
+
+    // Bypass arbiter selection must exclude external shared Bot even if marked arbiter
+    assert.equal(selectBypassArbiter([localMaster, extMember], { masterMemberId: localMaster.id }), null);
+
+    // Removing the local master must NOT silently promote shared_bot_contact to master
+    roomSvc.removeMember(room.id, localMaster.id);
+    assert.equal(roomSvc.repo.getRoom(room.id).masterMemberId, "");
+    assert.equal(roomSvc.getRoomDetail(room.id).room.masterMemberId, "");
+    assert.equal(roomSvc.repo.getMember(extMember.id).role, "worker");
+
+    // Blocked contact cannot join room
+    store.updateContactStatus(c.contactId, { status: "blocked" });
+    await assert.rejects(
+      () => roomSvc.bindSharedBotContactMember(room.id, { sharedContactId: c.contactId, alias: "ext2" }),
+      /blocked/i
+    );
+  } finally {
+    roomSvc.close();
+    svc.close();
+  }
 });
 
 test("shared bot client SSRF guard blocks loopback/private/http/redirects by default", async () => {

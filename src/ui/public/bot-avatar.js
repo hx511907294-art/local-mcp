@@ -49,10 +49,10 @@ export function supportsWebGL2() {
   return cachedWebGL2;
 }
 
-export function safeAvatarImageUrl(value) {
+export function safeAvatarImageUrl(value, { allowLocalPath = true } = {}) {
   const raw = String(value || "").trim();
   if (!raw) return "";
-  if (LOCAL_AVATAR_PATH_RE.test(raw)) return raw;
+  if (LOCAL_AVATAR_PATH_RE.test(raw)) return allowLocalPath ? raw : "";
   try {
     const url = new URL(raw);
     return url.protocol === "https:" && !url.username && !url.password ? url.href : "";
@@ -61,15 +61,15 @@ export function safeAvatarImageUrl(value) {
   }
 }
 
-export function resolveBotAvatarConfig(avatar, seedName = "Bot") {
+export function resolveBotAvatarConfig(avatar, seedName = "Bot", { allowLocalPath = true } = {}) {
   if (typeof avatar === "string") {
     const trimmed = avatar.trim();
     if (trimmed.startsWith("{")) {
       try {
-        return resolveBotAvatarConfig(JSON.parse(trimmed), seedName);
+        return resolveBotAvatarConfig(JSON.parse(trimmed), seedName, { allowLocalPath });
       } catch {}
     }
-    const imgUrl = safeAvatarImageUrl(trimmed);
+    const imgUrl = safeAvatarImageUrl(trimmed, { allowLocalPath });
     if (imgUrl) {
       return { kind: "image", url: imgUrl };
     }
@@ -210,9 +210,10 @@ export function renderBotAvatarMarkup({
   showStateDot = false,
   source = "",
   copy = {},
+  allowLocalPath = true,
 } = {}) {
   const safeState = BOT_AVATAR_STATES.includes(state) ? state : "idle";
-  const cfg = resolveBotAvatarConfig(avatar, seedName);
+  const cfg = resolveBotAvatarConfig(avatar, seedName, { allowLocalPath });
   const dotTitle = resolveBotStateLabel(safeState, copy);
   const dotHtml = showStateDot
     ? `<span class="oba-state-dot is-${escAttr(safeState)}" title="${escAttr(dotTitle)}" aria-hidden="true"></span>`

@@ -187,8 +187,9 @@ function renderAnchor(url, childrenHtml, plainLabel, ctx) {
     const targetSlug = slugifyHeading(decodeFragmentSafe(trimmedUrl.slice(1)));
     return `<a class="md-link md-anchor-link" href="#md-h-${escHtml(targetSlug)}" data-md-target="${escHtml(targetSlug)}">${childrenHtml}</a>`;
   }
-  const file = parseFileLink(url);
-  if (file) {
+  if (!ctx?.untrustedExternal) {
+    const file = parseFileLink(url);
+    if (file) {
     const kind = classifyLinkPath(file.path);
     const icon = LINK_ICONS[kind] || LINK_ICONS.file;
     const trimmedPlain = String(plainLabel || "").trim();
@@ -224,6 +225,17 @@ function renderAnchor(url, childrenHtml, plainLabel, ctx) {
 function resolveImageSpec(url, alt, title, ctx) {
   const altText = String(alt || "");
   const titleText = String(title || "");
+  if (ctx?.untrustedExternal) {
+    return {
+      kind: "none",
+      src: "",
+      deferSrc: false,
+      rawSrc: "",
+      localPath: "",
+      alt: altText,
+      title: titleText,
+    };
+  }
   const remoteSrc = safeRemoteImageUrl(url);
   if (remoteSrc) {
     return {
@@ -514,7 +526,7 @@ function renderCode(node, ctx) {
     const carouselHtml = renderCarousel(codeText, ctx);
     if (carouselHtml) return carouselHtml;
   }
-  if (!ctx.inCarousel && isA2uiFenceLang(rawLang)) {
+  if (!ctx.inCarousel && !ctx.untrustedExternal && isA2uiFenceLang(rawLang)) {
     const a2uiHtml = renderA2uiSurfaceHtml(codeText, { a2uiLabels: ctx.a2uiLabels });
     if (a2uiHtml) return a2uiHtml;
   }
@@ -739,7 +751,7 @@ function sanitizeGitHubHtmlTag(rawTag, ctx) {
   }
 
   if (tag === "source") {
-    if (isClose) return "";
+    if (isClose || ctx?.untrustedExternal) return "";
     const media = String(attrs.get("media") || "").trim();
     const srcset = String(attrs.get("srcset") || "").trim();
     if (!/^\(\s*prefers-color-scheme\s*:\s*(?:dark|light)\s*\)$/i.test(media)) return "";
@@ -1119,6 +1131,7 @@ function renderMarkdownInner(
     resolveLocalImageUrl = null,
     inCarousel = false,
     a2uiLabels = null,
+    untrustedExternal = false,
   } = {}
 ) {
   const raw = String(source ?? "").replace(/\r\n?/g, "\n").trim();
@@ -1140,6 +1153,7 @@ function renderMarkdownInner(
     sourceViewLabel,
     a2uiLabels: a2uiLabels && typeof a2uiLabels === "object" ? a2uiLabels : null,
     resolveLocalImageUrl: typeof resolveLocalImageUrl === "function" ? resolveLocalImageUrl : null,
+    untrustedExternal: Boolean(untrustedExternal),
     docHash: docHashHex(bodySource),
     inBlockquote: false,
     inCarousel: Boolean(inCarousel),
@@ -1176,16 +1190,16 @@ function renderMarkdownInner(
 
 export function renderMarkdownInnerHtml(
   source,
-  { copyCodeLabel = "复制代码", diagramViewLabel = "图形", sourceViewLabel = "源码", resolveLocalImageUrl = null, a2uiLabels = null } = {}
+  { copyCodeLabel = "复制代码", diagramViewLabel = "图形", sourceViewLabel = "源码", resolveLocalImageUrl = null, a2uiLabels = null, untrustedExternal = false } = {}
 ) {
-  return renderMarkdownInner(source, { copyCodeLabel, diagramViewLabel, sourceViewLabel, resolveLocalImageUrl, inCarousel: false, a2uiLabels });
+  return renderMarkdownInner(source, { copyCodeLabel, diagramViewLabel, sourceViewLabel, resolveLocalImageUrl, inCarousel: false, a2uiLabels, untrustedExternal });
 }
 
 export function renderMarkdown(
   source,
-  { copyCodeLabel = "复制代码", diagramViewLabel = "图形", sourceViewLabel = "源码", resolveLocalImageUrl = null, a2uiLabels = null } = {}
+  { copyCodeLabel = "复制代码", diagramViewLabel = "图形", sourceViewLabel = "源码", resolveLocalImageUrl = null, a2uiLabels = null, untrustedExternal = false } = {}
 ) {
-  const innerHtml = renderMarkdownInner(source, { copyCodeLabel, diagramViewLabel, sourceViewLabel, resolveLocalImageUrl, inCarousel: false, a2uiLabels });
+  const innerHtml = renderMarkdownInner(source, { copyCodeLabel, diagramViewLabel, sourceViewLabel, resolveLocalImageUrl, inCarousel: false, a2uiLabels, untrustedExternal });
   if (!innerHtml) return "";
   return `<div class="md-prose">${innerHtml}</div>`;
 }

@@ -4,6 +4,7 @@ import {
   renderTemplatePresetCardsMarkup,
   resolveAvatarStateFromRuntime,
 } from "./bot-avatar.js";
+import { resolveSharedContactStatusMeta } from "./shared-bot-contacts-ui.js";
 
 function renderRoomEngineIcon(engine, size, renderEngineIcon) {
   const fn = typeof renderEngineIcon === "function" ? renderEngineIcon : globalThis?.__lmcpRenderEngineIcon;
@@ -294,7 +295,8 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
              .map((sb) => {
                const sbKey = `shared-bot::${sb.contactId}`;
                const alreadyIn = existingSharedIds.has(sb.contactId);
-               const inactive = sb.status !== "active";
+               const stMeta = resolveSharedContactStatusMeta(sb, copy);
+               const inactive = stMeta.disabled;
                const isChecked = selectedMap.has(sbKey);
                const disabled = alreadyIn || inactive;
                return `
@@ -312,7 +314,7 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
                    <span class="room-picker-shared-body">
                      <strong>${esc(sb.name || sb.remoteBotId || "Shared Bot")}</strong>
                      <span class="shared-bot-badge">${esc(copy.sharedBotBadge || "External Bot")}</span>
-                     <span class="room-picker-shared-meta">${esc(sb.sourceHost || sb.endpointOrigin || "")}${alreadyIn ? ` · ${esc(copy.pickerJoinedBadge || "Joined")}` : inactive ? ` · ${esc(copy.sharedBotStatusRevoked || sb.status)}` : ""}</span>
+                     <span class="room-picker-shared-meta">${esc(sb.sourceHost || sb.endpointOrigin || "")}${alreadyIn ? ` · ${esc(copy.pickerJoinedBadge || "Joined")}` : inactive ? ` · ${esc(stMeta.label)}` : ""}</span>
                    </span>
                  </label>
                `;
