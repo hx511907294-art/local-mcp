@@ -438,7 +438,11 @@ export function renderBotProfileModalMarkup({
             ${isExternal && activeBot.source ? `<p class="bp-hero-source">${esc(activeBot.source)}</p>` : ""}
             ${activeBot.purpose || activeBot.description ? `<p class="bp-hero-purpose">${esc(activeBot.purpose || activeBot.description)}</p>` : ""}
             ${activeBot.note ? `<p class="bp-hero-note">${esc(activeBot.note)}</p>` : ""}
-            <button type="button" class="bp-edit-pill" data-action="bot-profile-edit" data-bot-id="${esc(botId)}">${esc(copy.botProfileEditBtn || "Edit")}</button>
+            ${
+              !isExternal
+                ? `<div class="bp-hero-actions"><button type="button" class="bp-edit-pill" data-action="bot-profile-edit" data-bot-id="${esc(botId)}">${esc(copy.botProfileEditBtn || "Edit")}</button><button type="button" class="bp-edit-pill bp-share-pill" data-action="open-bot-share-modal" data-bot-id="${esc(botId)}">${icons.share || icons.link || ""}<span>${esc(copy.botShareBtn || "Share Bot")}</span></button></div>`
+                : `<button type="button" class="bp-edit-pill" data-action="bot-profile-edit" data-bot-id="${esc(botId)}">${esc(copy.botProfileEditBtn || "Edit")}</button>`
+            }
           </div>
 
           <div class="bp-group">

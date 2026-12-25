@@ -43,6 +43,8 @@
   "scripts/tests/bot-pin-refresh.test.js",
   "scripts/tests/bot-private-store.test.js",
   "scripts/tests/bot-profile-delete.test.js",
+  "scripts/tests/bot-share-api.test.js",
+  "scripts/tests/bot-share-ui.test.js",
   "scripts/tests/browser-webrtc-p2p.test.js",
   "scripts/tests/caller-source-icons.test.js",
   "scripts/tests/cf-system-proxy.test.js",

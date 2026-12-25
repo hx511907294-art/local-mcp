@@ -82,7 +82,10 @@ import { createPeersRouter } from "../peers/router.js";
 import { createPeerStore } from "../peers/store.js";
 import { createRoomsHttpHandler } from "../rooms/router.js";
 import { createRoomService } from "../rooms/service.js";
-import { createBotsHttpHandler } from "../bots/router.js";
+import { createBotsHttpHandler, renderBotContext, buildBotDispatchContext } from "../bots/router.js";
+import { createBotShareHttpHandler } from "../bots/share-router.js";
+import { createBotShareService } from "../bots/share-service.js";
+import { resolveBotShareClientIp } from "../bots/share-auth.js";
 import { resolveTerminalDeliveryStatusFromTask } from "../bots/store.js";
 
 // Preview hides group rooms; keep src/rooms intact and disconnect route exposure here.
@@ -2574,6 +2577,38 @@ export function createUiRouter({
     const pending = store.listPendingPrivateTasks().map((item) => ({ pendingId: item.id, botId: item.bot_id, taskId: item.task_id || "", createdAt: item.created_at }));
     return { publicSharingBlocked: pending.length > 0, pending };
   }
+  let botShareService = null;
+  let botShareServicePromise = null;
+  async function getBotShareService() {
+    if (botShareService) return botShareService;
+    if (!botShareServicePromise) {
+      botShareServicePromise = Promise.resolve().then(() => {
+        botShareService = createBotShareService({
+          getBotStore,
+          sessionCtl,
+          config,
+          audit,
+          getTask: (taskId) => agentHub?.store?.getTask?.(taskId) || null,
+          peekTask: (taskId) => agentHub?.store?.peekTask?.(taskId) || null,
+          renderContext: renderBotContext,
+          buildDispatchContext: buildBotDispatchContext,
+          resolveAllowedPath: async (candidate, opts = {}) => config.resolveAllowedPath(candidate, { mustExist: opts.mustExist !== false }),
+          broadcastBotUpdate: () => broadcastLiveEvent({ type: "bots_updated" }),
+          now,
+        });
+        return botShareService;
+      }).catch((err) => { botShareServicePromise = null; throw err; });
+    }
+    return botShareServicePromise;
+  }
+  const handleBotShareRoute = createBotShareHttpHandler({
+    getBotStore,
+    getBotShareService,
+    config,
+    readJsonBody,
+    sendJson: (res, status, payload, extraHeaders = {}) => sendJson(res, status, payload, { ...SECURITY_HEADERS, ...extraHeaders }),
+    clientIp: (req) => resolveBotShareClientIp(req, config),
+  });
   async function getBotStore() {
     if (botStore) return botStore;
     if (!botStorePromise) {
@@ -2588,6 +2623,9 @@ export function createUiRouter({
             getSession: (key) => sessionCtl?.resolveSessionTarget?.(key)?.session || null,
           });
         }
+        setImmediate(() => {
+          void getBotShareService().then((svc) => svc.reconcileAll()).catch(() => {});
+        }).unref?.();
         return botStore;
       }).catch((error) => { botStorePromise = null; throw error; });
     }
@@ -2596,6 +2634,7 @@ export function createUiRouter({
   const handleBotsRoute = createBotsHttpHandler({
     getStore: getBotStore,
     getExternalBotAdapter,
+    getBotShareService,
     getOwnerId: () => roomService.getOwnerProfile()?.ownerId || "",
     sessionCtl,
     config,
@@ -2648,6 +2687,7 @@ export function createUiRouter({
     if (botStore && task?.taskId) {
       try { botStore.resolvePrivateTask(task); } catch {}
       try { botStore.bindCreatedTask(task); } catch {}
+      try { botShareService?.handleTaskUpdate?.(task, botStore); } catch {}
       const terminalDeliveryStatus = resolveTerminalDeliveryStatusFromTask(task);
       if (terminalDeliveryStatus) {
         try { botStore.completeDeliveryByTask(task.taskId, terminalDeliveryStatus); } catch {}
@@ -2949,6 +2989,9 @@ export function createUiRouter({
     if (pathname === "/bot/check" || pathname.startsWith("/api/external-bots/")) {
       try { await getExternalBotAdapter(); return await externalBotHandler.handleExternal(req, res, url); }
       catch { sendJson(res, 503, { ok: false, error: "External bot authority is unavailable" }, SECURITY_HEADERS); return true; }
+    }
+    if (pathname.startsWith("/api/bot-shares/")) {
+      return await handleBotShareRoute(req, res, url);
     }
     if (pathname.startsWith("/api/ui/")) {
       lastUiHttpActivityAt = now();
@@ -8896,6 +8939,7 @@ export function createUiRouter({
     unsubExternalInbox?.();
     unsubExternalInbox = null;
     botMemoryConsolidator?.stop?.();
+    botShareService?.close?.();
     externalBotAdapter?.close();
     botStore?.close?.();
     if (pulseTimer) {
@@ -8943,6 +8987,7 @@ export function createUiRouter({
     peersRouter,
     roomService,
     getBotStore,
+    getBotShareService,
     botMemoryConsolidator,
     getExternalBotAdapter,
     sessionCtl,

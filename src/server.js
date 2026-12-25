@@ -23,6 +23,7 @@ import { createToolRegistry } from "./tools/registry.js";
 import { createLanDiscovery } from "./peers/lan-discovery.js";
 import { createPeerStore } from "./peers/store.js";
 import { authenticateExternalBotBearer, isSecureBotTransport } from "./bots/auth.js";
+import { authenticateBotShareToken, extractBotShareToken, resolveBotShareClientIp } from "./bots/share-auth.js";
 import { postExternalWebhook, validateWebhookUrl } from "./bots/external-transport.js";
 
 const config = createRuntimeConfig();
@@ -449,6 +450,7 @@ const registry = createToolRegistry({
   getSessionController: ensureReadonlySessionController,
   getExternalAuthority,
   getBotStore: async () => (await ensureUiRouter()).getBotStore(),
+  getBotShareService: async () => (await ensureUiRouter()).getBotShareService(),
   getOwnerId: () => uiRouterInstance?.roomService?.getOwnerProfile?.()?.ownerId || "",
   onBotsChanged: () => uiRouterInstance?.broadcastEvent?.({ type: "bots_updated" }),
   getExternalBotAdapter: async () => (await ensureUiRouter()).getExternalBotAdapter(),
@@ -726,6 +728,10 @@ async function route(req, res) {
     config.reload();
   }
   const { mcpPath, port, quickTunnel } = config.state;
+  const botShareTokenCandidate = extractBotShareToken(req, url);
+  if (botShareTokenCandidate && url.pathname !== mcpPath && !url.pathname.startsWith("/api/bot-shares/")) {
+    return sendJson(res, 403, { error: "Bot share credentials are only accepted by MCP and bot share endpoints." });
+  }
   if (String(auth.extractBearerToken?.(req) || "").startsWith("lmb_") && url.pathname !== mcpPath && url.pathname !== "/bot/check") {
     return sendJson(res, 403, { error: "Bot credentials are only accepted by MCP." });
   }
@@ -781,6 +787,7 @@ async function route(req, res) {
         url.pathname.startsWith("/api/mobile/") ||
         url.pathname === "/api/peers" ||
         url.pathname.startsWith("/api/peers/") ||
+        url.pathname.startsWith("/api/bot-shares/") ||
         url.pathname.startsWith("/api/share/") ||
         url.pathname.startsWith("/api/file-share/");
       const isPreviewRoute = url.pathname.startsWith("/p/") || url.pathname.startsWith("/r/");
@@ -851,6 +858,7 @@ async function route(req, res) {
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/api/ui/") ||
     url.pathname === "/bot/check" ||
+    url.pathname.startsWith("/api/bot-shares/") ||
     url.pathname.startsWith("/api/external-bots/") ||
     url.pathname.startsWith("/api/mobile/") ||
     url.pathname === "/api/peers" ||
@@ -902,6 +910,7 @@ async function route(req, res) {
   if (
     quickTunnel &&
     url.pathname !== "/health" &&
+    !(botShareTokenCandidate && url.pathname === mcpPath) &&
     !auth.hasValidSecretKey(req, url) &&
     !auth.hasValidPeerToken(req, url) &&
     (!auth.isTrustedDirectLoopback(req) || Boolean(auth.extractPeerToken(req, url)))
@@ -976,11 +985,49 @@ async function route(req, res) {
   }
 
   if (url.pathname === mcpPath && (req.method === "GET" || req.method === "POST" || req.method === "DELETE")) {
+    const shareToken = extractBotShareToken(req, url);
+    if (shareToken) {
+      if (!isSecureBotTransport(req)) return sendJson(res, 403, { error: "Secure transport is required." });
+      const shareClientIp = resolveBotShareClientIp(req, config);
+      const routerForShare = await ensureUiRouter();
+      const shareService = await routerForShare.getBotShareService();
+      if (shareService.isAuthFailLimited?.(shareClientIp)) {
+        sendJson(res, 429, { error: "Too many requests.", code: "RATE_LIMITED" });
+        return;
+      }
+      const shareAuth = await authenticateBotShareToken(shareToken, {
+        getBotStore: async () => routerForShare.getBotStore(),
+        config,
+      });
+      if (!shareAuth.handled || !shareAuth.authContext) {
+        if (!shareService.checkAuthFailLimit(shareClientIp)) {
+          sendJson(res, 429, { error: "Too many requests.", code: "RATE_LIMITED" });
+          return;
+        }
+        sendJson(res, shareAuth.status || 401, { error: shareAuth.error || "Bot share authorization required.", ...(shareAuth.code ? { code: shareAuth.code } : {}) });
+        return;
+      }
+      if (req.method !== "POST") {
+        sendJson(res, 405, { error: "Bot share sessions require POST." });
+        return;
+      }
+      var botShareResolvedAuth = { ...shareAuth.authContext, clientIp: shareClientIp };
+    }
     const bearer = String(auth.extractBearerToken?.(req) || "");
-    if (bearer.startsWith("lmb_") && !isSecureBotTransport(req)) return sendJson(res, 403, { error: "Secure transport is required." });
-    const botAuthentication = await authenticateExternalBotBearer(bearer, getExistingExternalAuthority);
+    if (!botShareResolvedAuth && bearer.startsWith("lmb_") && !isSecureBotTransport(req)) return sendJson(res, 403, { error: "Secure transport is required." });
+    const botAuthentication = botShareResolvedAuth ? { handled: false, authContext: null } : await authenticateExternalBotBearer(bearer, getExistingExternalAuthority);
     let authContext;
-    if (botAuthentication.handled) {
+    if (botShareResolvedAuth) {
+      authContext = {
+        ...botShareResolvedAuth,
+        caller: {
+          id: `bot-share:${botShareResolvedAuth.shareId}`,
+          clientName: botShareResolvedAuth.label || "Web Bot",
+          sessionId: "",
+          explicit: true,
+        },
+      };
+    } else if (botAuthentication.handled) {
       if (!botAuthentication.authContext) { sendJson(res, 401, { error: "Bot authorization required." }); return; }
       if (config.state.allowAgents === false) { sendJson(res, 403, { error: "Agent capability is disabled." }); return; }
       authContext = botAuthentication.authContext;
@@ -1131,6 +1178,12 @@ httpServer.keepAliveTimeout = 120000;
 httpServer.headersTimeout = 125000;
 
 httpServer.on("upgrade", (req, socket, head) => {
+  let upgradeUrl = null;
+  try { upgradeUrl = new URL(req.url || "/", "http://localhost"); } catch {}
+  if (extractBotShareToken(req, upgradeUrl)) {
+    try { socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"); socket.destroy(); } catch {}
+    return;
+  }
   if (String(auth.extractBearerToken?.(req) || "").startsWith("lmb_")) {
     try { socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"); socket.destroy(); } catch {}
     return;
