@@ -54,7 +54,7 @@ test("external bot creation, wake, signal, claim and reply close through real lo
     config.state.publicMcpUrl = "https://localmcp.example/mcp";
     const auth = createAuthService({ config });
     const audit = createAuditLogger({ auditDir: config.state.auditDir });
-    router = createUiRouter({ config, auth, audit, agentHub: {}, homeDir: root, dbPath: ":memory:", botDataDir: path.join(root, "bots-data"), enableRoomScheduleTimer: false,
+    router = createUiRouter({ config, auth, audit, agentHub: {}, homeDir: root, dbPath: path.join(root, "ui-cache.sqlite"), botDataDir: path.join(root, "bots-data"), enableRoomScheduleTimer: false,
       getExternalAuthority: async () => authority,
       externalBotPost: async ({ bearer, payload }) => fetch(receiverUrl, { method: "POST", headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" }, body: JSON.stringify(payload) }),
       externalBotSendMail: async ({ to, subject, text }) => fetch(receiverUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ to, subject, text }) }) });
@@ -205,7 +205,7 @@ test("GET /bot/check enforces Bearer auth, leaks no bodies, isolates two bots, a
     config.state.publicMcpUrl = "https://localmcp.example/mcp";
     const auth = createAuthService({ config });
     const audit = createAuditLogger({ auditDir: config.state.auditDir });
-    router = createUiRouter({ config, auth, audit, agentHub: {}, homeDir: root, dbPath: ":memory:", botDataDir: path.join(root, "bots-data"), enableRoomScheduleTimer: false, getExternalAuthority: async () => authority });
+    router = createUiRouter({ config, auth, audit, agentHub: {}, homeDir: root, dbPath: path.join(root, "ui-cache.sqlite"), botDataDir: path.join(root, "bots-data"), enableRoomScheduleTimer: false, getExternalAuthority: async () => authority });
     api = http.createServer((req, res) => { void router.handle(req, res, new URL(req.url, "http://localhost")).catch(() => res.writeHead(500).end()); });
     await listenIsolated(api);
     const base = `http://127.0.0.1:${api.address().port}`;
@@ -310,7 +310,7 @@ test("owner cancel endpoint clears stuck running delivery, blocks external-bot &
     config.state.publicMcpUrl = "https://localmcp.example/mcp";
     const auth = createAuthService({ config });
     const audit = createAuditLogger({ auditDir: config.state.auditDir });
-    router = createUiRouter({ config, auth, audit, agentHub: {}, homeDir: root, dbPath: ":memory:", botDataDir: path.join(root, "bots-data"), enableRoomScheduleTimer: false, getExternalAuthority: async () => authority });
+    router = createUiRouter({ config, auth, audit, agentHub: {}, homeDir: root, dbPath: path.join(root, "ui-cache.sqlite"), botDataDir: path.join(root, "bots-data"), enableRoomScheduleTimer: false, getExternalAuthority: async () => authority });
     registry = createToolRegistry({ config, auth, audit, ensureRoomService: async () => router.roomService, getExternalAuthority: async () => authority, getExternalBotAdapter: () => router.getExternalBotAdapter() });
     api = http.createServer((req, res) => { void (async () => {
       const url = new URL(req.url, "http://localhost");
@@ -465,7 +465,7 @@ test("bot HTTP API permits the owner and blocks peer access to private documents
     peerStore.upsertPeer({ deviceId: "external", contactType: "contact", alias: "External" });
     const auth = createAuthService({ config, peerStore });
     const audit = createAuditLogger({ auditDir: config.state.auditDir });
-    router = createUiRouter({ config, auth, audit, agentHub: {}, peerStore, homeDir: root, botDataDir: path.join(root, "bots-data"), dbPath: ":memory:", enableRoomScheduleTimer: false });
+    router = createUiRouter({ config, auth, audit, agentHub: {}, peerStore, homeDir: root, botDataDir: path.join(root, "bots-data"), dbPath: path.join(root, "ui-cache.sqlite"), enableRoomScheduleTimer: false });
     server = http.createServer((req, res) => {
       const peer = req.headers["x-test-peer"] ? { peerDeviceId: "external", permission: "readonly", localRecord: peerStore.getPeer("external") } : null;
       void router.handle(req, res, new URL(req.url, "http://localhost"), { peerContext: peer }).catch(() => res.writeHead(500).end());
@@ -505,7 +505,7 @@ test("UI restart reconciles a pending private memory task before permitting shar
     bots.close();
     bots = null;
     const agentHub = { store: { getTask: (id) => id === "task-recovered" ? { taskId: id, engine: "codex", sessionId: "private-after-restart", status: "completed" } : null, onTaskUpdate: () => () => {} } };
-    router = createUiRouter({ config, auth: createAuthService({ config }), audit: createAuditLogger({ auditDir: config.state.auditDir }), agentHub, homeDir: root, botDataDir: dataDir, dbPath: ":memory:", enableRoomScheduleTimer: false });
+    router = createUiRouter({ config, auth: createAuthService({ config }), audit: createAuditLogger({ auditDir: config.state.auditDir }), agentHub, homeDir: root, botDataDir: dataDir, dbPath: path.join(root, "ui-cache.sqlite"), enableRoomScheduleTimer: false });
     server = http.createServer((req, res) => { void router.handle(req, res, new URL(req.url, "http://localhost")).catch(() => res.writeHead(500).end()); });
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/ui/bots/privacy`, { headers: { "x-secret-key": "bot-recovery-secret" } });
@@ -554,7 +554,7 @@ test("bot_heartbeat updates own profile in place, syncs authority identity, obey
       audit,
       agentHub: { store: { getTask: () => null, onTaskUpdate: () => () => {} } },
       homeDir: root,
-      dbPath: ":memory:",
+      dbPath: path.join(root, "ui-cache.sqlite"),
       botDataDir: path.join(root, "bots-data"),
       enableRoomScheduleTimer: false,
       getExternalAuthority: async () => authority,

@@ -502,7 +502,8 @@ test("UI router tracks user interaction on session/messages/handoff and /api/ui/
 
       // Verify /api/ui/preferences roundtrip via createUiRouter
       const config = createRuntimeConfig({
-        env: { SECRET_KEY: "test-secret-key-for-bot-memory-lite", LOCAL_CONTROL_ROOTS: tmp, ALLOW_AGENTS: "1" },
+        cwd: tmp,
+        env: { LOCALMCP_RUNTIME_DIR: tmp, SECRET_KEY: "test-secret-key-for-bot-memory-lite", LOCAL_CONTROL_ROOTS: tmp, ALLOW_AGENTS: "1" },
       });
       config.state.deviceId = "dev-local";
       const auth = createAuthService({ config });

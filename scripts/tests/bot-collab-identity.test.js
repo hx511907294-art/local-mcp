@@ -138,7 +138,7 @@ test("external bot scopes, anti-spoofing, anti-loop, full_access bounds, and Bot
       audit,
       agentHub: stubHub,
       homeDir: root,
-      dbPath: ":memory:",
+      dbPath: path.join(root, "ui-cache.sqlite"),
       botDataDir: path.join(root, "bots-data"),
       enableRoomScheduleTimer: false,
       getExternalAuthority: async () => authority,

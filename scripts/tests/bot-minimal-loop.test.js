@@ -133,7 +133,7 @@ test("minimal bot UI, engine config copy, top pinning, agent bot_create/dispatch
     agentHub: hub,
     homeDir: root,
     botDataDir: path.join(root, "bots-data"),
-    dbPath: ":memory:",
+    dbPath: path.join(root, "ui-cache.sqlite"),
     enableRoomScheduleTimer: false,
     getExternalAuthority: async () => authority,
     externalBotSendMail: async ({ to, subject, text }) => {
@@ -363,7 +363,10 @@ test("minimal bot UI, engine config copy, top pinning, agent bot_create/dispatch
   // Seed an ordinary session in projA via UI route override so we prove Bot sorts ABOVE ordinary sessions
   const normProjA = projA.replaceAll("\\", "/").toLowerCase();
   const injectOrdinaryAlpha = async (route) => {
-    const res = await route.fetch();
+    const reqHeaders = Object.fromEntries(
+      Object.entries(route.request().headers()).filter(([k]) => !["if-none-match", "if-modified-since"].includes(k.toLowerCase()))
+    );
+    const res = await route.fetch({ headers: reqHeaders });
     const body = await res.json();
     const ordinary = {
       id: "codex:ordinary-alpha-1",

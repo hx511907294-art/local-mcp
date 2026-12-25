@@ -32,10 +32,11 @@ function createTestEnv(t, extraEnv = {}) {
     } catch {}
   });
   const config = createRuntimeConfig({
+    cwd: tmpRoot,
     env: {
       ...process.env,
+      LOCALMCP_RUNTIME_DIR: tmpRoot,
       LOCAL_CONTROL_ROOTS: tmpRoot,
-      LOCAL_MCP_STATE_DIR: path.join(tmpRoot, "state"),
       ALLOW_AGENTS: "1",
       SECRET_KEY: "test-reply-ticket-secret-key",
       CONNECTION_MODE: "remote",
@@ -610,10 +611,12 @@ test("tools/list serialized byte size stays strictly below 15800B on win32, darw
   const { tmpRoot } = createTestEnv(t);
   for (const plat of ["win32", "darwin", "linux"]) {
     const cfg = createRuntimeConfig({
+      cwd: tmpRoot,
       env: {
         ...process.env,
+        LOCALMCP_RUNTIME_DIR: path.join(tmpRoot, `state-${plat}`),
         LOCAL_CONTROL_ROOTS: tmpRoot,
-        LOCAL_MCP_STATE_DIR: path.join(tmpRoot, `state-${plat}`),
+        SECRET_KEY: "test-reply-ticket-desc-key",
         ALLOW_AGENTS: "1",
       },
     });

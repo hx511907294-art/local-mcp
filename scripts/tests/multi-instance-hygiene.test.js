@@ -127,7 +127,7 @@ test("sessions/controller: quota refresh does not cold-boot snapshot disk scan w
     config: fakeConfig,
     agentHub: fakeHub,
     homeDir: tmpHome,
-    dbPath: ":memory:",
+    dbPath: path.join(tmpHome, "ui-cache.sqlite"),
     enableTurnIndexer: false,
     hasActiveConsumers: () => false,
   });

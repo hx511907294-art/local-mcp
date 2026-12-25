@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { isPublicWebhookAddress, postExternalWebhook, validateWebhookUrl } from "../../src/bots/external-transport.js";
@@ -205,6 +208,7 @@ test("agent_result resolves mcp_ external bot deliveries even when local store r
     getDeviceId: () => "device",
     projectMessage: async (input) => input,
   });
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "localmcp-ext-wake-"));
   try {
     authority.createIdentity({ botId: "ext-1", name: "Ext", ownerId: "owner", homeDeviceId: "device", type: "external_bot" });
     const issued = authority.issueEnrollment("ext-1", { actor: "owner" });
@@ -217,7 +221,7 @@ test("agent_result resolves mcp_ external bot deliveries even when local store r
     authority.prepareInboxReply("ext-1", botCtx.credentialHash, deliveryId, "pong", "done");
     authority.finishInboxReply("ext-1", botCtx.credentialHash, deliveryId);
 
-    const config = createRuntimeConfig({ env: { SECRET_KEY: "test-key", ALLOW_AGENTS: "1" } });
+    const config = createRuntimeConfig({ cwd: tmpDir, env: { LOCALMCP_RUNTIME_DIR: tmpDir, SECRET_KEY: "test-key", ALLOW_AGENTS: "1" } });
     const auth = createAuthService({ config });
     const audit = createAuditLogger({ auditDir: config.state.auditDir });
     const registry = createToolRegistry({
@@ -252,5 +256,6 @@ test("agent_result resolves mcp_ external bot deliveries even when local store r
   } finally {
     adapter.close();
     db.close();
+    rmSync(tmpDir, { recursive: true, force: true });
   }
 });

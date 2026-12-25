@@ -791,9 +791,11 @@ test("AgentHub lists multi-engine sessions, routes <engine>:<sessionId> follow-u
   });
 
   const config = createRuntimeConfig({
+    cwd: dir,
     env: {
-      LOCAL_MCP_ARTIFACT_DIR: path.join(dir, "artifacts"),
-      ALLOWED_ROOTS: dir,
+      LOCALMCP_RUNTIME_DIR: dir,
+      LOCAL_CONTROL_ROOTS: dir,
+      SECRET_KEY: "agents-orch-test-secret",
       ALLOW_AGENTS: "true",
     },
   });

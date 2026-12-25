@@ -20,13 +20,13 @@ import {
 function makeTempConfig(overrides = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-session-read-"));
   const config = createRuntimeConfig({
+    cwd: tmpDir,
     env: {
       ...process.env,
+      LOCALMCP_RUNTIME_DIR: tmpDir,
       LOCAL_MCP_DATA_DIR: tmpDir,
-      LOCAL_MCP_AUDIT_DIR: path.join(tmpDir, "audit"),
-      LOCAL_MCP_ARTIFACT_DIR: path.join(tmpDir, "artifacts"),
-      LOCAL_MCP_ALLOWED_ROOTS: tmpDir,
-      LOCAL_MCP_SECRET_KEY: "session-read-test-secret",
+      LOCAL_CONTROL_ROOTS: tmpDir,
+      SECRET_KEY: "session-read-test-secret",
       ALLOW_AGENTS: "1",
       ...overrides,
     },

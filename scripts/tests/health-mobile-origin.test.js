@@ -39,7 +39,7 @@ test("GET /health allows Android WebView origin while preserving non-health orig
   const secretKey = "test-secret-key-health-origin";
   const publicOrigin = `https://cli-test.localmcp.net`;
   const child = spawn(process.execPath, [path.join(REPO_ROOT, "src", "server.js")], {
-    cwd: REPO_ROOT,
+    cwd: tmpDir,
     env: {
       ...process.env,
       PORT: String(port),
@@ -47,9 +47,8 @@ test("GET /health allows Android WebView origin while preserving non-health orig
       CONNECTION_MODE: "named_tunnel",
       PUBLIC_MCP_URL: `${publicOrigin}/mcp`,
       SECRET_KEY: secretKey,
+      LOCALMCP_RUNTIME_DIR: tmpDir,
       LOCAL_MCP_DATA_DIR: tmpDir,
-      LOCAL_MCP_AUDIT_DIR: path.join(tmpDir, "audit"),
-      LOCAL_MCP_ARTIFACT_DIR: path.join(tmpDir, "artifacts"),
       LOCAL_CONTROL_ROOTS: tmpDir,
       LOCALMCP_UI_DB_PATH: path.join(tmpDir, "ui-cache.sqlite"),
       LOCAL_MCP_PEER_DISABLE_UDP_PUNCH: "1",

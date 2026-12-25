@@ -71,13 +71,13 @@ test("createToolRegistry lazy-loads Ajv, MCP SDK, and getAgentHub on first use",
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-lazy-reg-"));
   try {
     const config = createRuntimeConfig({
+      cwd: tmpDir,
       env: {
         ...process.env,
+        LOCALMCP_RUNTIME_DIR: tmpDir,
         LOCAL_MCP_DATA_DIR: tmpDir,
-        LOCAL_MCP_AUDIT_DIR: path.join(tmpDir, "audit"),
-        LOCAL_MCP_ARTIFACT_DIR: path.join(tmpDir, "artifacts"),
-        LOCAL_MCP_ALLOWED_ROOTS: tmpDir,
-        LOCAL_MCP_SECRET_KEY: "lazy-test-secret",
+        LOCAL_CONTROL_ROOTS: tmpDir,
+        SECRET_KEY: "lazy-test-secret",
       },
     });
     const audit = createAuditLogger({ auditDir: config.state.auditDir });
@@ -171,15 +171,15 @@ test("isolated src/server.js lazy-loads agentHub, uiRouter, and preserves /healt
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-lazy-srv-"));
   const secretKey = "lazy-e2e-secret-key";
   const child = spawn(process.execPath, [path.join(REPO_ROOT, "src", "server.js")], {
-    cwd: REPO_ROOT,
+    cwd: tmpDir,
     env: {
       ...process.env,
       HOST: "127.0.0.1",
       PORT: String(port),
+      LOCALMCP_RUNTIME_DIR: tmpDir,
       LOCAL_MCP_DATA_DIR: tmpDir,
-      LOCAL_MCP_AUDIT_DIR: path.join(tmpDir, "audit"),
-      LOCAL_MCP_ARTIFACT_DIR: path.join(tmpDir, "artifacts"),
-      LOCAL_MCP_ALLOWED_ROOTS: tmpDir,
+      LOCAL_CONTROL_ROOTS: tmpDir,
+      LOCALMCP_UI_DB_PATH: path.join(tmpDir, "ui-cache.sqlite"),
       SECRET_KEY: secretKey,
       LOCAL_MCP_PEER_DISABLE_UDP_PUNCH: "1",
       LOCAL_MCP_PEER_LAN_DISCOVERY_PORT: "0",

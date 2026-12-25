@@ -102,8 +102,10 @@ test("open_target & computer(action=open) workbench push enforces Owner, ALLOW_O
 
   const events = [];
   const cfg = createRuntimeConfig({
+    cwd: tmpDir,
     env: {
-      LOCAL_CONTROL_SECRET: "test-secret-0123456789",
+      LOCALMCP_RUNTIME_DIR: tmpDir,
+      SECRET_KEY: "test-secret-0123456789",
       LOCAL_CONTROL_ROOTS: tmpDir,
       LOCAL_CONTROL_ALLOW_OPEN: "true",
       LOCAL_CONTROL_ALLOW_WRITES: "false",
@@ -170,7 +172,7 @@ test("open_target & computer(action=open) workbench push enforces Owner, ALLOW_O
 
   // 7. Three-platform descriptorsFor stays strictly < 15800B
   for (const platform of ["win32", "darwin", "linux"]) {
-    const pCfg = createRuntimeConfig({ env: { LOCAL_CONTROL_SECRET: "test-secret-0123456789", LOCAL_CONTROL_PLATFORM: platform } });
+    const pCfg = createRuntimeConfig({ cwd: tmpDir, env: { LOCALMCP_RUNTIME_DIR: path.join(tmpDir, `plat-${platform}`), SECRET_KEY: "test-secret-0123456789", LOCAL_CONTROL_PLATFORM: platform } });
     const pReg = createToolRegistry({
       config: pCfg,
       auth: createAuthService({ config: pCfg }),
@@ -187,10 +189,12 @@ test("ui_open_preview SSE broadcast delivers only to Owner clients and blocks pe
   const http = await import("node:http");
   const { PassThrough } = await import("node:stream");
 
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lmcp-browser-sse-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
   const secret = "test-owner-secret-9876543210";
-  const cfg = createRuntimeConfig({ env: { SECRET_KEY: secret, CONNECTION_MODE: "tunnel" } });
+  const cfg = createRuntimeConfig({ cwd: tmpDir, env: { LOCALMCP_RUNTIME_DIR: tmpDir, SECRET_KEY: secret, CONNECTION_MODE: "tunnel" } });
   const auth = createAuthService({ config: cfg });
-  const router = createUiRouter({ config: cfg, auth, audit: { async record() {} } });
+  const router = createUiRouter({ config: cfg, auth, audit: { async record() {} }, homeDir: tmpDir, dbPath: "" });
   t.after(() => router.close?.());
 
   const srv = http.createServer((req, res) => {
@@ -314,9 +318,9 @@ test("formatPickedElementSnippet, buildHtmlPreviewPickerScript, and html-preview
   fs.writeFileSync(htmlPath, "<!doctype html><html><body><button id=\"go\">Go</button></body></html>", "utf8");
 
   const secret = "test-html-pick-secret-9876543210";
-  const cfg = createRuntimeConfig({ env: { SECRET_KEY: secret, LOCAL_CONTROL_ROOTS: tmpDir, CONNECTION_MODE: "tunnel" } });
+  const cfg = createRuntimeConfig({ cwd: tmpDir, env: { LOCALMCP_RUNTIME_DIR: tmpDir, SECRET_KEY: secret, LOCAL_CONTROL_ROOTS: tmpDir, CONNECTION_MODE: "tunnel" } });
   const auth = createAuthService({ config: cfg });
-  const router = createUiRouter({ config: cfg, auth, audit: { async record() {} } });
+  const router = createUiRouter({ config: cfg, auth, audit: { async record() {} }, homeDir: tmpDir, dbPath: "" });
   t.after(() => router.close?.());
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, "http://127.0.0.1");

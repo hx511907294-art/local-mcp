@@ -189,7 +189,7 @@ test("owner capabilities 503 exposes sanitized reason and detail while external 
     });
     const auth = createAuthService({ config });
     const audit = createAuditLogger({ auditDir: config.state.auditDir });
-    const router = createUiRouter({ config, auth, audit, agentHub: {}, homeDir: tempRoot, dbPath: ":memory:", botDataDir: path.join(tempRoot, "bots"), enableRoomScheduleTimer: false, getExternalAuthority });
+    const router = createUiRouter({ config, auth, audit, agentHub: {}, homeDir: tempRoot, dbPath: path.join(tempRoot, `ui-cache-${routers.length}.sqlite`), botDataDir: path.join(tempRoot, "bots"), enableRoomScheduleTimer: false, getExternalAuthority });
     routers.push(router);
     const server = http.createServer((req, res) => {
       const url = new URL(req.url, "http://127.0.0.1");

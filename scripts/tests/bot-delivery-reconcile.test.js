@@ -317,7 +317,7 @@ test("createUiRouter reconciles stale result_verification deliveries on startup 
       agentHub,
       homeDir: root,
       botDataDir,
-      dbPath: ":memory:",
+      dbPath: path.join(root, "ui-cache.sqlite"),
       enableRoomScheduleTimer: false,
     });
     const store = await router.getBotStore();
