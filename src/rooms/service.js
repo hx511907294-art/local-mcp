@@ -1372,14 +1372,14 @@ export function createRoomService({
     }
   }
 
-  async function fireOutboundWebhooks(roomId, eventName, payload) {
+  async function fireOutboundWebhooks(roomId, eventName, payload, { defaultDirection = "outbound" } = {}) {
     if (closed) return;
     const triggers = repo
       .listTriggers(roomId)
       .filter((t) => t.enabled && t.triggerType === "webhook");
     for (const trg of triggers) {
       if (closed) return;
-      const dir = String(trg.config?.direction || "outbound").toLowerCase();
+      const dir = String(trg.config?.direction || defaultDirection).toLowerCase();
       if (dir !== "outbound" && dir !== "both") continue;
       const events = Array.isArray(trg.config?.events) ? trg.config.events : [];
       if (events.length > 0 && !events.includes(eventName) && !events.includes("*")) continue;
@@ -3005,13 +3005,18 @@ export function createRoomService({
         },
       });
       emit({ type: "room_message", roomId: room.id, message: ledgerMessage });
-      void fireOutboundWebhooks(room.id, "on_ask_user", {
-        questionId: question.id,
-        title: question.title,
-        options: question.options,
-        callerAgent: question.callerAgent,
-        sessionKey: question.sessionKey,
-      }).catch(() => {});
+      void fireOutboundWebhooks(
+        room.id,
+        "on_ask_user",
+        {
+          questionId: question.id,
+          title: question.title,
+          options: question.options,
+          callerAgent: question.callerAgent,
+          sessionKey: question.sessionKey,
+        },
+        { defaultDirection: "inbound" }
+      ).catch(() => {});
     }
 
     const pendingCount = repo.countPendingQuestions();

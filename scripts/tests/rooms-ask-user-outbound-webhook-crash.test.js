@@ -70,12 +70,18 @@ test("createPendingQuestion delivers on_ask_user outbound webhooks via deliverOu
     enabled: true,
     config: { direction: "both", url: "https://both-hook.example.invalid/notify", events: ["*"] },
   });
-  // 4. Non-matching webhooks (inbound-only or unrelated event) must NOT fire
+  // 4. Non-matching webhooks (inbound-only, directionless legacy inbound, or unrelated event) must NOT fire
   service.createTrigger(roomId, {
     triggerType: "webhook",
     name: "Inbound Only",
     enabled: true,
     config: { direction: "inbound", url: "https://inbound.example.invalid/notify", events: ["on_ask_user"] },
+  });
+  service.createTrigger(roomId, {
+    triggerType: "webhook",
+    name: "Directionless Legacy Trigger",
+    enabled: true,
+    config: { url: "https://directionless.example.invalid/notify", events: ["on_ask_user"] },
   });
   service.createTrigger(roomId, {
     triggerType: "webhook",
