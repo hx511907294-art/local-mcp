@@ -62,6 +62,8 @@ export interface HomeListInput {
   readonly statusFilter?: StatusFilter;
   readonly runningOnly?: boolean;
   readonly searchQuery?: string;
+  /** When true, sessions were already filtered by server-side q= search (including body FTS). */
+  readonly serverSearchActive?: boolean;
   readonly listScope?: ListScope;
   readonly sessionView?: SessionViewMode;
   readonly showArchived?: boolean;
@@ -652,7 +654,7 @@ export function orchestrateHomeSessionList(input: HomeListInput): HomeListModel 
       if (!allProjectsSelected && !projectFilters.some((pf) => matchSessionProjectFilter(s, pf, hostDeviceId))) {
         return false;
       }
-      if (searchTokens.length === 0) return true;
+      if (searchTokens.length === 0 || input.serverSearchActive) return true;
       if (s.matchSource === "content" || s.matchSource === "both") return true;
       const hay = `${s.title || ""}\n${s.cwd || ""}\n${s.projectName || ""}\n${s.worktreeName || ""}\n${s.preview || ""}\n${s.engine}\n${s.matchSnippet || ""}`.toLowerCase();
       return searchTokens.every((tok) => hay.includes(tok));

@@ -1,12 +1,46 @@
-import test from "node:test";
+import test, { before } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
-const CLIENT_CORE_DIST = path.join(REPO_ROOT, "packages", "client-core", "dist", "index.js");
+const CLIENT_CORE_DIR = path.join(REPO_ROOT, "packages", "client-core");
+const CLIENT_CORE_DIST = path.join(CLIENT_CORE_DIR, "dist", "index.js");
+
+function latestMtimeMs(dirPath) {
+  if (!existsSync(dirPath)) return 0;
+  let maxMs = 0;
+  for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      maxMs = Math.max(maxMs, latestMtimeMs(full));
+    } else {
+      maxMs = Math.max(maxMs, statSync(full).mtimeMs);
+    }
+  }
+  return maxMs;
+}
+
+function ensureClientCoreBuilt() {
+  const needsBuild =
+    !existsSync(CLIENT_CORE_DIST) ||
+    statSync(CLIENT_CORE_DIST).mtimeMs <
+      Math.max(
+        latestMtimeMs(path.join(CLIENT_CORE_DIR, "src")),
+        statSync(path.join(REPO_ROOT, "src", "ui", "copy.js")).mtimeMs
+      );
+  if (!needsBuild) return;
+  execFileSync(process.execPath, ["packages/client-core/scripts/build.mjs"], {
+    cwd: REPO_ROOT,
+    stdio: "pipe",
+  });
+}
+
+before(() => {
+  ensureClientCoreBuilt();
+});
 
 async function loadClientCore() {
   return import(pathToFileURL(CLIENT_CORE_DIST).href);
@@ -49,12 +83,15 @@ test("1. 9-locale typed dictionary codegen, strict compile guards, and anti-lazy
   // Unknown key throws explicitly instead of silently falling back to English
   assert.throws(() => core.t("ja", "nav.doesNotExist"), /Missing i18n key/);
 
-  // Static scanner detects binary locale ternaries, English fallback literals, and bare CJK UI text
+  // Static scanner detects binary locale ternaries, English fallback literals, bare CJK, and bare English JSX/UI props
   const badSample = [
     'const label = isZh ? "确定" : "OK";',
     'const title = copy.roomTitle || "Fallback Title";',
     'const safe = t("en", "nav.newSession"); // clean',
     'const ignored = isZh ? "忽略" : "skip"; // i18n-ignore-line',
+    '<Text>No sessions found</Text>',
+    '<TextInput placeholder="Type a message..." accessibilityLabel="Close drawer" />',
+    '<Text>LocalMCP</Text>',
   ].join("\n");
   const violations = core.scanUiSourceForI18nViolations(badSample, "sample.tsx");
   assert.ok(violations.some((v) => v.line === 1 && v.kind === "binary-locale-ternary"));
@@ -62,6 +99,15 @@ test("1. 9-locale typed dictionary codegen, strict compile guards, and anti-lazy
   assert.ok(violations.some((v) => v.line === 2 && v.kind === "english-fallback-literal"));
   assert.equal(violations.some((v) => v.line === 3), false);
   assert.equal(violations.some((v) => v.line === 4), false);
+  assert.ok(violations.some((v) => v.line === 5 && v.kind === "bare-english-jsx-text"));
+  assert.ok(violations.some((v) => v.line === 6 && v.kind === "bare-english-ui-prop"));
+  assert.equal(violations.some((v) => v.line === 7), false);
+
+  // Verify src/ui/copy.js has zero node:* / import / require runtime dependencies for Phase 2 Metro bundling
+  const copySource = readFileSync(path.join(REPO_ROOT, "src", "ui", "copy.js"), "utf8");
+  assert.equal(/(?:^|\n)\s*import\s+[^;]*from\s+["']node:/m.test(copySource), false);
+  assert.equal(/\brequire\s*\(\s*["']node:/.test(copySource), false);
+  assert.equal(/(?:^|\n)\s*import\s+/m.test(copySource), false);
 
   // Verify client-core own TypeScript source has zero lazy i18n violations
   const runtimeSrc = readFileSync(path.join(REPO_ROOT, "packages/client-core/src/orchestration/home-list.ts"), "utf8");
@@ -192,6 +238,18 @@ test("2. Home list Orca-style orchestration: collapsible Pinned Bots, folders, d
   assert.equal(recentModel.mode, "recent");
   assert.equal(recentModel.recentItems.some((r) => r.id === "codex:bound-1"), false);
   assert.equal(recentModel.recentItems.some((r) => r.id === "codex:bound-2"), false);
+
+  // Server-side FTS search bypasses client substring filtering so body matches are never dropped
+  const serverSearchModel = core.orchestrateHomeSessionList({
+    sessions: [
+      { id: "codex:body-hit", engine: "codex", title: "Generic title", status: "ready", updatedAt: 1 },
+    ],
+    searchQuery: "keyword-only-in-body",
+    serverSearchActive: true,
+    sessionView: "recent",
+  });
+  assert.equal(serverSearchModel.recentItems.length, 1);
+  assert.equal(serverSearchModel.recentItems[0].id, "codex:body-hit");
 });
 
 test("3. Chat topbar and two-row composer state machine order contracts (390x844 phone & desktop)", async () => {
@@ -353,26 +411,53 @@ test("4. API ETag 304 + redaction, WS->SSE fallback, delta reconciliation, and 1
   assert.equal(redacted.includes("tok999"), false);
   assert.match(redacted, /\[REDACTED\]/);
 
-  // API ETag 304 reuse
+  // API real route parity, x-peer-token, X-LocalMCP-Device, X-Idempotency-Key, ETag 304, and token renewal callback
+  const recorded = [];
+  const renewals = [];
   let calls = 0;
   const client = new core.LmcpApiClient({
     baseOrigin: "http://127.0.0.1:24892",
     bearerToken: "tok-test-placeholder",
-    fetchImpl: async (_url, init) => {
+    peerToken: "peer-tok-placeholder",
+    targetDeviceId: "dev-remote-42",
+    clientName: "android-rn",
+    onTokenRenewed: (tok, exp) => renewals.push({ tok, exp }),
+    fetchImpl: async (url, init) => {
+      recorded.push({ url, method: init.method, headers: init.headers, body: init.body });
       calls += 1;
-      if (calls === 1) {
-        return new Response(JSON.stringify({ sessions: [{ id: "s1", engine: "codex" }] }), {
+      if (url.includes("/api/ui/bootstrap")) {
+        return new Response(JSON.stringify({ ok: true, sessions: [] }), {
           status: 200,
-          headers: { etag: '"v1"' },
+          headers: {
+            "x-localmcp-renewed-token": "renewed-tok-placeholder",
+            "x-localmcp-token-expires-at": "1893456000000",
+          },
         });
       }
-      assert.equal(init.headers["If-None-Match"], '"v1"');
-      return {
-        status: 304,
-        ok: false,
-        headers: new Headers({ etag: '"v1"' }),
-        text: async () => "",
-      };
+      if (url.includes("/api/ui/sessions?detail=")) {
+        return new Response(JSON.stringify({ ok: true, session: { id: "codex:s1", engine: "codex", timeline: [] } }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith("/api/ui/sessions/send") || url.endsWith("/api/ui/sessions/stop")) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (calls === 1 || url.endsWith("/api/ui/sessions")) {
+        if (!init.headers["If-None-Match"]) {
+          return new Response(JSON.stringify({ sessions: [{ id: "s1", engine: "codex" }] }), {
+            status: 200,
+            headers: { etag: '"v1"' },
+          });
+        }
+        assert.equal(init.headers["If-None-Match"], '"v1"');
+        return {
+          status: 304,
+          ok: false,
+          headers: new Headers({ etag: '"v1"' }),
+          text: async () => "",
+        };
+      }
+      return new Response("{}", { status: 404 });
     },
   });
   const r1 = await client.fetchSessions();
@@ -380,6 +465,41 @@ test("4. API ETag 304 + redaction, WS->SSE fallback, delta reconciliation, and 1
   assert.equal(r1.ok, true);
   assert.equal(r2.notModified, true);
   assert.equal(r2.data.sessions[0].id, "s1");
+
+  const bootRes = await client.fetchBoot({ view: "recent", limit: 60 });
+  assert.equal(bootRes.ok, true);
+  assert.equal(renewals.length, 1);
+  assert.equal(renewals[0].tok, "renewed-tok-placeholder");
+  assert.equal(renewals[0].exp, 1893456000000);
+
+  const detailRes = await client.fetchSessionDetail("codex:s1", { limit: 20 });
+  assert.equal(detailRes.ok, true);
+  const sendRes = await client.sendSessionMessage("codex:s1", { text: "hello" }, { idempotencyKey: "idemp-1" });
+  assert.equal(sendRes.ok, true);
+  const stopRes = await client.stopSession("codex:s1");
+  assert.equal(stopRes.ok, true);
+
+  const bootReq = recorded.find((r) => r.url.includes("/api/ui/bootstrap"));
+  assert.ok(bootReq);
+  assert.equal(bootReq.headers["x-peer-token"], "peer-tok-placeholder");
+  assert.equal("X-LocalMCP-Peer-Token" in bootReq.headers, false);
+  assert.equal(bootReq.headers["X-LocalMCP-Device"], "dev-remote-42");
+  assert.equal(bootReq.headers["X-LocalMCP-Client"], "android-rn");
+
+  const detailReq = recorded.find((r) => r.url.includes("/api/ui/sessions?detail=codex%3As1"));
+  assert.ok(detailReq);
+  assert.equal(detailReq.headers.Authorization, "Bearer renewed-tok-placeholder");
+
+  const sendReq = recorded.find((r) => r.url.endsWith("/api/ui/sessions/send"));
+  assert.ok(sendReq);
+  assert.equal(sendReq.method, "POST");
+  assert.equal(sendReq.headers["X-Idempotency-Key"], "idemp-1");
+  assert.deepEqual(JSON.parse(sendReq.body), { text: "hello", id: "codex:s1" });
+
+  const stopReq = recorded.find((r) => r.url.endsWith("/api/ui/sessions/stop"));
+  assert.ok(stopReq);
+  assert.equal(stopReq.method, "POST");
+  assert.deepEqual(JSON.parse(stopReq.body), { id: "codex:s1" });
 
   // session_delta append, gap detection, and optimistic reconciliation
   const baseDetail = {
@@ -419,19 +539,25 @@ test("4. API ETag 304 + redaction, WS->SSE fallback, delta reconciliation, and 1
   assert.equal(okRes.detail.pendingQuestion, null);
   assert.equal(okRes.remainingOptimistic.length, 0);
 
-  // WS handshake failure falls back seamlessly to SSE
+  // WS handshake failure falls back seamlessly to SSE with async ticketProvider
   const modes = [];
   let wsInstance = null;
   let sseInstance = null;
+  let wsSeenUrl = "";
+  let sseSeenUrl = "";
   const transport = new core.LmcpLiveTransport({
     origin: "http://127.0.0.1:24892",
     bearerToken: "tok-test-placeholder",
-    wsFactory: (_url, protocols) => {
+    targetDeviceId: "dev-remote-42",
+    ticketProvider: async () => "tk-once-123",
+    wsFactory: (url, protocols) => {
+      wsSeenUrl = url;
       assert.deepEqual(protocols, ["lmcp-ui-v1", "lmcp-bearer.tok-test-placeholder"]);
       wsInstance = { readyState: 0, onopen: null, onmessage: null, onerror: null, onclose: null, send() {}, close() {} };
       return wsInstance;
     },
     sseFactory: (url) => {
+      sseSeenUrl = url;
       assert.match(url, /\/api\/ui\/stream/);
       sseInstance = { readyState: 1, onopen: null, onmessage: null, onerror: null, close() {} };
       return sseInstance;
@@ -440,12 +566,109 @@ test("4. API ETag 304 + redaction, WS->SSE fallback, delta reconciliation, and 1
     onModeChange: (m) => modes.push(m),
   });
   transport.start({ sessionId: "codex:s1" });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.match(wsSeenUrl, /ticket=tk-once-123/);
+  assert.match(wsSeenUrl, /device=dev-remote-42/);
   wsInstance.onerror(); // fails before onopen -> switches to SSE
+  await new Promise((r) => setTimeout(r, 15));
   assert.ok(sseInstance);
+  assert.match(sseSeenUrl, /ticket=tk-once-123/);
   sseInstance.onopen();
   assert.equal(transport.getMode(), "sse");
   assert.deepEqual(modes, ["sse"]);
   transport.stop();
+
+  // WS close 4401 stops immediately and fires onAuthRevoked without reconnecting
+  let wsCreates4401 = 0;
+  let authRevokedInfo = null;
+  let ws4401 = null;
+  const authTransport = new core.LmcpLiveTransport({
+    origin: "http://127.0.0.1:24892",
+    wsFactory: () => {
+      wsCreates4401 += 1;
+      ws4401 = { readyState: 1, onopen: null, onmessage: null, onerror: null, onclose: null, send() {}, close() {} };
+      return ws4401;
+    },
+    onEvent() {},
+    onAuthRevoked: (info) => {
+      authRevokedInfo = info;
+    },
+  });
+  authTransport.start({ sessionId: "codex:s1" });
+  await new Promise((r) => setTimeout(r, 15));
+  ws4401.onopen();
+  ws4401.onclose({ code: 4401, reason: "unauthorized" });
+  assert.equal(authRevokedInfo?.code, 4401);
+  assert.equal(authTransport.getMode(), "closed");
+  assert.equal(wsCreates4401, 1);
+
+  // SSE HTTP 401 stops immediately and fires onAuthRevoked
+  let sseAuthRevoked = null;
+  let sse401 = null;
+  let wsFail = null;
+  const sseAuthTransport = new core.LmcpLiveTransport({
+    origin: "http://127.0.0.1:24892",
+    wsFactory: () => {
+      wsFail = { readyState: 0, onopen: null, onmessage: null, onerror: null, onclose: null, send() {}, close() {} };
+      return wsFail;
+    },
+    sseFactory: () => {
+      sse401 = { readyState: 0, onopen: null, onmessage: null, onerror: null, close() {} };
+      return sse401;
+    },
+    onEvent() {},
+    onAuthRevoked: (info) => {
+      sseAuthRevoked = info;
+    },
+  });
+  sseAuthTransport.start({ sessionId: "codex:s1" });
+  await new Promise((r) => setTimeout(r, 15));
+  wsFail.onerror();
+  await new Promise((r) => setTimeout(r, 15));
+  sse401.onerror({ status: 401 });
+  assert.equal(sseAuthRevoked?.code, 401);
+  assert.equal(sseAuthTransport.getMode(), "closed");
+
+  // Periodic ping & idle watchdog reconnect
+  const sentPayloads = [];
+  const rtts = [];
+  let idleFired = 0;
+  let pingWs = null;
+  let fakeClock = 10_000;
+  const pingTransport = new core.LmcpLiveTransport({
+    origin: "http://127.0.0.1:24892",
+    pingIntervalMs: 50,
+    idleTimeoutMs: 120,
+    now: () => fakeClock,
+    wsFactory: () => {
+      pingWs = {
+        readyState: 1,
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        onclose: null,
+        send: (data) => sentPayloads.push(JSON.parse(data)),
+        close() {},
+      };
+      return pingWs;
+    },
+    onEvent() {},
+    onRttMs: (rtt) => rtts.push(rtt),
+    onIdleTimeout: () => {
+      idleFired += 1;
+    },
+  });
+  pingTransport.start({ sessionId: "codex:s1" });
+  await new Promise((r) => setTimeout(r, 15));
+  pingWs.onopen();
+  await new Promise((r) => setTimeout(r, 70));
+  assert.ok(sentPayloads.some((p) => p.type === "ping"));
+  fakeClock = 10_042;
+  pingWs.onmessage({ data: JSON.stringify({ type: "pong", ts: 10_000 }) });
+  assert.deepEqual(rtts, [42]);
+  await new Promise((r) => setTimeout(r, 160));
+  assert.ok(idleFired >= 1);
+  pingTransport.stop();
 
   // 120Hz frame coalescer merges bursty updates and allows immediate flush on status jump
   let flushes = 0;
@@ -541,7 +764,7 @@ test("5. OTA lossless dual-read device migration, EndpointPolicy, and 0.3.0 lock
       "flutter.lmcp_flutter_theme_v1": "dark",
       "flutter.lmcp_flutter_locale_v1": "ja",
       "flutter.lmcp_flutter_session_view_v1": "recent",
-      "flutter.lmcp_flutter_notif_mode_v1": "questions",
+      "flutter.lmcp_flutter_notif_mode_v1": "action_only",
     },
   });
 
@@ -562,8 +785,16 @@ test("5. OTA lossless dual-read device migration, EndpointPolicy, and 0.3.0 lock
     theme: "dark",
     locale: "ja",
     sessionView: "recent",
-    notificationMode: "questions",
+    notificationMode: "action_only",
   });
+
+  // Legacy 'questions' and missing notification preference both normalize to 'action_only'
+  const legacyNotif = core.mergeDualReadDeviceStores({
+    flutterPrefs: { "flutter.lmcp_flutter_notif_mode_v1": "questions" },
+  });
+  assert.equal(legacyNotif.preferences.notificationMode, "action_only");
+  const defaultNotif = core.mergeDualReadDeviceStores({});
+  assert.equal(defaultNotif.preferences.notificationMode, "action_only");
 
   // Guard root version lock & 9 production dependencies invariant
   const rootPkg = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));

@@ -11,7 +11,7 @@ export type StatusFilter = "" | "active" | "running" | "waiting" | "ready" | "er
 export type RunningSendMode = "steer" | "queue";
 export type StopMode = "hard" | "queue_only" | "unsupported";
 export type BotAvatarState = "idle" | "working" | "thinking" | "waiting" | "blocked" | "done";
-export type NotificationMode = "all" | "questions" | "off" | string;
+export type NotificationMode = "all" | "action_only" | "off";
 
 export interface DeviceRecord {
   readonly deviceId: string;

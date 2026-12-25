@@ -183,7 +183,9 @@ export function tArray(
 export type I18nViolationKind =
   | "binary-locale-ternary"
   | "english-fallback-literal"
-  | "bare-cjk-ui-literal";
+  | "bare-cjk-ui-literal"
+  | "bare-english-jsx-text"
+  | "bare-english-ui-prop";
 
 export interface I18nViolation {
   readonly file: string;
@@ -200,6 +202,56 @@ const ENGLISH_FALLBACK_LITERAL_RE =
 
 const CJK_CHAR_RE = /[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/;
 const STRING_LITERAL_RE = /(["'`])((?:\\.|(?!\1)[^\\\r\n])*)\1/g;
+const JSX_TEXT_NODE_RE = />\s*([^<>{}\r\n]+?)\s*</g;
+const UI_PROP_LITERAL_RE =
+  /\b(?:placeholder|title|accessibilityLabel|aria-label|label|headerTitle|confirmText|cancelText|emptyText)\s*=\s*(["'])([^"'\r\n]+)\1/g;
+
+const ALLOWED_BRAND_AND_TECH_TOKENS: ReadonlySet<string> = new Set([
+  "localmcp",
+  "zenith",
+  "eclipse",
+  "codex",
+  "claude",
+  "antigravity",
+  "dsh",
+  "opencode",
+  "mimo",
+  "gemini",
+  "kimi",
+  "cursor",
+  "windsurf",
+  "git",
+  "mcp",
+  "api",
+  "ssh",
+  "frp",
+  "ws",
+  "sse",
+  "url",
+  "json",
+  "ok",
+  "android",
+  "ios",
+  "windows",
+  "macos",
+  "linux",
+  "cloudflare",
+  "tailscale",
+  "orca",
+]);
+
+function isAllowedBrandOrNonProseEnglish(raw: string): boolean {
+  const clean = raw.trim();
+  if (!clean) return true;
+  if (!/[A-Za-z]{2,}/.test(clean)) return true;
+  if (/^https?:\/\//i.test(clean) || /^[a-z0-9._-]+@[a-z0-9.-]+$/i.test(clean)) return true;
+  const words = clean.split(/[\s/·|:,\-–—()[\]]+/).filter(Boolean);
+  if (words.length === 0) return true;
+  return words.every((w) => {
+    const low = w.toLowerCase();
+    return ALLOWED_BRAND_AND_TECH_TOKENS.has(low) || !/[a-z]{2,}/i.test(w);
+  });
+}
 
 function stripLineComment(line: string): string {
   const trimmed = line.trim();
@@ -275,6 +327,34 @@ export function scanUiSourceForI18nViolations(
           file,
           line: lineNo,
           kind: "bare-cjk-ui-literal",
+          excerpt: rawLine.trim().slice(0, 140),
+        });
+        break;
+      }
+    }
+    for (const match of line.matchAll(JSX_TEXT_NODE_RE)) {
+      const text = (match[1] ?? "").trim();
+      if (!text || CJK_CHAR_RE.test(text)) continue;
+      // Avoid flagging JS comparisons like `a > b && c < d`
+      if (/[=&|;()]/.test(text)) continue;
+      if (!isAllowedBrandOrNonProseEnglish(text)) {
+        violations.push({
+          file,
+          line: lineNo,
+          kind: "bare-english-jsx-text",
+          excerpt: rawLine.trim().slice(0, 140),
+        });
+        break;
+      }
+    }
+    for (const match of line.matchAll(UI_PROP_LITERAL_RE)) {
+      const text = (match[2] ?? "").trim();
+      if (!text || CJK_CHAR_RE.test(text)) continue;
+      if (!isAllowedBrandOrNonProseEnglish(text)) {
+        violations.push({
+          file,
+          line: lineNo,
+          kind: "bare-english-ui-prop",
           excerpt: rawLine.trim().slice(0, 140),
         });
         break;

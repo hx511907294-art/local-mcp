@@ -22,6 +22,7 @@ export const DEFAULT_WEB_COALESCE_INTERVAL_MS = 48;
 export function redactSecretsFromText(raw: string): string {
   return String(raw || "")
     .replace(/([?&#](?:secret-key|token|ticket|peerToken|k)=)[^&#\s"'<>]+/gi, "$1[REDACTED]")
+    .replace(/((?:x-peer-token|x-localmcp-renewed-token)["']?\s*[:=]\s*["']?)[^\s"',;}\]]+/gi, "$1[REDACTED]")
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[REDACTED]")
     .replace(/(lmcp-bearer\.)[A-Za-z0-9._~+/=-]+/gi, "$1[REDACTED]");
 }
@@ -409,8 +410,11 @@ export interface ApiClientConfig {
   readonly baseOrigin: string;
   readonly bearerToken?: string;
   readonly peerToken?: string;
+  readonly targetDeviceId?: string;
+  readonly clientName?: string;
   readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
+  readonly onTokenRenewed?: (token: string, expiresAt: number) => void;
 }
 
 export interface ApiResponse<T> {
@@ -431,12 +435,36 @@ export interface BootPayload {
   readonly [key: string]: unknown;
 }
 
+export interface FetchBootOptions {
+  readonly view?: string;
+  readonly limit?: number;
+  readonly detailId?: string;
+  readonly autoDetail?: boolean;
+  readonly detailLimit?: number;
+  readonly force?: boolean;
+}
+
+export interface FetchSessionDetailOptions {
+  readonly limit?: number;
+  readonly before?: number;
+  readonly prefetch?: boolean;
+  readonly version?: string;
+  readonly force?: boolean;
+}
+
+export interface SendSessionMessageOptions {
+  readonly idempotencyKey?: string;
+}
+
 export class LmcpApiClient {
   private baseOrigin: string;
   private bearerToken: string;
   private peerToken: string;
+  private targetDeviceId: string;
+  private readonly clientName: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
+  private readonly onTokenRenewed?: (token: string, expiresAt: number) => void;
   private readonly etagCache = new Map<string, { etag: string; data: unknown }>();
 
   constructor(config: ApiClientConfig) {
@@ -447,8 +475,11 @@ export class LmcpApiClient {
     this.baseOrigin = normalized;
     this.bearerToken = String(config.bearerToken || "").trim();
     this.peerToken = String(config.peerToken || "").trim();
+    this.targetDeviceId = String(config.targetDeviceId || "").trim();
+    this.clientName = String(config.clientName || "").trim();
     this.timeoutMs = config.timeoutMs ?? 15_000;
     this.fetchImpl = config.fetchImpl ?? fetch;
+    this.onTokenRenewed = config.onTokenRenewed;
   }
 
   getOrigin(): string {
@@ -460,34 +491,72 @@ export class LmcpApiClient {
     if (!normalized) {
       throw new Error(`Invalid endpoint origin: ${redactSecretsFromText(nextOrigin)}`);
     }
+    if (normalized !== this.baseOrigin) {
+      this.etagCache.clear();
+    }
     this.baseOrigin = normalized;
+  }
+
+  getTargetDeviceId(): string {
+    return this.targetDeviceId;
+  }
+
+  setTargetDeviceId(deviceId: string): void {
+    const clean = String(deviceId || "").trim();
+    if (clean !== this.targetDeviceId) {
+      this.etagCache.clear();
+    }
+    this.targetDeviceId = clean;
   }
 
   setBearerToken(token: string): void {
     this.bearerToken = String(token || "").trim();
   }
 
-  buildHeaders(extra: Readonly<Record<string, string>> = {}, includeJson = false): Record<string, string> {
+  private captureTokenRenewal(headers: Headers | undefined): void {
+    const renewed = String(headers?.get?.("x-localmcp-renewed-token") || "").trim();
+    if (!renewed) return;
+    const rawExp = Number(headers?.get?.("x-localmcp-token-expires-at") || 0);
+    const expiresAt = Number.isFinite(rawExp) && rawExp > 0 ? rawExp : 0;
+    this.bearerToken = renewed;
+    this.onTokenRenewed?.(renewed, expiresAt);
+  }
+
+  buildHeaders(
+    extra: Readonly<Record<string, string>> = {},
+    includeJson = false,
+    idempotencyKey = ""
+  ): Record<string, string> {
     const headers: Record<string, string> = { ...extra };
     if (includeJson && !headers["Content-Type"]) {
       headers["Content-Type"] = "application/json";
+    }
+    if (this.clientName && !headers["X-LocalMCP-Client"]) {
+      headers["X-LocalMCP-Client"] = this.clientName;
     }
     if (this.bearerToken) {
       headers.Authorization = `Bearer ${this.bearerToken}`;
     }
     if (this.peerToken) {
-      headers["X-LocalMCP-Peer-Token"] = this.peerToken;
+      headers["x-peer-token"] = this.peerToken;
+    }
+    if (this.targetDeviceId) {
+      headers["X-LocalMCP-Device"] = this.targetDeviceId;
+    }
+    const cleanIdemp = String(idempotencyKey || "").trim();
+    if (cleanIdemp && !headers["X-Idempotency-Key"]) {
+      headers["X-Idempotency-Key"] = cleanIdemp;
     }
     return headers;
   }
 
   async requestJson<T>(
     pathname: string,
-    init: RequestInit & { readonly useEtag?: boolean } = {}
+    init: RequestInit & { readonly useEtag?: boolean; readonly idempotencyKey?: string } = {}
   ): Promise<ApiResponse<T>> {
     const url = `${this.baseOrigin}${pathname.startsWith("/") ? pathname : `/${pathname}`}`;
     const method = (init.method || "GET").toUpperCase();
-    const cacheKey = `${this.baseOrigin}|${pathname}`;
+    const cacheKey = `${this.baseOrigin}|${this.targetDeviceId}|${pathname}`;
     const extraHeaders: Record<string, string> = {};
     if (init.headers && typeof init.headers === "object" && !(init.headers instanceof Headers) && !Array.isArray(init.headers)) {
       Object.assign(extraHeaders, init.headers);
@@ -504,9 +573,14 @@ export class LmcpApiClient {
         ...init,
         method,
         credentials: init.credentials ?? "include",
-        headers: this.buildHeaders(extraHeaders, Boolean(init.body && typeof init.body === "string")),
+        headers: this.buildHeaders(
+          extraHeaders,
+          Boolean(init.body && typeof init.body === "string"),
+          init.idempotencyKey
+        ),
         ...(controller && !init.signal ? { signal: controller.signal } : {}),
       });
+      this.captureTokenRenewal(res.headers);
       const etag = res.headers?.get?.("etag") ?? "";
       if (res.status === 304) {
         const cached = this.etagCache.get(cacheKey);
@@ -538,6 +612,23 @@ export class LmcpApiClient {
           error: redactSecretsFromText(`HTTP ${res.status} on ${pathname}`),
         };
       }
+      if (
+        method === "GET" &&
+        init.useEtag &&
+        data !== null &&
+        typeof data === "object" &&
+        (data as Record<string, unknown>).unchanged === true
+      ) {
+        const cached = this.etagCache.get(cacheKey);
+        return {
+          ok: true,
+          status: 304,
+          notModified: true,
+          etag: etag || cached?.etag || "",
+          data: (cached?.data as T) ?? data,
+          error: "",
+        };
+      }
       if (method === "GET" && init.useEtag && etag && data !== null) {
         this.etagCache.set(cacheKey, { etag, data });
       }
@@ -557,8 +648,19 @@ export class LmcpApiClient {
     }
   }
 
-  fetchBoot(): Promise<ApiResponse<BootPayload>> {
-    return this.requestJson<BootPayload>("/api/ui/boot", { useEtag: true });
+  fetchBoot(opts: FetchBootOptions = {}): Promise<ApiResponse<BootPayload>> {
+    const qs = new URLSearchParams();
+    if (opts.view) qs.set("view", opts.view);
+    if (opts.limit !== undefined && opts.limit > 0) qs.set("limit", String(Math.floor(opts.limit)));
+    if (opts.detailId) qs.set("detailId", opts.detailId);
+    if (opts.autoDetail) qs.set("autoDetail", "1");
+    if (opts.detailLimit !== undefined && opts.detailLimit > 0) {
+      qs.set("detailLimit", String(Math.floor(opts.detailLimit)));
+    }
+    const suffix = qs.toString();
+    return this.requestJson<BootPayload>(`/api/ui/bootstrap${suffix ? `?${suffix}` : ""}`, {
+      useEtag: !opts.force,
+    });
   }
 
   fetchSessions(query = ""): Promise<ApiResponse<{ readonly sessions: readonly SessionSummary[] }>> {
@@ -566,23 +668,45 @@ export class LmcpApiClient {
     return this.requestJson(`/api/ui/sessions${suffix}`, { useEtag: true });
   }
 
-  fetchSessionDetail(sessionId: string): Promise<ApiResponse<{ readonly session: SessionDetail }>> {
-    return this.requestJson(`/api/ui/sessions/${encodeURIComponent(sessionId)}`, { useEtag: true });
+  /**
+   * Matches real src/ui/api.js route: GET /api/ui/sessions?detail=<encoded>
+   */
+  fetchSessionDetail(
+    sessionId: string,
+    opts: FetchSessionDetailOptions = {}
+  ): Promise<ApiResponse<{ readonly session: SessionDetail }>> {
+    const qs = new URLSearchParams();
+    qs.set("detail", sessionId);
+    if (opts.limit !== undefined && opts.limit > 0) qs.set("limit", String(Math.floor(opts.limit)));
+    if (opts.before !== undefined && opts.before > 0) qs.set("before", String(Math.floor(opts.before)));
+    if (opts.prefetch) qs.set("prefetch", "1");
+    if (opts.version) qs.set("version", opts.version);
+    const useEtag = !opts.force && !(opts.before && opts.before > 0);
+    return this.requestJson(`/api/ui/sessions?${qs.toString()}`, { useEtag });
   }
 
+  /**
+   * Matches real src/ui/api.js route: POST /api/ui/sessions/send with id inside JSON body.
+   */
   sendSessionMessage(
     sessionId: string,
-    payload: Readonly<Record<string, unknown>>
+    payload: Readonly<Record<string, unknown>>,
+    opts: SendSessionMessageOptions = {}
   ): Promise<ApiResponse<Record<string, unknown>>> {
-    return this.requestJson(`/api/ui/sessions/${encodeURIComponent(sessionId)}/send`, {
+    return this.requestJson("/api/ui/sessions/send", {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, id: sessionId }),
+      idempotencyKey: opts.idempotencyKey,
     });
   }
 
+  /**
+   * Matches real src/ui/api.js route: POST /api/ui/sessions/stop with id inside JSON body.
+   */
   stopSession(sessionId: string): Promise<ApiResponse<Record<string, unknown>>> {
-    return this.requestJson(`/api/ui/sessions/${encodeURIComponent(sessionId)}/stop`, {
+    return this.requestJson("/api/ui/sessions/stop", {
       method: "POST",
+      body: JSON.stringify({ id: sessionId }),
     });
   }
 
@@ -610,12 +734,22 @@ export interface LiveSubscription {
   readonly workspaceCwd?: string;
 }
 
+export interface WebSocketCloseEventLike {
+  readonly code?: number;
+  readonly reason?: string;
+}
+
+export interface EventSourceErrorEventLike {
+  readonly status?: number;
+  readonly statusCode?: number;
+}
+
 export interface WebSocketLike {
   readonly readyState: number;
   onopen: (() => void) | null;
   onmessage: ((ev: { readonly data: unknown }) => void) | null;
   onerror: (() => void) | null;
-  onclose: (() => void) | null;
+  onclose: ((ev?: WebSocketCloseEventLike) => void) | null;
   send(data: string): void;
   close(code?: number): void;
 }
@@ -624,23 +758,40 @@ export interface EventSourceLike {
   readonly readyState: number;
   onopen: (() => void) | null;
   onmessage: ((ev: { readonly data: unknown }) => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((ev?: EventSourceErrorEventLike) => void) | null;
   close(): void;
+}
+
+export interface AuthRevokedInfo {
+  readonly reason: string;
+  readonly code?: number;
+  readonly transport: "ws" | "sse";
 }
 
 export interface LiveTransportConfig {
   readonly origin: string;
   readonly bearerToken?: string;
+  readonly targetDeviceId?: string;
+  readonly ticketProvider?: () => Promise<string | null | undefined>;
   readonly wsFactory: (url: string, protocols?: string[]) => WebSocketLike;
   readonly sseFactory?: (url: string) => EventSourceLike;
   readonly subscribeSsePost?: (clientId: string, sub: LiveSubscription) => Promise<void>;
   readonly onEvent: (event: LiveServerEvent) => void;
   readonly onModeChange?: (mode: "ws" | "sse" | "closed") => void;
   readonly onRttMs?: (rttMs: number) => void;
+  readonly onAuthRevoked?: (info: AuthRevokedInfo) => void;
+  readonly onTokenRenewed?: (token: string, expiresAt: number) => void;
+  readonly onIdleTimeout?: (transport: "ws" | "sse") => void;
+  readonly pingIntervalMs?: number;
+  readonly idleTimeoutMs?: number;
   readonly reconnectRandom?: () => number;
+  readonly now?: () => number;
   readonly isBackground?: () => boolean;
   readonly hasKeepAlive?: () => boolean;
 }
+
+export const DEFAULT_WS_PING_INTERVAL_MS = 20_000;
+export const DEFAULT_LIVE_IDLE_TIMEOUT_MS = 45_000;
 
 export function buildWsProtocols(bearerToken?: string): string[] | undefined {
   const token = String(bearerToken || "").trim();
@@ -652,7 +803,7 @@ export function buildStreamUrl(
   origin: string,
   mode: "ws" | "sse",
   sub: LiveSubscription,
-  extras: { readonly clientId?: string; readonly ticket?: string } = {}
+  extras: { readonly clientId?: string; readonly ticket?: string; readonly deviceId?: string } = {}
 ): string {
   const normalized = normalizeEndpointOrigin(origin);
   if (!normalized) {
@@ -667,6 +818,7 @@ export function buildStreamUrl(
   }
   if (extras.clientId) urlObj.searchParams.set("clientId", extras.clientId);
   if (extras.ticket) urlObj.searchParams.set("ticket", extras.ticket);
+  if (extras.deviceId) urlObj.searchParams.set("device", extras.deviceId);
   if (sub.sessionId) urlObj.searchParams.set("sessionId", sub.sessionId);
   if (sub.sinceVersion) urlObj.searchParams.set("version", sub.sinceVersion);
   if (sub.terminalId) urlObj.searchParams.set("terminalId", sub.terminalId);
@@ -676,6 +828,7 @@ export function buildStreamUrl(
 
 export class LmcpLiveTransport {
   private readonly cfg: LiveTransportConfig;
+  private bearerToken: string;
   private mode: "ws" | "sse" | "closed" = "closed";
   private ws: WebSocketLike | null = null;
   private sse: EventSourceLike | null = null;
@@ -683,11 +836,19 @@ export class LmcpLiveTransport {
   private sub: LiveSubscription = {};
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private connectEpoch = 0;
   private wsEverOpened = false;
   private stopped = false;
 
   constructor(config: LiveTransportConfig) {
     this.cfg = config;
+    this.bearerToken = String(config.bearerToken || "").trim();
+  }
+
+  private now(): number {
+    return this.cfg.now ? this.cfg.now() : Date.now();
   }
 
   getMode(): "ws" | "sse" | "closed" {
@@ -701,12 +862,14 @@ export class LmcpLiveTransport {
   start(initialSub: LiveSubscription = {}): void {
     this.stopped = false;
     this.sub = { ...initialSub };
-    this.openWebSocket();
+    this.connectEpoch += 1;
+    void this.openWebSocket(this.connectEpoch);
   }
 
   stop(): void {
     this.stopped = true;
-    this.clearReconnect();
+    this.connectEpoch += 1;
+    this.clearTimers();
     this.closeSockets();
     this.setMode("closed");
   }
@@ -741,6 +904,70 @@ export class LmcpLiveTransport {
     }
   }
 
+  private clearPingTimer(): void {
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private clearTimers(): void {
+    this.clearReconnect();
+    this.clearPingTimer();
+    this.clearIdleTimer();
+  }
+
+  private startPingLoop(socket: WebSocketLike): void {
+    this.clearPingTimer();
+    const intervalMs = Math.max(50, this.cfg.pingIntervalMs ?? DEFAULT_WS_PING_INTERVAL_MS);
+    const sendPing = () => {
+      if (this.stopped || this.ws !== socket || socket.readyState !== 1) return;
+      try {
+        socket.send(JSON.stringify({ type: "ping", ts: this.now() }));
+      } catch {
+        // Handled by socket close / idle watchdog.
+      }
+    };
+    this.pingTimer = setInterval(sendPing, intervalMs);
+  }
+
+  private resetIdleWatchdog(transport: "ws" | "sse", epoch: number): void {
+    this.clearIdleTimer();
+    const timeoutMs = Math.max(50, this.cfg.idleTimeoutMs ?? DEFAULT_LIVE_IDLE_TIMEOUT_MS);
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (this.stopped || epoch !== this.connectEpoch) return;
+      this.cfg.onIdleTimeout?.(transport);
+      this.clearPingTimer();
+      this.closeSockets();
+      this.setMode("closed");
+      this.scheduleReconnect();
+    }, timeoutMs);
+  }
+
+  private handleAuthRevoked(info: AuthRevokedInfo): void {
+    if (this.stopped) return;
+    this.stop();
+    this.cfg.onAuthRevoked?.(info);
+  }
+
+  private async resolveTicket(): Promise<string> {
+    if (!this.cfg.ticketProvider) return "";
+    try {
+      const raw = await this.cfg.ticketProvider();
+      return String(raw || "").trim();
+    } catch {
+      return "";
+    }
+  }
+
   private closeSockets(): void {
     if (this.ws) {
       const old = this.ws;
@@ -769,7 +996,9 @@ export class LmcpLiveTransport {
     }
   }
 
-  private handleIncomingRaw(rawData: unknown): void {
+  private handleIncomingRaw(rawData: unknown, transport: "ws" | "sse", epoch: number): void {
+    if (this.stopped || epoch !== this.connectEpoch) return;
+    this.resetIdleWatchdog(transport, epoch);
     let msg: LiveServerEvent | null = null;
     try {
       msg = JSON.parse(String(rawData || "")) as LiveServerEvent;
@@ -777,32 +1006,46 @@ export class LmcpLiveTransport {
       return;
     }
     if (!msg || typeof msg !== "object") return;
+    if (msg.type === "auth_revoked") {
+      this.handleAuthRevoked({ reason: "server_auth_revoked", transport });
+      return;
+    }
     if (msg.type === "connected") {
       this.reconnectAttempt = 0;
       if (msg.clientId) this.clientId = String(msg.clientId);
+      if (typeof msg.renewedToken === "string" && msg.renewedToken.trim()) {
+        const nextTok = msg.renewedToken.trim();
+        this.bearerToken = nextTok;
+        this.cfg.onTokenRenewed?.(nextTok, Number(msg.expiresAt ?? 0) || 0);
+      }
       if (msg.transport === "ws" || msg.transport === "sse") {
         this.setMode(msg.transport);
       }
     }
     if (msg.type === "pong" && typeof msg.ts === "number") {
-      this.cfg.onRttMs?.(Math.max(1, Math.round(Date.now() - msg.ts)));
+      this.cfg.onRttMs?.(Math.max(1, Math.round(this.now() - msg.ts)));
       return;
     }
     this.cfg.onEvent(msg);
   }
 
-  private openWebSocket(): void {
-    this.clearReconnect();
+  private async openWebSocket(epoch: number): Promise<void> {
+    this.clearTimers();
     this.closeSockets();
     this.wsEverOpened = false;
-    const url = buildStreamUrl(this.cfg.origin, "ws", this.sub);
-    const protocols = buildWsProtocols(this.cfg.bearerToken);
+    const ticket = await this.resolveTicket();
+    if (this.stopped || epoch !== this.connectEpoch) return;
+    const url = buildStreamUrl(this.cfg.origin, "ws", this.sub, {
+      ticket,
+      deviceId: this.cfg.targetDeviceId,
+    });
+    const protocols = buildWsProtocols(this.bearerToken);
     let socket: WebSocketLike;
     try {
       socket = this.cfg.wsFactory(url, protocols);
     } catch {
       if (this.cfg.sseFactory) {
-        this.openSseFallback();
+        void this.openSseFallback(epoch);
       } else {
         this.scheduleReconnect();
       }
@@ -810,52 +1053,81 @@ export class LmcpLiveTransport {
     }
     this.ws = socket;
     socket.onopen = () => {
-      if (this.ws !== socket) return;
+      if (this.ws !== socket || this.stopped || epoch !== this.connectEpoch) return;
       this.wsEverOpened = true;
       this.reconnectAttempt = 0;
       this.setMode("ws");
       socket.send(JSON.stringify({ type: "subscribe", ...this.sub }));
+      this.startPingLoop(socket);
+      this.resetIdleWatchdog("ws", epoch);
     };
     socket.onmessage = (ev) => {
       if (this.ws !== socket) return;
-      this.handleIncomingRaw(ev.data);
+      this.handleIncomingRaw(ev.data, "ws", epoch);
     };
-    const onDown = () => {
+    const onDown = (closeEv?: WebSocketCloseEventLike) => {
       if (this.ws !== socket) return;
       this.ws = null;
-      if (this.stopped) return;
+      this.clearPingTimer();
+      this.clearIdleTimer();
+      if (this.stopped || epoch !== this.connectEpoch) return;
+      if (closeEv?.code === 4401 || closeEv?.code === 4403) {
+        this.handleAuthRevoked({
+          reason: closeEv.reason || `ws_close_${closeEv.code}`,
+          code: closeEv.code,
+          transport: "ws",
+        });
+        return;
+      }
       // If WS failed before handshake completed and SSE fallback is configured, switch cleanly to SSE.
       if (!this.wsEverOpened && this.cfg.sseFactory) {
-        this.openSseFallback();
+        void this.openSseFallback(epoch);
         return;
       }
       this.setMode("closed");
       this.scheduleReconnect();
     };
-    socket.onerror = onDown;
-    socket.onclose = onDown;
+    socket.onerror = () => onDown();
+    socket.onclose = (ev) => onDown(ev);
   }
 
-  private openSseFallback(): void {
+  private async openSseFallback(epoch: number): Promise<void> {
     if (!this.cfg.sseFactory) return;
-    this.clearReconnect();
+    this.clearTimers();
     this.closeSockets();
-    const url = buildStreamUrl(this.cfg.origin, "sse", this.sub, { clientId: this.clientId });
+    const ticket = await this.resolveTicket();
+    if (this.stopped || epoch !== this.connectEpoch) return;
+    const url = buildStreamUrl(this.cfg.origin, "sse", this.sub, {
+      clientId: this.clientId,
+      ticket,
+      deviceId: this.cfg.targetDeviceId,
+    });
     const stream = this.cfg.sseFactory(url);
     this.sse = stream;
     stream.onopen = () => {
-      if (this.sse !== stream) return;
+      if (this.sse !== stream || this.stopped || epoch !== this.connectEpoch) return;
       this.reconnectAttempt = 0;
       this.setMode("sse");
+      this.resetIdleWatchdog("sse", epoch);
     };
     stream.onmessage = (ev) => {
       if (this.sse !== stream) return;
-      this.handleIncomingRaw(ev.data);
+      this.handleIncomingRaw(ev.data, "sse", epoch);
     };
-    stream.onerror = () => {
+    stream.onerror = (ev) => {
       if (this.sse !== stream) return;
       this.sse = null;
-      if (this.stopped) return;
+      this.clearIdleTimer();
+      if (this.stopped || epoch !== this.connectEpoch) return;
+      const errStatus = Number(ev?.status ?? ev?.statusCode ?? 0);
+      if (errStatus === 401 || errStatus === 403) {
+        this.handleAuthRevoked({
+          reason: `sse_http_${errStatus}`,
+          code: errStatus,
+          transport: "sse",
+        });
+        return;
+      }
       this.setMode("closed");
       this.scheduleReconnect();
     };
@@ -874,7 +1146,9 @@ export class LmcpLiveTransport {
     this.reconnectAttempt += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (!this.stopped) this.openWebSocket();
+      if (this.stopped) return;
+      this.connectEpoch += 1;
+      void this.openWebSocket(this.connectEpoch);
     }, delay);
   }
 }

@@ -366,8 +366,10 @@ function normalizeSessionViewPref(raw: string): SessionViewMode {
 
 function normalizeNotifPref(raw: string): NotificationMode {
   const clean = raw.trim().toLowerCase();
-  if (clean === "off" || clean === "questions" || clean === "all") return clean;
-  return "all";
+  if (clean === "all") return "all";
+  if (clean === "off") return "off";
+  if (clean === "action_only" || clean === "questions") return "action_only";
+  return "action_only";
 }
 
 /**
