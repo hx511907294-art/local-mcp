@@ -335,6 +335,8 @@ export function scanUiSourceForI18nViolations(
     for (const match of line.matchAll(JSX_TEXT_NODE_RE)) {
       const text = (match[1] ?? "").trim();
       if (!text || CJK_CHAR_RE.test(text)) continue;
+      // Avoid flagging TypeScript arrow return generics like `=> Promise<void>`
+      if (match.index !== undefined && match.index > 0 && line[match.index - 1] === "=") continue;
       // Avoid flagging JS comparisons like `a > b && c < d`
       if (/[=&|;()]/.test(text)) continue;
       if (!isAllowedBrandOrNonProseEnglish(text)) {

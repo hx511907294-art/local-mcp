@@ -1,0 +1,366 @@
+package net.localmcp.mobile
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Color
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.webkit.WebViewAssetLoader
+import org.json.JSONObject
+import java.io.BufferedOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.Executors
+
+/**
+ * Singleton host keeping a prewarmed offline WebView backed by WebViewAssetLoader
+ * so the right workspace drawer opens in <50ms with zero black flash and zero
+ * credential exposure to JavaScript inside the WebView.
+ */
+object LmcpWorkspaceHost {
+    private const val TAG = "LMCP_WORKSPACE"
+    private const val WORKSPACE_URL = "https://${EndpointPolicy.EMBEDDED_ASSET_HOST}/assets/workspace/workspace-drawer.html"
+    private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor = Executors.newFixedThreadPool(4)
+
+    @Volatile
+    private var webView: WebView? = null
+    @Volatile
+    private var isPageReady: Boolean = false
+    @Volatile
+    private var currentTheme: String = "dark"
+    @Volatile
+    private var pendingCopyJson: String = ""
+    @Volatile
+    private var pendingContextJson: String = ""
+
+    @Volatile
+    private var trustedOrigin: String = ""
+    @Volatile
+    private var bearerToken: String = ""
+    @Volatile
+    private var peerToken: String = ""
+    @Volatile
+    private var targetDeviceId: String = ""
+
+    private var eventListener: ((eventName: String, payload: String) -> Unit)? = null
+
+    fun setEventListener(listener: ((eventName: String, payload: String) -> Unit)?) {
+        eventListener = listener
+    }
+
+    fun setActiveCredentials(origin: String, bearer: String, peer: String, deviceId: String) {
+        trustedOrigin = EndpointPolicy.normalizeOrigin(origin).orEmpty()
+        bearerToken = bearer.trim()
+        peerToken = peer.trim()
+        targetDeviceId = deviceId.trim()
+    }
+
+    fun clearCredentials() {
+        trustedOrigin = ""
+        bearerToken = ""
+        peerToken = ""
+        targetDeviceId = ""
+    }
+
+    fun isSameOriginExact(rawUrl: String, baseOrigin: String): Boolean {
+        val normTarget = EndpointPolicy.normalizeOrigin(rawUrl) ?: return false
+        val normBase = EndpointPolicy.normalizeOrigin(baseOrigin) ?: return false
+        return normTarget.equals(normBase, ignoreCase = true)
+    }
+
+    private fun isAllowedWorkspaceApiPath(rawPath: String): Boolean {
+        val clean = rawPath.trim()
+        if (!clean.startsWith("/api/ui/workspace/") && !clean.startsWith("/api/ui/shell/")) {
+            return false
+        }
+        if (clean.contains("://") || clean.startsWith("//") || clean.contains("..")) {
+            return false
+        }
+        return true
+    }
+
+    fun prewarm(context: Context, theme: String, copyJson: String) {
+        val appCtx = context.applicationContext
+        currentTheme = if (theme.equals("light", ignoreCase = true)) "light" else "dark"
+        if (copyJson.isNotBlank()) pendingCopyJson = copyJson
+        mainHandler.post {
+            val existing = ensureWebViewOnUiThread(appCtx)
+            existing.setBackgroundColor(themeBgColor(currentTheme))
+            if (isPageReady) {
+                flushCopyAndContextOnUiThread()
+            }
+        }
+    }
+
+    fun updateContext(context: Context, contextJson: String) {
+        val appCtx = context.applicationContext
+        pendingContextJson = contextJson
+        runCatching {
+            val obj = JSONObject(contextJson)
+            if (obj.has("theme")) {
+                currentTheme = if (obj.optString("theme").equals("light", ignoreCase = true)) "light" else "dark"
+            }
+        }
+        mainHandler.post {
+            val wv = ensureWebViewOnUiThread(appCtx)
+            wv.setBackgroundColor(themeBgColor(currentTheme))
+            if (isPageReady) {
+                wv.evaluateJavascript("window.__LMCP_APPLY_CONTEXT__ && window.__LMCP_APPLY_CONTEXT__($contextJson);", null)
+            }
+        }
+    }
+
+    fun layoutAttachedChild(container: ViewGroup) {
+        val w = container.width
+        val h = container.height
+        if (w <= 0 || h <= 0) return
+        val wSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY)
+        val hSpec = View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
+        for (i in 0 until container.childCount) {
+            val child = container.getChildAt(i)
+            child.measure(wSpec, hSpec)
+            child.layout(0, 0, w, h)
+        }
+    }
+
+    fun attachToContainer(container: ViewGroup) {
+        mainHandler.post {
+            val wv = ensureWebViewOnUiThread(container.context.applicationContext)
+            wv.setBackgroundColor(themeBgColor(currentTheme))
+            val currentParent = wv.parent
+            if (currentParent === container) {
+                layoutAttachedChild(container)
+                flushCopyAndContextOnUiThread()
+                return@post
+            }
+            if (currentParent is ViewGroup) {
+                currentParent.removeView(wv)
+            }
+            container.removeAllViews()
+            container.addView(
+                wv,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            layoutAttachedChild(container)
+            container.requestLayout()
+            flushCopyAndContextOnUiThread()
+        }
+    }
+
+    fun detachFromContainer(container: ViewGroup) {
+        mainHandler.post {
+            val wv = webView ?: return@post
+            if (wv.parent === container) {
+                container.removeView(wv)
+            }
+        }
+    }
+
+    private fun themeBgColor(theme: String): Int {
+        return if (theme == "light") Color.parseColor("#F5F4F1") else Color.parseColor("#111110")
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun ensureWebViewOnUiThread(appContext: Context): WebView {
+        webView?.let { return it }
+        isPageReady = false
+        val assetLoader = WebViewAssetLoader.Builder()
+            .setDomain(EndpointPolicy.EMBEDDED_ASSET_HOST)
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(appContext))
+            .build()
+
+        val wv = WebView(appContext).apply {
+            setBackgroundColor(themeBgColor(currentTheme))
+            overScrollMode = WebView.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = false
+                allowFileAccess = false
+                allowContentAccess = false
+                cacheMode = WebSettings.LOAD_NO_CACHE
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                setSupportMultipleWindows(false)
+                javaScriptCanOpenWindowsAutomatically = false
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null) {
+                        Log.i(TAG, "JS[${consoleMessage.messageLevel()}] ${consoleMessage.message()} (${consoleMessage.lineNumber()})")
+                    }
+                    return true
+                }
+            }
+            addJavascriptInterface(WorkspaceBridge(), "LmcpWorkspaceBridge")
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                    val uri = request?.url ?: return null
+                    if (uri.host.equals(EndpointPolicy.EMBEDDED_ASSET_HOST, ignoreCase = true)) {
+                        return assetLoader.shouldInterceptRequest(uri)
+                    }
+                    // Strictly block external requests inside the offline workspace WebView.
+                    return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), null)
+                }
+
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val uri = request?.url ?: return true
+                    val isEmbedded = uri.scheme.equals("https", ignoreCase = true) &&
+                        uri.host.equals(EndpointPolicy.EMBEDDED_ASSET_HOST, ignoreCase = true)
+                    return !isEmbedded
+                }
+            }
+            loadUrl(WORKSPACE_URL)
+        }
+        webView = wv
+        return wv
+    }
+
+    private fun flushCopyAndContextOnUiThread() {
+        val wv = webView ?: return
+        if (!isPageReady) return
+        val copy = pendingCopyJson
+        if (copy.isNotBlank()) {
+            wv.evaluateJavascript("window.__LMCP_APPLY_COPY__ && window.__LMCP_APPLY_COPY__($copy);", null)
+        }
+        val ctx = pendingContextJson
+        if (ctx.isNotBlank()) {
+            wv.evaluateJavascript("window.__LMCP_APPLY_CONTEXT__ && window.__LMCP_APPLY_CONTEXT__($ctx);", null)
+        }
+    }
+
+    private fun replyBridge(reqId: String, ok: Boolean, status: Int, bodyText: String, errorText: String) {
+        val idJson = JSONObject.quote(reqId)
+        val bodyJson = JSONObject.quote(bodyText)
+        val errJson = JSONObject.quote(errorText)
+        mainHandler.post {
+            val wv = webView ?: return@post
+            wv.evaluateJavascript(
+                "window.__LMCP_BRIDGE_RESPONSE__ && window.__LMCP_BRIDGE_RESPONSE__($idJson, $ok, $status, $bodyJson, $errJson);",
+                null,
+            )
+        }
+    }
+
+    private class WorkspaceBridge {
+        @JavascriptInterface
+        fun notifyReady() {
+            mainHandler.post {
+                isPageReady = true
+                flushCopyAndContextOnUiThread()
+                Log.i(TAG, "PREWARM_READY")
+            }
+        }
+
+        @JavascriptInterface
+        fun closeDrawer() {
+            eventListener?.invoke("lmcpWorkspaceClose", "")
+        }
+
+        @JavascriptInterface
+        fun citeFile(filePath: String) {
+            if (filePath.isNotBlank()) {
+                eventListener?.invoke("lmcpWorkspaceCiteFile", filePath)
+            }
+        }
+
+        @JavascriptInterface
+        fun openSubagent(sessionId: String) {
+            if (sessionId.isNotBlank()) {
+                eventListener?.invoke("lmcpWorkspaceOpenSubagent", sessionId)
+            }
+        }
+
+        @JavascriptInterface
+        fun request(reqId: String, method: String, pathWithQuery: String, bodyJson: String) {
+            if (reqId.isBlank()) return
+            val origin = trustedOrigin
+            if (origin.isBlank()) {
+                replyBridge(reqId, false, 0, "", "No active device")
+                return
+            }
+            if (!isAllowedWorkspaceApiPath(pathWithQuery)) {
+                replyBridge(reqId, false, 403, "", "Blocked workspace path")
+                return
+            }
+            val fullUrl = "$origin$pathWithQuery"
+            if (!isSameOriginExact(fullUrl, origin)) {
+                replyBridge(reqId, false, 403, "", "Cross-origin request blocked")
+                return
+            }
+            val cleanMethod = method.trim().uppercase().let { if (it == "POST") "POST" else "GET" }
+            val tok = bearerToken
+            val peerTok = peerToken
+            val devId = targetDeviceId
+
+            ioExecutor.execute {
+                var conn: HttpURLConnection? = null
+                try {
+                    val uri = Uri.parse(fullUrl)
+                    conn = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
+                        requestMethod = cleanMethod
+                        connectTimeout = 10_000
+                        readTimeout = 20_000
+                        instanceFollowRedirects = false
+                        setRequestProperty("X-LocalMCP-Client", "android-rn-workspace")
+                        if (tok.isNotEmpty()) setRequestProperty("Authorization", "Bearer $tok")
+                        if (peerTok.isNotEmpty()) setRequestProperty("x-peer-token", peerTok)
+                        if (devId.isNotEmpty()) setRequestProperty("X-LocalMCP-Device", devId)
+                        if (cleanMethod == "POST") {
+                            doOutput = true
+                            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                            val payloadBytes = bodyJson.ifEmpty { "{}" }.toByteArray(StandardCharsets.UTF_8)
+                            BufferedOutputStream(outputStream).use { bos ->
+                                bos.write(payloadBytes)
+                                bos.flush()
+                            }
+                        }
+                    }
+                    val status = conn.responseCode
+                    val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+                    val text = if (stream != null) {
+                        val buf = ByteArray(8192)
+                        val out = java.io.ByteArrayOutputStream()
+                        var total = 0
+                        while (true) {
+                            val n = stream.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > MAX_RESPONSE_BYTES) break
+                            out.write(buf, 0, n)
+                        }
+                        stream.close()
+                        String(out.toByteArray(), StandardCharsets.UTF_8)
+                    } else {
+                        ""
+                    }
+                    val ok = status in 200..299
+                    replyBridge(reqId, ok, status, text, if (ok) "" else "HTTP $status")
+                } catch (err: Exception) {
+                    replyBridge(reqId, false, 0, "", err.message ?: "Network error")
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+        }
+    }
+}

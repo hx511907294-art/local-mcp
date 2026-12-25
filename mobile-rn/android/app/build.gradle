@@ -1,0 +1,153 @@
+apply plugin: "com.android.application"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+def customAppIdSuffix = (System.getenv("LMCP_RN_APP_ID_SUFFIX") ?: "").trim()
+def envVersionCode = System.getenv("ANDROID_VERSION_CODE")
+def resolvedVersionCode = (envVersionCode != null && envVersionCode.trim().isInteger()) ? envVersionCode.trim().toInteger() : 605034
+def envVersionName = (System.getenv("ANDROID_VERSION_NAME") ?: "").trim()
+def resolvedVersionName = envVersionName.isEmpty() ? "0.3.1-beta.34" : envVersionName
+def rawChannel = (System.getenv("ANDROID_UPDATE_CHANNEL") ?: "preview").trim().toLowerCase()
+def updateChannel = rawChannel == "stable" ? "stable" : "preview"
+def sharedJavaOut = layout.buildDirectory.dir("generated/sharedAndroidJava")
+def sharedJniLibsDir = file("../../../android/app/src/main/jniLibs")
+
+tasks.register("syncSharedAndroidNative", Sync) {
+    from(file("../../../android/app/src/main/java"))
+    exclude(
+        "net/localmcp/mobile/MainActivity.kt",
+        "net/localmcp/mobile/MobileBridge.kt",
+        "net/localmcp/mobile/WebViewMediaPolicy.kt"
+    )
+    into(sharedJavaOut)
+}
+
+react {
+    autolinkLibrariesWithApp()
+}
+
+def enableProguardInReleaseBuilds = false
+
+android {
+    ndkVersion rootProject.ext.ndkVersion
+    buildToolsVersion rootProject.ext.buildToolsVersion
+    compileSdk rootProject.ext.compileSdkVersion
+
+    namespace "net.localmcp.mobile"
+
+    def cxxStaging = (System.getenv("LMCP_CXX_STAGING_DIR") ?: "").trim()
+    if (!cxxStaging.isEmpty()) {
+        externalNativeBuild {
+            cmake {
+                buildStagingDirectory file(cxxStaging)
+            }
+        }
+    }
+
+    buildFeatures {
+        resValues true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += [sharedJavaOut.get().asFile.absolutePath]
+            res.srcDirs += [file("../../../android/app/src/main/res").absolutePath]
+            if (sharedJniLibsDir.exists()) {
+                jniLibs.srcDirs += [sharedJniLibsDir.absolutePath]
+            }
+        }
+    }
+
+    signingConfigs {
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+        release {
+            def keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+            if (keystorePath != null && !keystorePath.trim().isEmpty()) {
+                storeFile file(keystorePath.trim())
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
+                keyAlias System.getenv("ANDROID_KEY_ALIAS") ?: "localmcp"
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
+    defaultConfig {
+        applicationId "net.localmcp.mobile"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode resolvedVersionCode
+        versionName resolvedVersionName
+        resValue "string", "app_update_channel", updateChannel
+        manifestPlaceholders = [appLabel: customAppIdSuffix.isEmpty() ? "LocalMCP" : "LocalMCP RN"]
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+            applicationIdSuffix customAppIdSuffix.isEmpty() ? ".rn.debug" : customAppIdSuffix
+        }
+        release {
+            def releaseSigning = signingConfigs.release
+            signingConfig (releaseSigning.storeFile != null ? releaseSigning : signingConfigs.debug)
+            minifyEnabled enableProguardInReleaseBuilds
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "../../../android/app/proguard-rules.pro"
+            if (!customAppIdSuffix.isEmpty()) {
+                applicationIdSuffix customAppIdSuffix
+            }
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Extract bundled Go sidecars to nativeLibraryDir with execute bit (Android 10+ W^X compliant).
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += [
+                "META-INF/*.kotlin_module",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "META-INF/DEPENDENCIES",
+                "DebugProbesKt.bin"
+            ]
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+dependencies {
+    implementation("com.facebook.react:react-android")
+    if (hermesEnabled.toBoolean()) {
+        implementation("com.facebook.react:hermes-android")
+    }
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.activity:activity-ktx:1.10.1")
+    implementation("androidx.webkit:webkit:1.12.1")
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-ui:1.5.1")
+    implementation("androidx.media3:media3-datasource:1.5.1")
+    implementation("androidx.media3:media3-common:1.5.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+}
+
+tasks.configureEach { task ->
+    if (task.name == "preBuild" || task.name.endsWith("Kotlin") || task.name.endsWith("JavaWithJavac")) {
+        task.dependsOn(tasks.named("syncSharedAndroidNative"))
+    }
+}

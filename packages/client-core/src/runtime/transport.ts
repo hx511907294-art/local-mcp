@@ -809,21 +809,19 @@ export function buildStreamUrl(
   if (!normalized) {
     throw new Error(`Invalid stream origin: ${redactSecretsFromText(origin)}`);
   }
-  const urlObj = new URL(normalized);
-  if (mode === "ws") {
-    urlObj.protocol = urlObj.protocol === "https:" ? "wss:" : "ws:";
-    urlObj.pathname = "/api/ui/ws";
-  } else {
-    urlObj.pathname = "/api/ui/stream";
-  }
-  if (extras.clientId) urlObj.searchParams.set("clientId", extras.clientId);
-  if (extras.ticket) urlObj.searchParams.set("ticket", extras.ticket);
-  if (extras.deviceId) urlObj.searchParams.set("device", extras.deviceId);
-  if (sub.sessionId) urlObj.searchParams.set("sessionId", sub.sessionId);
-  if (sub.sinceVersion) urlObj.searchParams.set("version", sub.sinceVersion);
-  if (sub.terminalId) urlObj.searchParams.set("terminalId", sub.terminalId);
-  if (sub.workspaceCwd) urlObj.searchParams.set("workspaceCwd", sub.workspaceCwd);
-  return urlObj.toString();
+  const parsed = new URL(normalized);
+  const scheme = mode === "ws" ? (parsed.protocol === "https:" ? "wss:" : "ws:") : parsed.protocol;
+  const pathname = mode === "ws" ? "/api/ui/ws" : "/api/ui/stream";
+  const params = new URLSearchParams();
+  if (extras.clientId) params.set("clientId", extras.clientId);
+  if (extras.ticket) params.set("ticket", extras.ticket);
+  if (extras.deviceId) params.set("device", extras.deviceId);
+  if (sub.sessionId) params.set("sessionId", sub.sessionId);
+  if (sub.sinceVersion) params.set("version", sub.sinceVersion);
+  if (sub.terminalId) params.set("terminalId", sub.terminalId);
+  if (sub.workspaceCwd) params.set("workspaceCwd", sub.workspaceCwd);
+  const qs = params.toString();
+  return `${scheme}//${parsed.host}${pathname}${qs ? `?${qs}` : ""}`;
 }
 
 export class LmcpLiveTransport {

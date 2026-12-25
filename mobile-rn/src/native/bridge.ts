@@ -1,0 +1,348 @@
+import { NativeEventEmitter, NativeModules, Platform } from "react-native";
+import type { UiCopy } from "@localmcp/client-core";
+
+export interface DualStoreSnapshotRaw {
+  readonly nativeSecureDevicesJson: string;
+  readonly nativeActiveDeviceJson: string;
+  readonly flutterPrefs: Readonly<Record<string, unknown>>;
+}
+
+export interface DisplayInfo {
+  readonly refreshRate: number;
+  readonly width: number;
+  readonly height: number;
+  readonly supportedRates: readonly number[];
+}
+
+export interface AppVersionInfo {
+  readonly versionName: string;
+  readonly versionCode: number;
+  readonly channel: string;
+  readonly packageName: string;
+}
+
+export interface InitialIntentPayload {
+  readonly deepLink: string;
+  readonly sessionId: string;
+  readonly shareText: string;
+}
+
+export interface PickedFileResult {
+  readonly ok: boolean;
+  readonly path?: string;
+  readonly name?: string;
+  readonly mime?: string;
+  readonly size?: number;
+  readonly code?: string;
+  readonly error?: string;
+}
+
+interface LmcpNativeInterface {
+  logBenchmark(tag: string, message: string): void;
+  getDisplayInfo(): Promise<DisplayInfo>;
+  getInitialIntentPayload(): Promise<string>;
+  readDualStoreSnapshot(): Promise<string>;
+  upsertDevice(recordJson: string, setActive: boolean): Promise<boolean>;
+  selectDevice(deviceId: string, preferredOrigin: string): Promise<boolean>;
+  removeDevice(deviceId: string): Promise<boolean>;
+  updateRenewedToken(deviceId: string, renewedToken: string): Promise<boolean>;
+  syncPreferencesMirror(
+    theme: string,
+    locale: string,
+    sessionView: string,
+    notifMode: string,
+    devicesJson: string,
+    activeDeviceId: string
+  ): Promise<boolean>;
+  setActiveWorkspaceSession(
+    origin: string,
+    bearerToken: string,
+    peerToken: string,
+    deviceId: string
+  ): void;
+  prewarmWorkspace(theme: string, copyJson: string): void;
+  updateWorkspaceContext(contextJson: string): void;
+  startQrScan(): Promise<string>;
+  startLanDiscovery(): Promise<boolean>;
+  stopLanDiscovery(): Promise<boolean>;
+  getLanPeersJson(): Promise<string>;
+  getStandaloneNodeStatusJson(): Promise<string>;
+  getAccessibilityStatus(): Promise<string>;
+  setStandaloneNodeEnabled(enabled: boolean, tunnelMode: string): Promise<boolean>;
+  setStandaloneNodePaused(paused: boolean): Promise<boolean>;
+  setStandaloneNodeTunnelMode(mode: string): Promise<boolean>;
+  setStandaloneNodePermission(perm: string): Promise<boolean>;
+  openSystemSetting(target: string): Promise<boolean>;
+  getAppVersionInfo(): Promise<string>;
+  getAppUpdateStateJson(): Promise<string>;
+  setUpdateChannel(channel: string): Promise<boolean>;
+  checkForAppUpdate(manual: boolean): Promise<boolean>;
+  startAppUpdate(): Promise<boolean>;
+  dismissAppUpdate(): Promise<boolean>;
+  showTaskNotification(title: string, body: string, sessionId: string, kind: string): void;
+  copyToClipboard(text: string): Promise<boolean>;
+  openExternalUrl(url: string): Promise<boolean>;
+  pickFile(): Promise<string>;
+  capturePhoto(): Promise<string>;
+  uploadFileChunked(
+    origin: string,
+    bearerToken: string,
+    peerToken: string,
+    deviceId: string,
+    filePath: string,
+    fileName: string,
+    mimeType: string,
+    sessionId: string
+  ): Promise<string>;
+  downloadToDownloads(
+    url: string,
+    rawName: string,
+    token: string,
+    deviceId: string,
+    trustedOrigin: string
+  ): Promise<boolean>;
+}
+
+const nativeMod = (NativeModules.LmcpNative ?? null) as LmcpNativeInterface | null;
+
+export const lmcpEventEmitter =
+  Platform.OS === "android" && nativeMod ? new NativeEventEmitter(nativeMod as never) : null;
+
+export function buildWorkspaceCopyDict(copy: UiCopy): Record<string, string> {
+  const wb = copy.workbench;
+  const s = copy.session;
+  return {
+    tab_files: wb.tabFiles,
+    tab_git: wb.tabDiff,
+    tab_shell: wb.tabShell,
+    tab_subagents: wb.tabSubagents,
+    refresh: wb.filesRefresh,
+    close: wb.closePopover,
+    back: wb.backLabel,
+    cite: wb.filesInsertRef,
+    save: wb.filesSave,
+    saved: wb.filesSavedToast,
+    saveFailed: wb.filesSaveFailed,
+    newFile: wb.filesNewFile,
+    newFolder: wb.filesNewFolder,
+    namePlaceholder: wb.filesCreateFilePlaceholder,
+    confirm: wb.filesCreateConfirm,
+    cancel: wb.filesCancel,
+    delete: wb.filesDelete,
+    deleted: wb.filesDeletedToast,
+    deleteFailed: wb.filesDeleteFailed,
+    created: wb.filesCreatedFileToast,
+    createFailed: wb.filesCreateFailed,
+    noWorkspace: wb.filesNoCwd,
+    loading: wb.filesLoading,
+    emptyDir: wb.filesEmpty,
+    parentDir: wb.filesUp,
+    folder: wb.tabFiles,
+    pathPlaceholder: wb.filesPathPlaceholder,
+    go: wb.filesPathGo,
+    loadFailed: wb.fileOpenFailed,
+    binaryPreview: wb.filesBinaryHint,
+    notGitRepo: wb.diffNotGit,
+    changes: wb.diffTabChanges,
+    staged: wb.diffStaged,
+    unstaged: wb.diffUnstaged,
+    commits: wb.diffTabCommits,
+    newShell: wb.shellNew,
+    noShell: wb.shellDisabled,
+    shellFailed: wb.errorGeneric,
+    shellPlaceholder: wb.shellPlaceholder,
+    run: wb.shellSend,
+    clear: wb.shellClear,
+    noSubagents: wb.subagentsEmpty,
+    open: s.bgTasks.openSubagent,
+    noBridge: wb.errorNetwork,
+  };
+}
+
+export const LmcpBridge = {
+  isAvailable(): boolean {
+    return Boolean(nativeMod);
+  },
+  logBenchmark(tag: string, message: string): void {
+    nativeMod?.logBenchmark(tag, message);
+  },
+  async getDisplayInfo(): Promise<DisplayInfo> {
+    if (!nativeMod) {
+      return { refreshRate: 60, width: 0, height: 0, supportedRates: [60] };
+    }
+    return nativeMod.getDisplayInfo();
+  },
+  async getInitialIntentPayload(): Promise<InitialIntentPayload> {
+    if (!nativeMod) return { deepLink: "", sessionId: "", shareText: "" };
+    try {
+      return JSON.parse(await nativeMod.getInitialIntentPayload()) as InitialIntentPayload;
+    } catch {
+      return { deepLink: "", sessionId: "", shareText: "" };
+    }
+  },
+  async readDualStoreSnapshot(): Promise<DualStoreSnapshotRaw> {
+    if (!nativeMod) {
+      return { nativeSecureDevicesJson: "[]", nativeActiveDeviceJson: "", flutterPrefs: {} };
+    }
+    try {
+      return JSON.parse(await nativeMod.readDualStoreSnapshot()) as DualStoreSnapshotRaw;
+    } catch {
+      return { nativeSecureDevicesJson: "[]", nativeActiveDeviceJson: "", flutterPrefs: {} };
+    }
+  },
+  async upsertDevice(recordJson: string, setActive: boolean): Promise<boolean> {
+    return nativeMod ? nativeMod.upsertDevice(recordJson, setActive) : false;
+  },
+  async selectDevice(deviceId: string, preferredOrigin = ""): Promise<boolean> {
+    return nativeMod ? nativeMod.selectDevice(deviceId, preferredOrigin) : false;
+  },
+  async removeDevice(deviceId: string): Promise<boolean> {
+    return nativeMod ? nativeMod.removeDevice(deviceId) : false;
+  },
+  async updateRenewedToken(deviceId: string, token: string): Promise<boolean> {
+    return nativeMod ? nativeMod.updateRenewedToken(deviceId, token) : false;
+  },
+  async syncPreferencesMirror(
+    theme: string,
+    locale: string,
+    sessionView: string,
+    notifMode: string,
+    devicesJson: string,
+    activeDeviceId: string
+  ): Promise<boolean> {
+    return nativeMod
+      ? nativeMod.syncPreferencesMirror(theme, locale, sessionView, notifMode, devicesJson, activeDeviceId)
+      : false;
+  },
+  setActiveWorkspaceSession(
+    origin: string,
+    bearerToken: string,
+    peerToken: string,
+    deviceId: string
+  ): void {
+    nativeMod?.setActiveWorkspaceSession(origin, bearerToken, peerToken, deviceId);
+  },
+  prewarmWorkspace(theme: "light" | "dark", copy: UiCopy): void {
+    nativeMod?.prewarmWorkspace(theme, JSON.stringify(buildWorkspaceCopyDict(copy)));
+  },
+  updateWorkspaceContext(payload: Readonly<Record<string, unknown>>): void {
+    nativeMod?.updateWorkspaceContext(JSON.stringify(payload));
+  },
+  async startQrScan(): Promise<string> {
+    return nativeMod ? nativeMod.startQrScan() : "";
+  },
+  async startLanDiscovery(): Promise<boolean> {
+    return nativeMod ? nativeMod.startLanDiscovery() : false;
+  },
+  async stopLanDiscovery(): Promise<boolean> {
+    return nativeMod ? nativeMod.stopLanDiscovery() : false;
+  },
+  async getLanPeersJson(): Promise<string> {
+    return nativeMod ? nativeMod.getLanPeersJson() : "[]";
+  },
+  async getStandaloneNodeStatusJson(): Promise<string> {
+    return nativeMod ? nativeMod.getStandaloneNodeStatusJson() : "{}";
+  },
+  async getAccessibilityStatus(): Promise<string> {
+    return nativeMod ? nativeMod.getAccessibilityStatus() : "";
+  },
+  async setStandaloneNodeEnabled(enabled: boolean, tunnelMode = ""): Promise<boolean> {
+    return nativeMod ? nativeMod.setStandaloneNodeEnabled(enabled, tunnelMode) : false;
+  },
+  async setStandaloneNodePaused(paused: boolean): Promise<boolean> {
+    return nativeMod ? nativeMod.setStandaloneNodePaused(paused) : false;
+  },
+  async setStandaloneNodeTunnelMode(mode: string): Promise<boolean> {
+    return nativeMod ? nativeMod.setStandaloneNodeTunnelMode(mode) : false;
+  },
+  async setStandaloneNodePermission(perm: string): Promise<boolean> {
+    return nativeMod ? nativeMod.setStandaloneNodePermission(perm) : false;
+  },
+  async openSystemSetting(target: string): Promise<boolean> {
+    return nativeMod ? nativeMod.openSystemSetting(target) : false;
+  },
+  async getAppVersionInfo(): Promise<AppVersionInfo> {
+    if (!nativeMod) {
+      return { versionName: "0.3.1-beta.34", versionCode: 605034, channel: "preview", packageName: "net.localmcp.mobile" };
+    }
+    try {
+      return JSON.parse(await nativeMod.getAppVersionInfo()) as AppVersionInfo;
+    } catch {
+      return { versionName: "0.3.1-beta.34", versionCode: 605034, channel: "preview", packageName: "net.localmcp.mobile" };
+    }
+  },
+  async getAppUpdateStateJson(): Promise<string> {
+    return nativeMod ? nativeMod.getAppUpdateStateJson() : "{}";
+  },
+  async setUpdateChannel(channel: string): Promise<boolean> {
+    return nativeMod ? nativeMod.setUpdateChannel(channel) : false;
+  },
+  async checkForAppUpdate(manual = true): Promise<boolean> {
+    return nativeMod ? nativeMod.checkForAppUpdate(manual) : false;
+  },
+  async startAppUpdate(): Promise<boolean> {
+    return nativeMod ? nativeMod.startAppUpdate() : false;
+  },
+  async dismissAppUpdate(): Promise<boolean> {
+    return nativeMod ? nativeMod.dismissAppUpdate() : false;
+  },
+  async copyToClipboard(text: string): Promise<boolean> {
+    return nativeMod ? nativeMod.copyToClipboard(text) : false;
+  },
+  async openExternalUrl(url: string): Promise<boolean> {
+    return nativeMod ? nativeMod.openExternalUrl(url) : false;
+  },
+  async pickFile(): Promise<PickedFileResult> {
+    if (!nativeMod) return { ok: false };
+    try {
+      return JSON.parse(await nativeMod.pickFile()) as PickedFileResult;
+    } catch {
+      return { ok: false };
+    }
+  },
+  async capturePhoto(): Promise<PickedFileResult> {
+    if (!nativeMod) return { ok: false };
+    try {
+      return JSON.parse(await nativeMod.capturePhoto()) as PickedFileResult;
+    } catch {
+      return { ok: false };
+    }
+  },
+  async uploadFileChunked(params: {
+    origin: string;
+    bearerToken: string;
+    peerToken: string;
+    deviceId: string;
+    filePath: string;
+    fileName: string;
+    mimeType: string;
+    sessionId: string;
+  }): Promise<Record<string, unknown>> {
+    if (!nativeMod) return { ok: false };
+    try {
+      return JSON.parse(
+        await nativeMod.uploadFileChunked(
+          params.origin,
+          params.bearerToken,
+          params.peerToken,
+          params.deviceId,
+          params.filePath,
+          params.fileName,
+          params.mimeType,
+          params.sessionId
+        )
+      ) as Record<string, unknown>;
+    } catch {
+      return { ok: false };
+    }
+  },
+  async downloadToDownloads(
+    url: string,
+    rawName: string,
+    token: string,
+    deviceId: string,
+    trustedOrigin: string
+  ): Promise<boolean> {
+    return nativeMod ? nativeMod.downloadToDownloads(url, rawName, token, deviceId, trustedOrigin) : false;
+  },
+};
