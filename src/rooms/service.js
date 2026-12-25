@@ -1372,16 +1372,24 @@ export function createRoomService({
     }
   }
 
-  async function fireOutboundWebhooks(roomId, eventName, payload) {
+  async function fireOutboundWebhooks(roomId, eventName, payload, { defaultDirection = "outbound" } = {}) {
+    if (closed) return;
     const triggers = repo
       .listTriggers(roomId)
       .filter((t) => t.enabled && t.triggerType === "webhook");
     for (const trg of triggers) {
-      const dir = String(trg.config?.direction || "outbound").toLowerCase();
+      if (closed) return;
+      const dir = String(trg.config?.direction || defaultDirection).toLowerCase();
       if (dir !== "outbound" && dir !== "both") continue;
       const events = Array.isArray(trg.config?.events) ? trg.config.events : [];
       if (events.length > 0 && !events.includes(eventName) && !events.includes("*")) continue;
-      const res = await deliverOutboundWebhook(trg, { event: eventName, roomId, ...payload }, { fetchFn });
+      let res;
+      try {
+        res = await deliverOutboundWebhook(trg, { event: eventName, roomId, ...payload }, { fetchFn });
+      } catch (err) {
+        res = { ok: false, status: 0, error: err?.message || String(err) };
+      }
+      if (closed) return;
       repo.recordTriggerFire(trg.id, {
         status: res.ok ? "fired" : "error",
         error: res.error || (res.ok ? "" : `HTTP ${res.status}`),
@@ -2997,26 +3005,18 @@ export function createRoomService({
         },
       });
       emit({ type: "room_message", roomId: room.id, message: ledgerMessage });
-      const roomTriggers = repo.listTriggers(room.id);
-      for (const trg of roomTriggers) {
-        if (!trg.enabled || trg.triggerType !== "webhook") continue;
-        if (String(trg.config?.direction || "inbound").toLowerCase() !== "outbound") continue;
-        const events = Array.isArray(trg.config?.events) ? trg.config.events : [];
-        if (events.length > 0 && !events.includes("on_ask_user") && !events.includes("*")) continue;
-        void sendOutboundWebhook(trg, {
-          event: "on_ask_user",
-          roomId: room.id,
+      void fireOutboundWebhooks(
+        room.id,
+        "on_ask_user",
+        {
           questionId: question.id,
           title: question.title,
           options: question.options,
           callerAgent: question.callerAgent,
           sessionKey: question.sessionKey,
-        })
-          .then((res) => {
-            repo.recordTriggerFire(trg.id, { status: res.ok ? "fired" : "error", error: res.error || "" });
-          })
-          .catch(() => {});
-      }
+        },
+        { defaultDirection: "inbound" }
+      ).catch(() => {});
     }
 
     const pendingCount = repo.countPendingQuestions();
