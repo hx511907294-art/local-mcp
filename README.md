@@ -6,7 +6,7 @@
 
 <p><strong>Zero-server LocalMCP — for every local AI.</strong></p>
 
-<p>Zero central server. Connect ChatGPT & Gemini Web to 21 local system MCP tools, and drive 67+ native local AI sessions across PC, Mac, phone, and headless Linux servers.</p>
+<p>No login · Free public URL · ChatGPT / Gemini / Muse / Grok Bot · Codex / AGY / Claude agent mesh · Mobile remote control</p>
 
 <p>
   <a href="https://localmcp.net"><img src="https://img.shields.io/badge/Website-localmcp.net-dfb053?labelColor=151412" alt="localmcp.net" /></a>
@@ -51,24 +51,24 @@
 Read https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md to auto-install, configure (including fixed domain), and start LocalMCP on this machine
 ```
 
-## Quick Start
+## Connect Gemini, ChatGPT, Muse & Grok Bot in 1 min
 
 <table>
   <tr>
     <td width="33.3%" valign="top">
       <strong>01 · Start & Copy URL</strong><br><br>
       <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-en.webp?v=20261219v1" width="100%" alt="01 · Start & Copy URL" /><br>
-      <sub>Click the center ring. Once connected, click <strong>Copy Connector URL</strong> to get your <code>/mcp</code> URL.</sub>
+      <sub>Click the center ring, then <strong>Copy Connector URL</strong>.</sub>
     </td>
     <td width="33.3%" valign="top">
-      <strong>02 · Connect Cloud AI</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="100%" alt="02 · Connect Cloud AI" /><br>
-      <sub>Paste the encrypted <code>/mcp</code> URL into Gemini Web (<code>Customize</code>) or ChatGPT (<code>Custom MCP</code>).</sub>
+      <strong>02 · Paste URL</strong><br><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="100%" alt="02 · Paste URL" /><br>
+      <sub>Gemini (<code>Customize</code>) · ChatGPT (<code>Custom MCP</code>) · Muse · Grok Bot.</sub>
     </td>
     <td width="33.3%" valign="top">
-      <strong>03 · Invoke @LocalMCP Live</strong><br><br>
-      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="100%" alt="03 · Invoke @LocalMCP Live" /><br>
-      <sub>Type <code>@LocalMCP</code> in chat to inspect status, search files, or run commands.</sub>
+      <strong>03 · Type @LocalMCP</strong><br><br>
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="100%" alt="03 · Type @LocalMCP" /><br>
+      <sub>Check status, search files, edit code, or run commands.</sub>
     </td>
   </tr>
 </table>
@@ -108,15 +108,15 @@ Open **Workbench** after connecting and scan via camera for web, or tap **Scan Q
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-light.webp" />
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/mcp-switch-dark.webp" width="900" alt="Expose local power as Standard MCP" />
 </picture></p>
-<p align="center"><sub><code>↖ Cloud AI</code> · <code>↙ Local Machine</code> · <code>↗ Multi-Agent Mesh</code> · <code>↘ Cross-User Peer Link</code> — <strong>Expose local power as Standard MCP</strong> with directory allowlists and 1-click key revocation.</sub></p>
+<p align="center"><sub>Folder allowlists · 1-click key reset.</sub></p>
 
-- **21 Local MCP Tools**: Fast search, scoped edits, strict shell, unified `computer` control, port relay, file sharing, and Bot creation.
-- **67+ Native AI Engines**: Run `Antigravity`, `Claude Code`, `Codex`, `Gemini CLI`, and 50+ ACP CLIs together.
-- **Unified Remote Workbench**: Desktop, web (`/remote/chat`), and Android with LAN/WebRTC and dispatch.
-- **9-Language Skills Sync**: Auto-syncs `GUIDE.md`, local skills, and built-in mesh, calendar & Windows PowerShell packs.
+- **Control your computer**: Find files fast, read and edit docs or code, run commands, operate apps in the background, and share files or local web apps.
+- **Manage local AI in one place**: Bring Claude Code, Codex, Cursor, Gemini CLI, and 60+ other tools together with your existing accounts.
+- **Access from web or phone**: Connect via browser or Android to view media and hand tasks off between AI sessions.
+- **Keep your habits**: Auto-sync personal rules and built-in skills (mesh, calendar & PowerShell).
 
 <details>
-<summary><strong>View all 21 built-in MCP tools & skill packs</strong></summary>
+<summary><strong>Full tool list (21 built-in tools & skills)</strong></summary>
 
 | Category | Tool / Skill | Description |
 | :--- | :--- | :--- |
