@@ -208,8 +208,24 @@ export function resolveCliInvocation(
         };
       }
     }
+    const binStr = String(bin || "");
+    if (/[\r\n\0"%!&|<>^]/.test(binStr)) {
+      throw new Error("Windows batch executable path contains unsafe cmd.exe metacharacters.");
+    }
+    const safeArgs = (Array.isArray(args) ? args : []).map((rawArg) => {
+      const s = String(rawArg ?? "");
+      if (/[\r\n\0]/.test(s)) {
+        throw new Error("Command arguments for Windows batch execution must not contain newlines or NUL bytes.");
+      }
+      if (/["%!&|<>^()]/.test(s)) {
+        throw new Error(
+          "Command arguments for Windows batch execution contain unsafe cmd.exe metacharacters."
+        );
+      }
+      return s;
+    });
     const comSpec = baseEnv?.ComSpec || baseEnv?.COMSPEC || process.env.ComSpec || "cmd.exe";
-    return { bin: comSpec, args: ["/d", "/c", bin, ...args], env };
+    return { bin: comSpec, args: ["/d", "/c", binStr, ...safeArgs], env };
   }
   return { bin, args, env };
 }

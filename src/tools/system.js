@@ -389,18 +389,34 @@ export function spawnCollected(
   });
 }
 
-function quoteWindowsCmdArg(arg) {
+function quoteWindowsCmdArg(arg, { isExecutable = false } = {}) {
   const s = String(arg ?? "");
   if (/[\r\n\0]/.test(s)) {
     throw new Error("Command arguments for Windows batch execution must not contain newlines or NUL bytes.");
   }
+  if (s.includes('"')) {
+    throw new Error(
+      'Command arguments for Windows batch execution must not contain double quotes (") to prevent cmd.exe argument injection.'
+    );
+  }
+  if (/[%!]/.test(s)) {
+    throw new Error(
+      "Command arguments for Windows batch execution must not contain percent or delayed-expansion characters (% or !)."
+    );
+  }
+  if (isExecutable && /[&|<>^]/.test(s)) {
+    throw new Error("Executable path for Windows batch execution contains unsafe cmd.exe metacharacters.");
+  }
   if (s === "") return '""';
-  if (!/[\s"&|<>^()%!;,=]/.test(s)) return s;
-  return `"${s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;
+  if (!/[\s&|<>^();,=]/.test(s)) return s;
+  return `"${s.replace(/(\\+)$/, "$1$1")}"`;
 }
 
 export function buildWindowsCmdCommandLine(executable, cmdArgs = []) {
-  const parts = [executable, ...cmdArgs].map(quoteWindowsCmdArg);
+  const parts = [
+    quoteWindowsCmdArg(executable, { isExecutable: true }),
+    ...cmdArgs.map((arg) => quoteWindowsCmdArg(arg)),
+  ];
   return `"${parts.join(" ")}"`;
 }
 
