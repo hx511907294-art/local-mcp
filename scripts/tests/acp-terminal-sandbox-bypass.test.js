@@ -173,6 +173,7 @@ test("evaluateAcpPermissionPolicy blocks relative/workspace/temp executable spoo
   assert.equal(delStrict.option?.optionId, "reject_once");
 
   // Legitimate system install paths outside workspace/tmp remain allowed in balanced mode
+  // (including cross-flavor Windows path evaluated against a POSIX sessionCwd)
   const sysPosix = evaluateAcpPermissionPolicy({
     toolCall: { kind: "execute", rawInput: { command: '"/opt/Author Software/bin/node" --version' } },
     options,
@@ -181,4 +182,21 @@ test("evaluateAcpPermissionPolicy blocks relative/workspace/temp executable spoo
     policyMode: "balanced",
   });
   assert.equal(sysPosix.decision, "allow");
+
+  const sysWinOnPosixSession = evaluateAcpPermissionPolicy({
+    toolCall: { kind: "execute", rawInput: { command: '"C:\\Program Files\\nodejs\\node.exe" --version' } },
+    options,
+    sessionCwd: "/home/runner/work/project",
+    config: {
+      state: {
+        allowWrites: true,
+        allowShell: true,
+        allowUnsafeShell: false,
+        safeExecutables: new Set(["node", "git"]),
+        allowedRoots: ["/home/runner/work/project"],
+      },
+    },
+    policyMode: "balanced",
+  });
+  assert.equal(sysWinOnPosixSession.decision, "allow");
 });

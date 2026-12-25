@@ -282,8 +282,10 @@ function isAbsoluteExecPath(executable) {
 
 function isUntrustedExecLocation(executable, { allowedRoots = [], sessionCwd = "" } = {}) {
   const raw = String(executable || "");
+  const isWinFlavor = /^[A-Za-z]:[\\/]/.test(raw);
+  const isPosixFlavor = raw.startsWith("/");
   const normalizedPosix = raw.replaceAll("\\", "/").toLowerCase();
-  if (normalizedPosix.startsWith("/tmp/") || normalizedPosix.startsWith("/var/tmp/")) {
+  if (isPosixFlavor && (normalizedPosix.startsWith("/tmp/") || normalizedPosix.startsWith("/var/tmp/"))) {
     return true;
   }
   const untrustedRoots = [...(Array.isArray(allowedRoots) ? allowedRoots : [])];
@@ -292,10 +294,33 @@ function isUntrustedExecLocation(executable, { allowedRoots = [], sessionCwd = "
     const sysTmp = os.tmpdir();
     if (sysTmp) untrustedRoots.push(sysTmp);
   } catch {}
-  if (untrustedRoots.length > 0 && isInsideAnyRoot(raw, untrustedRoots, sessionCwd)) {
-    return true;
+  if (isWinFlavor) {
+    const winTarget = path.win32.resolve(raw).toLowerCase();
+    for (const root of untrustedRoots) {
+      const rStr = String(root || "").trim();
+      if (!/^[A-Za-z]:[\\/]/.test(rStr)) continue;
+      const winRoot = path.win32.resolve(rStr).toLowerCase();
+      const rel = path.win32.relative(winRoot, winTarget);
+      if (rel === "" || (rel !== ".." && !rel.startsWith("..\\") && !path.win32.isAbsolute(rel))) {
+        return true;
+      }
+    }
+    return false;
   }
-  return false;
+  if (isPosixFlavor) {
+    const posixTarget = path.posix.resolve(raw);
+    for (const root of untrustedRoots) {
+      const rStr = String(root || "").trim();
+      if (!rStr.startsWith("/")) continue;
+      const posixRoot = path.posix.resolve(rStr);
+      const rel = path.posix.relative(posixRoot, posixTarget);
+      if (rel === "" || (rel !== ".." && !rel.startsWith("../") && !path.posix.isAbsolute(rel))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return true;
 }
 
 function isSafeExecutableAllowed(
